@@ -184,8 +184,15 @@ fn build_card(
         card.work,
         Some(BuildWork::Starting | BuildWork::Installing(_) | BuildWork::Removing)
     );
+    // A damaged installation offers the install of its own version again, to repair it.
+    let repair = card.installed
+        && card
+            .offer
+            .as_ref()
+            .is_some_and(|offer| card.version.as_deref() == Some(offer.version.as_str()));
     let install = match (card.source, &card.offer, card.installed) {
         (BuildSource::Maker, _, _) if installing => None,
+        (BuildSource::Maker, Some(offer), _) if repair => Some((false, Some(offer.size))),
         (BuildSource::Maker, Some(offer), installed) => Some((installed, Some(offer.size))),
         (BuildSource::Maker, None, false) => Some((false, None)),
         (BuildSource::Maker, None, true) | (BuildSource::Official | BuildSource::Unlisted, ..) => {

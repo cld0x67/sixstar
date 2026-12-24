@@ -63,8 +63,8 @@ pub(crate) enum Interrupted {
     // PLACEHOLDER(copy): the decision survives a failed cleanup.
     #[error("restore verified; cleanup is pending")]
     Cleanup,
-    // PLACEHOLDER(copy): the original state has been checked after rollback.
-    #[error("restore failed; the previous saves are unchanged")]
+    // PLACEHOLDER(copy): the previous saves are back.
+    #[error("restore failed; the previous saves are back")]
     RolledBack,
 }
 

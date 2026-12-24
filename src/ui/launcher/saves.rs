@@ -29,7 +29,7 @@ pub(super) fn problem(error: &Error) -> &'static str {
     match error.interrupted() {
         Some(Interrupted::Cleanup) => return "Saves restored. Retry to finish cleanup.",
         Some(Interrupted::RolledBack) => {
-            return "Restore failed. Your previous saves are unchanged.";
+            return "Restore failed. Your previous saves are back.";
         }
         None => {}
     }
@@ -690,7 +690,7 @@ impl Worker {
             let notice = match decision {
                 Recovery::Interrupted => RECOVERED,
                 Recovery::Restored => "Saves restored! Cleanup finished.",
-                Recovery::RolledBack => "Restore interrupted. Your previous saves are unchanged.",
+                Recovery::RolledBack => "Restore interrupted. Your previous saves are back.",
             };
             self.saves.notice = Some(notice.into());
         } else if writing {

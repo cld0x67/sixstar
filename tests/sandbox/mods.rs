@@ -75,6 +75,7 @@ fn follow_every_change(fixture: &Fixture) {
             executable: exe.into(),
             published: 1,
             fraction: String::new(),
+            damaged: false,
         };
         let path = setup::prepare_build(&data, &build, &root).unwrap();
         assert_inside(fixture, &path, true);

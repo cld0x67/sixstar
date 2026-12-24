@@ -14,6 +14,7 @@ use sixstar::engine::hardware::{
 };
 
 pub(crate) fn report() -> String {
+    let data_folder = env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
     let needs = Needs {
         // Windows has no sandbox.
         sandbox: if cfg!(windows) {
@@ -22,7 +23,9 @@ pub(crate) fn report() -> String {
             Sandbox::Untried
         },
         // The launcher's own folder lies in there unless the person moved it.
-        data_folder: env::home_dir().unwrap_or_else(|| PathBuf::from("/")),
+        #[cfg(target_os = "linux")]
+        nvidia_shader_cache: sixstar::engine::setup::nvidia_shader_cache(&data_folder, None),
+        data_folder,
         to_download: 0,
         for_shaders: hardware::SHADER_SPACE,
         // larp's own folder is the window's and `--play`'s to name.

@@ -189,3 +189,55 @@ fn a_windows_backup_pins_every_ancestor_until_the_call_returns() {
         junction::delete(&ancestor).unwrap();
     }
 }
+
+/// A sharing violation from another program holding a file open without sharing its deletion is a
+/// refusal the next look tries again: a backup reports itself made whether the removal in `retired`
+/// or the move into it was refused, and the backup stays for the next look.
+#[test]
+fn a_windows_sharing_violation_leaves_the_retired_backup_for_the_next_look() {
+    for refusal in ["unlink", "rename"] {
+        let drive = Drive::new();
+        let store = drive.store();
+        let build = Build::official("v3");
+        store.backup(&build, Kind::Manual).unwrap().unwrap();
+        for bytes in ["two", "three", "four", "five"] {
+            fs::write(&drive.slot, bytes).unwrap();
+            store.backup(&build, Kind::Manual).unwrap().unwrap();
+        }
+        fs::write(&drive.slot, b"six").unwrap();
+        let trash = store.base().join("retired");
+        let watched = trash.clone();
+        let backup = during(
+            move |step, path| match refusal {
+                "unlink" => {
+                    if step == Step::Unlink && path.starts_with(&watched) {
+                        return Err(io::Error::from_raw_os_error(32));
+                    }
+                    Ok(())
+                }
+                _ => {
+                    if step == Step::BeforeRename && path == watched {
+                        return Err(io::Error::from_raw_os_error(32));
+                    }
+                    Ok(())
+                }
+            },
+            || store.backup(&build, Kind::Manual),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            fs::read(backup.contents().join("saves/slot")).unwrap(),
+            b"six"
+        );
+        if refusal == "unlink" {
+            assert!(trash.is_dir(), "the refused removal leaves retired");
+            assert_eq!(store.backups().unwrap().len(), 5);
+        } else {
+            assert!(!trash.exists(), "the refused move leaves retired empty");
+            assert_eq!(store.backups().unwrap().len(), 6);
+        }
+        store.check().unwrap();
+        assert!(!trash.exists(), "the next look clears retired");
+    }
+}

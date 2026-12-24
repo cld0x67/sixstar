@@ -21,8 +21,6 @@ use super::{
     watch_to_end,
 };
 
-/// The joined folder of a start without the window, below the data folder's `game` folder.
-const JOINED: &str = "game/joined";
 const CHOOSE: &str = "choose the game's folder and exe in SixStar's window first";
 
 /// A start made from the settings, with the claim on the folders that a launcher holds while its
@@ -293,7 +291,7 @@ fn game_exe(settings: &Settings, data: &DataFolder) -> Result<PathBuf, String> {
             exe,
             exe_name,
         },
-        &data.path().join(JOINED),
+        &join::joined_folder(data.path()),
     )
     .map(|joined| joined.exe)
     .map_err(|error| error.to_string())
@@ -365,8 +363,8 @@ mod tests {
             fs::write(folder.join("record.json"), record.to_string()).unwrap();
             files
         };
-        let larp = place("larp", &official.version, &official.file);
-        let sdl = place("sdl3", &list.sdl3.version, &list.sdl3.files[0]);
+        let larp = place("larp-windows", &official.version, &official.file);
+        let sdl = place("sdl3-windows", &list.sdl3.version, &list.sdl3.files[0]);
         fs::write(sdl.join("SDL3.dll"), b"controller").unwrap();
         let bin = larp.join("bin");
         for dir in ["shader-replace", "D3D12", "dlss", "fsr"] {
@@ -422,6 +420,33 @@ mod tests {
             // A plan reads the saves under the game's lock, and lets it go.
             assert!(!launch::is_running(&start.data_folder).unwrap());
         }
+
+        // An exe outside the game folder joins into Windows' own joined folder, and leaves a
+        // Linux joined folder and its record in the shared data folder untouched.
+        let linux_joined = folders.data.join("game/joined");
+        fs::create_dir_all(&linux_joined).unwrap();
+        fs::write(linux_joined.join("save.dat"), b"linux").unwrap();
+        let linux_record = folders.data.join("game/joined.links");
+        fs::write(&linux_record, b"linux record").unwrap();
+        let elsewhere = root.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let elsewhere_exe = elsewhere.join("game.exe");
+        fs::write(&elsewhere_exe, b"MZ").unwrap();
+        settings.game_exe = Some(elsewhere_exe);
+        settings.save(&folders.config).unwrap();
+        let planned = plan_available(false, &folders).expect("a joined start");
+        let start = planned.start;
+        let joined = folders.data.join("game/joined-windows");
+        let exe_in_joined = joined.join("game.exe");
+        assert_eq!(
+            fs::canonicalize(PathBuf::from(&start.arguments[1])).unwrap(),
+            fs::canonicalize(&exe_in_joined).unwrap()
+        );
+        assert_eq!(fs::read(&exe_in_joined).unwrap(), b"MZ");
+        assert!(folders.data.join("game/joined-windows.links").is_file());
+        assert_eq!(fs::read(linux_joined.join("save.dat")).unwrap(), b"linux");
+        assert_eq!(fs::read(&linux_record).unwrap(), b"linux record");
+        assert!(!linux_joined.join("game.exe").exists());
     }
 
     const PERSONAL_LARP: [&str; 2] = [

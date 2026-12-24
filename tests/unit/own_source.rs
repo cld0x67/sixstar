@@ -916,6 +916,7 @@ fn the_linked_larp_is_installed_beside_the_official_one_and_checks_the_announced
             fraction: String::new(),
             root: data.join(format!("tools/maker-{key}")).join("v1.3.1/files"),
             executable: PathBuf::from("bin/larp.exe"),
+            damaged: false,
         }
     );
     assert_eq!(installed(&data, &build), Some(found.clone()));

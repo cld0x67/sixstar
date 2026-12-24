@@ -1350,6 +1350,7 @@ fn a_chosen_build_takes_larps_place_only_where_it_is_installed() {
                 published: 100,
                 root: data.join(FAST_FILES),
                 executable: PathBuf::from("bin/run.exe"),
+                damaged: false,
             }),
             ..official.clone()
         }
@@ -1382,6 +1383,171 @@ fn a_chosen_build_takes_larps_place_only_where_it_is_installed() {
             name: Some("Fast".to_owned()),
         })
     );
+}
+
+/// A file of an installed build that is gone or of another size than its record says stops the
+/// start before Play, names the build and asks for an install on the Builds page; a file whose
+/// bytes changed without its size does not, and installing again repairs the build.
+#[test]
+fn a_build_missing_a_file_or_with_another_size_is_refused_and_installs_again() {
+    use crate::engine::builds::{self, Release};
+    use crate::engine::fetch::{Archive, Conduct};
+    use crate::engine::test_server::Server;
+
+    let folder = Scratch::new("files-build-incomplete");
+    let data = folder.0.join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let mut list: Value = serde_json::from_str(BUILT_IN).expect("the built-in list");
+    list["builds"] = json!([{
+        "id": "fast",
+        "name": "Fast",
+        "line": "A build of the test's own.",
+        "repository": "https://forge.example/maker/fast",
+        "executable": "bin/run.exe",
+        "systems": ["linux"],
+    }]);
+    let updates = updates(&folder.0, &list.to_string(), None);
+    let mut settings = state::Settings::default();
+    let build = updates.with_lists(|lists| lists.current().builds[0].clone());
+    settings.build = Some("fast".to_owned());
+    settings
+        .warned_sources
+        .insert("fast".into(), builds::Source::of(&build));
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in [
+        ("bin/run.exe", b"run".as_slice()),
+        ("lib/core.dll", b"dll!".as_slice()),
+        ("lib/libx.so", b"soso".as_slice()),
+        ("lib/mod.asi", b"asii".as_slice()),
+        ("lib/UPPER.DLL", b"up!?".as_slice()),
+        ("settings.ini", b"vol=1".as_slice()),
+        ("readme.txt", b"text".as_slice()),
+        ("data/pack.bin", b"pack".as_slice()),
+    ] {
+        archive
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("pack a file");
+        archive.write_all(bytes).expect("write the file");
+    }
+    let archive = archive.finish().expect("end the archive").into_inner();
+    let server = Server::of(&archive);
+    let release = Release {
+        version: "v1".to_owned(),
+        published: 100,
+        fraction: String::new(),
+        asset: "fast.zip".to_owned(),
+        size: archive.len() as u64,
+        source: builds::Source::of(&build).key(),
+        download: crate::engine::fetch::Download::Single(server.address("fast.zip")),
+        sums: None,
+        archive: Archive::Zip,
+    };
+    let install = || {
+        builds::install_with(
+            &Conduct::through(server.door),
+            &data,
+            &build,
+            &release,
+            &Cancel::default(),
+            &mut |_| {},
+        )
+    };
+    let refused_and_repaired = |what: &str| {
+        let installed = builds::installed(&data, &build)
+            .unwrap_or_else(|| panic!("{what}: Fast is still installed"));
+        assert!(installed.damaged, "{what}: the install is damaged");
+        assert_eq!(
+            builds::installed_check(&data, &build),
+            builds::InstalledCheck::Broken,
+            "{what}"
+        );
+        assert_eq!(
+            Files::for_start_chosen(&updates, None, &settings, &data),
+            Err(FilesError::BuildIncomplete {
+                name: "Fast".to_owned(),
+            }),
+            "{what}"
+        );
+        assert_eq!(
+            builds::offer(&release, Some(&installed)),
+            Some(builds::Offer {
+                version: "v1".to_owned(),
+                size: release.size,
+            }),
+            "{what}: a fresh install repairs it"
+        );
+        install().expect("install it again");
+        let repaired = builds::installed(&data, &build).expect("Fast is installed again");
+        assert!(!repaired.damaged, "{what}: whole again");
+        assert!(
+            Files::for_start_chosen(&updates, None, &settings, &data).is_ok(),
+            "{what}: repaired"
+        );
+    };
+    install().expect("install Fast");
+    let chosen = Files::for_start_chosen(&updates, None, &settings, &data).expect("Fast starts");
+    assert_eq!(
+        chosen.build.as_ref().map(|found| found.version.as_str()),
+        Some("v1")
+    );
+    let installed = builds::installed(&data, &build).expect("Fast is installed");
+    assert!(!installed.damaged);
+    let pack = installed.root.join("data/pack.bin");
+    assert_eq!(fs::read(&pack).expect("the packed file"), b"pack");
+
+    // Same size, other bytes: nothing is hashed at a start.
+    fs::write(&pack, b"PACK").expect("change the bytes");
+    fs::write(installed.root.join("bin/run.exe"), b"RUN").expect("change a program's bytes");
+    Files::for_start_chosen(&updates, None, &settings, &data).expect("same size, other bytes");
+    let same = builds::installed(&data, &build).expect("Fast is still installed");
+    assert!(!same.damaged);
+
+    // A person edits a shipped settings or text file: another size starts as before.
+    fs::write(installed.root.join("settings.ini"), b"volume=100").expect("edit a setting");
+    fs::write(installed.root.join("readme.txt"), b"").expect("cut a text file");
+    fs::write(&pack, b"packed").expect("write another size into data");
+    Files::for_start_chosen(&updates, None, &settings, &data).expect("edited files start");
+    let edited = builds::installed(&data, &build).expect("Fast is still installed");
+    assert!(!edited.damaged);
+    assert!(matches!(
+        builds::installed_check(&data, &build),
+        builds::InstalledCheck::Ready(_)
+    ));
+
+    // A program file of another size, whatever the case of its ending, refuses the start by name
+    // and keeps the build installed for Storage and the Builds page.
+    for name in [
+        "bin/run.exe",
+        "lib/core.dll",
+        "lib/libx.so",
+        "lib/mod.asi",
+        "lib/UPPER.DLL",
+    ] {
+        install().expect("install Fast again");
+        let installed = builds::installed(&data, &build).expect("Fast is installed again");
+        let path = installed.root.join(name);
+        let mut bytes = fs::read(&path).expect("the program file");
+        bytes.push(b'x');
+        fs::write(&path, bytes).expect("write another size");
+        refused_and_repaired(&format!("{name} of another size"));
+    }
+
+    // A file or folder that is missing counts for every kind.
+    for (name, folder) in [
+        ("settings.ini", false),
+        ("bin/run.exe", false),
+        ("data", true),
+    ] {
+        install().expect("install Fast again");
+        let installed = builds::installed(&data, &build).expect("Fast is installed again");
+        let path = installed.root.join(name);
+        if folder {
+            fs::remove_dir_all(&path).expect("remove the folder");
+        } else {
+            fs::remove_file(&path).expect("remove the file");
+        }
+        refused_and_repaired(&format!("{name} missing"));
+    }
 }
 
 /// The one selection seam the window and the command line share takes the saved build's
@@ -1469,6 +1635,7 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
             published: 100,
             root: data.join(FAST_FILES),
             executable: PathBuf::from("bin/run.exe"),
+            damaged: false,
         })
     );
 

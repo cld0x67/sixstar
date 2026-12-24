@@ -1883,6 +1883,11 @@ impl Worker {
             let to_download = files
                 .as_ref()
                 .map_or(0, |files| setup::space_needed(&data_folder, files));
+            #[cfg(target_os = "linux")]
+            let build = files
+                .as_ref()
+                .and_then(|files| files.build.as_ref())
+                .map(engine_builds::installed_saves_id);
             let needs = Needs {
                 #[cfg(target_os = "linux")]
                 sandbox: if sandbox_off { Sandbox::Off } else { trial() },
@@ -1894,6 +1899,8 @@ impl Worker {
                 larp: files
                     .as_ref()
                     .and_then(|files| setup::larp_to_check(&data_folder, files)),
+                #[cfg(target_os = "linux")]
+                nvidia_shader_cache: setup::nvidia_shader_cache(&data_folder, build.as_deref()),
                 data_folder,
                 to_download,
                 for_shaders: hardware::SHADER_SPACE,
@@ -6149,6 +6156,13 @@ mod tests {
         ));
         apply_save_answer(&mut worker, &receiver);
         let chosen = worker.screen.saves.rows[0].id.clone();
+        let kept = fs::read_dir(folders.data.join("save-store/00000000/backups"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join("files/saves/slot");
         fs::write(&slot, b"current").unwrap();
         let fired = block();
         worker.event(Event::Saves(
@@ -6184,7 +6198,7 @@ mod tests {
                 problems: Vec::new(),
             });
             let fired = if damaged {
-                fs::write(&slot, b"damaged").unwrap();
+                fs::write(&kept, b"damaged").unwrap();
                 None
             } else {
                 Some(block())
@@ -6208,7 +6222,7 @@ mod tests {
             assert!(worker.job.is_none());
             assert_eq!(fs::read(&previous).unwrap(), b"current");
             if damaged {
-                fs::write(&slot, b"first").unwrap();
+                fs::write(&kept, b"first").unwrap();
                 worker.event(Event::Saves(
                     worker.screen.saves.request,
                     SaveAction::Refresh,

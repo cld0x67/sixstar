@@ -22,9 +22,9 @@ use aws_lc_rs::digest;
 use linux::{Folder, identity};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 #[cfg(windows)]
-pub(crate) use windows::while_in_use;
-#[cfg(windows)]
 use windows::{Folder, identity};
+#[cfg(windows)]
+pub(crate) use windows::{is_in_use, while_in_use};
 
 #[cfg(test)]
 use super::switch::tests::safety::{Step, at};
@@ -482,6 +482,46 @@ impl Disk {
         Ok(())
     }
 
+    /// Removes only the entries `tree` names below `path`, each by its relative place, and the
+    /// folder itself once it is empty: `tree` is the tree of `path` itself, and a file that came
+    /// after the tree was read is not among them and stays, and `false` says that something
+    /// stayed. `record.json` goes last, so a backup a stop leaves here can still be named by its
+    /// record.
+    pub(super) fn remove_tree(&self, path: &Path, tree: &Tree) -> Result<bool> {
+        if !self.directory(path)? {
+            return Ok(true);
+        }
+        let record = Path::new("record.json");
+        let mut entries: Vec<_> = tree
+            .0
+            .iter()
+            .filter(|(relative, _)| relative.as_path() != record)
+            .collect();
+        entries.reverse();
+        for (relative, stamp) in entries {
+            let target = path.join(relative);
+            if stamp.is_none() {
+                match self.unlink(&target, true) {
+                    Err(Error::File(error)) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                        return Ok(false);
+                    }
+                    other => other?,
+                }
+            } else {
+                self.unlink(&target, false)?;
+            }
+        }
+        if tree.0.contains_key(record) {
+            self.unlink(&path.join(record), false)?;
+        }
+        match self.remove_empty(path) {
+            Err(Error::File(error)) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                Ok(false)
+            }
+            other => other.map(|()| true),
+        }
+    }
+
     pub(super) fn record<T: Serialize>(&self, path: &Path, value: &T) -> Result<Sha256> {
         let bytes = serde_json::to_vec(value).map_err(|_| Error::Integrity)?;
         if bytes.len() as u64 > MAX_RECORD {
@@ -511,9 +551,19 @@ impl Disk {
     }
 
     pub(super) fn load<T: DeserializeOwned>(&self, path: &Path) -> Result<(T, Sha256)> {
+        let (value, hash, _length) = self.load_stamped(path)?;
+        Ok((value, hash))
+    }
+
+    /// As [`Self::load`], with the record's length beside its hash.
+    pub(super) fn load_stamped<T: DeserializeOwned>(
+        &self,
+        path: &Path,
+    ) -> Result<(T, Sha256, u64)> {
         let bytes = self.read(path)?;
+        let length = bytes.len() as u64;
         let value = serde_json::from_slice(&bytes).map_err(|_| Error::Integrity)?;
-        Ok((value, hash(&bytes)))
+        Ok((value, hash(&bytes), length))
     }
 }
 
@@ -619,6 +669,21 @@ impl Tree {
         self.0.values().flatten().try_fold(0_u64, |sum, stamp| {
             sum.checked_add(stamp.bytes).ok_or(Error::Integrity)
         })
+    }
+
+    /// The tree of a folder that holds this tree below `folder` and the file `name` of `bytes` and
+    /// `sha256` at its root, as a backup folder holds `files/` and `record.json`: what a removal
+    /// of that folder goes by.
+    pub(super) fn in_folder(&self, folder: &str, name: &str, bytes: u64, sha256: Sha256) -> Self {
+        let mut tree = Self::default();
+        tree.0.insert(PathBuf::from(folder), None);
+        for (relative, stamp) in &self.0 {
+            tree.0
+                .insert(Path::new(folder).join(relative), stamp.clone());
+        }
+        tree.0
+            .insert(PathBuf::from(name), Some(Stamp { bytes, sha256 }));
+        tree
     }
 
     pub(super) fn progress(&self) -> bool {

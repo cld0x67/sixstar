@@ -34,8 +34,8 @@ fn given_up() -> MutexGuard<'static, BTreeSet<PathBuf>> {
     GIVEN_UP.lock().expect("given-up paths poisoned")
 }
 
-fn is_in_use<T>(result: &io::Result<T>) -> bool {
-    matches!(result, Err(error) if error.raw_os_error() == Some(SHARING_VIOLATION))
+pub(crate) fn is_in_use(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(SHARING_VIOLATION)
 }
 
 /// Does `step` on `path`, again for up to [`PATIENCE`] while another program has it in use. Any
@@ -43,13 +43,16 @@ fn is_in_use<T>(result: &io::Result<T>) -> bool {
 pub(crate) fn while_in_use<T>(path: &Path, step: impl Fn() -> io::Result<T>) -> io::Result<T> {
     let mut result = step();
     let refused = Instant::now();
-    while is_in_use(&result) && refused.elapsed() < PATIENCE && !given_up().contains(path) {
+    while result.as_ref().is_err_and(is_in_use)
+        && refused.elapsed() < PATIENCE
+        && !given_up().contains(path)
+    {
         #[cfg(test)]
         at(Step::InUse, path)?;
         thread::sleep(BETWEEN_TRIES);
         result = step();
     }
-    if is_in_use(&result) {
+    if result.as_ref().is_err_and(is_in_use) {
         given_up().insert(path.to_owned());
     } else {
         given_up().remove(path);

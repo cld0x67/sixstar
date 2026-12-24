@@ -10,7 +10,7 @@ use super::cards::{CardsError, DriverId, Kind, cards, pick};
 use super::system::{self, Computer, Facts, Installed, NvidiaDevices, Thing, Version};
 use crate::engine::list::Size;
 #[cfg(target_os = "linux")]
-use crate::engine::{sandbox, setup};
+use crate::engine::sandbox;
 
 const GIB: u64 = 1 << 30;
 
@@ -112,6 +112,10 @@ pub struct Needs {
     /// The Proton page's HDR switch.
     #[cfg(target_os = "linux")]
     pub hdr: bool,
+    /// The folder of NVIDIA's own shader cache that the next start uses, below `data_folder`: the
+    /// official larp's or a maker build's own.
+    #[cfg(target_os = "linux")]
+    pub nvidia_shader_cache: PathBuf,
 }
 
 /// Whether the game runs in the sandbox, and what a trial of it said.
@@ -685,7 +689,7 @@ fn faulty_nvidia_driver(card: &Card) -> Option<Problem> {
 /// and for HDR.
 #[cfg(target_os = "linux")]
 fn about_nvidia(needs: &Needs) -> Vec<Problem> {
-    let folder = setup::nvidia_shader_cache(&needs.data_folder);
+    let folder = needs.nvidia_shader_cache.clone();
     let size = system::size_of(&folder);
     let mut problems = Vec::new();
     if size > NVIDIA_CACHE_INDEXED {
