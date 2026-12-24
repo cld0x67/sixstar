@@ -250,3 +250,36 @@ fn program_holds_every_font_file() {
         );
     }
 }
+
+/// A Windows program built without a console still exits cleanly when `--play` is started with
+/// redirected handles and no console of its own: a crash ends without an exit code.
+#[cfg(windows)]
+#[test]
+fn play_with_redirected_handles_does_not_crash() {
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-play-{}", std::process::id()));
+    fs::create_dir_all(&root).expect("create the scratch folder");
+    let appdata = root.join("AppData/Roaming");
+    let local = root.join("AppData/Local");
+    let profile = root.join("Users/zebra");
+    let output = Command::new(PROGRAM)
+        .arg("--play")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .envs([
+            ("APPDATA", appdata.as_os_str()),
+            ("LOCALAPPDATA", local.as_os_str()),
+            ("USERPROFILE", profile.as_os_str()),
+        ])
+        .output()
+        .expect("start the program");
+    let Some(code) = output.status.code() else {
+        panic!("the program crashed: {output:?}");
+    };
+    assert!(
+        code == 0 || code == 2,
+        "exit code {code}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
