@@ -13,6 +13,7 @@ pub mod launch;
 pub mod list;
 #[cfg(target_os = "linux")]
 pub mod mods;
+pub mod pad;
 pub mod preset;
 #[cfg(target_os = "linux")]
 pub mod sandbox;

@@ -1,8 +1,8 @@
 //! The Windows calls the engine needs and std does not make: the graphics cards' answers through
 //! DXGI and Direct3D 12, a process created inside a job that ends with the launcher, a program run
-//! with administrator rights, whether Steam runs, and a few of Windows' own settings. Everything
-//! here sits behind safe functions; each `unsafe` block holds one call, with what keeps it sound
-//! beside it.
+//! with administrator rights, whether Steam runs, an XInput pad's state and a few of Windows' own
+//! settings. Everything here sits behind safe functions; each `unsafe` block holds one call, with
+//! what keeps it sound beside it.
 
 #![expect(
     unsafe_code,
@@ -72,6 +72,7 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
+use windows::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     ShellExecuteExW,
@@ -975,6 +976,27 @@ pub(crate) fn memory() -> Option<u64> {
     // SAFETY: `status` is a local with its own size in `dwLength`.
     unsafe { GlobalMemoryStatusEx(&raw mut status) }.ok()?;
     Some(status.ullTotalPhys)
+}
+
+/// What one XInput pad says at a moment: its button bits (`xinput.h` `XINPUT_GAMEPAD_*`) and the
+/// left stick, x negative left and y positive up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct XInputPad {
+    pub(crate) buttons: u16,
+    pub(crate) left_x: i16,
+    pub(crate) left_y: i16,
+}
+
+/// The XInput pad at `user` (0 to 3), or `None` when none is connected there or Windows refused.
+pub(crate) fn xinput_pad(user: u32) -> Option<XInputPad> {
+    let mut state = XINPUT_STATE::default();
+    // SAFETY: `state` is a local that the call fills; XInputGetState writes only it.
+    let got = unsafe { XInputGetState(user, &raw mut state) };
+    (got == ERROR_SUCCESS.0).then_some(XInputPad {
+        buttons: state.Gamepad.wButtons.0,
+        left_x: state.Gamepad.sThumbLX,
+        left_y: state.Gamepad.sThumbLY,
+    })
 }
 
 /// Windows' own folder of system files, `System32` of this process's kind.
