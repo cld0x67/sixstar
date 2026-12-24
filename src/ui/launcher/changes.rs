@@ -14,7 +14,7 @@ use crate::engine::state::{DataFolder, OwnPreset, Profile, Settings};
 use crate::ui::screen::{ChangedOption, Page, Spot, Stage};
 use crate::ui::words;
 
-use super::{Message, Worker, deliver, picture, play};
+use super::{Message, Worker, deliver, picture};
 
 /// What the next start uses for a save set: its data folder, game, build and save set root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,17 +51,6 @@ pub(super) enum Answered {
     Restored(Result<(), GraphicsError>),
 }
 
-/// Whether other files or settings were put in place that the window has not looked at yet.
-#[derive(Default, PartialEq, Eq)]
-enum Moved {
-    #[default]
-    No,
-    /// The next look is at them, and Play waits for it.
-    Yes,
-    /// Play was pressed meanwhile and starts once the look has answered.
-    PlayWaits,
-}
-
 /// What the window knows of the changed-in-game question.
 #[derive(Default)]
 pub(super) struct Work {
@@ -83,10 +72,18 @@ pub(super) struct Work {
     /// The window came to the front: look once more, for a game that changed the files outside
     /// it or for changes in them.
     recheck: bool,
-    moved: Moved,
+    /// Other files or settings were put in place that no look has answered for yet.
+    pub(super) moved: bool,
     epoch: u64,
     /// The threads of the checks and answers under way, to join when the window closes.
     threads: Vec<thread::JoinHandle<()>>,
+}
+
+impl Work {
+    /// Whether a look at larp's changed files runs now, which Play waits for.
+    pub(super) fn look_pending(&self) -> bool {
+        self.in_flight.is_some()
+    }
 }
 
 /// What the person answered.
@@ -107,14 +104,15 @@ impl Worker {
     /// about them once more, and before the next game starts.
     pub(super) fn files_moved(&mut self) {
         self.changes_ended();
-        self.changes.moved = Moved::Yes;
+        self.changes.moved = true;
     }
 
-    /// Whether Play waits for the look at files that were moved, which runs now.
+    /// Whether a start waits for the look at files that were moved, which runs now: it is kept as
+    /// a click on Play is.
     pub(super) fn wait_for_look(&mut self) -> bool {
-        let waits = self.changes.moved != Moved::No && self.changes.in_flight.is_some();
+        let waits = self.changes.moved && self.changes.in_flight.is_some();
         if waits {
-            self.changes.moved = Moved::PlayWaits;
+            self.play_kept = self.play_choice();
         }
         waits
     }
@@ -299,7 +297,7 @@ impl Worker {
             return;
         }
         self.changes.pending_key = None;
-        let moved = std::mem::take(&mut self.changes.moved);
+        self.changes.moved = false;
         if let Some(opened) = opened {
             self.changes.known.clone_from(&opened);
             self.changes.open = opened;
@@ -307,12 +305,12 @@ impl Worker {
             self.changes.known.clear();
             self.changes.open.clear();
         }
-        // What the look found is asked before the game starts, but for the crash panel, whose
-        // button is an answer of its own.
-        let asks = !self.changes.open.is_empty() && self.last_crash().is_none();
-        if moved == Moved::PlayWaits && !asks {
-            self.begin(play::Kind::Game);
-        }
+    }
+
+    /// Whether a question over Play stands, which takes a click instead of a start behind it. The
+    /// crash panel stands in front of it, and its button is an answer of its own.
+    pub(super) fn question_stands(&self) -> bool {
+        !self.changes.open.is_empty() && self.last_crash().is_none()
     }
 
     /// Takes the answer of Keep or Go back.
@@ -652,12 +650,9 @@ mod tests {
     use crate::ui::launcher::tests::{home_folders, parts_on};
     use crate::ui::screen::Event;
 
-    /// F3: Play pressed while the window looks at larp's files waits for the look and starts once
-    /// it has answered.
-    #[test]
-    fn play_waits_for_a_look_at_the_files() {
-        let folder = tempfile::tempdir().unwrap();
-        let root = folder.path();
+    /// A window whose look at larp's files, number 1, runs until the test hands its answer in,
+    /// with what it was asked for. `moved`: it is the look after files were put in place.
+    fn looking(root: &Path, moved: bool) -> (Worker, mpsc::Receiver<Message>, Key) {
         let (folders, _) = home_folders(root);
         let updates = Arc::new(
             Updates::start(
@@ -667,7 +662,7 @@ mod tests {
                 false,
                 |_| {},
             )
-            .unwrap(),
+            .expect("the update thread"),
         );
         let parts = parts_on(root, folders, updates);
         let (sender, receiver) = mpsc::channel();
@@ -687,13 +682,23 @@ mod tests {
         let (key, _) = worker.current_settings().expect("the settings are open");
         worker.changes.epoch = 1;
         worker.changes.in_flight = Some(1);
-        worker.changes.moved = Moved::Yes;
+        worker.changes.moved = moved;
         worker.changes.pending_key = Some(key.clone());
         worker.changes.last_checked = Some(key.clone());
+        (worker, receiver, key)
+    }
+
+    /// Play pressed while the window looks at larp's files waits for the look and starts once it
+    /// has answered.
+    #[test]
+    fn play_waits_for_a_look_at_the_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut worker, receiver, key) = looking(folder.path(), true);
         worker.event(Event::Play);
         assert!(worker.job.is_none(), "Play started before the look ended");
-        assert!(worker.changes.moved == Moved::PlayWaits);
+        assert!(worker.play_kept.is_some(), "the click was dropped");
         worker.changes_checked(1, &key, Some(Vec::new()));
+        worker.go_on_with_play();
         assert!(worker.job.is_some(), "Play did not start after the look");
         while worker.job.is_some() {
             let message = receiver
@@ -703,5 +708,48 @@ mod tests {
                 worker.told(number, told);
             }
         }
+    }
+
+    /// A click on Play that waits for the look at moved files goes with a chooser that opens
+    /// meanwhile, as it does over every other wait.
+    #[test]
+    fn a_chooser_drops_the_click_that_waits_for_moved_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut worker, _receiver, key) = looking(folder.path(), true);
+        worker.event(Event::Play);
+        worker.event(Event::ChooseFolder);
+        worker.changes_checked(1, &key, Some(Vec::new()));
+        worker.go_on_with_play();
+        assert!(
+            worker.job.is_none(),
+            "the game started behind the open chooser"
+        );
+    }
+
+    /// Play pressed while the window looks at larp's files again waits for that look, and does not
+    /// start the game under a question it opens.
+    #[test]
+    fn play_waits_for_a_recheck_of_the_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut worker, _receiver, key) = looking(folder.path(), false);
+        worker.event(Event::Play);
+        assert!(worker.job.is_none(), "Play started before the look ended");
+        assert!(worker.play_kept.is_some(), "the click was dropped");
+
+        let change = Change {
+            name: "LARP_HDR",
+            key: "HDR",
+            label: "HDR",
+            sixstar: "off".to_owned(),
+            file: "on".to_owned(),
+            custom: None,
+        };
+        worker.changes_checked(1, &key, Some(vec![change]));
+        worker.go_on_with_play();
+        assert!(worker.question_stands(), "the question did not open");
+        assert!(
+            worker.job.is_none(),
+            "Play started the game under the question"
+        );
     }
 }

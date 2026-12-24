@@ -558,7 +558,14 @@ impl Saves {
                 .active()?
                 .filter(Tree::progress)
                 .ok_or(Error::Empty)?;
-            private.replace(&shared.title(), &tree, switch::Origin::Fresh)?;
+            // A copy that is in place and whole is the person's set by now: the next look at the
+            // saves finishes what the cleanup left. An uncertain one may still be rolled back.
+            if let Err(error) = private.replace(&shared.title(), &tree, switch::Origin::Fresh)
+                && (matches!(error, Error::Recovery)
+                    || tree.verify(&self.disk, &private.title()).is_err())
+            {
+                return Err(error);
+            }
         }
         Ok(private)
     }

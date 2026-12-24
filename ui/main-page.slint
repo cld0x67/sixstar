@@ -518,7 +518,8 @@ component SlotRow inherits Rectangle {
             typing: root.slot.typing;
             box-name: root.type-name;
             typed-from: root.slot.typed-from;
-            takes-again: !MainView.game-stands;
+            // A refused path is searched again.
+            takes-again: !MainView.game-stands || self.problem;
             in-front: root.in-front;
             accessible-description: root.filled ? root.slot.path.whole : root.slot.note;
             choose => { root.choose(); }

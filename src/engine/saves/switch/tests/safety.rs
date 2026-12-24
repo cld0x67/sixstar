@@ -300,7 +300,8 @@ fn first_copy_keeps_shared_selected_and_never_leaves_an_empty_private_root() {
             || store.separate(),
         );
         assert!(fired.get(), "{step:?} {target}");
-        result.unwrap_err();
+        let is_separate = result.is_ok_and(|own| own.is_private());
+        assert_eq!(is_separate, committed, "{step:?} {target}");
         drop(store);
         for _ in 0..2 {
             let reopened = drive.store();
