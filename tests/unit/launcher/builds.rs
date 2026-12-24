@@ -715,6 +715,119 @@ fn play_with_the_chosen_builds_files_gone_is_refused_with_its_name() {
     assert_eq!(fixture.settings().build.as_deref(), Some("fast"));
 }
 
+/// Play with a recorded program file of the chosen build damaged is refused by name; the build
+/// stays installed on its card with a fresh install on offer, and that install repairs it.
+#[test]
+fn play_with_a_damaged_chosen_build_refuses_and_installing_repairs_it() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let mut run = Run::start(parts(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        finding(&v1.release, &Arc::default()),
+        installing(&[&v1]),
+    ));
+    run.ready();
+    install_fast(&mut run, "v1");
+    run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
+    run.until("Fast chosen", |screen| screen.builds.chosen == 1);
+
+    let program = fixture
+        .data()
+        .join(folder("fast"))
+        .join("v1/files/bin/run.exe");
+    let mut bytes = fs::read(&program).expect("the program file");
+    bytes.push(b'x');
+    fs::write(&program, bytes).expect("write another size");
+    run.handle(Event::Play);
+    let refused = run.until("Play refused", |screen| {
+        matches!(screen.stage, Stage::Failed(_))
+    });
+    assert_eq!(
+        refused.stage,
+        Stage::Failed(
+            "Fast's files are missing or changed. Install it again on the Builds page.".into()
+        )
+    );
+    let damaged = run.until("Fast still installed, an install on offer", |screen| {
+        screen.builds.cards.get(1)
+            == Some(&BuildCard {
+                version: Some("v1".to_owned()),
+                installed: true,
+                offer: Some(BuildOffer {
+                    version: "v1".to_owned(),
+                    size: v1.release.size,
+                }),
+                ask_first: false,
+                ..listed("fast", "Fast")
+            })
+    });
+    assert_eq!(damaged.builds.chosen, 1);
+    let consent = run.consent("fast");
+    run.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        true,
+    ));
+    run.until("Fast installed again", |screen| {
+        screen.builds.cards.get(1) == Some(&installed("v1"))
+    });
+    run.handle(Event::Play);
+    run.until("Fast's step", |screen| {
+        matches!(&screen.stage, Stage::Getting(getting) if getting.steps.iter().any(|step| step.name == "Fast v1"))
+    });
+    run.handle(Event::CancelGetting);
+    run.until("the setup ended", |screen| {
+        !matches!(screen.stage, Stage::Getting(_))
+    });
+}
+
+/// The system check of the window carries the shader cache folder of the build the next start
+/// uses.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_windows_check_carries_the_chosen_builds_shader_cache_folder() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&seen);
+    let mut parts = parts(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        finding(&v1.release, &Arc::default()),
+        installing(&[&v1]),
+    );
+    parts.check = Arc::new(move |needs: &Needs| {
+        record
+            .lock()
+            .unwrap()
+            .push(needs.nvidia_shader_cache.clone());
+        Report {
+            cards: Vec::new(),
+            card: Some(card(Maker::Nvidia)),
+            wayland: None,
+            memory: None,
+            threads: None,
+            display: None,
+            problems: Vec::new(),
+        }
+    });
+    let mut run = Run::start(parts);
+    run.ready();
+    install_fast(&mut run, "v1");
+    run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
+    run.until("Fast chosen", |screen| screen.builds.chosen == 1);
+    let expected = fixture
+        .data()
+        .join("game/cache/build-66617374/gl-shader-cache");
+    run.until("the check of the chosen build", |_| {
+        seen.lock().unwrap().last() == Some(&expected)
+    });
+    assert_eq!(seen.lock().unwrap().last(), Some(&expected));
+}
+
 /// With an installed build chosen, Play gets ready with that build in larp's place and
 /// names it in the list of what it gets; with larp's official release chosen, larp's own.
 #[test]

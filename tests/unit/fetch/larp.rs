@@ -56,7 +56,10 @@ fn built_in_larp(folder: &Scratch) -> Package {
     let files =
         Files::for_start(&updates, Some(&card), &Sources::default()).expect("the built-in files");
     let package = files.larp;
+    #[cfg(target_os = "linux")]
     assert_eq!(package.name, "larp");
+    #[cfg(windows)]
+    assert_eq!(package.name, "larp-windows");
     assert_eq!(package.addresses.len(), 2);
     assert!(
         package
@@ -154,7 +157,7 @@ fn the_built_in_larp_file_refuses_wrong_bytes_from_both_addresses() {
         .map(|request| request.path)
         .collect();
     assert_eq!(asked, paths);
-    let leftovers: Vec<String> = fs::read_dir(data.join("tools/larp"))
+    let leftovers: Vec<String> = fs::read_dir(data.join("tools").join(&package.name))
         .expect("the version folder")
         .map(|entry| {
             entry

@@ -20,6 +20,11 @@ use crate::engine::fetch::{
 use crate::engine::list;
 use crate::engine::state::DataFolder;
 
+/// The launcher's package below `tools/`: Linux keeps `sixstar`, and Windows its own name, as it
+/// does larp and SDL3, so one data folder used by both keeps one launcher download for each.
+#[cfg(target_os = "windows")]
+const NAME: &str = "sixstar-windows";
+#[cfg(not(target_os = "windows"))]
 const NAME: &str = "sixstar";
 /// More files of the same name in the download folder than this are not looked past.
 const MOST_NAMES: u32 = 100;
