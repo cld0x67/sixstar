@@ -435,6 +435,7 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
                 on_value: printable(&row.on_value).into(),
                 off_value: printable(&row.off_value).into(),
                 changed: row.changed,
+                undo: row.undo,
                 proton: row.proton,
                 last,
                 next_focus: row.next_focus,
@@ -762,6 +763,10 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_set_graphics({
         let report = Rc::clone(report);
         move |name, value| report(Event::SetGraphics(name.to_string(), value.to_string()))
+    });
+    view.on_undo_graphics({
+        let report = Rc::clone(report);
+        move |name| report(Event::UndoGraphics(name.to_string()))
     });
     view.on_save_as_preset(with(|| Event::OpenSavePreset));
     view.on_open_rename_preset(with(|| Event::OpenRenamePreset));

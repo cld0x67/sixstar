@@ -43,6 +43,8 @@ export struct GraphicsRowView {
     on-value: string,
     off-value: string,
     changed: bool,
+    /// This row holds the person's single change: it shows the undo button.
+    undo: bool,
     /// The Proton page's switches decide this option: no control, a way there.
     proton: bool,
     /// No hairline under this row: the next line is a heading, a note or nothing.
@@ -157,15 +159,20 @@ component ListView inherits Rectangle {
 }
 
 /// The switch of a Graphics row: the Settings switch, in pink with a mark when the person changed
-/// its value. A click anywhere on its row flips it.
+/// its value. The row around it takes the click that flips it, so the control itself stays clear of
+/// the undo column.
 component GraphicsSwitch inherits Control {
     in property <bool> on;
     in property <bool> changed-row;
+    /// The pointer is over or held on the row around the switch, which flips it too.
+    in property <bool> row-hover;
+    in property <bool> row-pressed;
 
-    x: 0;
-    y: 0;
-    width: 100%;
-    height: 100%;
+    private property <bool> lit: root.has-hover || root.row-hover;
+    private property <bool> held: root.pressed || root.row-pressed;
+
+    width: 50 * Size.px;
+    height: 30 * Size.px;
     ring-x: box.x;
     ring-y: box.y;
     ring-width: box.width;
@@ -176,7 +183,7 @@ component GraphicsSwitch inherits Control {
     accessible-checked: root.on;
 
     if root.changed-row: Text {
-        x: box.x - self.width - 2 * Size.px;
+        x: 0px;
         y: box.y + round((box.height - self.height) / (2 * Size.px)) * Size.px;
         width: 8 * Size.px;
         height: 22 * Size.px;
@@ -198,23 +205,75 @@ component GraphicsSwitch inherits Control {
         border-width: Size.edge;
         border-radius: 2 * Size.px;
         border-color: root.changed-row ? Theme.pink
-            : root.on || root.has-hover ? Theme.white : Theme.white.with-alpha(60%);
+            : root.on || root.lit ? Theme.white : Theme.white.with-alpha(60%);
         background: root.on ? (root.changed-row ? Theme.pink : Theme.white)
-            : root.has-hover ? Theme.white.with-alpha(12%) : Theme.white.with-alpha(0%);
+            : root.lit ? Theme.white.with-alpha(12%) : Theme.white.with-alpha(0%);
 
         animate background, border-color { duration: Motion.duration; easing: Motion.easing; }
 
         Rectangle {
             x: root.on ? parent.width - 4 * Size.px - self.width : 4 * Size.px;
             y: 4 * Size.px;
-            width: (root.pressed ? 18 : root.has-hover ? 16 : 14) * Size.px;
+            width: (root.held ? 18 : root.lit ? 16 : 14) * Size.px;
             height: 14 * Size.px;
             border-radius: 1 * Size.px;
             background: root.on ? Theme.ink
-                : root.changed-row ? Theme.pink : root.has-hover ? Theme.white : Theme.body;
+                : root.changed-row ? Theme.pink : root.lit ? Theme.white : Theme.body;
 
             animate x, width, background { duration: Motion.duration; easing: Motion.easing; }
         }
+    }
+}
+
+/// The undo button of a Graphics row whose value is the person's change: an arrow that turns back
+/// to the left in the pink of a changed value, as large to the pointer as a picker's chevron. A
+/// click, Enter or Space puts the row back to the chosen preset's value.
+component GraphicsUndo inherits Control {
+    width: 32 * Size.px;
+    height: 30 * Size.px;
+    // A round ring around the round ground.
+    ring-x: 2 * Size.px;
+    ring-y: 1 * Size.px;
+    ring-width: 28 * Size.px;
+    ring-height: 28 * Size.px;
+    ring-gap: 2 * Size.px;
+    ring-radius: self.ring-height / 2 + self.ring-gap + 2 * Size.px;
+    opacity: root.usable ? 1 : 0.4;
+
+    // A round ground under the pointer, while pressed and with the keyboard, as a picker's
+    // chevron shows one under the pointer.
+    Rectangle {
+        x: 2 * Size.px;
+        y: 1 * Size.px;
+        width: 28 * Size.px;
+        height: 28 * Size.px;
+        border-radius: 14 * Size.px;
+        background: root.pressed ? Theme.ink : Theme.arrow;
+        opacity: root.has-hover || root.pressed || root.has-ring ? 1 : 0;
+
+        animate opacity, background { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    // A plain undo arrow: an open head of two strokes at the left pointing left, a straight
+    // shaft to the right, and one half circle that turns back under it to the left. Its viewbox
+    // is the centre lines' own box (x 1 to 15, y 1 to 11), so with the 2 px stroke the arrow fills
+    // its 16 by 12 box exactly on the pixel grid: 16 by 12 pixels at 100%, 20 by 15 at 125% and
+    // 24 by 18 at 150%.
+    Path {
+        x: 8 * Size.px;
+        y: 9 * Size.px;
+        width: 16 * Size.px;
+        height: 12 * Size.px;
+        viewbox-x: 1;
+        viewbox-y: 1;
+        viewbox-width: 14;
+        viewbox-height: 10;
+        commands: "M 5 1 L 1 5 L 5 9 M 1 5 H 12 A 3 3 0 0 1 12 11";
+        stroke: Theme.pink;
+        stroke-width: 2 * Size.px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        accessible-role: none;
     }
 }
 
@@ -501,14 +560,22 @@ component GraphicsRow inherits Rectangle {
     in property <GraphicsRowView> item;
     in property <int> index;
     in property <bool> wanted;
+    in property <bool> undo-wanted;
+    in property <bool> locked;
     in property <length> picker-width;
     in property <length> arrow-touch;
     in property <length> control-gap;
     in property <length> slider-width;
     in property <length> slider-column;
     in property <length> slider-gap;
+    /// Where the undo button stands in every option row, and the room every option row keeps for
+    /// the words, the undo button and the controls together.
+    in property <length> undo-x;
+    in property <length> control-room;
 
     callback got-focus();
+    callback got-undo-focus();
+    callback undo-graphics(name: string);
     callback set-value(name: string, value: string);
     callback open-proton();
 
@@ -525,6 +592,14 @@ component GraphicsRow inherits Rectangle {
         if (next >= 0 && next < count) {
             root.set-value(root.item.name, root.item.choices[next]);
         }
+    }
+
+    /// Whether `x`, in this row's own coordinates, lies over the undo button's column on a row
+    /// that shows one. The row around a switch leaves that column to the undo button, even while
+    /// a locked page has turned the button off.
+    function in-undo-column(x: length) -> bool {
+        return root.item.undo && !root.item.proton
+            && x >= root.undo-x && x < root.undo-x + root.arrow-touch;
     }
 
     // A heading stands closer to its own rows than to the rows above it; the first one starts
@@ -564,23 +639,49 @@ component GraphicsRow inherits Rectangle {
         label-weight: 600;
         line-size: Size.at(11, 12);
         snug: true;
-        controls-width: root.item.control == GraphicsControlKind.switch ? 56 * Size.px
-            : root.item.proton
-                ? proton-value.width + 12 * Size.px + proton-link.width + 16 * Size.px
-                : (root.item.control == GraphicsControlKind.picker
-                    ? root.picker-width : root.slider-width) + 16 * Size.px;
+        controls-width: root.control-room;
         last: root.item.last;
 
-        if root.item.control == GraphicsControlKind.switch: GraphicsSwitch {
-            name: root.item.label;
-            on: root.item.on;
-            changed-row: root.item.changed;
-            wanted: root.wanted;
-            activated => {
-                root.set-value(root.item.name, root.item.on ? root.item.off-value : root.item.on-value);
+        if root.item.control == GraphicsControlKind.switch: Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+
+            // The fill of the row around the switch flips it, as the switch did when it took the
+            // whole row. The undo column stays the undo button's, even while a locked page turns
+            // the button off and its clicks pass through to this fill.
+            row-touch := TouchArea {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                mouse-cursor: pointer;
+                clicked => {
+                    if (!root.in-undo-column(self.mouse-x) && !root.in-undo-column(self.pressed-x)) {
+                        Press.by-pointer = true;
+                        row-switch.take-focus();
+                        root.set-value(root.item.name, root.item.on ? root.item.off-value : root.item.on-value);
+                    }
+                }
             }
-            came => {
-                root.got-focus();
+
+            row-switch := GraphicsSwitch {
+                x: parent.width - self.width;
+                y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+                name: root.item.label;
+                on: root.item.on;
+                changed-row: root.item.changed;
+                row-hover: row-touch.has-hover && !root.in-undo-column(row-touch.mouse-x);
+                row-pressed: row-touch.pressed && !root.in-undo-column(row-touch.mouse-x)
+                    && !root.in-undo-column(row-touch.pressed-x);
+                wanted: root.wanted;
+                activated => {
+                    root.set-value(root.item.name, root.item.on ? root.item.off-value : root.item.on-value);
+                }
+                came => {
+                    root.got-focus();
+                }
             }
         }
 
@@ -656,6 +757,22 @@ component GraphicsRow inherits Rectangle {
             }
             came => {
                 root.got-focus();
+            }
+        }
+
+        if root.item.undo && !root.item.proton: GraphicsUndo {
+            x: root.undo-x;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+            enabled: !root.locked;
+            wanted: root.undo-wanted;
+            // PLACEHOLDER(copy): what a screen reader calls the undo button on a changed Graphics
+            // row; it puts the row back to the preset's value.
+            name: "Put back " + root.item.label;
+            activated => {
+                root.undo-graphics(root.item.name);
+            }
+            came => {
+                root.got-undo-focus();
             }
         }
     }
@@ -833,6 +950,7 @@ export component GraphicsSection inherits Rectangle {
     callback recommended();
     callback hand-back();
     callback set-graphics(name: string, value: string);
+    callback undo-graphics(name: string);
     callback open-proton();
     callback save-as-preset();
     callback open-rename-preset();
@@ -881,8 +999,31 @@ export component GraphicsSection inherits Rectangle {
     /// A slider starts where the left chevrons of the pickers stand.
     private property <length> slider-width: max(self.picker-width - self.arrow-inset,
         ceil((self.slider-column + self.slider-gap + self.least-track) / 1px) * 1px);
+    /// The gap between the undo column and the pickers and sliders to its right: the undo
+    /// button's pointer area stands against theirs, leaving the visible arrow and a picker's
+    /// chevron well apart.
+    private property <length> undo-gap: 0px;
+    /// Where the pickers and sliders begin, the leftmost of the two controls.
+    private property <length> controls-left: max(0px,
+        self.width - max(self.picker-width, self.slider-width));
+    /// One column for every row's undo button, just left of where a picker or a slider begins.
+    private property <length> undo-x: self.controls-left - self.undo-gap - self.arrow-touch;
+    /// How far inside the undo button's pointer area its 16 px wide visible arrow stands.
+    private property <length> undo-arrow-inset: 8 * Size.px;
+    /// The clear room the words keep before the undo arrow's visible left edge.
+    private property <length> words-gap: 2 * Size.px;
+    /// The room every option row keeps on its right: the words run up to a small gap before the
+    /// undo arrow's visible left edge, rather than stopping at the edge of the button's larger
+    /// pointer area, and the widest of a picker and a slider with the gap before it follows. It
+    /// is kept free whatever a row shows, so nothing moves or wraps anew when a row changes or
+    /// goes back.
+    private property <length> control-room:
+        self.width - (self.undo-x + self.undo-arrow-inset - self.words-gap);
     private property <int> wanted-row: -1;
+    private property <int> wanted-undo-row: -1;
     private property <int> focused-row: -1;
+    /// The keyboard stands on the undo button of `focused-row`, not on its control.
+    private property <bool> focused-undo: false;
     private property <PresetFormKind> last-form: PresetFormKind.none;
     private property <bool> form-open: root.form != PresetFormKind.none;
     private property <bool> narrow-own: root.own-preset && root.width < 470 * Size.px;
@@ -1361,15 +1502,31 @@ export component GraphicsSection inherits Rectangle {
                 item: entry;
                 index: index;
                 wanted: index == root.wanted-row;
+                undo-wanted: index == root.wanted-undo-row;
+                locked: root.locked;
                 picker-width: root.picker-width;
                 arrow-touch: root.arrow-touch;
                 control-gap: root.control-gap;
                 slider-width: root.slider-width;
                 slider-column: root.slider-column;
                 slider-gap: root.slider-gap;
+                undo-x: root.undo-x;
+                control-room: root.control-room;
                 got-focus => {
                     root.focused-row = index;
+                    root.focused-undo = false;
                     root.wanted-row = -1;
+                    root.wanted-undo-row = -1;
+                }
+                got-undo-focus => {
+                    root.focused-row = index;
+                    root.focused-undo = true;
+                    root.wanted-row = -1;
+                    root.wanted-undo-row = -1;
+                }
+                undo-graphics(name) => {
+                    root.undo-graphics(name);
+                    root.return-to-row(index);
                 }
                 set-value(name, value) => {
                     root.set-graphics(name, value);
@@ -1394,7 +1551,9 @@ export component GraphicsSection inherits Rectangle {
             list.to-top();
         }
         root.wanted-row = -1;
+        root.wanted-undo-row = -1;
         root.focused-row = -1;
+        root.focused-undo = false;
     }
 
     // The form closed: the keyboard goes back to the button that opened its place.
@@ -1417,21 +1576,99 @@ export component GraphicsSection inherits Rectangle {
         }
     }
 
-    /// Moves the keyboard to the next row that has a control; false at the end, so Tab leaves.
+    /// Whether the keyboard reaches the row's own control first: a switch, picker, slider or the
+    /// Proton page's link.
+    function has-control(row: int) -> bool {
+        let item = root.rows[row];
+        return item.control != GraphicsControlKind.none || item.proton;
+    }
+
+    /// Puts the keyboard on the control of `row`, or on its undo button when `undo` is true.
+    function aim(row: int, undo: bool) {
+        root.wanted-row = -1;
+        root.wanted-undo-row = -1;
+        if (undo) {
+            root.wanted-undo-row = row;
+        } else {
+            root.wanted-row = row;
+        }
+        list.ensure-row-visible(row, ScrollBehavior.instant);
+    }
+
+    /// Moves the keyboard to a stop of `row`; false when the row is out of range.
+    function aim-stop(row: int, undo: bool) -> bool {
+        if (row < 0 || row >= root.rows.length) {
+            return false;
+        }
+        // A locked page's undo button takes no focus, like its other off actions.
+        if (undo && root.locked) {
+            return false;
+        }
+        Press.by-pointer = false;
+        root.aim(row, undo);
+        return true;
+    }
+
+    /// Moves the keyboard to the next stop: a row's control, then its undo button when it has
+    /// one, else the next row's entry. False at the end, so Tab leaves.
     function move-focus(delta: int) -> bool {
         let current = root.focused-row;
         if (current < 0 || current >= root.rows.length) {
             return false;
         }
         let row = root.rows[current];
-        let next = delta > 0 ? row.next-focus : row.prev-focus;
-        if (next < 0) {
+        if (delta > 0) {
+            if (!root.focused-undo && row.undo && !row.proton && !root.locked) {
+                return root.aim-stop(current, true);
+            }
+            let next = row.next-focus;
+            if (next < 0) {
+                return false;
+            }
+            let item = root.rows[next];
+            return root.aim-stop(next, !root.has-control(next) && item.undo && !item.proton);
+        }
+        // Backwards: from a row's undo button its own control comes first; else the last stop of
+        // the row before, which is its undo button when it has one and the page is not locked.
+        if (root.focused-undo && root.has-control(current)) {
+            return root.aim-stop(current, false);
+        }
+        let prev = row.prev-focus;
+        if (prev < 0) {
             return false;
         }
-        Press.by-pointer = false;
-        root.wanted-row = next;
-        list.ensure-row-visible(next, ScrollBehavior.instant);
-        return true;
+        let item = root.rows[prev];
+        return root.aim-stop(prev, item.undo && !item.proton && !root.locked);
+    }
+
+    /// After the undo button of `row` is pressed: the keyboard goes to the row's own control, or
+    /// to the next stop when the row has none. The pointer's own way of taking focus is kept, so
+    /// a key leaves the ring on the control and a click does not.
+    function return-to-row(row: int) {
+        if (row < 0 || row >= root.rows.length) {
+            return;
+        }
+        root.wanted-row = -1;
+        root.wanted-undo-row = -1;
+        if (root.has-control(row)) {
+            root.wanted-row = row;
+            list.ensure-row-visible(row, ScrollBehavior.instant);
+            return;
+        }
+        let item = root.rows[row];
+        if (!item.undo) {
+            return;
+        }
+        let next = item.next-focus;
+        let target = next >= 0 ? next : item.prev-focus;
+        if (target >= 0 && target < root.rows.length) {
+            if (root.has-control(target)) {
+                root.wanted-row = target;
+            } else {
+                root.wanted-undo-row = target;
+            }
+            list.ensure-row-visible(target, ScrollBehavior.instant);
+        }
     }
 
     /// Steps the picker or slider of the row in focus one choice; false where it cannot change.
@@ -1439,7 +1676,7 @@ export component GraphicsSection inherits Rectangle {
     /// stops at its ends.
     function change-choice(delta: int) -> bool {
         let current = root.focused-row;
-        if (current < 0 || current >= root.rows.length) {
+        if (current < 0 || current >= root.rows.length || root.focused-undo) {
             return false;
         }
         let row = root.rows[current];

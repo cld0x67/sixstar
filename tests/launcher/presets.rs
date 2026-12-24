@@ -48,6 +48,16 @@ fn form_of(screen: &sixstar::ui::Screen) -> Option<GraphicsForm> {
     screen.more.graphics.form.clone()
 }
 
+fn graphics_row<'a>(screen: &'a sixstar::ui::Screen, name: &str) -> &'a sixstar::ui::GraphicsRow {
+    screen
+        .more
+        .graphics
+        .rows
+        .iter()
+        .find(|row| row.name == name)
+        .unwrap_or_else(|| panic!("no row {name}"))
+}
+
 /// W8-b, W8-c, U19: saving, refusing names, updating, renaming, deleting and keeping an own
 /// preset across a restart, and Play starting the values of the chosen own preset.
 #[test]
@@ -1515,6 +1525,264 @@ fn a_newer_launchers_profile_fields_survive_recommended_and_reselecting() {
     assert_eq!(saved["profile"]["kind"], "named", "{saved}");
     assert_eq!(saved["profile"]["name"], "very-high", "{saved}");
     assert_eq!(saved["profile"]["source"], "hardware", "{saved}");
+}
+
+/// graphics.md: undoing puts one row back to the chosen preset's value and leaves every other
+/// row, the chosen preset and the own presets as they are, across a restart; a name that holds
+/// no change does nothing.
+#[test]
+fn undo_puts_one_row_back_and_leaves_the_other_rows_and_the_preset() {
+    let home = Home::new("presets-undo");
+    keep(&home, &picked(&home));
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = graphics_ready(&mut run);
+    let chosen = shown.picture.chosen;
+    let reason = Reason::PickedFor {
+        card: "A graphics card".into(),
+        memory_gb: 24,
+    };
+    for (name, value) in [
+        ("--console", "series-s"),
+        ("LARP_FRAME_RATE", "40"),
+        ("stretch", "1"),
+    ] {
+        run.handle(Event::SetGraphics(name.to_owned(), value.to_owned()));
+    }
+    let shown = run.until("three single changes", |screen| {
+        ["--console", "LARP_FRAME_RATE", "stretch"]
+            .iter()
+            .all(|name| graphics_row(screen, name).undo)
+    });
+    assert!(
+        !graphics_row(&shown, "LARP_RESOLUTION").undo,
+        "an unchanged row"
+    );
+    assert!(graphics_row(&shown, "LARP_HDR").proton);
+    assert!(
+        !graphics_row(&shown, "LARP_HDR").undo,
+        "the Proton page's row"
+    );
+    assert_eq!(shown.picture.chosen, chosen);
+    assert_eq!(shown.picture.reason, reason);
+    assert_eq!(home.settings().profile_switches.len(), 3);
+
+    // Setting a control by hand to the value the preset gives clears its change and shows no
+    // undo button, as it did before.
+    run.handle(Event::SetGraphics("--console".into(), "series-x".into()));
+    let shown = run.until("the console back by hand", |screen| {
+        let console = graphics_row(screen, "--console");
+        console.value == "series-x" && !console.changed && !console.undo
+    });
+    assert!(shown.more.graphics.has_changes);
+    assert!(graphics_row(&shown, "LARP_FRAME_RATE").undo);
+    assert_eq!(home.settings().profile_switches.len(), 2);
+    run.handle(Event::SetGraphics("--console".into(), "series-s".into()));
+    run.until("the console change again", |screen| {
+        graphics_row(screen, "--console").undo
+    });
+
+    // A name that holds no change changes nothing; undoing one row leaves the other two.
+    run.handle(Event::UndoGraphics("LARP_RESOLUTION".into()));
+    run.handle(Event::UndoGraphics("not_a_row".into()));
+    run.handle(Event::UndoGraphics("--console".into()));
+    let shown = run.until("the console back to the preset", |screen| {
+        let console = graphics_row(screen, "--console");
+        console.value == "series-x" && !console.changed && !console.undo
+    });
+    assert_eq!(graphics_row(&shown, "--console").source, Some(Source::Larp));
+    assert!(graphics_row(&shown, "LARP_FRAME_RATE").undo);
+    assert!(graphics_row(&shown, "stretch").undo);
+    assert!(shown.more.graphics.has_changes);
+    assert_eq!(shown.picture.chosen, chosen);
+    assert_eq!(shown.picture.reason, reason);
+    let switches = home.settings().profile_switches;
+    assert_eq!(switches.len(), 2);
+    assert_eq!(
+        switches.get("LARP_FRAME_RATE").map(String::as_str),
+        Some("40")
+    );
+    assert_eq!(switches.get("stretch").map(String::as_str), Some("1"));
+    assert!(!switches.contains_key("LARP_RESOLUTION"));
+    assert!(!switches.contains_key("not_a_row"));
+    drop(run);
+
+    // It survives a restart, and the other two changes are still there.
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = run.until("the undone row after a restart", |screen| {
+        let console = graphics_row(screen, "--console");
+        let resolution = graphics_row(screen, "LARP_RESOLUTION");
+        console.value == "series-x"
+            && !console.undo
+            && resolution.value == "3840x2160"
+            && resolution.source == Some(Source::Measured)
+            && graphics_row(screen, "stretch").undo
+    });
+    assert_eq!(shown.picture.chosen, chosen);
+    assert_eq!(home.settings().profile_switches.len(), 2);
+
+    run.handle(Event::UndoGraphics("LARP_FRAME_RATE".into()));
+    run.until("the frame-rate cap back to the preset", |screen| {
+        let rate = graphics_row(screen, "LARP_FRAME_RATE");
+        rate.value == "60" && !rate.changed && !rate.undo
+    });
+    assert_eq!(home.settings().profile_switches.len(), 1);
+
+    run.handle(Event::UndoGraphics("stretch".into()));
+    let shown = run.until("the last change gone", |screen| {
+        !screen.more.graphics.has_changes && !graphics_row(screen, "stretch").undo
+    });
+    let stretch = graphics_row(&shown, "stretch");
+    assert_eq!(stretch.value, "0");
+    assert_eq!(stretch.source, Some(Source::Default));
+    assert_eq!(shown.picture.chosen, chosen);
+    assert_eq!(shown.picture.reason, reason);
+    let settings = home.settings();
+    assert!(settings.profile_switches.is_empty());
+    assert_eq!(settings.profile, Profile::automatic());
+    assert_eq!(settings.own_presets, Vec::new());
+
+    // Over an own preset: the last change undone leaves the preset chosen and the row holding
+    // the preset's own value.
+    run.handle(Event::SetGraphics("stretch".into(), "1".into()));
+    run.until("the change before the save", |screen| {
+        graphics_row(screen, "stretch").undo
+    });
+    run.handle(Event::OpenSavePreset);
+    run.until("the save form", |screen| {
+        form_of(screen) == Some(GraphicsForm::Save { refused: None })
+    });
+    run.handle(Event::SubmitPreset("Mine".into()));
+    run.until("the own preset chosen", |screen| {
+        screen.more.graphics.own.as_deref() == Some("Mine") && !screen.more.graphics.has_changes
+    });
+    run.handle(Event::SetGraphics("stretch".into(), "0".into()));
+    let shown = run.until("the change over the own preset", |screen| {
+        let stretch = graphics_row(screen, "stretch");
+        stretch.value == "0" && stretch.undo
+    });
+    assert_eq!(
+        graphics_row(&shown, "stretch").line,
+        "Set by you - preset 1 - next start"
+    );
+    assert_eq!(shown.picture.reason, Reason::ChosenByPerson);
+    run.handle(Event::UndoGraphics("stretch".into()));
+    let shown = run.until("the own preset's value back", |screen| {
+        let stretch = graphics_row(screen, "stretch");
+        stretch.value == "1" && stretch.source == Some(Source::Own) && !stretch.undo
+    });
+    assert!(!shown.more.graphics.has_changes);
+    assert_eq!(shown.more.graphics.own.as_deref(), Some("Mine"));
+    assert_eq!(shown.picture.reason, Reason::ChosenByPerson);
+    let settings = home.settings();
+    assert_eq!(settings.profile, Profile::own("Mine".to_owned()));
+    assert!(settings.profile_switches.is_empty());
+    assert_eq!(
+        settings.own_presets[0]
+            .settings
+            .get("stretch")
+            .map(String::as_str),
+        Some("1")
+    );
+}
+
+/// graphics.md: a change the game's file made that nobody answered yet is no single change of
+/// the person, so its row has no undo button; Keep makes it the person's, which undo can take
+/// back.
+#[test]
+fn an_unanswered_game_change_has_no_undo_until_kept() {
+    let home = Home::new("presets-undo-game");
+    let mut settings = picked(&home);
+    settings.profile = Profile::named("balanced".to_owned());
+    keep(&home, &settings);
+    let settings_file = title_folder(&home).join("settings.ini");
+    say(
+        &home,
+        "stand-in.sh",
+        &format!("echo 'gamma = 12' >> '{}'\nexit 0", settings_file.display()),
+    );
+    let mut run = Run::start_with(&home, &check(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    run.until("the game ended", |screen| {
+        screen.stage == Stage::Closed || screen.stage == Stage::Stopped
+    });
+    let shown = run.until("the question after the game", |screen| {
+        screen.changes.showing
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Gamma" && row.game == "12")
+    });
+    assert!(!graphics_row(&shown, "gamma").changed);
+    assert!(!graphics_row(&shown, "gamma").undo);
+    assert!(!shown.more.graphics.has_changes);
+
+    run.handle(Event::KeepChanges);
+    let shown = run.until("kept", |screen| {
+        !screen.changes.showing && graphics_row(screen, "gamma").undo
+    });
+    assert!(graphics_row(&shown, "gamma").changed);
+    assert_eq!(graphics_row(&shown, "gamma").value, "12");
+    assert!(shown.more.graphics.has_changes);
+    assert_eq!(
+        home.settings()
+            .profile_switches
+            .get("gamma")
+            .map(String::as_str),
+        Some("12")
+    );
+
+    run.handle(Event::UndoGraphics("gamma".into()));
+    let shown = run.until("the kept change undone", |screen| {
+        !graphics_row(screen, "gamma").undo && !screen.more.graphics.has_changes
+    });
+    assert!(!graphics_row(&shown, "gamma").changed);
+    assert_eq!(graphics_row(&shown, "gamma").value, "Default");
+    assert!(home.settings().profile_switches.is_empty());
+}
+
+/// graphics.md: an undo that cannot be saved leaves the settings file as it was, and names the
+/// card when the row whose change went (a name the table does not know) has no row left to carry
+/// the sentence.
+#[test]
+fn an_undo_that_cannot_be_saved_names_the_card() {
+    let home = Home::new("presets-undo-unsaved");
+    keep(&home, &picked(&home));
+    let path = home.folders().config.join("settings.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("the settings")).expect("the settings file");
+    saved["profile_switches"] = serde_json::json!({"future_change": "from-single"});
+    fs::write(&path, serde_json::to_vec(&saved).expect("the settings"))
+        .expect("write the settings");
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = run.until("the unknown single change", |screen| {
+        graphics_row(screen, "future_change").undo
+    });
+    assert_eq!(graphics_row(&shown, "future_change").value, "from-single");
+    // The settings cannot be written now: a folder holds the temporary file's name.
+    let blocker = home.folders().config.join("settings.json.tmp");
+    fs::create_dir_all(&blocker).expect("block the temporary settings file");
+    run.handle(Event::UndoGraphics("future_change".into()));
+    let shown = run.until("the refused undo", |screen| {
+        screen.more.unsaved == Some(Spot::Preset)
+    });
+    assert!(
+        shown
+            .more
+            .graphics
+            .rows
+            .iter()
+            .all(|row| row.name != "future_change"),
+        "the row whose change was undone stayed"
+    );
+    assert!(
+        home.settings()
+            .profile_switches
+            .contains_key("future_change")
+    );
+    fs::remove_dir(&blocker).expect("free the temporary settings file");
+    drop(run);
 }
 
 fn settings_file_last(home: &Home, key: &str) -> Option<String> {

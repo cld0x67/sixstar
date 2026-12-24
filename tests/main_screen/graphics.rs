@@ -8,9 +8,11 @@ use i_slint_core::items::AccessibleRole;
 use sixstar::engine::list::{CardMaker, Preset, Size};
 use sixstar::engine::preset::{Card, Computer, PresetRef, graphics as preset_graphics};
 use sixstar::ui::{
-    Event, GraphicsControl, GraphicsKind, GraphicsRow, GraphicsSettings, Section, Source, Spot,
+    Event, GraphicsControl, GraphicsKind, GraphicsRow, GraphicsSettings, INTERFACE_SIZES, Screen,
+    Section, Source, Spot,
 };
-use slint::platform::Key;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition};
 
 use crate::common::screens::{self, SIZES};
 use crate::common::tree::{self, Edges};
@@ -117,6 +119,29 @@ fn rows_of(
     )
 }
 
+/// The Graphics page's screen for the built-in Very High preset on an AMD card at 1440p with the
+/// person's `changes`: a changed picker, slider and switch when the frame carries all three.
+fn changed_frame(changes: &[(&str, &str)]) -> Screen {
+    let mut screen = screens::settings(Section::Graphics);
+    *screen.more.graphics = with_very_high(
+        (CardMaker::Amd, "Radeon RX 7900 XTX"),
+        (2560, 1440),
+        changes,
+    );
+    screen.more.graphics.changed = !changes.is_empty();
+    screen
+}
+
+/// A changed picker (Window mode), slider (Frame-rate cap) and switch (Stretch to the window)
+/// under each other, beside unchanged rows.
+fn three_changes() -> Screen {
+    changed_frame(&[
+        ("LARP_DISPLAY_MODE", "windowed"),
+        ("LARP_FRAME_RATE", "40"),
+        ("stretch", "1"),
+    ])
+}
+
 /// W7-b: the view for a fixture list holds all 144 options in larp's F10 order, under larp's
 /// headings, with each row's control, source line, next-start mark and changed value.
 #[test]
@@ -194,6 +219,10 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
     assert_eq!(rate.value, "75");
     assert_eq!(rate.source, Some(Source::Person));
     assert!(rate.changed);
+    assert!(
+        rate.undo,
+        "the person's single change shows the undo button"
+    );
     assert!(rate.choices.iter().any(|choice| choice == "75"));
     assert_eq!(rate.line, "Set by you - preset 60");
 
@@ -201,10 +230,12 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
     let vignette = option(rows, "Vignette");
     assert_eq!(vignette.source, Some(Source::Default));
     assert!(vignette.line.starts_with("larp's default"));
+    assert!(!vignette.changed && !vignette.undo);
 
     // The row the Proton page's HDR switch owns: its value, no control, a way there.
     let hdr = option(rows, "HDR10 output");
     assert!(hdr.proton);
+    assert!(!hdr.undo, "the Proton page's row shows no undo button");
     assert_eq!(hdr.control, GraphicsControl::None);
     assert_eq!(hdr.source, Some(Source::Proton));
     assert_eq!(hdr.value, "off");
@@ -245,6 +276,10 @@ fn with_no_preset_and_no_change_rows_show_larps_default_as_default() {
             .filter(|row| row.kind == GraphicsKind::Option)
             .count(),
         144
+    );
+    assert!(
+        rows.iter().all(|row| !row.undo),
+        "an undo button where nothing is changed"
     );
     let rate = option(rows, "Frame-rate cap");
     assert_eq!(rate.source, Some(Source::Sixstar));
@@ -305,6 +340,16 @@ fn the_page_shows_the_card_and_the_display_output_rows() {
         assert_eq!(
             opened.text("Set by you - preset 60").color,
             [0xE1, 0xDE, 0xE0]
+        );
+        // The quiet line that stood on one line on main still does: the Console row keeps its
+        // one-line height though the undo column keeps its room on every row.
+        let console = opened.text("Console").edges.top;
+        let window_mode = opened.text("Window mode").edges.top;
+        let one_line = if height == 560 { 38.0 } else { 40.0 };
+        assert!(
+            (window_mode - console - one_line).abs() <= 0.5,
+            "{what}: the Console row is {} high, not {one_line}",
+            window_mode - console
         );
         // The changed row's value stands in pink; the heading GRAPHICS carries its pink line.
         let line = opened.text("GRAPHICS").edges;
@@ -484,29 +529,34 @@ fn the_wheel_over_a_picker_or_slider_scrolls_and_changes_nothing() {
     }
 }
 
-/// W7-c, W7-f: Tab goes row by row, brings each focused row into view with its ring, and Left and
-/// Right do not leave the row.
+/// W7-c, W7-f, graphics.md: Tab goes row by row, then the row's undo button when it has one,
+/// brings each focused stop into view with its ring, and Left and Right do not leave the row.
 #[test]
 fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
     let screen = screens::settings(Section::Graphics);
-    let focusable: Vec<(String, String)> = screen
+    let stops: Vec<(String, String)> = screen
         .more
         .graphics
         .rows
         .iter()
         .filter(|row| {
-            row.kind == GraphicsKind::Option && (row.control != GraphicsControl::None || row.proton)
+            row.kind == GraphicsKind::Option
+                && (row.control != GraphicsControl::None || row.proton || row.undo)
         })
-        .map(|row| {
-            let control = if row.proton {
-                "Open the Proton page".to_owned()
-            } else {
-                row.label.clone()
-            };
-            (row.label.clone(), control)
+        .flat_map(|row| {
+            let mut stops: Vec<(String, String)> = Vec::new();
+            if row.proton {
+                stops.push((row.label.clone(), "Open the Proton page".to_owned()));
+            } else if row.control != GraphicsControl::None {
+                stops.push((row.label.clone(), row.label.clone()));
+            }
+            if row.undo {
+                stops.push((row.label.clone(), format!("Put back {}", row.label)));
+            }
+            stops
         })
         .collect();
-    assert!(focusable.len() > 100, "{focusable:?}");
+    assert!(stops.len() > 100, "{stops:?}");
     let opened = Opened::new(&screen, SIZES[0]);
     opened.headless.point_at((1.0, 1.0));
     opened.clear_focus();
@@ -518,7 +568,7 @@ fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
         assert_eq!(opened.focused().as_deref(), Some(next));
     }
     opened.headless.press(Key::Tab);
-    for (index, (label, control_name)) in focusable.iter().take(14).enumerate() {
+    for (index, (label, control_name)) in stops.iter().take(15).enumerate() {
         assert_eq!(
             opened.focused().as_deref(),
             Some(control_name.as_str()),
@@ -547,7 +597,7 @@ fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
         }
         // This row was out of view, and made only when the keyboard went there: the arrow keys
         // change it, not the row the keyboard came from.
-        if label == "HDR paper white (nits)" {
+        if control_name == "HDR paper white (nits)" {
             opened.headless.press(Key::RightArrow);
             assert_eq!(
                 opened.events(),
@@ -559,6 +609,566 @@ fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
         }
         opened.headless.press(Key::Tab);
     }
+}
+
+/// Whether the two pictures differ at any pixel of `area`.
+fn differs_inside(
+    one: &crate::common::Picture,
+    other: &crate::common::Picture,
+    area: Edges,
+) -> bool {
+    let left = area.left.max(0.0) as usize;
+    let top = area.top.max(0.0) as usize;
+    let right = (area.right.ceil() as usize).min(one.width);
+    let bottom = (area.bottom.ceil() as usize).min(one.height);
+    (top..bottom).any(|y| (left..right).any(|x| one.pixel(x, y) != other.pixel(x, y)))
+}
+
+/// The box around `area` grown by `room` on every side.
+fn around(area: Edges, room: f32) -> Edges {
+    Edges {
+        left: area.left - room,
+        top: area.top - room,
+        right: area.right + room,
+        bottom: area.bottom + room,
+    }
+}
+
+/// The part of `picture` inside `area`, clipped to the picture.
+fn cropped(picture: &crate::common::Picture, area: Edges) -> crate::common::Picture {
+    let left = area.left.max(0.0) as usize;
+    let top = area.top.max(0.0) as usize;
+    let right = (area.right.ceil() as usize).min(picture.width);
+    let bottom = (area.bottom.ceil() as usize).min(picture.height);
+    let mut pixels = Vec::with_capacity((right - left) * (bottom - top));
+    for y in top..bottom {
+        for x in left..right {
+            let [r, g, b] = picture.pixel(x, y);
+            pixels.push(slint::Rgba8Pixel { r, g, b, a: 255 });
+        }
+    }
+    crate::common::Picture::from_rgba(right - left, bottom - top, &pixels)
+}
+
+/// First and last columns and rows inside `area` that hold a pixel of the pink arrow.
+fn pink_box(picture: &crate::common::Picture, area: Edges) -> [f32; 4] {
+    let left = area.left.max(0.0) as usize;
+    let top = area.top.max(0.0) as usize;
+    let right = (area.right.ceil() as usize).min(picture.width);
+    let bottom = (area.bottom.ceil() as usize).min(picture.height);
+    let (mut first_x, mut last_x) = (usize::MAX, 0);
+    let (mut first_y, mut last_y) = (usize::MAX, 0);
+    for y in top..bottom {
+        for x in left..right {
+            let [r, g, b] = picture.pixel(x, y);
+            if r > 160 && b > 130 && r > g + 40 {
+                first_x = first_x.min(x);
+                last_x = last_x.max(x);
+                first_y = first_y.min(y);
+                last_y = last_y.max(y);
+            }
+        }
+    }
+    assert!(first_x != usize::MAX, "no pink arrow pixel inside {area:?}");
+    [
+        first_x as f32,
+        first_y as f32,
+        last_x as f32 + 1.0,
+        last_y as f32 + 1.0,
+    ]
+}
+
+/// Holds the pointer's button down at a point.
+fn press_at(opened: &Opened, (x, y): (f32, f32)) {
+    opened.headless.point_at((x, y));
+    opened
+        .window
+        .window()
+        .dispatch_event(WindowEvent::PointerPressed {
+            position: LogicalPosition::new(x, y),
+            button: PointerEventButton::Left,
+        });
+}
+
+/// Lets the pointer's button go away from every control, which presses none.
+fn release_elsewhere(opened: &Opened) {
+    opened.headless.point_at((1.0, 1.0));
+    opened
+        .window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position: LogicalPosition::new(1.0, 1.0),
+            button: PointerEventButton::Left,
+        });
+    opened.settle();
+}
+
+/// graphics.md: a changed picker, slider and switch each show an undo button in one column just
+/// left of where the pickers and sliders begin, unchanged rows show none, and every row keeps
+/// its room when changes come and go; pictures of the state at both sizes.
+#[test]
+fn undo_buttons_share_one_column_left_of_the_controls_and_keep_every_row_in_place() {
+    const ROWS: [&str; 6] = [
+        "Console",
+        "Window mode",
+        "Resolution",
+        "Frame-rate cap",
+        "Sync interval",
+        "Stretch to the window",
+    ];
+    let opened = Opened::new(&three_changes(), SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.display(&three_changes());
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        opened.text("Very High");
+        let picker_undo = opened.control("Put back Window mode").edges;
+        let slider_undo = opened.control("Put back Frame-rate cap").edges;
+        let switch_undo = opened.control("Put back Stretch to the window").edges;
+        for (one, other) in [(picker_undo, slider_undo), (picker_undo, switch_undo)] {
+            assert_eq!(
+                (one.left, one.right),
+                (other.left, other.right),
+                "{what}: undo buttons out of one column"
+            );
+        }
+        assert!(
+            ((picker_undo.right - picker_undo.left) - 32.0).abs() <= 0.5,
+            "{what}: undo button {picker_undo:?}"
+        );
+        let picker = opened.control("Window mode").edges;
+        let slider = opened.control("Frame-rate cap").edges;
+        let control_left = picker.left.min(slider.left);
+        assert!(
+            (control_left - picker_undo.right).abs() <= 0.5,
+            "{what}: undo column ends at {} while the controls begin at {control_left}",
+            picker_undo.right
+        );
+        assert!(
+            slider_undo.right <= slider.left && picker_undo.right <= picker.left,
+            "{what}: an undo button covers a control"
+        );
+        for name in ["Console", "Resolution", "Sync interval"] {
+            assert!(
+                opened
+                    .controls()
+                    .iter()
+                    .all(|control| control.name != format!("Put back {name}")),
+                "{what}: an undo button on unchanged {name}"
+            );
+        }
+        let list = list_box(&opened);
+        for text in &ROWS {
+            let edges = opened.text(text).edges;
+            assert!(
+                list.contains(edges),
+                "{what}: {text} at {edges:?} outside {list:?}"
+            );
+        }
+        for undo in [picker_undo, slider_undo, switch_undo] {
+            assert!(
+                list.contains(undo),
+                "{what}: undo button at {undo:?} outside {list:?}"
+            );
+        }
+        opened
+            .headless
+            .picture(width, height)
+            .write(&pictures().join(format!("graphics-row-undo-changed-{what}.ppm")));
+
+        // The rows stand in the same places when the changes go back: every row's room was kept
+        // free, so nothing moves or wraps anew.
+        let labels: Vec<Edges> = ROWS.iter().map(|text| opened.text(text).edges).collect();
+        let controls: Vec<Edges> = ROWS
+            .iter()
+            .map(|control| opened.control(control).edges)
+            .collect();
+        opened.display(&changed_frame(&[]));
+        opened.settle();
+        for (text, before) in ROWS.iter().zip(&labels) {
+            let after = opened.text(text).edges;
+            assert!(
+                (after.left - before.left).abs() <= 0.5 && (after.top - before.top).abs() <= 0.5,
+                "{what}: {text} moved from {before:?} to {after:?}"
+            );
+        }
+        for (control, before) in ROWS.iter().zip(&controls) {
+            let after = opened.control(control).edges;
+            assert!(
+                (after.left - before.left).abs() <= 0.5 && (after.top - before.top).abs() <= 0.5,
+                "{what}: control {control} moved from {before:?} to {after:?}"
+            );
+        }
+        assert!(
+            opened
+                .controls()
+                .iter()
+                .all(|control| !control.name.starts_with("Put back ")),
+            "{what}: an undo button with no change"
+        );
+        // A single change adds no mark to the preset's name: it shows as on main.
+        opened.text("Very High");
+    }
+}
+
+/// graphics.md: the undo button's arrow is a 16 by 12 pixel undo sign at the 100, 125 and 150
+/// percent interface sizes, centered in the button; a picture of the button alone at each.
+#[test]
+fn the_undo_arrow_stands_on_the_pixel_grid_at_100_125_and_150_percent() {
+    let opened = Opened::new(&three_changes(), SIZES[0]);
+    for index in [2usize, 4, 5] {
+        let percent = INTERFACE_SIZES[index];
+        let what = format!("interface {percent}%");
+        let factor = f32::from(percent) / 100.0;
+        opened.display(&three_changes());
+        opened.headless.resize(1000, 680);
+        opened.settle();
+        let mut sized = three_changes();
+        sized.more.window.interface_size = index;
+        opened.display(&sized);
+        opened.headless.point_at((0.0, 0.0));
+        opened.clear_focus();
+        opened.settle();
+        let undo = opened.control("Put back Frame-rate cap");
+        let button_width = 32.0 * factor;
+        assert!(
+            ((undo.edges.right - undo.edges.left) - button_width).abs() <= 0.5,
+            "{what}: undo button {:?}",
+            undo.edges
+        );
+        let (width, height) = (
+            (1000.0 * factor).round() as u16,
+            (680.0 * factor).round() as u16,
+        );
+        let picture = opened.headless.picture(width, height);
+        let ink = pink_box(&picture, undo.edges);
+        let (across, down) = (ink[2] - ink[0], ink[3] - ink[1]);
+        let (want_across, want_down) = (16.0 * factor, 12.0 * factor);
+        assert!(
+            (across - want_across).abs() <= 2.0 && (down - want_down).abs() <= 2.0,
+            "{what}: the arrow's ink is {across} by {down}"
+        );
+        let centre = (f32::midpoint(ink[0], ink[2]), f32::midpoint(ink[1], ink[3]));
+        let want = undo.edges.centre();
+        assert!(
+            (centre.0 - want.0).abs() <= 1.5 && (centre.1 - want.1).abs() <= 1.5,
+            "{what}: the arrow's ink stands at {centre:?}, the button at {want:?}"
+        );
+        cropped(&picture, around(undo.edges, 12.0 * factor))
+            .write(&pictures().join(format!("graphics-row-undo-button-{percent}.ppm")));
+    }
+}
+
+/// graphics.md: the undo button lights up under the pointer and the keyboard, Enter, Space, a
+/// click and a screen reader put back that row and no other, the keyboard stands on the row's
+/// control, and a locked page dims it and turns it off; pictures of the pointer, the keyboard
+/// and the row after the click at both sizes.
+#[test]
+fn an_undo_button_lights_up_and_puts_back_only_its_row() {
+    let opened = Opened::new(&three_changes(), SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.display(&three_changes());
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let undo = opened.control("Put back Frame-rate cap");
+        assert_eq!(undo.role, AccessibleRole::Button, "{what}");
+        assert!(undo.enabled, "{what}");
+        let rest = opened.headless.picture(width, height);
+
+        // The pointer on the undo button: its round ground lights up.
+        opened.headless.point_at(undo.edges.centre());
+        opened.settle();
+        let pointed = opened.headless.picture(width, height);
+        assert!(
+            differs_inside(&rest, &pointed, undo.edges),
+            "{what}: no look under the pointer"
+        );
+        pointed.write(&pictures().join(format!("graphics-row-undo-pointer-{what}.ppm")));
+
+        // Held down, the ground darkens as a picker's chevron does under its own.
+        press_at(&opened, undo.edges.centre());
+        opened.settle();
+        let pressed = opened.headless.picture(width, height);
+        assert!(
+            differs_inside(&pointed, &pressed, undo.edges),
+            "{what}: no pressed look on the undo button"
+        );
+        release_elsewhere(&opened);
+        assert_eq!(
+            opened.events(),
+            [],
+            "{what}: a press let go elsewhere pressed the undo button"
+        );
+
+        // A click: its row's change goes, the row holds the preset's value again, and the
+        // keyboard stands on the row's own control without a ring; the picture of that row.
+        let after = changed_frame(&[("LARP_DISPLAY_MODE", "windowed"), ("stretch", "1")]);
+        opened.events();
+        opened.headless.click(undo.edges.centre());
+        assert_eq!(
+            opened.events(),
+            [Event::UndoGraphics("LARP_FRAME_RATE".into())],
+            "{what}: click"
+        );
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Frame-rate cap"),
+            "{what}: keyboard after a click"
+        );
+        opened.display(&after);
+        opened.settle();
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Frame-rate cap"),
+            "{what}: keyboard after the row went back"
+        );
+        assert!(
+            opened
+                .controls()
+                .iter()
+                .all(|control| control.name != "Put back Frame-rate cap"),
+            "{what}: the undo button stayed"
+        );
+        assert!(
+            opened.words().iter().all(|word| word != "40 *"),
+            "{what}: the changed value stayed"
+        );
+        opened
+            .headless
+            .picture(width, height)
+            .write(&pictures().join(format!("graphics-row-undo-after-{what}.ppm")));
+
+        // The keyboard on it: a ring around it, and the arrow keys change nothing.
+        opened.display(&three_changes());
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        opened.tab_to("Put back Frame-rate cap");
+        opened.settle();
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Put back Frame-rate cap"),
+            "{what}"
+        );
+        for key in [Key::LeftArrow, Key::RightArrow] {
+            opened.headless.press(key);
+            assert_eq!(opened.events(), [], "{what}: {key:?} on the undo button");
+        }
+        let keyed = opened.headless.picture(width, height);
+        assert!(
+            differs_inside(&rest, &keyed, around(undo.edges, 6.0)),
+            "{what}: no ring on the undo button"
+        );
+        keyed.write(&pictures().join(format!("graphics-row-undo-keyboard-{what}.ppm")));
+
+        // Enter on it does the same, with the ring back on the row's own control.
+        opened.headless.press(Key::Return);
+        assert_eq!(
+            opened.events(),
+            [Event::UndoGraphics("LARP_FRAME_RATE".into())],
+            "{what}: Enter"
+        );
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Frame-rate cap"),
+            "{what}: keyboard after Enter"
+        );
+        opened.display(&after);
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Frame-rate cap"),
+            "{what}: keyboard after Enter's row went back"
+        );
+
+        // A click on another row's undo button reports that row's name and puts the keyboard on
+        // the row's own control.
+        opened.events();
+        let stretch = opened.control("Put back Stretch to the window");
+        opened.headless.click(stretch.edges.centre());
+        assert_eq!(
+            opened.events(),
+            [Event::UndoGraphics("stretch".into())],
+            "{what}: click"
+        );
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Stretch to the window"),
+            "{what}: keyboard after a click"
+        );
+
+        // Space on the picker's undo button reports it too.
+        opened.display(&three_changes());
+        opened.clear_focus();
+        opened.tab_to("Put back Window mode");
+        opened.headless.press(Key::Space);
+        assert_eq!(
+            opened.events(),
+            [Event::UndoGraphics("LARP_DISPLAY_MODE".into())],
+            "{what}: Space"
+        );
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Window mode"),
+            "{what}: keyboard after Space"
+        );
+
+        // A changed switch row still flips by a click on its words.
+        opened.display(&three_changes());
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        opened.events();
+        let label = opened.text("Stretch to the window").edges.centre();
+        opened.headless.click(label);
+        assert_eq!(
+            opened.events(),
+            [Event::SetGraphics("stretch".into(), "0".into())],
+            "{what}: a click on the words of a changed switch row"
+        );
+
+        // Tab reaches the undo button right after the row's control and Shift+Tab goes back.
+        opened.display(&three_changes());
+        opened.clear_focus();
+        opened.tab_to("Frame-rate cap");
+        opened.headless.press(Key::Tab);
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Put back Frame-rate cap"),
+            "{what}: Tab after the slider"
+        );
+        opened.headless.press(Key::Tab);
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Sync interval"),
+            "{what}: Tab after the undo button"
+        );
+        opened.headless.press(Key::Backtab);
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Put back Frame-rate cap"),
+            "{what}: Shift+Tab back to the undo button"
+        );
+        opened.headless.press(Key::Backtab);
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Frame-rate cap"),
+            "{what}: Shift+Tab back to the slider"
+        );
+        opened.headless.press(Key::Backtab);
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Resolution"),
+            "{what}: Shift+Tab to the row before"
+        );
+
+        // A screen reader presses it too.
+        opened.events();
+        opened.invoke("Put back Stretch to the window");
+        assert_eq!(
+            opened.events(),
+            [Event::UndoGraphics("stretch".into())],
+            "{what}: screen reader"
+        );
+
+        // While the page is locked it is dimmed and does nothing, and Tab goes over it.
+        let mut locked = three_changes();
+        locked.more.graphics.locked = true;
+        opened.display(&locked);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let locked_undo = opened.control("Put back Frame-rate cap");
+        assert!(!locked_undo.enabled, "{what}: enabled while locked");
+        opened.headless.click(locked_undo.edges.centre());
+        opened.invoke("Put back Frame-rate cap");
+        assert_eq!(opened.events(), [], "{what}: a locked undo button acted");
+        // A locked undo button on a switch row neither acts nor lets the click flip the switch.
+        let locked_switch_undo = opened.control("Put back Stretch to the window");
+        assert!(
+            !locked_switch_undo.enabled,
+            "{what}: switch undo enabled while locked"
+        );
+        opened.headless.click(locked_switch_undo.edges.centre());
+        assert_eq!(
+            opened.events(),
+            [],
+            "{what}: a locked undo button on a switch row acted or flipped it"
+        );
+        opened.clear_focus();
+        opened.tab_to("Frame-rate cap");
+        opened.headless.press(Key::Tab);
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Sync interval"),
+            "{what}: Tab over the locked undo button"
+        );
+        let locked_picture = opened.headless.picture(width, height);
+        assert!(
+            differs_inside(&rest, &locked_picture, undo.edges),
+            "{what}: the undo button was not dimmed while the page is locked"
+        );
+    }
+}
+
+/// graphics.md: a changed row far down the list scrolls into view with its undo button when Tab
+/// reaches it, and Shift+Tab goes back to the row's control.
+#[test]
+fn an_undo_button_far_down_the_list_comes_into_view_with_the_keyboard() {
+    let opened = Opened::new(&changed_frame(&[("LARP_HDR_PAPER_WHITE", "203")]), SIZES[1]);
+    opened.clear_focus();
+    opened.tab_to("Put back HDR paper white (nits)");
+    opened.settle();
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Put back HDR paper white (nits)")
+    );
+    let list = list_box(&opened);
+    let undo = opened.control("Put back HDR paper white (nits)").edges;
+    assert!(list.contains(undo), "{undo:?} outside {list:?}");
+    opened.headless.press(Key::Backtab);
+    assert_eq!(opened.focused().as_deref(), Some("HDR paper white (nits)"));
+    let control = opened.control("HDR paper white (nits)").edges;
+    assert!(list.contains(control), "{control:?} outside {list:?}");
+    opened.headless.press(Key::Tab);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Put back HDR paper white (nits)")
+    );
+}
+
+/// graphics.md: the Proton page's rows never show an undo button, whatever their row says.
+#[test]
+fn a_proton_page_row_never_shows_an_undo_button() {
+    let mut screen = three_changes();
+    let hdr = screen
+        .more
+        .graphics
+        .rows
+        .iter_mut()
+        .find(|row| row.name == "LARP_HDR")
+        .expect("the HDR row");
+    assert!(hdr.proton);
+    hdr.undo = true;
+    hdr.changed = true;
+    let opened = Opened::new(&screen, SIZES[0]);
+    scroll_until(&opened, "HDR10 output");
+    assert!(
+        opened
+            .controls()
+            .iter()
+            .all(|control| control.name != "Put back HDR10 output"),
+        "an undo button on the Proton page's row"
+    );
+    assert_eq!(
+        opened.control("Open the Proton page").role,
+        AccessibleRole::Button
+    );
 }
 
 /// W7-b, W7-f, W7-h: the untested groups open with larp's quiet sentence, the Proton page's row
@@ -592,6 +1202,11 @@ fn untested_groups_the_proton_row_and_the_bottom_of_the_list() {
         // The Proton page's row: no control, its value, and a way there.
         scroll_until(&opened, "HDR10 output");
         scroll_until(&opened, "Set on the Proton page - next start");
+        let proton_line = opened.text("Set on the Proton page - next start").edges;
+        assert!(
+            proton_line.bottom - proton_line.top < 20.0,
+            "{what}: the Proton row's quiet line wraps: {proton_line:?}"
+        );
         scroll_control_until(&opened, "Open the Proton page");
         let link = opened.control("Open the Proton page");
         assert_eq!(link.role, AccessibleRole::Button);
@@ -674,12 +1289,14 @@ fn the_value_column_stays_wide_enough_for_the_longest_value() {
     let value = opened.text("2 levels down");
     assert!(!value.is_cut, "{value:?}");
     assert!(value.edges.right <= after.right + 0.1);
-    // Every row control ends at the same right edge.
+    // Every row control ends at the same right edge; the undo buttons stand in their own column
+    // left of the controls, checked by `undo_buttons_share_one_column_left_of_the_controls`.
     let right = after.right;
     for control in opened.controls() {
         if control.role == AccessibleRole::RadioButton
             || control.name == "Back to recommended"
             || control.name == "Open the Proton page"
+            || control.name.starts_with("Put back ")
             || matches!(
                 control.name.as_str(),
                 "Save as preset" | "Import settings" | "Export settings"
