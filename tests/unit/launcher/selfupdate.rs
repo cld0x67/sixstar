@@ -1204,10 +1204,10 @@ impl Drop for SlowOnce {
 }
 
 /// A close while the replacement writes stops it before the swap: the old launcher stays whole at
-/// its path and the run's files are cleaned away. The file is 64 MB so that the close lands while
-/// the write is still under way.
+/// its path and the run's files are cleaned away. The file is 64 MB so that the close mostly lands
+/// while the write is still under way; one launcher lies whole at the path either way.
 #[test]
-fn closing_the_window_while_the_replacement_writes_keeps_the_old_launcher() {
+fn closing_the_window_while_the_replacement_writes_leaves_a_whole_launcher() {
     let fixture = Fixture::new();
     let mut new_bytes = script("new");
     new_bytes.resize(64 << 20, b'\n');
@@ -1223,13 +1223,36 @@ fn closing_the_window_while_the_replacement_writes_keeps_the_old_launcher() {
         fixture.temp_path().exists()
     });
     assert!(run.launcher.close().is_none(), "closed without Relaunch");
-    wait_until("the stopped replacement cleaned up", || {
-        !fixture.temp_path().exists() && !fixture.record_path().exists()
+    wait_until("the stopped replacement let go", || {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fixture.lock_path())
+            .is_ok_and(|file| file.try_lock().is_ok())
     });
-    assert_eq!(
-        fs::read(&fixture.launcher).expect("the old launcher at its path"),
-        old_bytes
-    );
+    let bytes = fs::read(&fixture.launcher).expect("a launcher at the path");
+    // On a fast disk the swap can come before the close: the new launcher is whole then, and the
+    // old one waits beside it for the first start. Never print these 64 MB.
+    if bytes == new_bytes {
+        assert!(fixture.record_path().exists(), "nothing names the backup");
+        assert!(
+            fs::read(fixture.backup_path()).expect("the backup") == old_bytes,
+            "the backup is not the old launcher"
+        );
+        return;
+    }
+    assert!(bytes == old_bytes, "neither launcher lies whole at the path");
+    // A scanner on Windows can hold the new file for longer than the replacement waits: its record
+    // stays then, and the next start removes both.
+    if cfg!(windows) && fixture.temp_path().exists() {
+        assert!(fixture.record_path().exists(), "nothing names the leftover");
+        let running = Running::at(&fixture.launcher).expect("the running file");
+        let _next = fixture.start(&list, Some(running), |_| {});
+        wait_until("the next start removed the leftover", || {
+            !fixture.temp_path().exists() && !fixture.record_path().exists()
+        });
+    }
+    assert!(!fixture.record_path().exists());
     assert_eq!(fixture.names(), vec![app_name().to_owned()]);
 }
 
