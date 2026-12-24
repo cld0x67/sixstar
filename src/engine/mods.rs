@@ -21,9 +21,8 @@ pub use tools::Tools;
 use transaction::Transaction;
 pub(super) use transaction::{gone, recover};
 
-pub(super) use files::{
-    Budget, Names, component, create, directory, folded, open_file, path, same_origin,
-};
+pub(super) use crate::engine::fetch::unpack::folded;
+pub(super) use files::{Budget, Names, component, create, directory, open_file, path, same_origin};
 
 const ROOT: &str = "tools/.mods";
 const CURRENT: &str = "current";

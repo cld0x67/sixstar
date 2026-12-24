@@ -8,8 +8,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 pub(super) mod tests;
 
-use super::tree::{self, Tree};
-use super::{Backup, Error, Interrupted, Kind, Recovery, Result, Saves, Set, Sha256};
+use super::named::NamedMove;
+use super::tree::{self, Disk, Tree};
+use super::{Backup, Build, Error, Interrupted, Kind, Recovery, Result, Saves, Set, Sha256};
+
+/// Where a replacement is put together before its record names it.
+const STAGING: &str = "staging";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +31,24 @@ struct Switch {
     previous: Option<u64>,
     chosen: Option<String>,
     safety: Option<String>,
+    /// The named set a move took its saves from: removed once the new set is read back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    named: Option<NamedMove>,
+}
+
+/// What a replacement takes its files from.
+#[derive(Clone, Copy)]
+pub(super) enum Origin<'a> {
+    /// A backup restored: it stays in the list, and its build names the safety copy.
+    Backup(&'a Backup),
+    /// A named set moved into a set: the named set goes once the new set is read back.
+    Named {
+        number: u32,
+        digest: Sha256,
+        build: &'a Build,
+    },
+    /// The first private set copied from the shared one: nothing was there to protect.
+    Fresh,
 }
 
 impl Switch {
@@ -44,6 +66,7 @@ impl Switch {
         if !destination.starts_with(boundary)
             || self.original.is_some() != (self.absent == 0)
             || self.safety.is_some() != self.original.is_some()
+            || self.chosen.is_some() && self.named.is_some()
             || self
                 .set
                 .build
@@ -66,6 +89,10 @@ impl Switch {
         if let Some(id) = &self.chosen {
             let chosen = store.lookup(id)?;
             if chosen.private != self.set.private || chosen.build.id != self.set.build {
+                return Err(Error::Recovery);
+            }
+        } else if let Some(named) = &self.named {
+            if named.number == 0 || !self.replacement.progress() {
                 return Err(Error::Recovery);
             }
         } else if !self.set.private || self.original.is_some() || !self.replacement.progress() {
@@ -191,7 +218,14 @@ impl Switch {
         Ok(())
     }
 
-    fn finish(&self, store: &Saves, work: &Path, digest: Sha256, verified: bool) -> Result<()> {
+    /// As [`Self::clean`], from the work folder on.
+    fn finish(
+        &self,
+        store: &Saves,
+        work: &Path,
+        digest: Sha256,
+        verified: bool,
+    ) -> Result<Option<Error>> {
         let disk = &store.disk;
         let record = work.join("switch.json");
         store.read_switch(&record, digest)?;
@@ -246,7 +280,16 @@ impl Switch {
         Ok(())
     }
 
-    fn clean(&self, store: &Saves, journal: &Path, digest: Sha256, verified: bool) -> Result<()> {
+    /// Removes what the decision leaves over, its journal last. An error keeps the journal, and the
+    /// next look tries again before anything else is written. The one a success carries says why a
+    /// moved named set did not go: the move is over, and nothing waits for it.
+    fn clean(
+        &self,
+        store: &Saves,
+        journal: &Path,
+        digest: Sha256,
+        verified: bool,
+    ) -> Result<Option<Error>> {
         let disk = &store.disk;
         let work = journal.with_file_name(if verified {
             format!("verified-{digest}")
@@ -290,20 +333,9 @@ impl Switch {
             if verified {
                 if let Some(original) = &self.original
                     && disk.directory(&child)?
+                    && !discard(disk, &child, original)?
                 {
-                    match original.verify(disk, &child) {
-                        Ok(()) => match disk.remove_tree(&child, original) {
-                            Ok(true) => {}
-                            Ok(false) | Err(Error::Changed | Error::Integrity | Error::Unsafe) => {
-                                store.set_aside_at(&child, &format!("old-{digest}"))?;
-                            }
-                            Err(error) => return Err(error),
-                        },
-                        Err(Error::Changed | Error::Integrity | Error::Unsafe | Error::File(_)) => {
-                            store.set_aside_at(&child, &format!("old-{digest}"))?;
-                        }
-                        Err(error) => return Err(error),
-                    }
+                    store.set_aside_at(&child, &format!("old-{digest}"))?;
                 }
             } else {
                 let title = self.set.path(store.data.path());
@@ -313,11 +345,9 @@ impl Switch {
                     .map_err(|_| Error::Recovery)?
                     .iter()
                     .fold(child.clone(), |path, part| path.join(part));
-                if disk.missing(&leaf)?.is_none() && self.replacement.verify(disk, &leaf).is_ok() {
-                    match disk.remove_tree(&leaf, &self.replacement) {
-                        Ok(_) | Err(Error::Changed | Error::Integrity | Error::Unsafe) => {}
-                        Err(error) => return Err(error),
-                    }
+                // What stays of it goes aside below, with what came in around it.
+                if disk.missing(&leaf)?.is_none() {
+                    discard(disk, &leaf, &self.replacement)?;
                 }
                 for folder in leaf.ancestors().take_while(|path| path.starts_with(&child)) {
                     if disk.missing(folder)?.is_none() && disk.children(folder)?.is_empty() {
@@ -338,11 +368,20 @@ impl Switch {
             disk.remove_empty(&finished)?;
         }
         check().map_err(|_| Error::Recovery)?;
-        disk.remove_file(journal)
+        let dropped = match &self.named {
+            Some(named) if verified => store.drop_moved(named, &self.replacement, &self.set),
+            _ => Ok(()),
+        };
+        disk.remove_file(journal)?;
+        Ok(dropped.err().map(|error| match error {
+            // Refused before a file of it went: the named set is in the list, whole.
+            Error::Removal(source) => Error::Left(source),
+            other => self.cleanup_error(other, verified),
+        }))
     }
 
     fn cleanup_error(&self, error: Error, verified: bool) -> Error {
-        if self.chosen.is_none() || matches!(error, Error::Recovery) {
+        if self.chosen.is_none() && self.named.is_none() || matches!(error, Error::Recovery) {
             return error;
         }
         error.after(if verified {
@@ -353,13 +392,30 @@ impl Switch {
     }
 
     fn decision(&self, verified: bool) -> Recovery {
-        if self.chosen.is_none() {
+        if self.chosen.is_none() && self.named.is_none() {
             Recovery::Interrupted
         } else if verified {
             Recovery::Restored
         } else {
             Recovery::RolledBack
         }
+    }
+}
+
+/// Removes a folder a replacement leaves over, by its record. `false` says that it stays: it holds
+/// something else, it cannot be read, or an earlier look had begun it and it is refused again.
+fn discard(disk: &Disk, folder: &Path, recorded: &Tree) -> Result<bool> {
+    let left = match recorded.left_at(disk, folder) {
+        Ok(Some(left)) => left,
+        Ok(None) | Err(Error::Changed | Error::Integrity | Error::Unsafe | Error::File(_)) => {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    match disk.remove_tree(folder, recorded, |_, _| true) {
+        Err(Error::Changed | Error::Integrity | Error::Unsafe) => Ok(false),
+        Err(Error::File(_)) if left != *recorded => Ok(false),
+        removed => removed,
     }
 }
 
@@ -378,20 +434,14 @@ impl Saves {
         let mut target = self.clone();
         target.set.build.clone_from(&backup.build.id);
         target.set.private = backup.private;
-        target.replace(&backup.contents(), &replacement, Some(backup))
+        target.replace(&backup.contents(), &replacement, Origin::Backup(backup))
     }
 
-    pub(super) fn replace(
-        &self,
-        source: &Path,
-        expected: &Tree,
-        chosen: Option<&Backup>,
-    ) -> Result<()> {
+    pub(super) fn replace(&self, source: &Path, expected: &Tree, origin: Origin<'_>) -> Result<()> {
         let disk = &self.disk;
         let data = self.data.path();
         let base = self.base();
         disk.ensure(&base)?;
-        let stage = base.join("staging");
         let title = self.title();
         let first = disk.missing(&title)?;
         let destination = first.as_deref().unwrap_or(&title);
@@ -402,11 +452,23 @@ impl Saves {
             0
         };
         let original = self.active()?;
+        // On Windows the move of the folder itself is refused while a file in it is held.
+        #[cfg(target_os = "linux")]
+        if let Some(original) = &original {
+            disk.removable(&title, original)
+                .map_err(super::named::removal_error)?;
+        }
+        let stage = self.free(&base, STAGING)?;
         disk.create(&stage)?;
+        let (chosen, safety_build) = match &origin {
+            Origin::Backup(backup) => (Some(backup.identity()), Some(&backup.build)),
+            Origin::Named { build, .. } => (None, Some(*build)),
+            Origin::Fresh => (None, None),
+        };
         let safety = if let Some(previous) = &original {
-            let backup = chosen.ok_or(Error::Changed)?;
+            let build = safety_build.ok_or(Error::Changed)?;
             let copy = stage.join("safety");
-            let receipt = self.stage_backup(&backup.build, Kind::Safety, &copy)?;
+            let receipt = self.stage_backup(build, Kind::Safety, &copy)?;
             if receipt.verify_at(disk, &copy)? != *previous {
                 return Err(Error::Changed);
             }
@@ -424,6 +486,13 @@ impl Saves {
         if Tree::copy(disk, source, &leaf)? != *expected {
             return Err(Error::Integrity);
         }
+        let named = match &origin {
+            Origin::Named { number, digest, .. } => Some(NamedMove {
+                number: *number,
+                digest: *digest,
+            }),
+            Origin::Backup(_) | Origin::Fresh => None,
+        };
         let switch = Switch {
             set: self.set.clone(),
             absent,
@@ -433,8 +502,9 @@ impl Saves {
             installed: disk.id(&new)?,
             parent: disk.id(tree::parent(destination)?)?,
             work: disk.id(&stage)?,
-            chosen: chosen.map(Backup::identity),
+            chosen,
             safety,
+            named,
         };
         let destination = switch.destination(data)?;
         let digest = disk.record(&stage.join("switch.json"), &switch)?;
@@ -469,7 +539,7 @@ impl Saves {
                     Error::Recovery
                 });
             }
-            return Err(if chosen.is_some() {
+            return Err(if !matches!(origin, Origin::Fresh) {
                 error.after(Interrupted::RolledBack)
             } else {
                 error
@@ -477,7 +547,8 @@ impl Saves {
         }
         switch
             .finish(self, &verified, digest, true)
-            .map_err(|error| switch.cleanup_error(error, true))
+            .map_err(|error| switch.cleanup_error(error, true))?
+            .map_or(Ok(()), Err)
     }
 
     fn read_switch(&self, path: &Path, digest: Sha256) -> Result<Switch> {
@@ -497,6 +568,7 @@ impl Saves {
         if disk.missing(&base)?.is_some() {
             return Ok(None);
         }
+        let named_recovered = self.recover_named()?;
         let mut pending = None;
         let mut cleanup = None;
         for path in disk.children(&base)? {
@@ -525,14 +597,12 @@ impl Saves {
             *slot = Some((path, verified, digest));
         }
         let finished = base.join("finished");
-        let staging = base.join("staging");
-        let writing = base.join("writing");
-        let interrupted = disk.directory(&staging)? || disk.directory(&writing)?;
+        // Never installed anywhere, so no part of what a journal is judged by. Another program can
+        // hold them past any number of looks.
+        let mut unused = self.left_work(super::store::WRITING)?;
+        unused.append(&mut self.left_work(STAGING)?);
         if let Some((journal, verified, digest)) = cleanup {
-            if interrupted
-                || pending
-                    .is_some_and(|(_, committed, hash)| (committed, hash) != (verified, digest))
-            {
+            if pending.is_some_and(|(_, committed, hash)| (committed, hash) != (verified, digest)) {
                 return Err(Error::Recovery);
             }
             self.clear_retired()?;
@@ -544,7 +614,7 @@ impl Saves {
         }
         let empty = disk.directory(&finished)?;
         if let Some((work, verified, digest)) = pending {
-            if interrupted || empty {
+            if empty {
                 return Err(Error::Recovery);
             }
             Tree::read(disk, &work).map_err(|_| Error::Recovery)?;
@@ -558,16 +628,11 @@ impl Saves {
             disk.remove_empty(&finished).map_err(|_| Error::Recovery)?;
         }
         self.clear_retired()?;
-        for path in [&writing, &staging] {
-            if disk.directory(path)? {
-                Tree::read(disk, path)?;
-            }
-        }
-        for path in [&writing, &staging] {
-            disk.remove(path)?;
+        for path in &unused {
+            self.clear_work(path)?;
         }
         // More than five are left alone: a crash can leave the sixth, and so can a person who puts
         // one back to restore it. The next backup of that set retires the oldest.
-        Ok((interrupted || empty).then_some(Recovery::Interrupted))
+        Ok((!unused.is_empty() || empty || named_recovered).then_some(Recovery::Interrupted))
     }
 }

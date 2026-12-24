@@ -24,6 +24,29 @@ use super::{
 const MOST_LINKS: usize = 40;
 const LONGEST_LINK: u64 = 4096;
 
+/// Folds a name as Windows compares file names: compatibility-composed, lowercased then
+/// uppercased, and composed again.
+pub(in crate::engine) fn folded(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+
+    name.nfkc()
+        .flat_map(char::to_lowercase)
+        .flat_map(char::to_uppercase)
+        .nfc()
+        .collect()
+}
+
+/// Whether `stem`, a folded name's part before its first dot, is a Windows device name.
+pub(in crate::engine) fn device_name(stem: &str) -> bool {
+    matches!(
+        stem,
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) || matches!(
+        stem.as_bytes(),
+        [b'C', b'O', b'M', b'0'..=b'9'] | [b'L', b'P', b'T', b'0'..=b'9']
+    )
+}
+
 /// Unpacks the download, whose SHA-256 is `sha256`, into the new folder and gives what it put
 /// there.
 pub(super) fn unpack(
@@ -438,23 +461,40 @@ fn inside(name: &Path) -> Option<PathBuf> {
     Some(place)
 }
 
-/// A zip entry's name as a place below the folder. The format knows `/` alone, but some makers
-/// pack with `\`, which Windows reads as a separator too: either one parts the name, and the parts
-/// are judged one by one, on every system as Windows would read them, so that neither a way up,
-/// a root nor a drive becomes a name.
-fn zip_place(name: &str) -> Option<PathBuf> {
+/// Why a zip entry's name is no place below the folder the archive is unpacked into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ZipName {
+    Absolute,
+    Upwards,
+}
+
+/// The parts of a zip entry's name below the folder, or why it leads outside. The format knows `/`
+/// alone, but some makers pack with `\`, which Windows reads as a separator too: either one parts
+/// the name, and the parts are judged one by one, on every system as Windows would read them, so
+/// that neither a way up, a root nor a drive becomes a name.
+pub(crate) fn zip_parts(name: &str) -> Result<Vec<String>, ZipName> {
     if name.starts_with(['/', '\\']) {
-        return None;
+        return Err(ZipName::Absolute);
     }
-    let mut place = PathBuf::new();
+    let mut parts = Vec::new();
     for part in name.split(['/', '\\']) {
         let drive = matches!(part.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
         match part {
             "" | "." => {}
-            ".." => return None,
-            _ if drive && place.as_os_str().is_empty() => return None,
-            _ => place.push(part),
+            ".." => return Err(ZipName::Upwards),
+            _ if drive && parts.is_empty() => return Err(ZipName::Absolute),
+            _ => parts.push(part.to_owned()),
         }
+    }
+    Ok(parts)
+}
+
+/// A zip entry's name as a place below the folder.
+fn zip_place(name: &str) -> Option<PathBuf> {
+    let parts = zip_parts(name).ok()?;
+    let mut place = PathBuf::new();
+    for part in parts {
+        place.push(part);
     }
     inside(&place)
 }

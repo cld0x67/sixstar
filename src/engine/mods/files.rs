@@ -8,9 +8,9 @@ use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{CWD, Dir, Mode, OFlags, ResolveFlags, mkdirat, openat2};
 use rustix::io::Errno;
-use unicode_normalization::UnicodeNormalization;
 
 use super::{Cancel, Error, Installed, Sha256, fetch};
+use crate::engine::fetch::unpack::{device_name, folded};
 
 pub(super) type Contents = BTreeMap<String, (u64, Sha256)>;
 const FILE: u64 = 128 << 20;
@@ -44,14 +44,6 @@ pub(super) fn hidden(c: char) -> bool {
             | '\u{e0000}'..='\u{e0fff}')
 }
 
-pub(in crate::engine) fn folded(name: &str) -> String {
-    name.nfkc()
-        .flat_map(char::to_lowercase)
-        .flat_map(char::to_uppercase)
-        .nfc()
-        .collect()
-}
-
 pub(in crate::engine) fn component(name: &str) -> Result<(), Error> {
     let normalized = folded(name);
     let stem = normalized.split('.').next().unwrap_or_default().trim_end();
@@ -60,14 +52,7 @@ pub(in crate::engine) fn component(name: &str) -> Result<(), Error> {
         || normalized.ends_with(['.', ' '])
         || normalized.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
         || name.chars().any(hidden)
-        || matches!(
-            stem,
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
-        )
-        || matches!(
-            stem.as_bytes(),
-            [b'C', b'O', b'M', b'0'..=b'9'] | [b'L', b'P', b'T', b'0'..=b'9']
-        )
+        || device_name(stem)
     {
         return Err(Error::Path);
     }

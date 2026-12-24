@@ -57,7 +57,7 @@ pub(crate) fn fail_at(
     receiver
 }
 
-pub(in crate::engine::saves) fn at(step: Step, path: &Path) -> io::Result<()> {
+pub(crate) fn at(step: Step, path: &Path) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         let mut failures = FAILURES.lock().unwrap();
@@ -77,7 +77,7 @@ pub(in crate::engine::saves) fn at(step: Step, path: &Path) -> io::Result<()> {
     })
 }
 
-fn during<T>(
+pub(crate) fn during<T>(
     hook: impl FnMut(Step, &Path) -> io::Result<()> + 'static,
     run: impl FnOnce() -> T,
 ) -> T {
@@ -92,7 +92,7 @@ struct Stopped;
 /// Runs `run` with `action` called at every step that changes the disk, every step but [`Step::Read`].
 /// The `stop`-th step `action` lets through unwinds the call with no cleanup after it, as a killed
 /// process leaves the disk; `None` says the run stopped there and `Some` holds its value.
-pub(super) fn stopped<T>(
+pub(in crate::engine::saves) fn stopped<T>(
     stop: usize,
     mut action: impl FnMut(Step, &Path) -> io::Result<()> + 'static,
     run: impl FnOnce() -> T,

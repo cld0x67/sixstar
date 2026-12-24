@@ -46,6 +46,9 @@ tokio = { version = "1.54", default-features = false, features = [
   "sync",
   "time",
 ] }
+# The fold mod paths, save-set names and archive entries compare names by, and the search on a
+# macOS drive that stores a name decomposed under its composed form.
+unicode-normalization = "0.1.26"
 zip = { version = "9.9", default-features = false, features = [
   "deflate-flate2",
 ] }
@@ -72,11 +75,6 @@ zbus = { version = "5.19", default-features = false, features = ["async-io", "bl
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["event", "fs", "net", "pipe", "process", "system"] }
-
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-# A macOS drive finds a name stored decomposed under its composed form, so the search compares
-# names composed.
-unicode-normalization = "0.1.26"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 # The system's own window to choose the game's folder or exe in, without `unsafe` here. Linux asks
