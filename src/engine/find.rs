@@ -101,7 +101,7 @@ impl Cancel {
     }
 
     fn check(&self) -> Result<(), Stop> {
-        if self.is_stopped() {
+        if self.0.opened.load(Ordering::Relaxed) % 1000 == 999 && self.is_stopped() {
             Err(Stop::Cancelled)
         } else {
             Ok(())

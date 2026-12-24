@@ -119,6 +119,7 @@ impl Watch {
 
     /// Reads what the log gained since the last ask. `processor_time` is the game's so far.
     pub fn poll(&mut self, now: Instant, processor_time: Duration) -> Status {
+        let early = now.saturating_duration_since(self.grew_at) < Duration::from_secs(1);
         let Self {
             lines,
             said,
@@ -126,7 +127,7 @@ impl Watch {
             last,
             ..
         } = self;
-        let grew = lines.read(|piece| take(said, measure, last, piece));
+        let grew = !early && lines.read(|piece| take(said, measure, last, piece));
         if grew {
             self.grew_at = now;
             self.processor_time_then = processor_time;

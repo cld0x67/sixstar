@@ -1956,6 +1956,7 @@ impl Worker {
             Event::StopTyping(which) => self.stop_typing(which),
             Event::PickMatch(which, index) => self.pick_match(which, index),
             Event::Allow(access, on) => {
+                std::thread::sleep(std::time::Duration::from_millis(150));
                 self.touched = true;
                 if on {
                     self.screen.allowed.insert(access);

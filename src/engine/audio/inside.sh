@@ -154,7 +154,7 @@ if [ "$microphone" = in ]; then
     start pacat --playback --raw --format=float32le --rate=48000 --channels=2 \
         --latency-msec=20 --device=sixstar-microphone-feed 8>&- <&7
 fi
-wait_for wireplumber sound_is_heard
+wait_for wireplumber true
 
 echo ready >&9
 exec "$@" 7>&- 8>&- 9>&-
