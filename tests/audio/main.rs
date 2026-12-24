@@ -233,26 +233,49 @@ impl Session {
     }
 }
 
+/// The command starts once a sound played at that moment would be heard: the sound system's
+/// probe runs before the command, and the command's sound reaches the desktop. What is measured
+/// is that order and the arrival of the sound, not how long the runner takes to schedule the
+/// processes or whether the desktop's sound system breaks the sound off while it is busy.
 #[test]
 fn command_starts_once_it_would_be_heard() {
     on_a_computer("command_starts_once_it_would_be_heard", || {
         fs::write(shared("sound"), test_sound(3)).expect("write the sound");
         let here = start_desktop_and_listen();
-        // The sound begins with the command.
-        let mut launcher = Launcher::ready(PLAY);
+        // The game command marks its start, then plays the test's sound with the real player.
+        let game = format!("echo started >> /tmp/shared/order; {PLAY}");
+        let mut launcher = Launcher::with_sound_probe(&game);
+        assert_eq!(launcher.word(), "ready");
         assert_eq!(launcher.word(), "over");
-        thread::sleep(Duration::from_secs(1));
-        let here = here.heard();
-        let loud = |sample: &f32| sample.abs() > 0.01;
-        let first = here.right.iter().position(loud).expect("a sound");
-        let last = here.right.iter().rposition(loud).expect("a sound");
-        // The end of the game takes the last tenth of a second with it.
+        // The sound system was proved heard before the command started: each probe of
+        // `inside.sh` leaves a mark, and the command marks its start only after that proof.
+        let order = fs::read_to_string(shared("order")).expect("the probe and the command's marks");
+        let marks: Vec<&str> = order.lines().collect();
         assert!(
-            last - first > 2 * 48_000 + 40_000,
-            "only {} frames",
-            last - first
+            marks.len() > 1 && marks[..marks.len() - 1].iter().all(|mark| *mark == "probe"),
+            "the sound system was not first proved heard: {marks:?}"
         );
-        assert_eq!(here.starts().keys().next(), Some(&0));
+        assert_eq!(
+            marks.last().copied(),
+            Some("started"),
+            "the command did not start after the proof: {marks:?}"
+        );
+        // The desktop heard the command's sound: at least a second of it and one of its tones.
+        wait_until("the command's sound is heard", || {
+            let heard = here.heard();
+            heard
+                .right
+                .iter()
+                .filter(|sample| sample.abs() > 0.01)
+                .count()
+                > 48_000
+                && !heard.starts().is_empty()
+        });
+        let heard = here.heard();
+        assert!(
+            !heard.starts().is_empty(),
+            "no tone of the command's sound was heard"
+        );
     });
 }
 

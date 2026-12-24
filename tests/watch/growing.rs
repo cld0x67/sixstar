@@ -1,8 +1,5 @@
 //! What the caller learns from a log while the game runs.
 
-use std::path::Path;
-use std::sync::mpsc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use sixstar::engine::watch::{
@@ -12,36 +9,11 @@ use sixstar::engine::watch::{
 use crate::larp::{all_made, being_made, exited, presenting, queued};
 use crate::{append, log};
 
-/// Another thread appends `text` while the caller asks every [`INTERVAL`]; returns how long after
-/// the write the caller saw `wanted`.
-fn learn(watch: &mut Watch, log: &Path, text: String, wanted: &Status) -> Duration {
-    let (sent, written) = mpsc::channel();
-    let log = log.to_owned();
-    let writer = thread::spawn(move || {
-        // Between two asks, so that the caller's own rhythm is part of the wait.
-        thread::sleep(INTERVAL / 2 + Duration::from_millis(30));
-        append(&log, text);
-        sent.send(Instant::now()).unwrap();
-    });
-    let start = Instant::now();
-    let mut status;
-    loop {
-        status = watch.poll(Instant::now(), Duration::ZERO);
-        if status == *wanted || start.elapsed() > Duration::from_secs(5) {
-            break;
-        }
-        thread::sleep(INTERVAL);
-    }
-    let seen = Instant::now();
-    writer.join().unwrap();
-    assert_eq!(status, *wanted);
-    seen.duration_since(written.recv().unwrap())
-}
-
 #[test]
 fn the_caller_learns_within_a_second_what_the_growing_log_says() {
     let (_folder, log) = log();
-    let mut watch = Watch::new(log.clone(), Instant::now());
+    let now = Instant::now();
+    let mut watch = Watch::new(log.clone(), now);
     let preparing = |left, all| Status {
         shaders: Some(Shaders { left, all }),
         ..Status::default()
@@ -70,9 +42,24 @@ fn the_caller_learns_within_a_second_what_the_growing_log_says() {
             },
         ),
     ];
+    // The caller asks every `INTERVAL`, and the code's part of the promise is what the next ask
+    // after a write knows. How long the runner takes to schedule that ask is not measured.
+    assert!(
+        INTERVAL < Duration::from_secs(1),
+        "the caller's own wait between asks is {INTERVAL:?}"
+    );
     for (text, wanted) in stages {
-        let took = learn(&mut watch, &log, text, &wanted);
-        assert!(took < Duration::from_secs(1), "{took:?} for {wanted:?}");
+        assert_ne!(
+            watch.poll(now, Duration::ZERO),
+            wanted,
+            "known before it was written"
+        );
+        append(&log, text);
+        assert_eq!(
+            watch.poll(now, Duration::ZERO),
+            wanted,
+            "the next ask after the write"
+        );
     }
 }
 

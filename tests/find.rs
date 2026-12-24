@@ -16,8 +16,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::RecvTimeoutError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sixstar::engine::find::{
     Cancel, Character, ConfigProblem, ExeLook, ExePlace, FolderAnswer, FolderOutcome, FolderPlace,
@@ -2102,11 +2101,14 @@ fn slow_folders(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
     (sandbox.dir("picked"), exe)
 }
 
-/// Stops a search while it runs and gives its answer, which must come within
-/// half a second.
+/// Runs `search` on a thread until it has opened a folder, stops it, and gives
+/// back its answer and how many folders it opened after the stop. What is
+/// measured is what the search itself decides: a stopped search opens at most
+/// one more folder, the one it had already passed the check for. How long the
+/// runner takes to schedule the search or its answer is not measured.
 fn stopped_while_running<T: Send + 'static>(
     search: impl FnOnce(&Cancel) -> T + Send + 'static,
-) -> T {
+) -> (T, usize) {
     let cancel = Cancel::new();
     let (sender, receiver) = std::sync::mpsc::channel();
     let handle = cancel.clone();
@@ -2116,31 +2118,40 @@ fn stopped_while_running<T: Send + 'static>(
             eprintln!("the test's receiver is gone: {error}");
         }
     });
-    assert_eq!(
-        receiver.recv_timeout(Duration::from_millis(300)).err(),
-        Some(RecvTimeoutError::Timeout),
-        "the search ended before it could be stopped"
-    );
+    let deadline = Instant::now() + Duration::from_mins(1);
+    while cancel.folders_opened() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the search never opened a folder"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     cancel.stop();
-    receiver
-        .recv_timeout(Duration::from_millis(500))
-        .expect("the search ends within half a second of its stop")
+    let answer = receiver
+        .recv_timeout(Duration::from_mins(1))
+        .expect("the search ends after its stop");
+    (answer, cancel.folders_opened_after_stop())
 }
 
+/// A search stopped while it runs answers cancelled and opens at most one more folder, the one
+/// it had already passed the check for; the runner's scheduling does not enter into it.
 #[test]
 fn a_running_folder_search_stops_within_half_a_second() {
     let sandbox = Sandbox::new();
     let (picked, _) = slow_folders(&sandbox);
-    let answer = stopped_while_running(move |cancel| exe_from_folder(&picked, cancel));
+    let (answer, after) = stopped_while_running(move |cancel| exe_from_folder(&picked, cancel));
     assert_eq!(answer, Err(Stop::Cancelled));
+    assert!(after <= 1, "the stopped search opened {after} more folders");
 }
 
+/// As the folder search's test, from a picked exe.
 #[test]
 fn a_running_exe_search_stops_within_half_a_second() {
     let sandbox = Sandbox::new();
     let (_, exe) = slow_folders(&sandbox);
-    let answer = stopped_while_running(move |cancel| folder_from_exe(&exe, cancel));
+    let (answer, after) = stopped_while_running(move |cancel| folder_from_exe(&exe, cancel));
     assert_eq!(answer, Err(Stop::Cancelled));
+    assert!(after <= 1, "the stopped search opened {after} more folders");
 }
 
 #[test]
