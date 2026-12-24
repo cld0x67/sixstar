@@ -1923,7 +1923,7 @@ pub enum Event {
 }
 
 /// What the person chooses in the system's own window to choose in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
     /// The game folder or the game exe.
     Slot(Which),
@@ -1936,6 +1936,14 @@ pub enum Choice {
     ExportSave,
     /// The desktop's file chooser for a larp settings file to import.
     SettingsFile,
+    /// The desktop's save dialog for a save set export, with the suggested file name.
+    SaveSet {
+        name: String,
+    },
+    /// The desktop's file chooser for a save set archive to import.
+    SaveArchive,
+    /// The desktop's folder chooser for a save set folder to import.
+    SaveFolder,
 }
 
 #[cfg(test)]

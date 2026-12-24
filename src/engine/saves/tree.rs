@@ -768,6 +768,13 @@ impl Tree {
         })
     }
 
+    /// The SHA-256 of this tree as a record writes it: the receipt a delete of a set that has no
+    /// record of its own takes.
+    pub(super) fn digest(&self) -> Result<Sha256> {
+        let bytes = serde_json::to_vec(self).map_err(|_| Error::Integrity)?;
+        Ok(hash(&bytes))
+    }
+
     /// The tree of a folder that holds this tree below `folder` and the file `name` of `bytes` and
     /// `sha256` at its root, as a backup folder holds `files/` and `record.json`: what a removal
     /// of that folder goes by.

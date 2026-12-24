@@ -189,6 +189,10 @@ mod chooser {
         clippy::unnecessary_wraps,
         reason = "it has the type of the system's window, which can fail"
     )]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "it has the type of the system's window, which takes the choice by value"
+    )]
     fn chooses_the_folder(
         choice: Choice,
         _start_in: Option<&std::path::Path>,

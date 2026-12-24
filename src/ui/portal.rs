@@ -75,6 +75,10 @@ impl Portal {
     /// # Errors
     ///
     /// A [`PortalError`] when no portal answers or it shows no window.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the caller hands over the choice it sends"
+    )]
     pub fn choose(
         &self,
         choice: Choice,
@@ -102,17 +106,21 @@ impl Portal {
         let mut rules = vec![listen(&connection, &expected)?, owner_changes(&connection)?];
 
         // The names of the rows the choice is for.
-        let (title, directory, save) = match choice {
-            Choice::Slot(Which::Folder) => ("Game folder", true, false),
-            Choice::Slot(Which::Exe) => ("Game exe", false, false),
-            Choice::DataFolder => ("Data folder", true, false),
-            Choice::ExtraFolder => ("Extra folders", true, false),
+        let (title, directory, save, suggested) = match &choice {
+            Choice::Slot(Which::Folder) => ("Game folder", true, false, None),
+            Choice::Slot(Which::Exe) => ("Game exe", false, false, None),
+            Choice::DataFolder => ("Data folder", true, false, None),
+            Choice::ExtraFolder => ("Extra folders", true, false, None),
             // PLACEHOLDER(copy): local mod chooser titles.
-            Choice::ModFile => ("Choose a mod file", false, false),
-            Choice::ModFolder => ("Choose a mod folder", true, false),
+            Choice::ModFile => ("Choose a mod file", false, false, None),
+            Choice::ModFolder => ("Choose a mod folder", true, false, None),
             // PLACEHOLDER(copy): the export and import file chooser titles.
-            Choice::ExportSave => ("Export settings", false, true),
-            Choice::SettingsFile => ("Import settings", false, false),
+            Choice::ExportSave => ("Export settings", false, true, None),
+            Choice::SettingsFile => ("Import settings", false, false, None),
+            // PLACEHOLDER(copy): save-set chooser titles.
+            Choice::SaveSet { name } => ("Export save set", false, true, Some(name.as_str())),
+            Choice::SaveArchive => ("Import save set", false, false, None),
+            Choice::SaveFolder => ("Import save set folder", true, false, None),
         };
         let mut options: HashMap<&str, Value<'_>> = HashMap::from([
             ("handle_token", Value::from(token.as_str())),
@@ -121,7 +129,7 @@ impl Portal {
         if save {
             options.insert(
                 "current_name",
-                Value::from(crate::engine::list::export::FILE_NAME),
+                Value::from(suggested.unwrap_or(crate::engine::list::export::FILE_NAME)),
             );
         } else {
             options.insert("directory", Value::from(directory));

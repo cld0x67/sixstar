@@ -15,7 +15,7 @@ export {
 } from "main-page.slint";
 export { Asking, BoxLeaving, Question } from "controls.slint";
 export { BuildCardView, BuildsView } from "builds.slint";
-export { BackupView, SavesView } from "saves.slint";
+export { BackupView, SavesView, SetCardView } from "saves.slint";
 export { ModCardView, ModsView } from "mods.slint";
 export {
     ChangedRowView, FolderBoxView, FolderView, PageView, PartView, RunView, SectionView,
@@ -47,9 +47,10 @@ export component AppWindow inherits Window {
         self.page == PageView.settings || self.page == PageView.logs;
     /// The changed-in-game question waits for its turn: no other question and no crash panel.
     private property <bool> shows-changed: SettingsView.changes-showing
-        && Question.asking == Asking.nothing && !SavesView.asking
+        && Question.asking == Asking.nothing && !SavesView.asking && SavesView.question == ""
         && !(root.page == PageView.main && MainView.panel == Panel.crash);
     private property <bool> asking: Question.asking != Asking.nothing || SavesView.asking
+        || SavesView.question != ""
         || root.shows-changed;
     /// The display the window is on, in the window's own pixels, and nothing while nobody knows
     /// it. A larger interface size grows the window no further, and the sizes on offer are those

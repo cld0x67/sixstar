@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use sixstar::engine::hardware::Maker;
 use sixstar::engine::saves::{Kind, Saves};
 use sixstar::engine::state::{Profile, State};
-use sixstar::ui::{BuildRef, Event, Page, SaveAction, SaveState, Stage, Which};
+use sixstar::ui::{BuildRef, Event, Page, SaveAction, SaveState, SetTarget, Stage, Which};
 
 use super::{FakeCheck, Home, Run, keep, parts, picked, ready, say};
 
@@ -1471,4 +1471,960 @@ fn a_switch_is_recorded_when_the_look_after_its_copy_fails() {
         b"old"
     );
     assert!(home.settings().uses_private_saves(&home.folders().data, 0));
+}
+
+#[test]
+fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
+    use std::io::Write as _;
+
+    let home = Home::new("sets-worker");
+    let folder = with_progress(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("the save sets", |screen| {
+        screen.page == Page::Saves
+            && screen.saves.state == SaveState::Ready
+            && screen.saves.sets.len() == 1
+            && screen.saves.sets[0].progress
+    });
+    let shared = page.saves.sets[0].clone();
+    assert_eq!(shared.title, "Shared saves");
+    assert!(shared.in_play);
+    assert!(shared.second.ends_with("In use"));
+    assert!(shared.copy && shared.export && !shared.delete && !shared.use_right);
+
+    run.handle(Event::Saves(
+        page.saves.request,
+        SaveAction::Copy(SetTarget::Shared),
+    ));
+    let copied = run.until("a copied set", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .any(|card| card.title == "Shared saves copy" && card.naming == 1)
+    });
+    let copy = copied
+        .saves
+        .sets
+        .iter()
+        .find(|card| card.title == "Shared saves copy" && card.naming == 1)
+        .cloned()
+        .expect("the new card");
+    assert!(copy.second.contains("Copied from Shared saves"));
+    assert!(copy.copy && copy.rename && copy.export && copy.delete && copy.use_right);
+    assert_eq!(copied.saves.open, copy.key);
+    assert_eq!(copied.saves.open_serial, 1);
+    let identity = copy
+        .receipt
+        .strip_prefix("named:")
+        .expect("a named receipt");
+    assert_eq!(identity.len(), 64);
+
+    run.handle(Event::Saves(
+        copied.saves.request,
+        SaveAction::Rename(SetTarget::Named(copy.receipt.clone()), "Run A".into()),
+    ));
+    let named = run.until("a renamed set", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .any(|card| card.title == "Run A" && card.naming == 0)
+    });
+    let run_a = named
+        .saves
+        .sets
+        .iter()
+        .find(|card| card.title == "Run A")
+        .cloned()
+        .expect("Run A");
+    run.handle(Event::Saves(
+        named.saves.request,
+        SaveAction::RenameStart(SetTarget::Named(run_a.receipt.clone())),
+    ));
+    let renaming = run.until("the rename box", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .any(|card| card.title == "Run A" && card.naming == 2)
+    });
+    run.handle(Event::Saves(
+        renaming.saves.request,
+        SaveAction::Rename(SetTarget::Named(run_a.receipt.clone()), String::new()),
+    ));
+    let empty = run.until("an empty name refused", |screen| {
+        screen.saves.sets.iter().any(|card| {
+            card.title == "Run A"
+                && card.naming == 2
+                && card.rename_problem.contains("Enter a name")
+        })
+    });
+    run.handle(Event::Saves(
+        empty.saves.request,
+        SaveAction::CancelNaming(SetTarget::Named(run_a.receipt.clone())),
+    ));
+    let closed =
+        run.until("the rename box closed", |screen| {
+            screen.saves.sets.iter().any(|card| {
+                card.title == "Run A" && card.naming == 0 && card.rename_problem.is_empty()
+            })
+        });
+
+    run.handle(Event::Saves(
+        closed.saves.request,
+        SaveAction::Copy(SetTarget::Named(run_a.receipt.clone())),
+    ));
+    let second = run.until("a second copy", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .any(|card| card.title == "Run A copy" && card.naming == 1)
+    });
+    let second_card = second
+        .saves
+        .sets
+        .iter()
+        .find(|card| card.title == "Run A copy" && card.naming == 1)
+        .cloned()
+        .expect("the second copy");
+    run.handle(Event::Saves(
+        second.saves.request,
+        SaveAction::Rename(
+            SetTarget::Named(second_card.receipt.clone()),
+            "run a".into(),
+        ),
+    ));
+    let taken = run.until("a taken name refused", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .any(|card| card.title == "Run A copy" && card.rename_problem.contains("taken"))
+    });
+    let taken_card = taken
+        .saves
+        .sets
+        .iter()
+        .find(|card| card.title == "Run A copy" && card.naming == 1)
+        .cloned()
+        .expect("still naming");
+    assert!(taken_card.rename_problem.contains("taken"));
+    run.handle(Event::Saves(
+        taken.saves.request,
+        SaveAction::CancelNaming(SetTarget::Named(second_card.receipt)),
+    ));
+    let kept = run.until("given name kept", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .any(|card| card.title == "Run A copy" && card.naming == 0)
+    });
+
+    fs::write(folder.join("slot"), b"changed-longer").unwrap();
+    run.handle(Event::Saves(
+        kept.saves.request,
+        SaveAction::Export(SetTarget::Named(run_a.receipt.clone())),
+    ));
+    let typing = run.until("the export path box", |screen| {
+        screen
+            .saves
+            .typing
+            .as_ref()
+            .is_some_and(|typed| typed.export && !typed.why.is_empty())
+    });
+    let out = home.root.join("out.zip");
+    run.handle(Event::Saves(
+        typing.saves.request,
+        SaveAction::ExportPath(out.display().to_string()),
+    ));
+    let exported = run.until("the export done", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .any(|card| card.title == "Run A" && card.done.contains("out.zip"))
+    });
+    assert_eq!(
+        exported
+            .saves
+            .sets
+            .iter()
+            .find(|card| card.title == "Run A")
+            .expect("Run A")
+            .done,
+        "Exported to ~/out.zip."
+    );
+    assert!(out.exists());
+    run.handle(Event::Back);
+    run.until("Play", |screen| screen.page == Page::Main);
+    run.handle(Event::OpenSaves);
+    let back = run.until("Saves again", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    assert!(back.saves.sets.iter().all(|card| card.done.is_empty()));
+
+    run.handle(Event::Saves(back.saves.request, SaveAction::Import));
+    let import_box = run.until("the import path box", |screen| {
+        screen
+            .saves
+            .typing
+            .as_ref()
+            .is_some_and(|typed| !typed.export)
+    });
+    let before_import = import_box
+        .saves
+        .sets
+        .iter()
+        .filter(|card| card.second.contains("Imported"))
+        .count();
+    run.handle(Event::Saves(
+        import_box.saves.request,
+        SaveAction::ImportPath(out.display().to_string()),
+    ));
+    let imported = run.until("an imported set", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .filter(|card| card.second.contains("Imported"))
+            .count()
+            > before_import
+    });
+    let imported_card = imported
+        .saves
+        .sets
+        .iter()
+        .find(|card| card.naming == 1 && card.second.contains("Imported"))
+        .cloned()
+        .expect("the imported card");
+    assert_eq!(imported.saves.open, imported_card.key);
+    run.handle(Event::Saves(
+        imported.saves.request,
+        SaveAction::CancelNaming(SetTarget::Named(imported_card.receipt.clone())),
+    ));
+    let after_import = run.until("the imported name kept", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .any(|card| card.receipt == imported_card.receipt && card.naming == 0)
+    });
+
+    let wrong = home.root.join("wrong.zip");
+    let mut archive = zip::ZipWriter::new(fs::File::create(&wrong).unwrap());
+    archive
+        .start_file(
+            "11111111/saves/slot",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+    archive.write_all(b"x").unwrap();
+    archive.finish().unwrap();
+    let count = after_import.saves.sets.len();
+    run.handle(Event::Saves(after_import.saves.request, SaveAction::Import));
+    let wrong_box = run.until("the second import box", |screen| {
+        screen
+            .saves
+            .typing
+            .as_ref()
+            .is_some_and(|typed| !typed.export)
+    });
+    run.handle(Event::Saves(
+        wrong_box.saves.request,
+        SaveAction::ImportPath(wrong.display().to_string()),
+    ));
+    let refused = run.until("the wrong archive refused", |screen| {
+        screen.saves.set_problem.contains("another game")
+    });
+    assert!(
+        refused.saves.set_problem.contains("11111111"),
+        "{}",
+        refused.saves.set_problem
+    );
+    assert!(
+        refused.saves.set_problem.contains("00000000"),
+        "{}",
+        refused.saves.set_problem
+    );
+    assert_eq!(refused.saves.sets.len(), count);
+
+    run.handle(Event::Saves(
+        refused.saves.request,
+        SaveAction::Use(SetTarget::Named(run_a.receipt.clone())),
+    ));
+    let asked = run.until("the use question", |screen| screen.saves.question.is_some());
+    let question = asked.saves.question.clone().expect("the question");
+    assert!(question.text.contains("Run A"), "{}", question.text);
+    assert!(question.text.contains("Shared saves"), "{}", question.text);
+    assert!(question.text.contains("backup"), "{}", question.text);
+    assert_eq!(question.risky_text, "USE");
+    assert_eq!(question.card, run_a.key);
+    run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(false)));
+    let cancelled = run.until("the use question cancelled", |screen| {
+        screen.saves.question.is_none()
+            && screen.saves.sets.iter().any(|card| card.title == "Run A")
+    });
+    run.handle(Event::Saves(
+        cancelled.saves.request,
+        SaveAction::Use(SetTarget::Named(run_a.receipt.clone())),
+    ));
+    let asked = run.until("the use question again", |screen| {
+        screen.saves.question.is_some()
+    });
+    run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(true)));
+    let moved = run.until("the moved set", |screen| {
+        screen.saves.state == SaveState::Ready
+            && screen.saves.sets.iter().all(|card| card.title != "Run A")
+            && screen
+                .saves
+                .sets
+                .iter()
+                .any(|card| card.title == "Shared saves")
+    });
+    let shared_size = run_a.second.split("  /  ").next().unwrap_or_default();
+    let played = moved
+        .saves
+        .sets
+        .iter()
+        .find(|card| card.title == "Shared saves")
+        .cloned()
+        .expect("shared");
+    assert_eq!(played.second, format!("{shared_size}  /  In use"));
+    assert!(played.in_play);
+    let safety = moved
+        .saves
+        .rows
+        .first()
+        .cloned()
+        .expect("the safety backup");
+    assert!(
+        safety.detail.contains("Before restore"),
+        "{}",
+        safety.detail
+    );
+    assert_eq!(safety.set, "Shared saves");
+    assert!(safety.bytes > 0);
+
+    let victim = moved
+        .saves
+        .sets
+        .iter()
+        .find(|card| card.title == "Run A copy")
+        .cloned()
+        .expect("the second copy");
+    run.handle(Event::Saves(
+        moved.saves.request,
+        SaveAction::Delete(SetTarget::Named(victim.receipt)),
+    ));
+    let deleting = run.until("the delete question", |screen| {
+        screen.saves.question.is_some()
+    });
+    let question = deleting.saves.question.clone().expect("the question");
+    assert!(question.text.contains("Run A copy"), "{}", question.text);
+    assert!(
+        question.text.contains("This can't be undone"),
+        "{}",
+        question.text
+    );
+    assert_eq!(question.risky_text, "DELETE");
+    run.handle(Event::Saves(
+        deleting.saves.request,
+        SaveAction::Answer(true),
+    ));
+    let deleted = run.until("the set deleted", |screen| {
+        screen.saves.state == SaveState::Ready
+            && screen
+                .saves
+                .sets
+                .iter()
+                .all(|card| card.title != "Run A copy")
+    });
+    assert!(
+        deleted
+            .saves
+            .sets
+            .iter()
+            .any(|card| card.title == "Shared saves")
+    );
+
+    let safety = deleted
+        .saves
+        .rows
+        .first()
+        .cloned()
+        .expect("the safety backup");
+    run.handle(Event::Saves(
+        deleted.saves.request,
+        SaveAction::Delete(SetTarget::Backup(safety.id.clone())),
+    ));
+    let backup_question = run.until("the backup question", |screen| {
+        screen.saves.question.is_some()
+    });
+    let question = backup_question
+        .saves
+        .question
+        .clone()
+        .expect("the question");
+    assert!(question.text.contains("Shared saves"), "{}", question.text);
+    assert!(question.text.contains(&safety.date), "{}", question.text);
+    assert!(question.text.contains("backup"), "{}", question.text);
+    run.handle(Event::Saves(
+        backup_question.saves.request,
+        SaveAction::Answer(true),
+    ));
+    let gone = run.until("the backup deleted", |screen| {
+        screen.saves.state == SaveState::Ready
+            && screen.saves.rows.iter().all(|row| row.id != safety.id)
+    });
+    assert!(
+        gone.saves
+            .sets
+            .iter()
+            .any(|card| card.title == "Shared saves")
+    );
+}
+
+#[test]
+fn deleting_a_builds_own_set_asks_about_its_play_and_refuses_a_changed_tree() {
+    let home = Home::new("sets-own-delete");
+    let folder = with_progress(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    run.handle(Event::Saves(page.saves.request, SaveAction::Private(true)));
+    let private = run.until("separate saves", |screen| {
+        screen.saves.private
+            && screen.saves.state == SaveState::Ready
+            && screen
+                .saves
+                .sets
+                .iter()
+                .any(|card| card.title == "larp (official) saves" && card.in_play)
+    });
+    run.handle(Event::Saves(private.saves.request, SaveAction::Backup));
+    let backed = run.until("a backup of the own set", |screen| {
+        screen.saves.rows.len() == 1
+    });
+    let own_title = "larp (official) saves";
+    let own = backed
+        .saves
+        .sets
+        .iter()
+        .find(|card| card.title == own_title)
+        .cloned()
+        .expect("the own card");
+    let identity = own.receipt.strip_prefix("own::").expect("the own receipt");
+    let target = SetTarget::Own {
+        build: String::new(),
+        identity: identity.to_owned(),
+    };
+    run.handle(Event::Saves(
+        backed.saves.request,
+        SaveAction::Delete(target),
+    ));
+    let asked = run.until("the own set's question", |screen| {
+        screen.saves.question.is_some()
+    });
+    let question = asked.saves.question.clone().expect("the question");
+    assert!(question.text.contains(own_title), "{}", question.text);
+    assert!(
+        question
+            .text
+            .contains("larp (official) will play the shared saves again"),
+        "{}",
+        question.text
+    );
+    assert!(
+        question.text.contains("last backed up"),
+        "{}",
+        question.text
+    );
+    fs::write(
+        home.folders()
+            .data
+            .join("save-store/00000000/sets/larp/00000000/saves/late"),
+        b"late",
+    )
+    .unwrap();
+    run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(true)));
+    let changed = run.until("the changed tree refused", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .any(|card| card.title == own_title && card.problem.contains("changed"))
+    });
+    assert!(changed.saves.private);
+    assert!(
+        home.folders()
+            .data
+            .join("save-store/00000000/sets/larp/00000000/saves/late")
+            .exists()
+    );
+    let fresh = changed
+        .saves
+        .sets
+        .iter()
+        .find(|card| card.title == own_title)
+        .cloned()
+        .expect("the own card");
+    let fresh_identity = fresh
+        .receipt
+        .strip_prefix("own::")
+        .expect("the own receipt");
+    assert_ne!(fresh_identity, identity);
+    run.handle(Event::Saves(
+        changed.saves.request,
+        SaveAction::Delete(SetTarget::Own {
+            build: String::new(),
+            identity: fresh_identity.to_owned(),
+        }),
+    ));
+    let asked = run.until("the own set's question again", |screen| {
+        screen.saves.question.is_some()
+    });
+    run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(true)));
+    let deleted = run.until("the own set deleted", |screen| {
+        screen.saves.state == SaveState::Ready
+            && !screen.saves.private
+            && screen.saves.sets.iter().all(|card| card.title != own_title)
+            && screen
+                .saves
+                .sets
+                .iter()
+                .any(|card| card.title == "Shared saves" && card.in_play)
+    });
+    assert!(
+        deleted
+            .saves
+            .sets
+            .iter()
+            .any(|card| card.title == "Shared saves" && card.second.ends_with("In use"))
+    );
+    assert_eq!(fs::read(folder.join("slot")).unwrap(), b"old");
+    assert!(deleted.saves.rows.iter().any(|row| row.set == "larp saves"));
+    assert!(!home.settings().uses_private_saves(&home.folders().data, 0));
+    assert!(
+        !home
+            .folders()
+            .data
+            .join("save-store/00000000/sets/larp")
+            .exists()
+    );
+}
+
+#[test]
+fn stale_or_changed_clicks_never_remove_another_set_and_a_held_lock_refuses() {
+    let home = Home::new("sets-stale");
+    let folder = with_progress(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    let mut request = page.saves.request;
+    for expected in ["Shared saves copy", "Shared saves copy 2"] {
+        run.handle(Event::Saves(request, SaveAction::Copy(SetTarget::Shared)));
+        let next = run.until(expected, |screen| {
+            screen.saves.sets.iter().any(|card| card.title == expected)
+        });
+        request = next.saves.request;
+    }
+    let named = run.until("both copies", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .filter(|card| card.title.starts_with("Shared saves copy"))
+            .count()
+            == 2
+    });
+    let first = named
+        .saves
+        .sets
+        .iter()
+        .find(|card| card.title == "Shared saves copy")
+        .cloned()
+        .expect("first");
+    let second = named
+        .saves
+        .sets
+        .iter()
+        .find(|card| card.title == "Shared saves copy 2")
+        .cloned()
+        .expect("second");
+
+    run.handle(Event::Saves(
+        named.saves.request - 1,
+        SaveAction::Copy(SetTarget::Shared),
+    ));
+    let stale = run.until("the stale click refused", |screen| {
+        screen.saves.notice.as_deref() == Some("The saves changed. Try again.")
+    });
+    assert_eq!(stale.saves.sets.len(), named.saves.sets.len());
+
+    run.handle(Event::Saves(
+        stale.saves.request,
+        SaveAction::Delete(SetTarget::Named(first.receipt.clone())),
+    ));
+    let asked = run.until("the delete question", |screen| {
+        screen.saves.question.is_some()
+    });
+    let number = first.key.strip_prefix("named:").expect("a named key");
+    fs::remove_dir_all(
+        home.folders()
+            .data
+            .join("save-store/00000000/named")
+            .join(number),
+    )
+    .unwrap();
+    run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(true)));
+    let refused = run.until("the gone set refused", |screen| {
+        screen.saves.notice.as_deref() == Some("The saves changed. Try again.")
+            && screen
+                .saves
+                .sets
+                .iter()
+                .any(|card| card.title == "Shared saves copy 2")
+    });
+    assert!(refused.saves.sets.iter().all(|card| card.key != first.key));
+    assert!(
+        home.folders()
+            .data
+            .join("save-store/00000000/named")
+            .join(second.key.strip_prefix("named:").expect("a key"))
+            .exists()
+    );
+
+    let lock = lock_game(&home);
+    run.handle(Event::Saves(
+        refused.saves.request,
+        SaveAction::Delete(SetTarget::Named(second.receipt)),
+    ));
+    let asked = run.until("the delete question with the lock held", |screen| {
+        screen.saves.question.is_some()
+    });
+    run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(true)));
+    let blocked = run.until("the held delete refused", |screen| {
+        screen.saves.state != SaveState::Working
+            && (screen.saves.sets.iter().any(|card| {
+                card.title == "Shared saves copy 2" && card.problem.contains("still running")
+            }) || screen
+                .saves
+                .notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("still running")))
+    });
+    assert!(
+        blocked
+            .saves
+            .sets
+            .iter()
+            .any(|card| card.title == "Shared saves copy 2")
+    );
+    assert_eq!(fs::read(folder.join("slot")).unwrap(), b"old");
+    drop(lock);
+    let after = run.until("the lock gone", |screen| {
+        matches!(screen.saves.state, SaveState::Ready | SaveState::Failed)
+    });
+    let after = if after.saves.state == SaveState::Failed {
+        run.handle(Event::Saves(after.saves.request, SaveAction::Refresh));
+        run.until("the saves read again", |screen| {
+            screen.saves.state == SaveState::Ready
+        })
+    } else {
+        after
+    };
+    assert!(
+        after
+            .saves
+            .sets
+            .iter()
+            .any(|card| card.title == "Shared saves copy 2")
+    );
+}
+
+#[test]
+fn a_link_in_a_named_set_names_its_folder_and_a_retry_deletes_it() {
+    use std::os::unix::fs::symlink;
+
+    let home = Home::new("sets-link");
+    let _folder = with_progress(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    run.handle(Event::Saves(
+        page.saves.request,
+        SaveAction::Copy(SetTarget::Shared),
+    ));
+    let copied = run.until("a copy", |screen| {
+        screen.saves.sets.iter().any(|card| card.naming == 1)
+    });
+    let card = copied
+        .saves
+        .sets
+        .iter()
+        .find(|card| card.naming == 1)
+        .cloned()
+        .expect("the copy");
+    run.handle(Event::Saves(
+        copied.saves.request,
+        SaveAction::CancelNaming(SetTarget::Named(card.receipt.clone())),
+    ));
+    let kept = run.until("named", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .any(|set| set.receipt == card.receipt && set.naming == 0)
+    });
+    let number = card.key.strip_prefix("named:").expect("a named key");
+    let files = home
+        .folders()
+        .data
+        .join("save-store/00000000/named")
+        .join(number)
+        .join("files");
+    symlink("/nowhere", files.join("saves/link")).unwrap();
+    run.handle(Event::Saves(
+        kept.saves.request,
+        SaveAction::Delete(SetTarget::Named(card.receipt.clone())),
+    ));
+    let asked = run.until("delete asked", |screen| screen.saves.question.is_some());
+    run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(true)));
+    let refused = run.until("the link refused", |screen| {
+        screen.saves.sets.iter().any(|set| {
+            set.receipt == card.receipt
+                && set.problem.contains("Remove links")
+                && set.problem.contains(&format!("named/{number}"))
+        })
+    });
+    assert!(files.exists());
+    assert!(
+        refused
+            .saves
+            .sets
+            .iter()
+            .any(|set| set.receipt == card.receipt)
+    );
+    fs::remove_file(files.join("saves/link")).unwrap();
+    run.handle(Event::Saves(
+        refused.saves.request,
+        SaveAction::Delete(SetTarget::Named(card.receipt.clone())),
+    ));
+    let asked = run.until("delete asked again", |screen| {
+        screen.saves.question.is_some()
+    });
+    run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(true)));
+    run.until("the set deleted", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .all(|set| set.receipt != card.receipt)
+    });
+}
+
+#[test]
+fn export_and_import_ask_the_desktop_with_their_names_and_choices() {
+    use crate::chooser::{Answer, Asked, Bus, portal};
+    use sixstar::ui::Portal;
+
+    let home = Home::new("sets-chooser");
+    let _folder = with_progress(&home);
+    let bus = Bus::start(&home.root);
+    let out = home.root.join("exported.zip");
+    let import_folder = home.root.join("imported-folder/00000000");
+    fs::create_dir_all(import_folder.join("saves")).unwrap();
+    fs::write(import_folder.join("saves/slot"), b"other").unwrap();
+    let uri = |path: &std::path::Path| format!("file://{}", path.display());
+    let asked = portal(
+        &bus,
+        Answer::InTurn(vec![
+            uri(&out),
+            uri(&out),
+            uri(import_folder.parent().unwrap()),
+        ]),
+    );
+    let mut setup = parts();
+    setup.portal = Portal::at(bus.address.clone());
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    run.handle(Event::Saves(
+        page.saves.request,
+        SaveAction::Copy(SetTarget::Shared),
+    ));
+    let copied = run.until("a copy", |screen| {
+        screen.saves.sets.iter().any(|card| card.naming == 1)
+    });
+    let card = copied
+        .saves
+        .sets
+        .iter()
+        .find(|card| card.naming == 1)
+        .cloned()
+        .expect("the copy");
+    run.handle(Event::Saves(
+        copied.saves.request,
+        SaveAction::Rename(SetTarget::Named(card.receipt), "Run A".into()),
+    ));
+    let named = run.until("Run A", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .any(|set| set.title == "Run A" && set.naming == 0)
+    });
+    let run_a = named
+        .saves
+        .sets
+        .iter()
+        .find(|set| set.title == "Run A")
+        .cloned()
+        .expect("Run A");
+
+    run.handle(Event::Saves(
+        named.saves.request,
+        SaveAction::Export(SetTarget::Named(run_a.receipt)),
+    ));
+    assert_eq!(
+        asked.recv().expect("the save window was asked"),
+        Asked {
+            method: "SaveFile".to_owned(),
+            title: "Export save set".to_owned(),
+            directory: false,
+            current_folder: None,
+            current_name: Some("sixstar-saves-Run A-2026-12-22.zip".to_owned()),
+        }
+    );
+    let exported = run.until("exported", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .any(|set| set.title == "Run A" && set.done == "Exported to ~/exported.zip.")
+    });
+    assert!(out.exists());
+
+    run.handle(Event::Saves(exported.saves.request, SaveAction::Import));
+    assert_eq!(
+        asked.recv().expect("the archive chooser was asked"),
+        Asked {
+            method: "OpenFile".to_owned(),
+            title: "Import save set".to_owned(),
+            directory: false,
+            current_folder: None,
+            current_name: None,
+        }
+    );
+    let imported = run.until("imported", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .any(|set| set.naming == 1 && set.second.contains("Imported"))
+    });
+    let imported_card = imported
+        .saves
+        .sets
+        .iter()
+        .find(|set| set.naming == 1 && set.second.contains("Imported"))
+        .cloned()
+        .expect("the imported set");
+    run.handle(Event::Saves(
+        imported.saves.request,
+        SaveAction::CancelNaming(SetTarget::Named(imported_card.receipt)),
+    ));
+    let settled = run.until("named", |screen| {
+        screen.saves.sets.iter().all(|set| set.naming == 0)
+    });
+
+    run.handle(Event::Saves(
+        settled.saves.request,
+        SaveAction::ImportFolder,
+    ));
+    assert_eq!(
+        asked.recv().expect("the folder chooser was asked"),
+        Asked {
+            method: "OpenFile".to_owned(),
+            title: "Import save set folder".to_owned(),
+            directory: true,
+            current_folder: None,
+            current_name: None,
+        }
+    );
+    run.until("the folder imported", |screen| {
+        screen
+            .saves
+            .sets
+            .iter()
+            .any(|set| set.naming == 1 && set.second.contains("Imported"))
+    });
+}
+
+#[test]
+fn play_does_not_start_while_a_set_operation_works() {
+    let home = Home::new("sets-play-wait");
+    let _folder = with_progress(&home);
+    let starts = home.root.join("starts");
+    say(
+        &home,
+        "stand-in.sh",
+        &format!("echo start >> '{}'\nexec sleep 600", starts.display()),
+    );
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    let lock = lock_game(&home);
+    run.handle(Event::Saves(
+        page.saves.request,
+        SaveAction::Copy(SetTarget::Shared),
+    ));
+    run.handle(Event::Play);
+    let working = run.until("the copy under way", |screen| {
+        screen.saves.state == SaveState::Working
+    });
+    assert!(matches!(working.stage, Stage::Blocked(_)));
+    assert!(
+        working
+            .saves
+            .sets
+            .iter()
+            .any(|set| set.work == "Copying...")
+    );
+    let later = run.until("the copy refused by the lock", |screen| {
+        screen.saves.state != SaveState::Working
+    });
+    let rest = run.during(Duration::from_millis(300));
+    assert!(!starts.exists(), "Play started while the copy worked");
+    for shown in std::iter::once(&working)
+        .chain(std::iter::once(&later))
+        .chain(rest.iter())
+    {
+        assert!(
+            !matches!(shown.stage, Stage::Getting(_) | Stage::Running(_)),
+            "{:?}",
+            shown.stage
+        );
+    }
+    drop(lock);
 }
