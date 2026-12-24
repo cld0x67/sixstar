@@ -9,6 +9,7 @@ use crate::engine::launch::Outcome;
 use crate::engine::launch::graphics::Error as GraphicsError;
 use crate::engine::list::{Fix, Overrides, Remedy, Setting, Typed};
 use crate::engine::preset::{self, Computer, Launch};
+use crate::engine::state::{Settings, State};
 use crate::engine::watch::{self, About, Ending, Verdict};
 use crate::ui::screen::{CopiedReport, CrashNews, Page, Spot};
 use crate::ui::words;
@@ -145,11 +146,7 @@ impl Worker {
             });
         let in_extra = typed.is_some();
         let key = typed.unwrap_or_else(|| name.clone());
-        let previous = if in_extra {
-            self.more.extra_variables.get(&key).cloned()
-        } else {
-            self.more.profile_switches.get(&key).cloned()
-        };
+        let before = self.more.clone();
         let (spot, was_unsaved, was_spot) = (
             if in_extra {
                 Spot::Variables
@@ -159,22 +156,22 @@ impl Worker {
             self.unsaved,
             self.unsaved_spot,
         );
-        let target = if in_extra {
-            &mut self.more.extra_variables
+        if in_extra {
+            self.more.extra_variables.insert(key, value);
         } else {
-            &mut self.more.profile_switches
-        };
-        target.insert(key.clone(), value);
+            self.more.decided(&key);
+            self.more.profile_switches.insert(key, value);
+        }
         self.changed(spot);
         if self.unsaved {
-            self.undo_fix(&key, in_extra, previous.as_deref());
+            self.put_options_back(&before);
             self.unsaved = was_unsaved;
             self.unsaved_spot = was_spot;
             self.refused(Kind::Game, words::NOT_SAVED.to_owned(), Cause::Start);
             return;
         }
         if !in_extra && let Err(error) = self.settle_files(&name) {
-            self.undo_fix(&key, in_extra, previous.as_deref());
+            self.put_options_back(&before);
             self.save();
             self.unsaved_spot = self.unsaved.then_some(spot);
             self.refused(Kind::Game, words::changes_error(&error), Cause::Start);
@@ -183,28 +180,16 @@ impl Worker {
         self.begin(Kind::Game);
     }
 
-    /// Puts the option `name` back to `previous` in the window's settings and the state's.
-    fn undo_fix(&mut self, name: &str, in_extra: bool, previous: Option<&str>) {
-        let restore = |target: &mut std::collections::BTreeMap<String, String>| match previous {
-            Some(value) => {
-                target.insert(name.to_owned(), value.to_owned());
-            }
-            None => {
-                target.remove(name);
-            }
-        };
-        if in_extra {
-            restore(&mut self.more.extra_variables);
-        } else {
-            restore(&mut self.more.profile_switches);
-        }
-        if let Some(state) = self.state.as_mut() {
-            let settings = state.settings_mut();
-            if in_extra {
-                restore(&mut settings.extra_variables);
-            } else {
-                restore(&mut settings.profile_switches);
-            }
+    /// Puts what the person set for larp's options back to what `before` held, in the window's
+    /// settings and the state's, after a change of them that could not be carried out.
+    pub(super) fn put_options_back(&mut self, before: &Settings) {
+        let state = self.state.as_mut().map(State::settings_mut);
+        for settings in std::iter::once(&mut self.more).chain(state) {
+            settings
+                .profile_switches
+                .clone_from(&before.profile_switches);
+            settings.decisions.clone_from(&before.decisions);
+            settings.extra_variables.clone_from(&before.extra_variables);
         }
     }
 

@@ -410,6 +410,23 @@ fn two_windows_changes_of_one_list_or_map_both_stand() {
         variables(&[("KEPT", "9"), ("MOVED", "2"), ("NEW", "1"), ("OTHER", "1")])
     );
 
+    // A count goes on from the other window's: going back to a lower one would hide a decision.
+    let decided = |entries: &[(&str, u64)]| {
+        let mut settings = Settings::default();
+        settings.decisions = entries
+            .iter()
+            .map(|&(name, count)| (name.to_owned(), count))
+            .collect();
+        settings
+    };
+    let read = decided(&[("gamma", 2), ("stretch", 1)]);
+    let mine = decided(&[("gamma", 3), ("stretch", 1), ("scale", 1)]);
+    let file = decided(&[("gamma", 6), ("stretch", 4)]);
+    assert_eq!(
+        mine.on_top_of(&read, file),
+        decided(&[("gamma", 7), ("stretch", 4), ("scale", 1)])
+    );
+
     let folders = |entries: &[(&str, bool)]| {
         let mut settings = Settings::default();
         settings.extra_folders = entries
@@ -1288,10 +1305,12 @@ fn back_to_recommended_restores_one_section_and_leaves_the_rest() {
                 expected.microphone = false;
                 expected.profile = Profile::automatic();
                 expected.profile_switches.clear();
+                expected.decided("*");
             }
             Section::Graphics => {
                 expected.profile = Profile::automatic();
                 expected.profile_switches.clear();
+                expected.decided("*");
             }
             Section::Folders => {
                 expected.data_folder = None;
@@ -4236,6 +4255,7 @@ fn back_to_recommended_of_graphics_clears_changes_and_keeps_own_presets() {
     let mut expected = settings.clone();
     expected.profile = Profile::automatic();
     expected.profile_switches.clear();
+    expected.decided("*");
     assert!(settings.reset(Section::Graphics));
     assert_eq!(settings, expected);
     assert_eq!(settings.own_presets, expected.own_presets);

@@ -33,6 +33,8 @@ const KEPT_SUFFIX: &str = ".unreadable";
 const VERSION: u32 = 1;
 /// The interface as designed, in percent.
 const INTERFACE_SIZE: u16 = 100;
+/// The entry of [`Settings::decisions`] that counts for every option; no option has this name.
+const EVERY_OPTION: &str = "*";
 
 /// One save at a time in this process, so two threads never share the temporary file.
 static SAVE: Mutex<()> = Mutex::new(());
@@ -75,6 +77,11 @@ pub struct Settings {
     pub profile: Profile,
     /// The profile's single switches the person changed by hand.
     pub profile_switches: BTreeMap<String, String>,
+    /// How often the person decided about each option, by its name, and about all of them at once
+    /// under [`EVERY_OPTION`]. Saving a preset takes a change out of `profile_switches` as taking
+    /// it back does, and only the second is counted here.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub decisions: BTreeMap<String, u64>,
     /// Presets the person saved of their own, in the order they were saved.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub own_presets: Vec<OwnPreset>,
@@ -152,6 +159,7 @@ impl Default for Settings {
             lists_off: false,
             profile: Profile::automatic(),
             profile_switches: BTreeMap::new(),
+            decisions: BTreeMap::new(),
             own_presets: Vec::new(),
             proton: Proton::tested(),
             wayland_driver_options: BTreeMap::new(),
@@ -419,7 +427,26 @@ impl Settings {
                 self.confirmed_larp = None;
             }
         }
+        if self.profile != before.profile || self.profile_switches != before.profile_switches {
+            self.decided(EVERY_OPTION);
+        }
         *self != before
+    }
+
+    /// Counts a decision of the person's about the option `name`: a change set or taken back on
+    /// the page, one kept from the game, or one an import or the crash panel brought. Whoever
+    /// changes `profile_switches` for one of these calls it.
+    pub fn decided(&mut self, name: &str) {
+        let count = self.decisions.entry(name.to_owned()).or_default();
+        *count = count.saturating_add(1);
+    }
+
+    /// How often the person has decided about the option `name`, alone or with every other.
+    pub(crate) fn decisions_on(&self, name: &str) -> u64 {
+        [name, EVERY_OPTION]
+            .into_iter()
+            .filter_map(|name| self.decisions.get(name))
+            .fold(0, |sum, count| sum.saturating_add(*count))
     }
 
     /// Takes over what a person sets on the pages of a window from the window's own copy, `window`.
@@ -449,6 +476,7 @@ impl Settings {
             lists_off,
             profile,
             profile_switches,
+            decisions,
             own_presets,
             proton,
             wayland_driver_options,
@@ -470,6 +498,7 @@ impl Settings {
         self.lists_off = *lists_off;
         self.profile.clone_from(profile);
         self.profile_switches.clone_from(profile_switches);
+        self.decisions.clone_from(decisions);
         self.own_presets.clone_from(own_presets);
         self.proton.clone_from(proton);
         self.wayland_driver_options
@@ -543,6 +572,7 @@ impl Settings {
                 &read.profile_switches,
                 file.profile_switches,
             ),
+            decisions: added_counts(self.decisions, &read.decisions, file.decisions),
             own_presets: changed(self.own_presets, &read.own_presets, file.own_presets),
             proton: changed(self.proton, &read.proton, file.proton),
             wayland_driver_options: changed_entries(
@@ -663,6 +693,23 @@ fn changed_entries<K: Ord, V: PartialEq>(
     for (key, value) in mine {
         if read.get(&key) != Some(&value) {
             file.insert(key, value);
+        }
+    }
+    file
+}
+
+/// What was counted here since the file was `read`, on top of what the `file` counts by now: a count
+/// never goes back.
+fn added_counts(
+    mine: BTreeMap<String, u64>,
+    read: &BTreeMap<String, u64>,
+    mut file: BTreeMap<String, u64>,
+) -> BTreeMap<String, u64> {
+    for (name, count) in mine {
+        let added = count.saturating_sub(read.get(&name).copied().unwrap_or(0));
+        if added > 0 {
+            let counted = file.entry(name).or_default();
+            *counted = counted.saturating_add(added);
         }
     }
     file

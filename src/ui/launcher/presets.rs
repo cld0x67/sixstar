@@ -285,13 +285,14 @@ impl Worker {
                 let skipped = import.skipped;
                 let proton_switches = !import.switch_decided.is_empty();
                 import.apply(&mut self.more.profile_switches);
+                for setting in &import.settings {
+                    self.more.decided(setting.name());
+                }
                 self.graphics_notice = Some(GraphicsNotice {
                     text: words::import_done(imported, skipped, proton_switches),
                     failed: false,
                 });
                 self.changed(Spot::Preset);
-                // Imported values change which settings differ from the game's files.
-                self.files_moved();
             }
             Err(problem) => {
                 self.graphics_notice = Some(GraphicsNotice {
