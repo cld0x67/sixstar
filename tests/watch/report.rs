@@ -86,6 +86,7 @@ fn the_report_holds_the_versions_the_card_the_verdict_and_the_lines_without_the_
         larp: "v1.3.0",
         proton: "GE-Proton10-25",
         card: Some(&card()),
+        lists: None,
     };
     let time = "2026-12-13T09:00:00.000000Z  INFO larp_gpu::host:";
     let wanted = format!(
@@ -118,6 +119,7 @@ fn the_report_names_each_verdict_and_a_missing_card() {
         larp: "v1.3.0",
         proton: "GE-Proton10-25",
         card: None,
+        lists: None,
     };
     let cases = [
         (
@@ -171,6 +173,7 @@ fn a_stop_by_the_controller_watch_is_not_the_persons() {
         larp: "v1.3.0",
         proton: "GE-Proton10-25",
         card: None,
+        lists: None,
     };
     let wanted = format!(
         "{BEST_EFFORT}\nlauncher: sixstar {}\nlarp: v1.3.0\nProton: GE-Proton10-25\ncard: \
@@ -198,6 +201,7 @@ fn names_the_system_does_not_give_take_nothing_out() {
         larp: "v1.3.0",
         proton: "GE-Proton10-25",
         card: None,
+        lists: None,
     };
     let wanted = format!(
         "{BEST_EFFORT}\nlauncher: sixstar {}\nlarp: v1.3.0\nProton: GE-Proton10-25\ncard: \
@@ -209,6 +213,29 @@ fn names_the_system_does_not_give_take_nothing_out() {
         .end(Ended::ByItself { code: None })
         .report(&about, &nobody, false);
     assert_eq!(report, wanted);
+}
+
+/// The report holds the lists switch and what its start let through, apart from the log's last
+/// lines, with the person's home folder hidden there too.
+#[test]
+fn the_report_names_the_lists_switch_and_what_it_let_through() {
+    let (_folder, log) = log();
+    let watch = Watch::new(log, Instant::now());
+    let about = About {
+        larp: "v1.3.0",
+        proton: "GE-Proton10-25",
+        card: None,
+        lists: Some("off, let through: variables MANGOHUD; older Proton /home/zebra/GE-Proton9-27"),
+    };
+    let report = watch.end(Ended::Stopped).report(&about, &zebra(), false);
+    assert!(
+        report.contains(
+            "lists: off, let through: variables MANGOHUD; older Proton ~/GE-Proton9-27\nverdict: \
+             stopped by the person\n"
+        ),
+        "{report:?}"
+    );
+    assert!(!report.contains("/home/zebra"), "{report:?}");
 }
 
 #[test]

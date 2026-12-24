@@ -7,7 +7,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use sixstar::engine::hardware::Sandbox;
 use sixstar::engine::state::{ExtraFolder, Proton, Settings};
-use sixstar::ui::{Event, LogText, Page, ProtonSwitch, Screen, Section, Stage, Variable};
+use sixstar::ui::{
+    Event, LogText, Page, ProtonSwitch, Screen, Section, Stage, Variable, VariableRow,
+};
 
 use crate::{FakeCheck, Home, Run};
 
@@ -74,9 +76,11 @@ fn values_come_from_the_settings_file_and_go_back_to_it() {
     );
     assert_eq!(
         shown.proton.variables,
-        [Variable {
+        [VariableRow {
             name: "LARP_HDR".into(),
-            value: "1".into()
+            value: "1".into(),
+            line: String::new(),
+            dimmed: false,
         }]
     );
     assert!(shown.proton.changed);

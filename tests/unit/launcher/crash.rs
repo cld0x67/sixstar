@@ -81,6 +81,7 @@ fn a_fix_is_offered_for_the_official_larp_alone() {
                 &worker.more,
             ),
             choice: None,
+            lists: None,
         };
         worker.after = Some(After {
             stage: Stage::Crashed(Vec::new()),
@@ -141,6 +142,7 @@ fn the_copied_report_leaves_the_link_out() {
             &worker.more,
         ),
         choice: None,
+        lists: None,
     };
     let mut outcome = native_crash();
     outcome

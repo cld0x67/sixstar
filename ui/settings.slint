@@ -27,7 +27,7 @@ export enum SectionView {
 /// A control of Settings.
 export enum SpotView {
     none, proton-version, raw-input, no-frame, hdr, ntsync, variables, extra-folders, writable,
-    daily, sandbox, preset, interface-size, start-maximized, recommended
+    daily, sandbox, lists-off, preset, interface-size, start-maximized, recommended
 }
 
 /// One option whose value changed in the game.
@@ -51,6 +51,13 @@ export struct FolderView {
     path: string,
     writable: bool,
     problem: string,
+}
+
+/// One saved variable entry of the Proton page, with the line that says what the start does with it.
+export struct VariableView {
+    text: string,
+    line: string,
+    dimmed: bool,
 }
 
 /// The newer launcher the Download button is drawn for, which its click hands back.
@@ -77,6 +84,8 @@ export global SettingsView {
     in property <[PartView]> game-parts;
     in property <[PartView]> window-parts;
     in property <bool> sandbox-off;
+    /// The switch over the lists SixStar refuses by, in Advanced.
+    in property <bool> lists-off;
 
     in property <[string]> builds;
     in property <int> build;
@@ -86,8 +95,8 @@ export global SettingsView {
     in property <bool> no-frame;
     in property <bool> hdr;
     in property <bool> ntsync;
-    /// Each as `NAME=value`.
-    in property <[string]> variables;
+    /// Each entry, its quiet line and whether it is dimmed.
+    in property <[VariableView]> variables;
     in property <bool> proton-changed;
     /// Why OPEN WINECFG and RESET can't be used now; empty while they can.
     in property <string> tools-unavailable;
@@ -151,6 +160,17 @@ export global SettingsView {
     in property <string> graphics-form-problem;
     in property <string> graphics-notice;
     in property <bool> graphics-notice-failed;
+    /// The row the last added setting set, and the count of the ask.
+    in property <int> graphics-reveal-row;
+    in property <int> graphics-reveal-serial;
+    /// The ADD SETTING row while it stands on the page.
+    in property <int> graphics-add-row;
+    /// The form for a setting of larp's is open, and why its boxes refused the last try.
+    in-out property <bool> adding-setting;
+    in-out property <string> setting-refused;
+    /// The box of one of the person's own settings that refused what was typed into it.
+    in-out property <string> setting-row-refused-name;
+    in-out property <string> setting-row-refused-text;
     in property <bool> advanced-changed;
 
     /// The question about settings changed in the game.
@@ -210,6 +230,8 @@ export global SettingsView {
     callback cancel-launcher();
     callback relaunch();
     callback daily-check(on: bool);
+    /// The person confirmed the lists switch: `true` only after the question.
+    callback lists-off-asked(off: bool);
     /// The person confirmed the link to use as larp's source, after the warning.
     callback use-larp-source(link: string);
     /// Sets the setting `name` to `value`, as the person's single change.
@@ -217,6 +239,12 @@ export global SettingsView {
     /// Removes the person's single change to the setting `name`, putting its row back to the
     /// chosen preset's value.
     callback undo-graphics(name: string);
+    /// Adds a setting of larp's that the table lacks, under the file the form picked.
+    callback add-setting(file: int, name: string, value: string);
+    /// Sets the person's own setting `name` to `value`, checked where it is typed.
+    callback set-setting-value(name: string, value: string);
+    /// Removes the person's own setting `name`.
+    callback remove-setting(name: string);
     callback save-as-preset();
     callback open-rename-preset();
     callback update-preset();
@@ -618,7 +646,9 @@ component ProtonSection inherits VerticalLayout {
     }
 
     for variable[index] in SettingsView.variables: Row {
-        label: variable;
+        label: variable.text;
+        line: variable.line;
+        dimmed: variable.dimmed;
         label-wrap: char-wrap;
         least-height: root.row-height;
         controls-width: remove.width + 16 * Size.px;
@@ -629,7 +659,7 @@ component ProtonSection inherits VerticalLayout {
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             //the button and the name a screen reader says for it.
             text: "REMOVE";
-            name: "Remove " + variable;
+            name: "Remove " + variable.text;
             // Its row goes: the keyboard moves to the button that adds one.
             activated => {
                 add.take-focus();
@@ -947,7 +977,7 @@ component AdvancedSection inherits VerticalLayout {
         problem: SettingsView.under("", SpotView.sandbox);
         least-height: Size.at(47, 60);
         controls-width: 56 * Size.px;
-        last: true;
+        last: false;
 
         Switch {
             name: "Sandbox";
@@ -964,6 +994,39 @@ component AdvancedSection inherits VerticalLayout {
                     SettingsView.sandbox-off-asked(false);
                 } else {
                     Question.ask(Asking.sandbox-off);
+                }
+            }
+        }
+    }
+
+    Row {
+        // PLACEHOLDER(copy): the switch over the lists SixStar refuses by, in Advanced.
+        label: "Settings SixStar doesn't know";
+        // PLACEHOLDER(copy): what the switch lets through while it is off, and while it is on.
+        line: SettingsView.lists-off
+            ? "SixStar passes on whatever you type. The game may not start."
+            : "SixStar refuses variables, larp settings and Proton versions it doesn't know.";
+        problem: SettingsView.under("", SpotView.lists-off);
+        least-height: Size.at(47, 60);
+        controls-width: 56 * Size.px;
+        last: true;
+
+        Switch {
+            // PLACEHOLDER(copy): what a screen reader calls the switch over the lists.
+            name: "Settings SixStar doesn't know";
+            on: SettingsView.lists-off;
+            property <bool> asking: Question.asking == Asking.lists-off;
+            // The answer gives the keyboard back here.
+            changed asking => {
+                if (!self.asking) {
+                    self.take-focus();
+                }
+            }
+            activated => {
+                if (SettingsView.lists-off) {
+                    SettingsView.lists-off-asked(false);
+                } else {
+                    Question.ask(Asking.lists-off);
                 }
             }
         }
@@ -1269,6 +1332,10 @@ export component SettingsPage inherits Rectangle {
         SettingsView.adding-variable = false;
         SettingsView.name-refused = "";
         SettingsView.value-refused = "";
+        SettingsView.adding-setting = false;
+        SettingsView.setting-refused = "";
+        SettingsView.setting-row-refused-name = "";
+        SettingsView.setting-row-refused-text = "";
         SourcesView.adding = -1;
         SourcesView.add-refused = "";
         SourcesView.link-refused = "";
@@ -1493,6 +1560,13 @@ export component SettingsPage inherits Rectangle {
         notice: SettingsView.under(SettingsView.graphics-notice, SpotView.preset);
         notice-failed: SettingsView.graphics-notice-failed
             || SettingsView.unsaved-at == SpotView.preset;
+        adding-setting: SettingsView.adding-setting;
+        add-problem: SettingsView.setting-refused;
+        row-refusal-name: SettingsView.setting-row-refused-name;
+        row-refusal-text: SettingsView.setting-row-refused-text;
+        reveal-row: SettingsView.graphics-reveal-row;
+        reveal-serial: SettingsView.graphics-reveal-serial;
+        add-row: SettingsView.graphics-add-row;
         recommended => {
             SettingsView.recommended(SectionView.graphics);
         }
@@ -1504,6 +1578,30 @@ export component SettingsPage inherits Rectangle {
         }
         undo-graphics(name) => {
             SettingsView.undo-graphics(name);
+        }
+        set-setting-value(name, value) => {
+            SettingsView.set-setting-value(name, value);
+        }
+        row-edited => {
+            SettingsView.setting-row-refused-name = "";
+            SettingsView.setting-row-refused-text = "";
+        }
+        remove-setting(name) => {
+            SettingsView.remove-setting(name);
+        }
+        open-custom-form => {
+            SettingsView.setting-refused = "";
+            SettingsView.adding-setting = true;
+        }
+        close-custom-form => {
+            SettingsView.setting-refused = "";
+            SettingsView.adding-setting = false;
+        }
+        form-edited => {
+            SettingsView.setting-refused = "";
+        }
+        add-custom(file, name, value) => {
+            SettingsView.add-setting(file, name, value);
         }
         open-proton => {
             SettingsView.show-section(SectionView.proton);
@@ -1586,6 +1684,28 @@ export component SettingsPage inherits Rectangle {
 
 /// The question that stands over every page while one is asked.
 export component Questions inherits Rectangle {
+    if Question.asking == Asking.lists-off: QuestionBox {
+        // PLACEHOLDER(copy): the title of the warning before the lists switch turns on.
+        title: "Turn on settings SixStar doesn't know?";
+        // PLACEHOLDER(copy): the warning: what it lets through, the game's risk, an older Proton
+        // with the sandbox off, and what stays checked.
+        text: "SixStar will pass on variables, larp settings and Proton versions it doesn't know. The game may not start or may run badly. With the sandbox off, an older Proton may download its own runtime. Downloads and the signed list stay checked.";
+        // PLACEHOLDER(copy): the safe answer of the lists switch question.
+        safe-text: "CANCEL";
+        // PLACEHOLDER(copy): what a screen reader calls the safe answer.
+        safe-name: "Cancel";
+        // PLACEHOLDER(copy): the risky answer of the lists switch question.
+        risky-text: "TURN ON";
+        // PLACEHOLDER(copy): what a screen reader calls the risky answer.
+        risky-name: "Turn on";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                SettingsView.lists-off-asked(true);
+            }
+        }
+    }
+
     if Question.asking == Asking.sandbox-off: QuestionBox {
         title: "Turn the sandbox off?";
         text: "The game will be able to read and change all your files and reach the programs you run.";

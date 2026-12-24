@@ -1,0 +1,334 @@
+// The Graphics page's own settings: a row for one setting of larp's that the table lacks, and the
+// form that adds one in place.
+
+import { Size, Theme } from "theme.slint";
+import { FocusSpot, Hairline, Motion, Press, TextBox, TextButton } from "controls.slint";
+import { Label, Line, Picker } from "rows.slint";
+
+/// One of the person's own settings: its name, the file it goes into and who set it, its value in
+/// a box that saves on Enter, and REMOVE at the right end.
+export component CustomSettingRow inherits Rectangle {
+    in property <string> label;
+    in property <string> line;
+    /// Why the entry is left out of the start; empty while it is used.
+    in property <string> left-out;
+    in property <string> value;
+    in property <bool> dimmed;
+    in property <bool> locked;
+    in property <bool> last;
+    /// Why the value box refused what was typed; empty while it is fine.
+    in property <string> refusal;
+    in property <bool> wanted;
+    in property <bool> secondary-wanted;
+
+    callback submit(value: string);
+    callback remove();
+    callback focus-in();
+    callback focus-left();
+    callback secondary-focus-in();
+    callback secondary-focus-left();
+    callback edited();
+
+    private property <length> pad: 6 * Size.px;
+    private property <length> row-height: Size.at(38, 40);
+    private property <length> box-width:
+        min(180 * Size.px, max(110 * Size.px, root.width * 0.34));
+    private property <length> controls-width: root.box-width + 8 * Size.px + remove-button.width;
+    private property <length> base-height: max(root.row-height, words.preferred-height + 2 * root.pad);
+    private property <bool> field-focus: field.has-focus;
+
+    height: root.base-height
+        + (root.refusal == "" ? 0px : 2 * Size.px + refusal-text.preferred-height);
+
+    words := VerticalLayout {
+        x: 0;
+        y: round((root.base-height - self.height) / (2 * Size.px)) * Size.px;
+        width: max(0px, parent.width - root.controls-width - 8 * Size.px);
+        height: self.preferred-height;
+        spacing: 1 * Size.px;
+
+        Label {
+            text: root.label;
+            tone: root.dimmed ? Theme.body : Theme.white;
+            wrap: char-wrap;
+            font-weight: 600;
+            line-height-factor: 0.99;
+        }
+
+        if root.line != "": Line {
+            text: root.line;
+            font-size: Size.at(11, 12);
+            line-height-factor: 0.99;
+        }
+
+        if root.left-out != "": Line {
+            text: root.left-out;
+            font-size: Size.at(11, 12);
+            line-height-factor: 0.99;
+        }
+    }
+
+    box := Rectangle {
+        x: parent.width - root.controls-width;
+        y: round((root.base-height - self.height) / (2 * Size.px)) * Size.px;
+        width: root.box-width;
+        height: 26 * Size.px;
+        border-width: Size.edge;
+        border-radius: 2 * Size.px;
+        border-color: field.has-focus ? Theme.white : Theme.white.with-alpha(30%);
+        background: Theme.field;
+
+        animate border-color { duration: Motion.duration; easing: Motion.easing; }
+
+        field := TextBox {
+            x: 8 * Size.px;
+            width: parent.width - 2 * self.x;
+            height: parent.height;
+            // PLACEHOLDER(copy): what a screen reader calls the value box of an own setting.
+            name: "Value of " + root.label;
+            enabled: !root.locked && !root.dimmed;
+            opacity: root.locked || root.dimmed ? 0.55 : 1;
+            accepted => {
+                root.submit(self.text);
+            }
+            edited => {
+                root.edited();
+            }
+        }
+    }
+
+    init => {
+        field.text = root.value;
+        if (root.wanted) {
+            field.take-typing();
+        }
+    }
+    changed value => {
+        if (!field.has-focus) {
+            field.text = root.value;
+        }
+    }
+    changed wanted => {
+        if (root.wanted) {
+            field.take-typing();
+        }
+    }
+    changed field-focus => {
+        if (self.field-focus) {
+            root.focus-in();
+        } else {
+            root.focus-left();
+        }
+    }
+
+    remove-button := TextButton {
+        x: parent.width - self.width;
+        y: round((root.base-height - self.height) / (2 * Size.px)) * Size.px;
+        // PLACEHOLDER(copy): the button that removes one of the person's own settings.
+        text: "REMOVE";
+        // PLACEHOLDER(copy): what a screen reader calls the button that removes an own setting.
+        name: "Remove " + root.label;
+        enabled: !root.locked;
+        wanted: root.secondary-wanted;
+        activated => {
+            root.remove();
+        }
+        came => {
+            root.secondary-focus-in();
+        }
+        keyboard-left => {
+            root.secondary-focus-left();
+        }
+    }
+
+    refusal-text := Text {
+        visible: root.refusal != "";
+        x: parent.width - root.controls-width;
+        y: root.base-height + 2 * Size.px;
+        width: root.controls-width;
+        height: self.visible ? self.preferred-height : 0px;
+        text: root.refusal;
+        color: Theme.error;
+        font-size: Size.at(12, 13);
+        line-height-factor: 17 / 15.6;
+        letter-spacing: Theme.dashes(self.text);
+        wrap: word-wrap;
+    }
+
+    Hairline {
+        visible: !root.last;
+        y: parent.height - self.height;
+        strength: 18%;
+    }
+}
+
+/// A box to type one line into, with the app's field look and its focus ring in view.
+component FieldRow inherits Rectangle {
+    in property <string> name;
+    out property <string> text: input.text;
+
+    callback accepted();
+    callback edited();
+
+    height: 26 * Size.px;
+    border-width: Size.edge;
+    border-radius: 2 * Size.px;
+    border-color: input.has-focus ? Theme.white
+        : hover.has-hover ? Theme.white.with-alpha(56%) : Theme.white.with-alpha(30%);
+    background: Theme.field;
+
+    animate border-color { duration: Motion.duration; easing: Motion.easing; }
+
+    hover := TouchArea {
+        mouse-cursor: MouseCursor.text;
+
+        input := TextBox {
+            x: 8 * Size.px;
+            width: parent.width - 2 * self.x;
+            height: parent.height;
+            name: root.name;
+            accepted => {
+                root.accepted();
+            }
+            edited => {
+                root.edited();
+            }
+            changed has-focus => {
+                if (self.has-focus) {
+                    FocusSpot.reveal(
+                        self.absolute-position.x, self.absolute-position.y, self.height);
+                }
+            }
+        }
+    }
+
+    public function focus-it() {
+        input.focus();
+    }
+}
+
+/// The form that adds a setting of larp's: a picker for the file, boxes for the name and the value,
+/// ADD and CANCEL, and why larp's reader refuses it under the boxes. Escape closes it.
+export component AddSettingForm inherits FocusScope {
+    in property <string> problem;
+
+    callback submit(file: int, name: string, value: string);
+    callback closed();
+    callback edited();
+
+    // PLACEHOLDER(copy): the four files of larp's the form's picker offers.
+    private property <[string]> files: ["Picture", "Untested", "Menu", "Controls"];
+    private property <int> file: 0;
+
+    enabled: false;
+    key-pressed(event) => {
+        if (event.text == Key.Escape) {
+            Press.by-pointer = false;
+            root.closed();
+            return accept;
+        }
+        reject
+    }
+
+    height: 10 * Size.px + 26 * Size.px + 8 * Size.px + 26 * Size.px + 10 * Size.px
+        + (root.problem != "" ? 4 * Size.px + problems.preferred-height : 0px);
+
+    function add() {
+        root.submit(root.file, name.text, value.text);
+    }
+
+    fields-one := HorizontalLayout {
+        x: 0;
+        y: 10 * Size.px;
+        width: parent.width;
+        height: 26 * Size.px;
+        spacing: 10 * Size.px;
+
+        Rectangle {
+            width: 144 * Size.px;
+            height: 26 * Size.px;
+            Picker {
+                x: round((parent.width - self.width) / (2 * Size.px)) * Size.px;
+                y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+                arrow-size: Size.at(26, 28);
+                value: root.files[root.file];
+                chosen: root.file;
+                count: root.files.length;
+                // PLACEHOLDER(copy): the names a screen reader says for the file picker's arrows.
+                previous-name: "Previous setting file";
+                next-name: "Next setting file";
+                pick(index) => {
+                    root.file = index;
+                    root.edited();
+                }
+            }
+        }
+
+        name := FieldRow {
+            horizontal-stretch: 1;
+            // PLACEHOLDER(copy): what a screen reader calls the name box of the setting form.
+            name: "Setting name";
+            accepted => {
+                value.focus-it();
+            }
+            edited => {
+                root.edited();
+            }
+        }
+    }
+
+    fields-two := HorizontalLayout {
+        x: 0;
+        y: fields-one.y + fields-one.height + 8 * Size.px;
+        width: parent.width;
+        height: 26 * Size.px;
+        spacing: 10 * Size.px;
+
+        value := FieldRow {
+            horizontal-stretch: 1;
+            // PLACEHOLDER(copy): what a screen reader calls the value box of the setting form.
+            name: "Setting value";
+            accepted => {
+                Press.by-pointer = false;
+                root.add();
+            }
+            edited => {
+                root.edited();
+            }
+        }
+
+        TextButton {
+            // PLACEHOLDER(copy): the button that adds the setting of larp's from the form.
+            text: "ADD";
+            // PLACEHOLDER(copy): what a screen reader calls the button that adds the setting.
+            name: "Add setting to the page";
+            activated => {
+                root.add();
+            }
+        }
+
+        TextButton {
+            text: "CANCEL";
+            name: "Cancel";
+            activated => {
+                root.closed();
+            }
+        }
+    }
+
+    problems := VerticalLayout {
+        x: 0;
+        y: fields-two.y + fields-two.height + 4 * Size.px;
+        width: parent.width;
+        height: self.preferred-height;
+
+        if root.problem != "": Line {
+            text: root.problem;
+            color: Theme.error;
+        }
+    }
+
+    init => {
+        name.focus-it();
+    }
+}

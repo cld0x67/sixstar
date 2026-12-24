@@ -211,11 +211,13 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
     );
     for row in rows {
         match row.kind {
-            GraphicsKind::Option => {
+            GraphicsKind::Option | GraphicsKind::Custom => {
                 assert!(row.source.is_some(), "{row:?}");
                 assert!(!row.line.is_empty(), "{row:?}");
             }
-            GraphicsKind::Heading | GraphicsKind::Note => assert!(row.source.is_none(), "{row:?}"),
+            GraphicsKind::Heading | GraphicsKind::Note | GraphicsKind::CustomAdd => {
+                assert!(row.source.is_none(), "{row:?}");
+            }
         }
     }
 

@@ -179,6 +179,9 @@ pub(super) struct Started {
     pub(super) stopper: Stopper,
     /// The names of the saved entries the start left out.
     pub(super) left_out: Vec<String>,
+    /// The lists switch and what the start let through, as the copied report names them, when
+    /// the switch was on.
+    pub(super) lists: Option<String>,
     /// The desktop gave the game's window the plain connection.
     #[cfg(target_os = "linux")]
     pub(super) plain_window: bool,
@@ -410,6 +413,10 @@ impl Job {
         self.tell(Told::Started(Started {
             stopper: game.stopper(),
             left_out: left_out_names(&start),
+            lists: start
+                .overrides
+                .lists_off()
+                .then(|| crate::ui::words::report_lists(&start.let_through)),
             plain_window: matches!(game.window(), Some(WindowConnection::Plain(_))),
             withheld: start.withheld.clone(),
             fenced_controllers: matches!(start.isolation, Isolation::Sandbox(_))
@@ -481,6 +488,10 @@ impl Job {
         self.tell(Told::Started(Started {
             stopper: game.stopper(),
             left_out: left_out_names(&start),
+            lists: start
+                .overrides
+                .lists_off()
+                .then(|| crate::ui::words::report_lists(&start.let_through)),
         }));
         Ok(self.watch(game, session))
     }

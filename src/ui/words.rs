@@ -31,7 +31,7 @@ use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SO
 use crate::engine::launch;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::list::CardMaker;
-use crate::engine::list::{Date, Recompile, Refused};
+use crate::engine::list::{Date, Destination, Fault, Recompile, Refused};
 use crate::engine::preset::{self, Short};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::OtherCards;
@@ -3210,13 +3210,27 @@ const NOTHING_IMPORTED: &str = "Nothing was imported.";
 /// The line under the preset card after an import. `proton_switches` says a skipped name is one
 /// the Proton page's switches own.
 // PLACEHOLDER(copy): the line under the preset card after an import.
-pub(crate) fn import_done(imported: usize, skipped: usize, proton_switches: bool) -> String {
+pub(crate) fn import_done(
+    imported: usize,
+    skipped: usize,
+    proton_switches: bool,
+    custom: usize,
+) -> String {
     let setting = |count: usize| {
         if count == 1 {
             "1 setting".to_owned()
         } else {
             format!("{count} settings")
         }
+    };
+    let custom = if custom == 0 {
+        String::new()
+    } else if custom == 1 {
+        // PLACEHOLDER(copy): the line after an import, for the one setting the page doesn't know.
+        " 1 of them isn't on this page and stands under YOUR OWN SETTINGS.".to_owned()
+    } else {
+        // PLACEHOLDER(copy): the line after an import, for the settings the page doesn't know.
+        format!(" {custom} of them aren't on this page and stand under YOUR OWN SETTINGS.")
     };
     let reason = if proton_switches {
         format!(" {IMPORT_PROTON_SWITCHES}")
@@ -3231,16 +3245,16 @@ pub(crate) fn import_done(imported: usize, skipped: usize, proton_switches: bool
         };
     }
     if skipped == 0 {
-        format!("Imported {}!", setting(imported))
+        format!("Imported {}!{custom}", setting(imported))
     } else if proton_switches {
         format!(
-            "Imported {}. {} left out. {IMPORT_PROTON_SWITCHES}",
+            "Imported {}. {} left out. {IMPORT_PROTON_SWITCHES}{custom}",
             setting(imported),
             setting(skipped)
         )
     } else {
         format!(
-            "Imported {}. {} left out.",
+            "Imported {}. {} left out.{custom}",
             setting(imported),
             setting(skipped)
         )
@@ -3386,6 +3400,134 @@ pub(crate) fn graphics_default_value() -> &'static str {
 // PLACEHOLDER(copy): the sentence that opens each untested group on the Graphics page.
 pub(crate) fn graphics_untested() -> &'static str {
     "Untested by larp."
+}
+
+/// The heading over the person's own settings of larp's that the table lacks.
+// PLACEHOLDER(copy): the heading over the person's own settings on the Graphics page.
+pub(crate) const YOUR_OWN_SETTINGS: &str = "YOUR OWN SETTINGS";
+
+/// The quiet line that opens the form for a setting of larp's that isn't on the page.
+// PLACEHOLDER(copy): the quiet line before ADD SETTING on the Graphics page.
+pub(crate) fn add_setting_line() -> &'static str {
+    "A setting of larp's that isn't on this page."
+}
+
+/// The file a custom setting goes into, as the person picks and reads it.
+// PLACEHOLDER(copy): the four files a custom setting's quiet line and form picker name.
+pub(crate) fn setting_file(destination: Destination) -> &'static str {
+    match destination {
+        Destination::Picture => "Picture",
+        Destination::Untested => "Untested",
+        Destination::Layer => "Layer",
+        Destination::MenuStyle => "Menu",
+        Destination::Controls => "Controls",
+    }
+}
+
+/// The quiet line under one of the person's own settings: the file it goes into and who set it.
+// PLACEHOLDER(copy): the quiet line under one of the person's own settings, with its file.
+pub(crate) fn custom_setting_line(destination: Destination, by: Source) -> String {
+    format!("{} - {}", setting_file(destination), source(by))
+}
+
+/// What a start or the page says of an entry one of the lists still refuses.
+// PLACEHOLDER(copy): the reason after "Left out: " for a saved entry a list refuses.
+pub(crate) fn left_out_fault(fault: &Fault) -> String {
+    match fault {
+        Fault::Shape(shape) if shape.starts_with("the batch file") => {
+            "larp's start can't hold that value as typed.".to_owned()
+        }
+        Fault::Shape(_) => "larp wouldn't read that back as typed.".to_owned(),
+        Fault::Empty { field } => format!("The {field} is empty."),
+        Fault::TooLong {
+            field,
+            length,
+            limit,
+        } => format!("The {field} has {length} characters, more than {limit}."),
+        Fault::Hidden { field } => format!("The {field} has a hidden character. Take it out."),
+        Fault::Word {
+            field: "setting", ..
+        } => "larp's file can't hold that setting name.".to_owned(),
+        Fault::Word { field, .. } => format!("That {field} isn't a plain word."),
+        Fault::UnknownSetting(name) => {
+            format!("SixStar doesn't know the setting {}", printable_name(name))
+        }
+        Fault::Value { name, .. } => format!("The setting {name} doesn't take that value."),
+        // PLACEHOLDER(copy): what is said of an entry a list refuses for another reason.
+        _ => "That entry can't be used.".to_owned(),
+    }
+}
+
+fn printable_name(name: &str) -> String {
+    let name = printable(name);
+    if name.is_empty() {
+        String::new()
+    } else {
+        format!("\"{name}\"")
+    }
+}
+
+/// Why one of the person's own settings on the Graphics page is refused, or left out.
+pub(crate) fn setting_left_out(fault: &Fault) -> String {
+    match fault {
+        Fault::UnknownSetting(_) => {
+            // PLACEHOLDER(copy): the reason a saved setting of the person's is left out.
+            "SixStar doesn't know this setting. Turn the switch on in Advanced to use it."
+                .to_owned()
+        }
+        other => left_out_fault(other),
+    }
+}
+
+/// Why the Graphics page's form refuses a setting of larp's.
+pub(crate) fn setting_refused(fault: &Fault) -> String {
+    match fault {
+        Fault::UnknownSetting(_) => {
+            // PLACEHOLDER(copy): the reason the form refuses a setting name the table lacks.
+            "SixStar doesn't know this setting. Turn the switch on in Advanced to add it."
+                .to_owned()
+        }
+        other => left_out_fault(other),
+    }
+}
+
+// PLACEHOLDER(copy): the reason the form refuses a setting the Graphics page has no row for.
+pub(crate) const SETTING_NOT_ON_PAGE: &str = "That setting isn't on the Graphics page.";
+
+// PLACEHOLDER(copy): the line under a variable entry that SixStar's own value wins over.
+#[cfg(target_os = "linux")]
+pub(crate) const VARIABLE_TAKEN: &str = "SixStar sets this one itself. Yours isn't used.";
+
+// PLACEHOLDER(copy): the line under a variable entry that goes into larp's settings file.
+#[cfg(target_os = "linux")]
+pub(crate) const VARIABLE_FILE: &str = "Sets larp's setting in its settings file.";
+
+// PLACEHOLDER(copy): what stands before the reason of an entry left out of a start.
+pub(crate) const LEFT_OUT: &str = "Left out: ";
+
+/// Why a saved variable entry of the Proton page is left out of a start.
+#[cfg(target_os = "linux")]
+pub(crate) fn variable_left_out(fault: &Fault) -> String {
+    match fault {
+        Fault::UnknownSetting(name) => refused_variable(&printable(name)),
+        other => left_out_fault(other),
+    }
+}
+
+/// A build label in the Proton picker: `untested` stands behind the name the list would refuse.
+// PLACEHOLDER(copy): the mark behind a Proton the list would refuse, while the switch is on.
+pub(crate) fn proton_build_label(name: &str, untested: bool) -> String {
+    if untested {
+        format!("{name} untested")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The line a copied report holds for the lists switch and what a start let through.
+// PLACEHOLDER(copy): the copied report's line for the lists switch and what its start let through.
+pub(crate) fn report_lists(let_through: &crate::engine::list::LetThrough) -> String {
+    format!("off, let through: {let_through}")
 }
 
 /// How long ago `then` was. The window has no time zone, so it never names a time of day.
@@ -5354,8 +5496,8 @@ mod tests {
     /// the skipped count and the reason, not that nothing happened at all.
     #[test]
     fn an_import_of_only_left_out_names_does_not_say_nothing_happened() {
-        let skipped_one = import_done(0, 1, true);
-        let imported_one = import_done(5, 1, true);
+        let skipped_one = import_done(0, 1, true, 0);
+        let imported_one = import_done(5, 1, true, 0);
         let suffix = imported_one
             .strip_prefix("Imported 5 settings.")
             .expect("the count first");
@@ -5367,6 +5509,6 @@ mod tests {
             skipped_one.ends_with(suffix),
             "the skipped count and reason follow the prefix: {skipped_one:?}"
         );
-        assert_ne!(skipped_one, import_done(0, 1, false));
+        assert_ne!(skipped_one, import_done(0, 1, false, 0));
     }
 }

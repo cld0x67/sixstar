@@ -33,7 +33,6 @@ pub use setting::{
     ALLOWED, Allowed, Control, DefaultValue, Destination, F10, Heading, LetThrough, Overrides,
     Place, Setting, Values, Variable,
 };
-#[cfg(any(target_os = "linux", windows))]
 pub(crate) use setting::{Typed, custom_text, custom_valid, escaped, split_custom};
 
 const FILE: &str = "list.json";

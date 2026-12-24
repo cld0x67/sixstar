@@ -10,17 +10,18 @@ use std::time::SystemTime;
 
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 
-use crate::engine::list::{Fault, Setting};
 use crate::engine::update::LauncherOffer;
 use crate::markup::{
     AppWindow, BuildCardView, BuildsView, ChangedRowView, FolderBoxView, FolderView,
     GraphicsControlKind, GraphicsRowKind, GraphicsRowView, LauncherOfferView, PageView, PartView,
-    PresetFormKind, RunView, SectionView, SettingsView, SourcesView, SpotView,
+    PresetFormKind, RunView, SectionView, SettingsView, SourcesView, SpotView, VariableView,
 };
+use crate::ui::launcher::lists::{self, RefusalField};
 use crate::ui::screen::{
     BuildCard, BuildRef, BuildSource, BuildWork, Builds, ChangesQuestion, Event, FolderBox,
     GraphicsControl, GraphicsForm, GraphicsKind, LauncherAction, LogLines, LogText, Logs, More,
-    NewLauncher, Page, Platform, Progress, ProtonSwitch, Screen, Section, Spot, Variable,
+    NewLauncher, Page, Platform, Progress, ProtonSwitch, Screen, Section, SettingFile, Spot,
+    Variable,
 };
 use crate::ui::view::{log_line, printable, printable_lines, replace};
 use crate::ui::words;
@@ -86,8 +87,9 @@ fn show_places(view: &SettingsView<'_>, screen: &Screen) {
     view.set_saves_here(Page::Saves.is_here() && screen.platform != Platform::MacOs);
     let sandboxed = screen.platform == Platform::Linux;
     let has_controls = |section| match section {
-        // Linux's alone: the Proton page, and the sandbox's own switch under Advanced.
-        Section::Proton | Section::Advanced => sandboxed,
+        // Linux's alone: the Proton page. Advanced holds the lists switch everywhere, and the
+        // sandbox's own switch on Linux alone.
+        Section::Proton => sandboxed,
         // Their engines are made for Linux and Windows alone.
         Section::Storage | Section::AddToSteam => screen.platform != Platform::MacOs,
         _ => true,
@@ -254,6 +256,7 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
         Some(Spot::Writable(index)) => (SpotView::Writable, i32::try_from(index).unwrap_or(-1)),
         Some(Spot::DailyCheck) => (SpotView::Daily, 0),
         Some(Spot::Sandbox) => (SpotView::Sandbox, 0),
+        Some(Spot::ListsOff) => (SpotView::ListsOff, 0),
         Some(Spot::Preset) => (SpotView::Preset, 0),
         Some(Spot::InterfaceSize) => (SpotView::InterfaceSize, 0),
         Some(Spot::StartMaximized) => (SpotView::StartMaximized, 0),
@@ -332,7 +335,7 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
         proton
             .builds
             .iter()
-            .map(|build| printable(&build.name).into())
+            .map(|build| printable(&words::proton_build_label(&build.name, build.untested)).into())
             .collect(),
         |model| view.set_builds(model),
     );
@@ -355,7 +358,11 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
         proton
             .variables
             .iter()
-            .map(|Variable { name, value }| printable(&format!("{name}={value}")).into())
+            .map(|variable| VariableView {
+                text: printable(&format!("{}={}", variable.name, variable.value)).into(),
+                line: printable(&variable.line).into(),
+                dimmed: variable.dimmed,
+            })
             .collect(),
         |model| view.set_variables(model),
     );
@@ -435,16 +442,20 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
                     format!("{problem}\n{}", words::NOT_SAVED)
                 };
             }
-            let last = more
-                .graphics
-                .rows
-                .get(index + 1)
-                .is_none_or(|next| next.kind != GraphicsKind::Option);
+            let last = row.kind == GraphicsKind::CustomAdd
+                || more.graphics.rows.get(index + 1).is_none_or(|next| {
+                    !matches!(
+                        next.kind,
+                        GraphicsKind::Option | GraphicsKind::Custom | GraphicsKind::CustomAdd
+                    )
+                });
             GraphicsRowView {
                 kind: match row.kind {
                     GraphicsKind::Heading => GraphicsRowKind::Heading,
                     GraphicsKind::Note => GraphicsRowKind::Note,
                     GraphicsKind::Option => GraphicsRowKind::Option,
+                    GraphicsKind::Custom => GraphicsRowKind::Custom,
+                    GraphicsKind::CustomAdd => GraphicsRowKind::CustomAdd,
                 },
                 label: printable(&row.label).into(),
                 line: printable(&row.line).into(),
@@ -455,6 +466,7 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
                     GraphicsControl::Switch => GraphicsControlKind::Switch,
                     GraphicsControl::Picker => GraphicsControlKind::Picker,
                     GraphicsControl::Slider => GraphicsControlKind::Slider,
+                    GraphicsControl::Button => GraphicsControlKind::Button,
                 },
                 value: printable(&row.value).into(),
                 choices: ModelRc::new(VecModel::from(
@@ -481,6 +493,9 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
                 changed: row.changed,
                 undo: row.undo,
                 proton: row.proton,
+                dimmed: row.dimmed,
+                left_out: printable(&row.left_out.clone().unwrap_or_default()).into(),
+                remove: row.remove,
                 last,
                 next_focus: row.next_focus,
                 prev_focus: row.prev_focus,
@@ -535,9 +550,23 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
         graphics.notice.as_ref().map(|notice| notice.text.as_str()),
     ));
     view.set_graphics_notice_failed(graphics.notice.as_ref().is_some_and(|notice| notice.failed));
+    view.set_graphics_reveal_row(
+        graphics
+            .reveal
+            .and_then(|row| i32::try_from(row).ok())
+            .unwrap_or(-1),
+    );
+    view.set_graphics_reveal_serial(i32::try_from(graphics.reveal_serial).unwrap_or(i32::MAX));
+    view.set_graphics_add_row(
+        graphics
+            .custom_add_row
+            .and_then(|row| i32::try_from(row).ok())
+            .unwrap_or(-1),
+    );
 
     let advanced = &more.advanced;
     view.set_sandbox_off(advanced.sandbox_off);
+    view.set_lists_off(advanced.lists_off);
     view.set_advanced_changed(advanced.changed);
 
     // The window itself shows the interface sizes on offer and the one drawn: its display has a
@@ -877,11 +906,16 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
                 return;
             };
             let view = window.global::<SettingsView<'_>>();
-            let (name, value) = (name.trim(), value.trim());
+            let lists_off = view.get_lists_off();
+            let (name, value) = if lists_off {
+                (name.as_str(), value.as_str())
+            } else {
+                (name.trim(), value.trim())
+            };
             if name.is_empty() {
                 return;
             }
-            let (name_refused, value_refused) = match Setting::for_launch(name, value) {
+            match lists::variable_stored_name(name, value, lists_off) {
                 Ok(_) => {
                     view.set_name_refused(SharedString::new());
                     view.set_value_refused(SharedString::new());
@@ -890,16 +924,83 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
                         name: name.to_owned(),
                         value: value.to_owned(),
                     }));
-                    return;
                 }
-                Err(Fault::UnknownSetting(_)) => {
-                    (words::refused_variable(&printable(name)), String::new())
+                Err((field, refusal)) => {
+                    let (name_refused, value_refused) = match field {
+                        RefusalField::Name => (refusal, String::new()),
+                        RefusalField::Value => (String::new(), refusal),
+                    };
+                    view.set_name_refused(name_refused.into());
+                    view.set_value_refused(value_refused.into());
                 }
-                // The table holds no sentence for a value it refuses.
-                Err(_) => (String::new(), words::FAULT.to_owned()),
+            }
+        }
+    });
+    view.on_lists_off_asked({
+        let report = Rc::clone(report);
+        move |off| report(Event::ListsOff(off))
+    });
+    view.on_add_setting({
+        let report = Rc::clone(report);
+        let window = window.as_weak();
+        move |file, name, value| {
+            let Some(window) = window.upgrade() else {
+                return;
             };
-            view.set_name_refused(name_refused.into());
-            view.set_value_refused(value_refused.into());
+            let view = window.global::<SettingsView<'_>>();
+            let Some(file) = usize::try_from(file).ok().and_then(SettingFile::from_index) else {
+                return;
+            };
+            let lists_off = view.get_lists_off();
+            match lists::setting_entry(name.as_str(), value.as_str(), file.destination(), lists_off)
+            {
+                Ok(_) => {
+                    view.set_setting_refused(SharedString::new());
+                    view.set_adding_setting(false);
+                    report(Event::AddCustomSetting(
+                        file,
+                        name.to_string(),
+                        value.to_string(),
+                    ));
+                }
+                Err(refusal) => {
+                    view.set_setting_refused(refusal.into());
+                }
+            }
+        }
+    });
+    view.on_set_setting_value({
+        let report = Rc::clone(report);
+        let window = window.as_weak();
+        move |name, value| {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let view = window.global::<SettingsView<'_>>();
+            let lists_off = view.get_lists_off();
+            match lists::custom_value_entry(name.as_str(), value.as_str(), lists_off) {
+                Ok(()) => {
+                    view.set_setting_row_refused_name(SharedString::new());
+                    view.set_setting_row_refused_text(SharedString::new());
+                    report(Event::SetGraphics(name.to_string(), value.to_string()));
+                }
+                Err(refusal) => {
+                    view.set_setting_row_refused_name(name);
+                    view.set_setting_row_refused_text(refusal.into());
+                }
+            }
+        }
+    });
+    view.on_remove_setting({
+        let report = Rc::clone(report);
+        let window = window.as_weak();
+        move |name| {
+            if let Some(window) = window.upgrade() {
+                let view = window.global::<SettingsView<'_>>();
+                view.set_setting_row_refused_name(SharedString::new());
+                view.set_setting_row_refused_text(SharedString::new());
+            }
+            report(Event::RemoveCustomSetting(name.to_string()));
         }
     });
 }

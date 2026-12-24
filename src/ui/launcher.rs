@@ -22,6 +22,7 @@ mod builds;
 mod changes;
 #[cfg(any(target_os = "linux", windows))]
 mod crash;
+pub(super) mod lists;
 #[cfg(target_os = "linux")]
 mod mods;
 #[cfg(any(target_os = "linux", windows))]
@@ -725,6 +726,9 @@ struct Build {
     path: PathBuf,
     /// Why it cannot be picked.
     refused: Option<String>,
+    /// The Proton list refuses it because it asks for a runtime SixStar does not bring, which the
+    /// lists switch waives: it is then tried as it is and marked untested.
+    other_runtime: bool,
 }
 
 /// What the extra folders are judged on: what the sandbox would be given at the next start.
@@ -860,6 +864,8 @@ struct Worker {
     held: Vec<(setup::Part, u64)>,
     /// The list in use where no update thread could start, which else holds it.
     lists: Option<Lists>,
+    /// What the Graphics page's own settings ask it to bring into view.
+    lists_window: lists::Window,
     /// The run logs on the Logs page, in its order.
     runs: Vec<PathBuf>,
     /// Counts the reads of a log; only the last one's text is shown.
@@ -1360,6 +1366,7 @@ impl Worker {
             #[cfg(any(target_os = "linux", windows))]
             held: Vec::new(),
             lists: None,
+            lists_window: lists::Window::default(),
             runs: Vec::new(),
             log_read: 0,
             #[cfg(target_os = "linux")]
@@ -2182,6 +2189,10 @@ impl Worker {
             Event::ShowSection(section) => self.open(Page::Settings(section)),
             Event::SetGraphics(name, value) => self.pick_graphics(&name, &value),
             Event::UndoGraphics(name) => self.undo_graphics(&name),
+            Event::AddCustomSetting(file, name, value) => {
+                self.add_custom_setting(file, &name, &value);
+            }
+            Event::RemoveCustomSetting(name) => self.remove_custom_setting(&name),
             #[cfg(any(target_os = "linux", windows))]
             Event::OpenSavePreset => self.open_save_preset(),
             #[cfg(any(target_os = "linux", windows))]
@@ -2318,20 +2329,8 @@ impl Worker {
                 }
                 self.changed(Spot::Switch(switch));
             }
-            Event::AddVariable(Variable { name, value }) => {
-                // The window refuses these first; one that gets here anyway is not kept.
-                if Setting::for_launch(&name, &value).is_ok() {
-                    self.more.extra_variables.insert(name, value);
-                    self.changed(Spot::Variables);
-                }
-            }
-            Event::RemoveVariable(index) => {
-                let name = self.more.extra_variables.keys().nth(index).cloned();
-                if let Some(name) = name {
-                    self.more.extra_variables.remove(&name);
-                    self.changed(Spot::Variables);
-                }
-            }
+            Event::AddVariable(Variable { name, value }) => self.add_variable(&name, &value),
+            Event::RemoveVariable(index) => self.remove_variable(index),
             Event::ExtraWritable(index, writable) => {
                 if let Some(folder) = self.more.extra_folders.get_mut(index) {
                     folder.writable = writable;
@@ -2351,6 +2350,10 @@ impl Worker {
             Event::SandboxOff(off) => {
                 self.more.sandbox_off = off;
                 self.changed(Spot::Sandbox);
+            }
+            Event::ListsOff(off) => {
+                self.more.lists_off = off;
+                self.changed(Spot::ListsOff);
             }
             Event::CheckUpdates => {
                 self.check_updates();
@@ -2889,6 +2892,7 @@ impl Worker {
             launch: play::with_page_settings(launch, &self.more),
             computer,
             choice: self.play_choice(),
+            lists: None,
         };
         (preset, preset_info, run)
     }
@@ -3146,8 +3150,14 @@ impl Worker {
             }
             Told::Ended(outcome, backup) => {
                 let run = job.run.take();
-                let left_out = job.started.as_mut().map(|started| &mut started.left_out);
-                let left_out = left_out.map_or_default(std::mem::take);
+                let (left_out, lists) = match job.started.as_mut() {
+                    Some(started) => (std::mem::take(&mut started.left_out), started.lists.take()),
+                    None => (Vec::new(), None),
+                };
+                let run = run.map(|mut run| {
+                    run.lists = lists;
+                    run
+                });
                 let crash = run.and_then(|run| self.crashed(run, &outcome));
                 self.screen.last_game = words::last_start(outcome.ran.as_ref(), &left_out);
                 let stage = match outcome.ending.verdict {
@@ -3437,20 +3447,17 @@ impl Worker {
     /// with why, and the one in use stays.
     #[cfg(target_os = "linux")]
     fn pick_proton(&mut self, index: usize) {
+        let listed = self.builds();
+        let pickable =
+            |build: &Build| build.refused.is_none() || (self.more.lists_off && build.other_runtime);
         let proton = match index.checked_sub(1) {
             None => Proton::tested(),
-            Some(index) => match self.builds().get(index) {
-                Some(Build {
-                    path,
-                    refused: Some(_),
-                }) => {
-                    self.viewed_proton = Some(path.clone());
+            Some(index) => match listed.get(index) {
+                Some(build) if !pickable(build) => {
+                    self.viewed_proton = Some(build.path.clone());
                     return;
                 }
-                Some(Build {
-                    path,
-                    refused: None,
-                }) => Proton::installed(path.clone()),
+                Some(build) => Proton::installed(build.path.clone()),
                 None => return,
             },
         };
@@ -3477,6 +3484,7 @@ impl Worker {
                 builds.push(Build {
                     path: path.clone(),
                     refused: None,
+                    other_runtime: false,
                 });
             }
         }
@@ -3496,6 +3504,10 @@ impl Worker {
             let mut builds: Vec<Build> = setup::installed_protons(&home)
                 .into_iter()
                 .map(|installed| Build {
+                    other_runtime: matches!(
+                        installed.refused,
+                        Some(SetupError::OtherRuntime { .. })
+                    ),
                     refused: installed.refused.as_ref().and_then(|refused| {
                         words::refused_proton(refused, &folder_name(&installed.path))
                     }),
@@ -3511,13 +3523,16 @@ impl Worker {
                     // Under the name the settings keep it by.
                     Some(found) => found.path = path,
                     None => {
-                        let refused =
-                            setup::check_installed_proton(&path)
-                                .err()
-                                .and_then(|refused| {
-                                    words::refused_proton(&refused, &folder_name(&path))
-                                });
-                        builds.push(Build { path, refused });
+                        let error = setup::check_installed_proton(&path).err();
+                        let other_runtime = matches!(error, Some(SetupError::OtherRuntime { .. }));
+                        let refused = error.as_ref().and_then(|refused| {
+                            words::refused_proton(refused, &folder_name(&path))
+                        });
+                        builds.push(Build {
+                            path,
+                            refused,
+                            other_runtime,
+                        });
                     }
                 }
             }
@@ -3825,6 +3840,7 @@ impl Worker {
             advanced: shown::AdvancedSettings {
                 // Only Linux has a sandbox to turn off.
                 sandbox_off: Platform::THIS == Platform::Linux && settings.sandbox_off,
+                lists_off: settings.lists_off,
                 changed: !recommended(Part::Advanced),
             },
             window: shown::WindowSettings {
@@ -3859,9 +3875,19 @@ impl Worker {
         let built = built.unwrap_or_else(|| rows_of(None, &preset::Computer::default(), &own));
         #[cfg(not(any(target_os = "linux", windows)))]
         let built = built.unwrap_or_else(|| rows_of(None, &preset::Computer::default(), &[]));
-        let mut graphics = shown::GraphicsSettings::from_engine(&built, self.more.hdr, changes);
+        let mut graphics = shown::GraphicsSettings::from_settings(&built, &self.more);
         graphics.changed = !matches!(self.more.profile, Profile::Automatic { .. })
             || !self.more.profile_switches.is_empty();
+        let (reveal_name, reveal_serial) = self.graphics_reveal();
+        graphics.reveal = reveal_name.and_then(|name| {
+            graphics.rows.iter().position(|row| {
+                matches!(
+                    row.kind,
+                    shown::GraphicsKind::Option | shown::GraphicsKind::Custom
+                ) && row.name == name
+            })
+        });
+        graphics.reveal_serial = reveal_serial;
         graphics.own = self
             .more
             .profile
@@ -3884,8 +3910,13 @@ impl Worker {
 
     /// Sets the Graphics option `name` to `value` as the person's single change; the preset's own
     /// value takes it away again. The Proton page's switches own their names, so no change of them
-    /// is kept here.
+    /// is kept here. A name with a section, such as `picture/foo`, is one of the person's own
+    /// settings and keeps its value.
     fn pick_graphics(&mut self, name: &str, value: &str) {
+        if crate::engine::list::split_custom(name).is_some() {
+            self.set_custom_setting(name, value);
+            return;
+        }
         let Some(allowed) = ALLOWED.iter().find(|allowed| allowed.name == name) else {
             return;
         };
@@ -3954,13 +3985,22 @@ impl Worker {
                 .map(String::as_str)
         };
         let listed = self.builds();
-        let installed = listed.iter().map(|build| ProtonBuild {
-            name: folder_name(&build.path),
-            refused: build.refused.clone(),
+        let installed = listed.iter().map(|build| {
+            let untested = settings.lists_off && build.other_runtime && build.refused.is_some();
+            ProtonBuild {
+                name: folder_name(&build.path),
+                refused: if untested {
+                    None
+                } else {
+                    build.refused.clone()
+                },
+                untested,
+            }
         });
         let builds: Vec<ProtonBuild> = [ProtonBuild {
             name: tested,
             refused: None,
+            untested: false,
         }]
         .into_iter()
         .chain(installed)
@@ -3998,14 +4038,7 @@ impl Worker {
             .into_iter()
             .filter_map(|(switch, on)| on.then_some(switch))
             .collect(),
-            variables: settings
-                .extra_variables
-                .iter()
-                .map(|(name, value)| Variable {
-                    name: name.clone(),
-                    value: value.clone(),
-                })
-                .collect(),
+            variables: lists::variable_rows(settings),
             changed,
             unavailable: self.ready_to_begin(Kind::Reset),
             reset_done: self.reset_done.clone(),
@@ -4888,6 +4921,7 @@ impl Worker {
             self.screen.no_backup = ending.and_then(|after| after.no_backup.clone());
         }
         self.screen.more = self.more_shown();
+        self.clear_graphics_reveal();
         #[cfg(any(target_os = "linux", windows))]
         {
             self.screen.builds = self.builds_shown();

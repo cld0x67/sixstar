@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
-use crate::engine::list::export;
+use crate::engine::list::{Overrides, export};
 use crate::engine::preset::{self, PresetError};
 use crate::engine::update::Updates;
 use crate::ui::screen::{Choice, GraphicsForm, GraphicsNotice, Spot};
@@ -229,10 +229,11 @@ impl Worker {
         self.importing = Some(number);
         let sender = self.sender.clone();
         let log = Arc::clone(&self.parts.log);
+        let overrides = Overrides::of(&self.more);
         let spawned = thread::Builder::new()
             .name("import settings".to_owned())
             .spawn(move || {
-                let result = read_import(&path, log.as_ref());
+                let result = read_import(&path, log.as_ref(), overrides);
                 deliver(&sender, Message::Imported(number, result));
             });
         if let Err(error) = spawned {
@@ -284,12 +285,17 @@ impl Worker {
                 let imported = import.settings.len();
                 let skipped = import.skipped;
                 let proton_switches = !import.switch_decided.is_empty();
+                let custom = import
+                    .settings
+                    .iter()
+                    .filter(|setting| setting.custom().is_some())
+                    .count();
                 import.apply(&mut self.more.profile_switches);
                 for setting in &import.settings {
                     self.more.decided(setting.name());
                 }
                 self.graphics_notice = Some(GraphicsNotice {
-                    text: words::import_done(imported, skipped, proton_switches),
+                    text: words::import_done(imported, skipped, proton_switches, custom),
                     failed: false,
                 });
                 self.changed(Spot::Preset);

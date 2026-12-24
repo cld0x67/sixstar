@@ -5,7 +5,9 @@ import { Size, Theme } from "theme.slint";
 import { ArrowButton, Control, FittedText, Hairline, Motion, SwitchBox } from "controls.slint";
 
 export component Label inherits Text {
-    color: Theme.white;
+    /// The word's tone: white as a row's own name, the body colour where the row is dimmed.
+    in property <color> tone: Theme.white;
+    color: root.tone;
     font-size: Size.at(14, 15);
     line-height-factor: 19 / 18;
     letter-spacing: Theme.dashes(self.text);
@@ -38,6 +40,8 @@ export component Row inherits Rectangle {
     /// How loud the words are: the label's weight and the quiet line's size.
     in property <int> label-weight: 400;
     in property <length> line-size: Size.at(12, 13);
+    /// The label stands in the body colour: the entry is left out or not used.
+    in property <bool> dimmed;
     /// The two lines stand close together, for a long list of low rows, and their letters stand
     /// in the middle between the hairlines.
     in property <bool> snug;
@@ -64,6 +68,7 @@ export component Row inherits Rectangle {
 
         Label {
             text: root.label;
+            tone: root.dimmed ? Theme.body : Theme.white;
             wrap: root.label-wrap;
             font-weight: root.label-weight;
             line-height-factor: root.snug ? root.snug-factor : 19 / 18;

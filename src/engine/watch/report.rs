@@ -19,6 +19,9 @@ pub struct About<'a> {
     pub larp: &'a str,
     pub proton: &'a str,
     pub card: Option<&'a Card>,
+    /// The lists switch and what the start let through, as its report line reads, when the
+    /// switch was on: kept apart from the log's last lines, which a long game pushes out.
+    pub lists: Option<&'a str>,
 }
 
 /// The card the game ran on, as far as the report names it: the card's name, its driver's name
@@ -129,9 +132,12 @@ impl Ending {
             Verdict::Ended => "ended by itself without an error".to_owned(),
             Verdict::Crashed(crash) => crashed(crash),
         };
+        let lists = about
+            .lists
+            .map_or_default(|lists| format!("lists: {lists}\n"));
         let mut text = format!(
-            "{BEST_EFFORT}\nlauncher: sixstar {}\nlarp: {}\nProton: {}\ncard: {card}\nverdict: \
-             {verdict}\nthe last lines of the log:\n",
+            "{BEST_EFFORT}\nlauncher: sixstar {}\nlarp: {}\nProton: {}\ncard: {card}\n{lists}\
+             verdict: {verdict}\nthe last lines of the log:\n",
             env!("CARGO_PKG_VERSION"),
             about.larp,
             about.proton,

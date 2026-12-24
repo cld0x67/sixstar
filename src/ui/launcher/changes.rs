@@ -637,6 +637,7 @@ fn shown(raw: &str) -> String {
 pub(super) fn read_import(
     path: &std::path::Path,
     log: &super::Log,
+    overrides: Overrides,
 ) -> Result<export::Import, words::ImportProblem> {
     let bytes = match crate::engine::list::read_whole(path, export::MAX_BYTES) {
         Ok(Some(bytes)) => bytes,
@@ -649,7 +650,7 @@ pub(super) fn read_import(
             return Err(words::ImportProblem::Unreadable);
         }
     };
-    match export::parse(&bytes) {
+    match export::parse_with(&bytes, overrides) {
         Ok(import) if import.settings.is_empty() && import.switch_decided.is_empty() => {
             Err(words::ImportProblem::NotSettings)
         }
