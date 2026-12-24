@@ -438,23 +438,40 @@ fn inside(name: &Path) -> Option<PathBuf> {
     Some(place)
 }
 
-/// A zip entry's name as a place below the folder. The format knows `/` alone, but some makers
-/// pack with `\`, which Windows reads as a separator too: either one parts the name, and the parts
-/// are judged one by one, on every system as Windows would read them, so that neither a way up,
-/// a root nor a drive becomes a name.
-fn zip_place(name: &str) -> Option<PathBuf> {
+/// Why a zip entry's name is no place below the folder the archive is unpacked into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ZipName {
+    Absolute,
+    Upwards,
+}
+
+/// The parts of a zip entry's name below the folder, or why it leads outside. The format knows `/`
+/// alone, but some makers pack with `\`, which Windows reads as a separator too: either one parts
+/// the name, and the parts are judged one by one, on every system as Windows would read them, so
+/// that neither a way up, a root nor a drive becomes a name.
+pub(crate) fn zip_parts(name: &str) -> Result<Vec<String>, ZipName> {
     if name.starts_with(['/', '\\']) {
-        return None;
+        return Err(ZipName::Absolute);
     }
-    let mut place = PathBuf::new();
+    let mut parts = Vec::new();
     for part in name.split(['/', '\\']) {
         let drive = matches!(part.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
         match part {
             "" | "." => {}
-            ".." => return None,
-            _ if drive && place.as_os_str().is_empty() => return None,
-            _ => place.push(part),
+            ".." => return Err(ZipName::Upwards),
+            _ if drive && parts.is_empty() => return Err(ZipName::Absolute),
+            _ => parts.push(part.to_owned()),
         }
+    }
+    Ok(parts)
+}
+
+/// A zip entry's name as a place below the folder.
+fn zip_place(name: &str) -> Option<PathBuf> {
+    let parts = zip_parts(name).ok()?;
+    let mut place = PathBuf::new();
+    for part in parts {
+        place.push(part);
     }
     inside(&place)
 }

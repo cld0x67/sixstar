@@ -264,12 +264,12 @@ impl Saves {
         Ok(())
     }
 
-    /// The backup `rotate` moved to `retired`: checked again at that place, since a file can come
-    /// into it between the check before the move and its removal. A sound one goes, each entry by
-    /// its recorded name; one that differs is moved whole into `set-aside/`. A move that is
-    /// refused leaves it in `retired` for the next look, and [`Self::rotate`] then leaves the next
-    /// oldest in the list until a look clears it.
-    fn discard_retired(&self, trash: &Path, backup: &Backup) -> Result<()> {
+    /// The backup `rotate` or an explicit delete moved to `retired`: checked again at that place,
+    /// since a file can come into it between the check before the move and its removal. A sound one
+    /// goes, each entry by its recorded name; one that differs is moved whole into `set-aside/`. A
+    /// move that is refused leaves it in `retired` for the next look, and [`Self::rotate`] then
+    /// leaves the next oldest in the list until a look clears it.
+    pub(super) fn discard_retired(&self, trash: &Path, backup: &Backup) -> Result<()> {
         let name = backup
             .directory
             .file_name()
@@ -368,10 +368,32 @@ impl Saves {
         };
         Ok(self.active()? == Some(copy))
     }
+
+    /// Removes the chosen backup from the list. A stop after the rename leaves it in `retired`,
+    /// where the next opening finishes by its record; a byte that came into it after its record is
+    /// kept whole in `set-aside/`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a backup the list no longer holds, or a `retired` folder that is still there.
+    pub fn delete_backup(&self, backup: &Backup) -> super::SetResult<()> {
+        let _held = self.enter()?;
+        self.recover()?;
+        if self.lookup(&backup.identity())? != *backup {
+            return Err(Error::Changed.into());
+        }
+        let trash = self.base().join("retired");
+        if self.disk.directory(&trash)? {
+            return Err(Error::Recovery.into());
+        }
+        self.disk.rename(&backup.directory, &trash)?;
+        self.discard_retired(&trash, backup)?;
+        Ok(())
+    }
 }
 
 /// Whether a backup left the list. A refusal that the next try would meet again is no error.
-fn moved(result: Result<()>) -> Result<bool> {
+pub(super) fn moved(result: Result<()>) -> Result<bool> {
     match result {
         Ok(()) => Ok(true),
         Err(Error::Unsafe) => Ok(false),
@@ -389,7 +411,7 @@ fn oldest<'a>(list: &'a [Backup], keep: Option<&str>) -> Result<&'a Backup> {
 }
 
 /// Invert the calendar the signed list already uses. No locale or time-zone state enters a receipt.
-fn date(seconds: u64) -> String {
+pub(super) fn date(seconds: u64) -> String {
     let days = seconds / 86_400;
     let mut year = 1970_u16;
     let mut end = 10_000_u16;

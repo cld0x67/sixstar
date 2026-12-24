@@ -163,7 +163,9 @@ impl State {
     /// that folder and may leave its lock file there). A config folder that is there is opened to
     /// its user alone before the settings are read, because its mode can also keep this user out
     /// of them. A config folder another launcher is closing is waited for a short, bounded time
-    /// before the start is refused as in use, so a relaunched launcher opens at once.
+    /// before the start is refused as in use, so a relaunched launcher opens at once. A build's
+    /// own set that a delete removed in a stop before the settings were saved leaves its record in
+    /// the store, and opening ends that build's separate choice, writing the settings to say so.
     pub fn open(folders: Folders) -> Result<Self, StartError> {
         Self::open_holding(folders, None)
     }
@@ -183,7 +185,7 @@ impl State {
             path: config.clone(),
             source,
         })?;
-        let loaded = Settings::load(&config);
+        let mut loaded = Settings::load(&config);
         let custom_data = loaded.settings.data_folder.is_some();
         let chosen = loaded
             .settings
@@ -212,6 +214,20 @@ impl State {
             .map(|held| Arc::clone(&held.claim));
         if data_claim.is_none() && instance::held_by_another(&data) {
             return Err(StartError::DataInUse { path: data });
+        }
+        // A delete of a build's own set that stopped before the caller saved the settings keeps
+        // its record in the store: end that choice here, so the build plays the shared set.
+        #[cfg(any(target_os = "linux", windows))]
+        if crate::engine::saves::end_deleted_private_saves(&data, &mut loaded.settings) {
+            match loaded.settings.save(&config) {
+                Ok(()) => {}
+                Err(SaveError::Io { source, .. }) => {
+                    return Err(StartError::ConfigFolder {
+                        path: config.clone(),
+                        source,
+                    });
+                }
+            }
         }
         let recovered = loaded
             .unreadable

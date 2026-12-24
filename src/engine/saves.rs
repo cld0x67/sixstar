@@ -1,6 +1,10 @@
 //! A title, its shared or private progress, and the backups of both. The data claim excludes other
 //! launchers, a turn excludes jobs of this launcher, and the game lock excludes a surviving game.
 
+mod archive;
+#[cfg(test)]
+mod harness;
+mod named;
 mod store;
 mod switch;
 mod tree;
@@ -20,9 +24,15 @@ use super::launch::lock::GameLock;
 use super::setup::Files;
 use super::state::{DataFolder, Settings};
 use super::update::Updates;
+pub use archive::ArchiveError;
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) use named::end_deleted_private_saves;
+pub use named::{NamedSet, NamedSource};
 pub use store::{Backup, Kind};
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) use switch::tests::safety::{Step, fail_at};
+pub(crate) use switch::tests::safety::fail_at;
+#[cfg(test)]
+pub(crate) use switch::tests::safety::{Step, during};
 #[cfg(windows)]
 pub(crate) use tree::while_in_use;
 use tree::{Disk, Tree};
@@ -31,6 +41,37 @@ pub(crate) use tree::{
 };
 
 type Result<T> = std::result::Result<T, Error>;
+pub(super) type SetResult<T> = std::result::Result<T, SetError>;
+
+/// Which set an import, a copy or an export reads, or a move writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source<'a> {
+    Shared,
+    Own(&'a Build),
+    Named(&'a NamedSet),
+    Backup(&'a Backup),
+}
+
+/// Where a named set goes when it is moved into play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Shared,
+    Own,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SetError {
+    #[error(transparent)]
+    Saves(#[from] Error),
+    #[error(transparent)]
+    Archive(#[from] ArchiveError),
+    #[error("a named set already has that name")]
+    NameTaken,
+    #[error("a set name is 1 to 80 characters with no control characters")]
+    BadName,
+    #[error("the path must be a full path")]
+    Path,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -313,6 +354,9 @@ pub struct Saves {
     /// The saves id of the larp from the person's link and its repository, when it is the build
     /// these saves belong to: backups made through this Saves record the repository.
     linked: Option<(String, String)>,
+    /// The titles and builds the settings chose private saves for in this data folder when this
+    /// Saves opened; an ended record waits while its build is still one of them.
+    private_choices: Vec<(u32, Option<String>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,6 +369,7 @@ pub(crate) enum Recovery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inventory {
     pub backups: Vec<Backup>,
+    pub named: Vec<NamedSet>,
     pub stored: Vec<String>,
     pub recovered: bool,
     pub(crate) recovery: Option<Recovery>,
@@ -353,6 +398,7 @@ impl Saves {
         if build.as_deref().is_some_and(|id| !valid_id(id)) {
             return Err(Error::Unsafe);
         }
+        let private_choices = settings.private_saves_in(data.path());
         Ok(Self {
             disk: Arc::new(Disk::claimed(&data)?),
             data,
@@ -365,6 +411,7 @@ impl Saves {
                 build,
             },
             linked,
+            private_choices,
         })
     }
 
@@ -445,6 +492,7 @@ impl Saves {
         let recovery = self.recover()?;
         let progress = self.active()?.is_some_and(|tree| tree.progress());
         let backups = self.backups()?;
+        let named = self.named_sets()?;
         let mut stored = Vec::new();
         let sets = self.base().join("sets");
         if self.disk.missing(&sets)?.is_none() {
@@ -468,6 +516,7 @@ impl Saves {
         stored.sort();
         Ok(Inventory {
             backups,
+            named,
             stored,
             recovered: recovery.is_some(),
             recovery,
@@ -505,7 +554,7 @@ impl Saves {
                 .active()?
                 .filter(Tree::progress)
                 .ok_or(Error::Empty)?;
-            private.replace(&shared.title(), &tree, None)?;
+            private.replace(&shared.title(), &tree, switch::Origin::Fresh)?;
         }
         Ok(private)
     }

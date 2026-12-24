@@ -208,6 +208,23 @@ impl Settings {
             .any(|choice| super::resolve(&choice.folder) == folder && choice.build == build)
     }
 
+    /// The titles and builds `folder` chose private saves for.
+    pub(crate) fn private_saves_in(&self, folder: &Path) -> Vec<(u32, Option<String>)> {
+        let folder = super::resolve(folder);
+        self.private_saves
+            .iter()
+            .filter(|choice| super::resolve(&choice.folder) == folder)
+            .map(|choice| (choice.title, choice.build.clone()))
+            .collect()
+    }
+
+    /// Deleting a build's own set ends its separate choice in this data folder: it plays the shared
+    /// set again.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn end_private_saves(&mut self, folder: &Path, title: u32, build: Option<&str>) {
+        self.choose_saves(folder, title, build, false);
+    }
+
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn choose_saves(
         &mut self,
