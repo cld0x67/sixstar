@@ -402,6 +402,382 @@ fn an_incomplete_sixth_receipt_cannot_retire_a_verified_backup() {
     assert_eq!(fs::read(aside).unwrap(), b"bad");
 }
 
+/// A file that comes into the oldest backup between its check and the move that retires it stays:
+/// the backup is checked again in `retired`, moved whole into `set-aside/`, the five newest sound
+/// backups are untouched, and a stop between the move and its removal ends the same way at the
+/// next start.
+#[test]
+fn a_file_that_comes_into_the_oldest_backup_between_its_check_and_its_removal_stays() {
+    for stop in [false, true] {
+        let drive = Drive::new();
+        let store = drive.store();
+        let build = Build::official("v3");
+        for bytes in ["first", "two", "three", "four", "five"] {
+            fs::write(&drive.slot, bytes).unwrap();
+            store.backup(&build, Kind::Manual).unwrap().unwrap();
+        }
+        let before = store.list().unwrap();
+        let oldest = before.last().unwrap().clone();
+        let oldest_folder = oldest.contents().parent().unwrap().to_owned();
+        let name = oldest_folder
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        fs::write(&drive.slot, b"six").unwrap();
+        let reached = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&reached);
+        let source = oldest_folder;
+        let result = during(
+            move |step, path| {
+                if !path.ends_with("retired") {
+                    return Ok(());
+                }
+                if stop && step == Step::Renamed && !seen.replace(true) {
+                    fs::write(path.join("files/saves/new"), b"mine")?;
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                if !stop && step == Step::BeforeRename && !seen.replace(true) {
+                    fs::write(source.join("files/saves/new"), b"mine")?;
+                }
+                Ok(())
+            },
+            || store.backup(&build, Kind::Manual),
+        );
+        assert!(reached.get(), "stop={stop}: the hook did not fire");
+        if stop {
+            result.unwrap_err();
+        } else {
+            result.unwrap().unwrap();
+        }
+        drop(store);
+        for pass in 0..2 {
+            let reopened = drive.store();
+            let inventory = reopened.inspect().unwrap();
+            assert_eq!(inventory.backups.len(), 5, "stop={stop} pass={pass}");
+            assert_eq!(
+                inventory.backups[1..],
+                before[..4],
+                "stop={stop} pass={pass}"
+            );
+            for row in &before[..4] {
+                row.verify(&reopened.disk).unwrap();
+            }
+            let six = &inventory.backups[0];
+            assert_eq!(
+                fs::read(six.contents().join("saves/slot")).unwrap(),
+                b"six",
+                "stop={stop} pass={pass}"
+            );
+            six.verify(&reopened.disk).unwrap();
+            let aside = reopened.base().join("set-aside").join(&name);
+            assert_eq!(
+                fs::read(aside.join("files/saves/new")).unwrap(),
+                b"mine",
+                "stop={stop} pass={pass}"
+            );
+            assert_eq!(
+                fs::read(aside.join("files/saves/slot")).unwrap(),
+                b"first",
+                "stop={stop} pass={pass}"
+            );
+            assert!(aside.join("record.json").is_file());
+            assert!(!reopened.base().join("retired").exists());
+        }
+    }
+}
+
+/// A file that comes into the oldest backup at its root between its check and its removal stays
+/// with the whole backup: the backup differs from its record and moves whole into `set-aside/`.
+#[test]
+fn a_file_that_comes_into_the_oldest_backups_root_stays_with_the_whole_backup() {
+    let drive = Drive::new();
+    let store = drive.store();
+    let build = Build::official("v3");
+    for bytes in ["first", "two", "three", "four", "five"] {
+        fs::write(&drive.slot, bytes).unwrap();
+        store.backup(&build, Kind::Manual).unwrap().unwrap();
+    }
+    let before = store.list().unwrap();
+    let oldest = before.last().unwrap().clone();
+    let oldest_folder = oldest.contents().parent().unwrap().to_owned();
+    let name = oldest_folder
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    fs::write(&drive.slot, b"six").unwrap();
+    let reached = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&reached);
+    let source = oldest_folder;
+    let result = during(
+        move |step, path| {
+            if step == Step::BeforeRename && path.ends_with("retired") && !seen.replace(true) {
+                fs::write(source.join("new"), b"mine")?;
+            }
+            Ok(())
+        },
+        || store.backup(&build, Kind::Manual),
+    );
+    assert!(reached.get(), "the hook did not fire");
+    result.unwrap().unwrap();
+    drop(store);
+    let reopened = drive.store();
+    let inventory = reopened.inspect().unwrap();
+    assert_eq!(inventory.backups.len(), 5);
+    assert_eq!(inventory.backups[1..], before[..4]);
+    for row in &inventory.backups {
+        row.verify(&reopened.disk).unwrap();
+    }
+    let aside = reopened.base().join("set-aside").join(&name);
+    assert_eq!(fs::read(aside.join("new")).unwrap(), b"mine");
+    assert_eq!(fs::read(aside.join("files/saves/slot")).unwrap(), b"first");
+    assert!(aside.join("record.json").is_file());
+    assert!(!reopened.base().join("retired").exists());
+}
+
+/// A backup whose clearing is refused stays in `retired`, and neither that refusal nor the next
+/// backup fails: the oldest backup waits in the list while `retired` is occupied, and once the
+/// refusal is gone the next look clears `retired` and the next rotation goes on.
+#[test]
+fn a_backup_whose_clearing_is_refused_never_makes_the_next_backup_fail() {
+    for refusal in ["unlink", "set-aside"] {
+        let drive = Drive::new();
+        let store = drive.store();
+        let build = Build::official("v3");
+        for bytes in ["first", "two", "three", "four", "five"] {
+            fs::write(&drive.slot, bytes).unwrap();
+            store.backup(&build, Kind::Manual).unwrap().unwrap();
+        }
+        let before = store.list().unwrap();
+        let oldest = before.last().unwrap().clone();
+        let source = oldest.contents().parent().unwrap().to_owned();
+        let name = source.file_name().unwrap().to_str().unwrap().to_owned();
+        let base = store.base();
+        let trash = base.join("retired");
+        if refusal == "set-aside" {
+            fs::write(base.join("set-aside"), b"a file").unwrap();
+        }
+        fs::write(&drive.slot, b"six").unwrap();
+        let reached = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&reached);
+        let first_refusal = trash.clone();
+        let result = during(
+            move |step, path| match refusal {
+                "unlink" => {
+                    if step == Step::Unlink && path.starts_with(&first_refusal) {
+                        seen.set(true);
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                    Ok(())
+                }
+                _ => {
+                    if step == Step::BeforeRename && path == first_refusal && !seen.replace(true) {
+                        fs::write(source.join("files/saves/new"), b"mine")?;
+                    }
+                    Ok(())
+                }
+            },
+            || store.backup(&build, Kind::Manual),
+        );
+        assert!(reached.get(), "{refusal}: the hook did not fire");
+        let six = result
+            .unwrap_or_else(|error| panic!("{refusal}: {error:?}"))
+            .unwrap();
+        let rows = store.list().unwrap();
+        assert_eq!(rows.len(), 5, "{refusal}");
+        assert_eq!(rows[0], six, "{refusal}");
+        assert_eq!(rows[1..], before[..4], "{refusal}");
+        assert!(trash.is_dir(), "{refusal}: retired stays occupied");
+        assert!(trash.join("record.json").is_file(), "{refusal}");
+        if refusal == "set-aside" {
+            assert_eq!(
+                fs::read(trash.join("files/saves/new")).unwrap(),
+                b"mine",
+                "{refusal}"
+            );
+        }
+
+        // While `retired` is still occupied, the next backup lands and the oldest stays.
+        fs::write(&drive.slot, b"seven").unwrap();
+        let still_refused = trash.clone();
+        let result = during(
+            move |step, path| {
+                if refusal == "unlink" && step == Step::Unlink && path.starts_with(&still_refused) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                Ok(())
+            },
+            || store.backup(&build, Kind::Manual),
+        );
+        let seven = result
+            .unwrap_or_else(|error| panic!("{refusal}: the next backup: {error:?}"))
+            .unwrap();
+        let rows = store.list().unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                seven.clone(),
+                six.clone(),
+                before[0].clone(),
+                before[1].clone(),
+                before[2].clone(),
+                before[3].clone()
+            ],
+            "{refusal}"
+        );
+        assert!(trash.is_dir(), "{refusal}: retired still occupied");
+
+        if refusal == "set-aside" {
+            fs::remove_file(base.join("set-aside")).unwrap();
+        }
+        drop(store);
+        let reopened = drive.store();
+        reopened.check().unwrap();
+        assert!(!trash.exists(), "{refusal}: the next look cleared retired");
+        if refusal == "set-aside" {
+            let aside = base.join("set-aside").join(&name);
+            assert_eq!(fs::read(aside.join("files/saves/new")).unwrap(), b"mine");
+            assert_eq!(fs::read(aside.join("files/saves/slot")).unwrap(), b"first");
+            assert!(aside.join("record.json").is_file());
+        }
+        assert_eq!(reopened.list().unwrap().len(), 6, "{refusal}");
+
+        // The next backup rotates the two oldest now that `retired` is free.
+        fs::write(&drive.slot, b"eight").unwrap();
+        let eight = reopened.backup(&build, Kind::Manual).unwrap().unwrap();
+        let rows = reopened.list().unwrap();
+        assert_eq!(
+            rows,
+            vec![eight, seven, six, before[0].clone(), before[1].clone(),],
+            "{refusal}"
+        );
+    }
+}
+
+/// A file that comes into the saves a restore replaces between their check and their removal
+/// stays: what was replaced is checked again under its new name, moved whole beside the store into
+/// `set-aside/`, the restored set and the sound backups are untouched, and a stop between that
+/// check and the removal ends the same way at the next start.
+#[test]
+fn a_file_that_comes_into_the_saves_a_restore_replaces_stays_beside_the_store() {
+    for (when, stop) in [
+        ("before-check", false),
+        ("during-removal", false),
+        ("stop", true),
+    ] {
+        let drive = Drive::new();
+        let store = drive.store();
+        let build = Build::official("v3");
+        let chosen = store.backup(&build, Kind::Manual).unwrap().unwrap();
+        for bytes in ["two", "three", "four", "five"] {
+            fs::write(&drive.slot, bytes).unwrap();
+            store.backup(&build, Kind::Manual).unwrap().unwrap();
+        }
+        let before = store.list().unwrap();
+        assert_eq!(before.len(), 5);
+        fs::write(&drive.slot, b"current").unwrap();
+        let title = store.title();
+        let reached = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&reached);
+        let result = during(
+            move |step, path| {
+                match when {
+                    "before-check" => {
+                        if step == Step::BeforeRename
+                            && path.ends_with("old")
+                            && !seen.replace(true)
+                        {
+                            fs::write(title.join("saves/new"), b"mine")?;
+                        }
+                    }
+                    _ => {
+                        if step == Step::Unlink
+                            && path.ends_with("old/saves/slot")
+                            && !seen.replace(true)
+                        {
+                            fs::write(path.with_file_name("new"), b"mine")?;
+                            if stop {
+                                return Err(io::ErrorKind::Interrupted.into());
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            },
+            || store.restore(&chosen),
+        );
+        assert!(reached.get(), "{when}: the hook did not fire");
+        let digest = if stop {
+            let error = result.unwrap_err();
+            assert_eq!(error.interrupted(), Some(Interrupted::Cleanup), "{when}");
+            let journal = cleanup_journal(&store.base(), false);
+            let name = journal.file_name().unwrap().to_str().unwrap();
+            Some(
+                name.strip_prefix("restored-")
+                    .and_then(|name| name.strip_suffix(".json"))
+                    .unwrap()
+                    .to_owned(),
+            )
+        } else {
+            result.unwrap();
+            None
+        };
+        drop(store);
+        for pass in 0..2 {
+            let reopened = drive.store();
+            let inventory = reopened.inspect().unwrap();
+            assert_eq!(
+                fs::read(&drive.slot).unwrap(),
+                b"wanted",
+                "{when} pass={pass}"
+            );
+            assert!(inventory.backups.contains(&chosen), "{when} pass={pass}");
+            for row in &inventory.backups {
+                row.verify(&reopened.disk).unwrap();
+            }
+            let safety = inventory
+                .backups
+                .iter()
+                .find(|row| row.kind == Kind::Safety)
+                .expect("the safety copy");
+            assert_eq!(
+                fs::read(safety.contents().join("saves/slot")).unwrap(),
+                b"current",
+                "{when} pass={pass}"
+            );
+            let folded = fs::read_dir(reopened.base().join("set-aside"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect::<Vec<_>>();
+            let [aside] = folded.as_slice() else {
+                panic!("{when} pass={pass}: {folded:?}");
+            };
+            let aside_name = aside.file_name().unwrap().to_str().unwrap();
+            if let Some(digest) = &digest {
+                assert_eq!(aside_name, format!("old-{digest}"), "{when} pass={pass}");
+            } else {
+                assert!(aside_name.starts_with("old-"), "{when}: {aside_name}");
+            }
+            assert_eq!(
+                fs::read(aside.join("saves/new")).unwrap(),
+                b"mine",
+                "{when} pass={pass}"
+            );
+            if when != "during-removal" {
+                assert_eq!(
+                    fs::read(aside.join("saves/slot")).unwrap(),
+                    b"current",
+                    "{when} pass={pass}"
+                );
+            }
+            assert!(!reopened.base().join("finished").exists());
+        }
+    }
+}
+
 #[test]
 fn a_commit_rename_alone_cannot_authorize_rotation_or_cleanup() {
     for damage in ["switch.json", "active", "chosen", "safety"] {
