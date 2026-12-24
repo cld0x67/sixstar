@@ -37,6 +37,9 @@ mod prepared;
 mod scan;
 mod usage;
 
+#[cfg(windows)]
+pub(super) use prepared::{Own, same_bytes};
+
 use std::io;
 use std::path::{Path, PathBuf};
 

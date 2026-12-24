@@ -27,8 +27,7 @@ use crate::engine::update::Updates;
 use crate::engine::watch::{self, Ended, Ending, Status, Summary, Watch};
 use crate::windows::{Command, Job, Message, Process};
 
-/// What larp's package holds in `bin\` besides `larp.exe`, each named to larp by its variable.
-const BIN: &str = "bin";
+/// The folders larp looks for beside its own program, each named to larp by its variable.
 const BESIDE_LARP: [(&str, &str); 3] = [
     ("LARP_SHADER_REPLACE", "shader-replace"),
     ("LARP_DLSS_PATH", "dlss"),
@@ -37,8 +36,8 @@ const BESIDE_LARP: [(&str, &str); 3] = [
 /// larp's own launcher removes every variable of the launcher's with this beginning first.
 const LARP_PREFIX: &[u8] = b"LARP_";
 /// Where larp's `startup-report` and `zip-logs` look for the last run's log, below the larp folder.
-const LARP_LOGS: &str = "logs";
-const LARP_LOG: &str = "play.log";
+pub(crate) const LARP_LOGS: &str = "logs";
+pub(crate) const LARP_LOG: &str = "play.log";
 
 /// What the start is made from.
 #[derive(Debug, Clone, Copy)]
@@ -59,11 +58,12 @@ pub struct Inputs<'a> {
 /// Everything larp is started with: one value, built without starting anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Start {
-    /// `<larp>\bin\larp.exe`.
+    /// `<larp>\bin\larp.exe` for the official package, or the chosen build's executable where
+    /// its release holds it.
     pub program: PathBuf,
     /// Each argument as larp gets it.
     pub arguments: Vec<OsString>,
-    /// The larp folder, which holds `bin\`.
+    /// The larp folder the game starts in: the release's root.
     pub folder: PathBuf,
     /// What the start sets over the launcher's own environment, from which every `LARP_*` is
     /// removed first.
@@ -78,6 +78,11 @@ pub struct Start {
     pub let_through: LetThrough,
     /// Saved entries the lists refuse: left out of the start and named.
     pub left_out: Vec<LeftOut>,
+    /// The folders that hold what the setup found in the place of the build's program or of its
+    /// `SDL3.dll`.
+    pub set_aside: BTreeSet<PathBuf>,
+    /// The files of the build the setup put back, by their places in its folder.
+    pub put_back: BTreeSet<PathBuf>,
 }
 
 /// Why the start cannot be made.
@@ -191,16 +196,16 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         "LARP_CONTROLS_INI",
         title_folder.join("controls.ini").as_os_str(),
     );
-    let bin = ready.larp.join(BIN);
+    let beside = ready.larp_exe.parent().unwrap_or(&ready.larp_exe);
     for (name, folder) in BESIDE_LARP {
-        let folder = bin.join(folder);
+        let folder = beside.join(folder);
         if folder.is_dir() {
             set(name, folder.as_os_str());
         }
     }
     set("LARP_TRAINER", OsStr::new("1"));
     // The Intel Arc package's own launcher asks the driver for its crash reports.
-    if ready.maker == CardMaker::Intel {
+    if ready.official && ready.maker == Some(CardMaker::Intel) {
         set("LARP_D3D12_DRED", OsStr::new("1"));
     }
     let own_names: BTreeSet<OsString> = variables.keys().cloned().collect();
@@ -271,7 +276,24 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         overrides,
         let_through,
         left_out,
+        set_aside: ready.set_aside.clone(),
+        put_back: ready.put_back.clone(),
     })
+}
+
+/// The paths in one line, which stays readable when a whole folder of files was gone.
+fn listed(paths: &BTreeSet<PathBuf>) -> String {
+    const NAMED: usize = 5;
+    let named: Vec<String> = paths
+        .iter()
+        .take(NAMED)
+        .map(|path| path.display().to_string())
+        .collect();
+    let named = named.join(", ");
+    match paths.len().saturating_sub(NAMED) {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    }
 }
 
 /// A setting the start gives larp by variable or argument, unless it is larp's default sentinel.
@@ -347,6 +369,23 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
         let text = format!("sixstar: left out: {left_out}\n");
         io::Write::write_all(&mut log, text.as_bytes()).map_err(file(&start.log))?;
     }
+    if !start.set_aside.is_empty() {
+        // PLACEHOLDER(copy)
+        let text = format!(
+            "sixstar: the build's program or its SDL3.dll had been changed: the installed file is \
+             back, the changed one is in {}\n",
+            listed(&start.set_aside)
+        );
+        io::Write::write_all(&mut log, text.as_bytes()).map_err(file(&start.log))?;
+    }
+    if !start.put_back.is_empty() {
+        // PLACEHOLDER(copy)
+        let text = format!(
+            "sixstar: files of the build were missing and are back: {}\n",
+            listed(&start.put_back)
+        );
+        io::Write::write_all(&mut log, text.as_bytes()).map_err(file(&start.log))?;
+    }
     let errors = log.try_clone().map_err(file(&start.log))?;
     let input = File::open("NUL").map_err(StartError::Start)?;
     let environment = environment(env::vars_os(), &start.variables);
@@ -393,16 +432,22 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
 
 impl Start {
     /// Starts the game as [`start`] does, and once it runs keeps the versions `updates` gave as the
-    /// ones the person has: the versions last played.
+    /// ones the person has: the versions last played. With `build`, a build from its maker's
+    /// release started in place of larp's official release, whose version stays as it was.
     ///
     /// # Errors
     ///
     /// As [`start`].
-    pub fn start_for_person(&self, updates: &Updates) -> Result<Game, StartError> {
+    pub fn start_for_person(&self, updates: &Updates, build: bool) -> Result<Game, StartError> {
         let game = start(self)?;
         // When the folder cannot keep it, nothing is recorded and the list in use names the next
         // start, as when the time of a check cannot be saved.
-        if let Err(_unsaved) = updates.started() {}
+        let kept = if build {
+            updates.started_build()
+        } else {
+            updates.started()
+        };
+        if let Err(_unsaved) = kept {}
         Ok(game)
     }
 }
@@ -676,13 +721,16 @@ fn environment(
 
 /// Copies the run log to `<larp>\logs\play.log`, where larp's `startup-report` and `zip-logs`
 /// look. The copy is a file of its own: a link to the release's file would write into the
-/// release.
+/// release. A link in the place of `logs` leads to a folder of the person's, which gets no copy.
 fn mirror(log: &Path, larp: &Path) -> Option<PathBuf> {
     if !larp.is_dir() {
         return None;
     }
     let logs = larp.join(LARP_LOGS);
     fs::create_dir_all(&logs).ok()?;
+    if !fs::symlink_metadata(&logs).ok()?.is_dir() {
+        return None;
+    }
     let copy = logs.join(LARP_LOG);
     match fs::remove_file(&copy) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return None,
@@ -721,6 +769,22 @@ impl fmt::Display for Start {
         for left_out in &self.left_out {
             // PLACEHOLDER(copy)
             writeln!(f, "left out: {left_out}")?;
+        }
+        if !self.set_aside.is_empty() {
+            // PLACEHOLDER(copy)
+            writeln!(
+                f,
+                "changed program or SDL3.dll of the build, moved to: {}",
+                listed(&self.set_aside)
+            )?;
+        }
+        if !self.put_back.is_empty() {
+            // PLACEHOLDER(copy)
+            writeln!(
+                f,
+                "missing files of the build, put back: {}",
+                listed(&self.put_back)
+            )?;
         }
         writeln!(f, "graphics files:")?;
         if let Some(refusal) = &self.graphics.refuse {

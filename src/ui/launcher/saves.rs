@@ -168,7 +168,10 @@ impl Job {
                 let complete = files.build.is_some()
                     || crate::engine::fetch::is_complete(self.data.path(), &files.larp);
                 #[cfg(not(target_os = "linux"))]
-                let complete = crate::engine::fetch::is_complete(self.data.path(), &files.larp);
+                let complete = files
+                    .larp
+                    .as_ref()
+                    .is_some_and(|larp| crate::engine::fetch::is_complete(self.data.path(), larp));
                 if complete {
                     return Build::chosen(&files, updates);
                 }

@@ -1121,7 +1121,7 @@ impl<'h, 'c> FolderHunt<'h, 'c> {
 }
 
 /// Whether two names are the same, ignoring upper and lower case.
-fn same_name(left: &OsStr, right: &OsStr) -> bool {
+pub(super) fn same_name(left: &OsStr, right: &OsStr) -> bool {
     left == right
         || left
             .to_str()

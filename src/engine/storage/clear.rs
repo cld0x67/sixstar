@@ -248,6 +248,15 @@ impl Clearing {
                 continue;
             };
             if let Some(build) = layout.build(text) {
+                // Its old versions tell which files in their prepared folders are SixStar's.
+                #[cfg(windows)]
+                if let Some(key) = text.strip_prefix("maker-")
+                    && builds::is_folder_key(key)
+                    && !builds::settle_prepared(&tools, key)
+                {
+                    self.stay(&tools.join(text), Reason::InUse);
+                    continue;
+                }
                 // Which of its versions is installed cannot be told: all of them stay.
                 if !build.installed || build.slot.is_some() {
                     self.clear_versions(&name, |version| build.slot.as_deref() == Some(version));
