@@ -111,6 +111,11 @@ pub struct Settings {
     /// A choice follows the resolved data folder, not the spelling in the picker.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     private_saves: Vec<PrivateSaves>,
+    /// Choices opening the settings ended in memory because a delete removed their build's own
+    /// set, while the settings file that named them may not have been saved since. They are
+    /// never written; the store keeps its ended record while one is here.
+    #[serde(skip)]
+    ended_private_saves: Vec<PrivateSaves>,
     /// A turned-off choice's unknown fields, carried back when it is turned on again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     retired_private_saves: Vec<PrivateSaves>,
@@ -158,6 +163,7 @@ impl Default for Settings {
             confirmed_larp: None,
             sources: Sources::default(),
             private_saves: Vec::new(),
+            ended_private_saves: Vec::new(),
             retired_private_saves: Vec::new(),
             automatic_backups: true,
             used_data_folder: None,
@@ -208,6 +214,42 @@ impl Settings {
             .any(|choice| super::resolve(&choice.folder) == folder && choice.build == build)
     }
 
+    /// The titles and builds `folder` chose private saves for, or chose before a delete ended
+    /// them in memory while the settings file may still name them.
+    pub(crate) fn private_saves_in(&self, folder: &Path) -> Vec<(u32, Option<String>)> {
+        let folder = super::resolve(folder);
+        let mut choices: Vec<(u32, Option<String>)> = Vec::new();
+        for choice in self.private_saves.iter().chain(&self.ended_private_saves) {
+            if super::resolve(&choice.folder) == folder {
+                let found = (choice.title, choice.build.clone());
+                if !choices.contains(&found) {
+                    choices.push(found);
+                }
+            }
+        }
+        choices
+    }
+
+    /// Deleting a build's own set ends its separate choice in this data folder: it plays the shared
+    /// set again. The settings file writes no choice; the store's ended record stays until a
+    /// settings file without the choice is read.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn end_private_saves(&mut self, folder: &Path, title: u32, build: Option<&str>) {
+        let folder = super::resolve(folder);
+        let matches = |old: &PrivateSaves| {
+            super::resolve(&old.folder) == folder
+                && old.title == title
+                && old.build.as_deref() == build
+        };
+        let old = self.private_saves.iter().find(|old| matches(old)).cloned();
+        self.choose_saves(&folder, title, build, false);
+        if let Some(old) = old
+            && !self.ended_private_saves.iter().any(|kept| kept == &old)
+        {
+            self.ended_private_saves.push(old);
+        }
+    }
+
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn choose_saves(
         &mut self,
@@ -229,6 +271,9 @@ impl Settings {
             .find(|old| matches(old))
             .map_or_default(|old| old.unknown.clone());
         self.private_saves.retain(|old| !matches(old));
+        if private {
+            self.ended_private_saves.retain(|old| !matches(old));
+        }
         self.retired_private_saves.retain(|old| !matches(old));
         let build = build.map(str::to_owned);
         if private {
@@ -468,6 +513,7 @@ impl Settings {
             ),
             sources: changed(self.sources, &read.sources, file.sources),
             private_saves: file.private_saves,
+            ended_private_saves: file.ended_private_saves,
             retired_private_saves: file.retired_private_saves,
             automatic_backups: changed(
                 self.automatic_backups,

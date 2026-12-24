@@ -2,6 +2,8 @@
 
 #![cfg(any(target_os = "linux", windows))]
 
+mod sets;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

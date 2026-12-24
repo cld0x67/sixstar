@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use super::named::{DELETING, Op};
 use super::tree::{Disk, Tree};
 use super::{Build, Error, Result, Saves, Set, Sha256};
 use crate::engine::list::Date;
@@ -264,12 +265,12 @@ impl Saves {
         Ok(())
     }
 
-    /// The backup `rotate` moved to `retired`: checked again at that place, since a file can come
-    /// into it between the check before the move and its removal. A sound one goes, each entry by
-    /// its recorded name; one that differs is moved whole into `set-aside/`. A move that is
-    /// refused leaves it in `retired` for the next look, and [`Self::rotate`] then leaves the next
-    /// oldest in the list until a look clears it.
-    fn discard_retired(&self, trash: &Path, backup: &Backup) -> Result<()> {
+    /// The backup `rotate` or an explicit delete moved to `retired`: checked again at that place,
+    /// since a file can come into it between the check before the move and its removal. A sound one
+    /// goes, each entry by its recorded name; one that differs is moved whole into `set-aside/`. A
+    /// move that is refused leaves it in `retired` for the next look, and [`Self::rotate`] then
+    /// leaves the next oldest in the list until a look clears it.
+    pub(super) fn discard_retired(&self, trash: &Path, backup: &Backup) -> Result<()> {
         let name = backup
             .directory
             .file_name()
@@ -374,11 +375,59 @@ impl Saves {
         };
         Ok(self.active()? == Some(copy))
     }
+
+    /// Removes the chosen backup from the list. A file that came into it or changed after its
+    /// record keeps the backup whole in `set-aside/`; a refusal to remove one leaves it listed and
+    /// says why, with what was left back where the person finds it.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a backup the list no longer holds, a folder that cannot be read without links, or
+    /// one whose files cannot be removed now.
+    pub fn delete_backup(&self, backup: &Backup) -> super::SetResult<()> {
+        let _held = self.enter()?;
+        self.recover()?;
+        if self.lookup(&backup.identity())? != *backup {
+            return Err(Error::Changed.into());
+        }
+        let name = backup
+            .directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::Unsafe)?
+            .to_owned();
+        let tree = match backup.folder_tree_at(&self.disk, &backup.directory) {
+            Ok(tree) => tree,
+            Err(Error::File(error)) => return Err(Error::Removal(error).into()),
+            // A third entry of a person's, or a file changed after the record: never delete it,
+            // keep the backup whole beside the store.
+            Err(Error::Integrity | Error::Unsafe | Error::Changed) => {
+                if !self.disk.directory(&backup.directory)? {
+                    return Err(Error::Changed.into());
+                }
+                self.set_aside_at(&backup.directory, &name)?;
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        self.disk
+            .removable(&backup.directory, &tree)
+            .map_err(super::named::removal_error)?;
+        let work = self.begin_job(Op::DeleteBackup {
+            name: name.clone(),
+            tree: tree.clone(),
+        })?;
+        let deleting = work.join(DELETING);
+        self.disk
+            .rename(&backup.directory, &deleting)
+            .map_err(super::named::removal_error)?;
+        Ok(self.finish_delete(&work, &deleting, &backup.directory, &tree, &name)?)
+    }
 }
 
 /// Whether another program holds the entry, so the next look tries again: a refused permission, or
 /// on Windows a sharing violation.
-fn held(error: &io::Error) -> bool {
+pub(super) fn held(error: &io::Error) -> bool {
     error.kind() == ErrorKind::PermissionDenied || sharing_violation(error)
 }
 
@@ -393,7 +442,7 @@ fn sharing_violation(_error: &io::Error) -> bool {
 }
 
 /// Whether a backup left the list. A refusal that the next try would meet again is no error.
-fn moved(result: Result<()>) -> Result<bool> {
+pub(super) fn moved(result: Result<()>) -> Result<bool> {
     match result {
         Ok(()) => Ok(true),
         Err(Error::Unsafe) => Ok(false),
@@ -411,7 +460,7 @@ fn oldest<'a>(list: &'a [Backup], keep: Option<&str>) -> Result<&'a Backup> {
 }
 
 /// Invert the calendar the signed list already uses. No locale or time-zone state enters a receipt.
-fn date(seconds: u64) -> String {
+pub(super) fn date(seconds: u64) -> String {
     let days = seconds / 86_400;
     let mut year = 1970_u16;
     let mut end = 10_000_u16;

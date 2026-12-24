@@ -119,7 +119,7 @@ pub(super) struct Disk {
 }
 
 impl Disk {
-    fn open(path: &Path) -> io::Result<Self> {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
         if !path.is_absolute() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -375,7 +375,7 @@ impl Disk {
         Ok(())
     }
 
-    fn new_file(&self, path: &Path) -> Result<File> {
+    pub(super) fn new_file(&self, path: &Path) -> Result<File> {
         let folder = self.folder(parent(path)?)?;
         #[cfg(test)]
         at(Step::Create, path)?;
@@ -446,6 +446,11 @@ impl Disk {
         Ok(())
     }
 
+    /// Flushes the names in a folder this disk holds.
+    pub(super) fn sync_folder(&self, path: &Path) -> Result<()> {
+        self.folder(path)?.sync().map_err(Error::File)
+    }
+
     fn unlink(&self, path: &Path, directory: bool) -> Result<()> {
         let folder = self.folder(parent(path)?)?;
         if self
@@ -478,6 +483,42 @@ impl Disk {
                 self.unlink(&path.join(relative), stamp.is_none())?;
             }
             self.remove_empty(path)?;
+        }
+        Ok(())
+    }
+
+    /// Whether everything in `tree` below `path` can be removed: each folder's own rights on
+    /// Linux, and on Windows an open of each entry that asks for deletion. The caller's move of
+    /// the folder itself is checked by its rename, which refuses while another program holds it.
+    pub(super) fn removable(&self, path: &Path, tree: &Tree) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.folder(path)?.takes_removal()?;
+            for (relative, stamp) in &tree.0 {
+                if stamp.is_none() {
+                    self.folder(&path.join(relative))?.takes_removal()?;
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            self.can_delete(path)?;
+            for relative in tree.0.keys() {
+                self.can_delete(&path.join(relative))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// On Windows an entry can be removed when an open that asks for deletion succeeds and it is
+    /// not read-only: it answers while another program holds it or its rights refuse.
+    #[cfg(windows)]
+    fn can_delete(&self, at: &Path) -> Result<()> {
+        let expected = self.entry(at)?.ok_or(Error::Changed)?;
+        let file = windows::delete_handle(at)?;
+        let seen = Entry::read(&file)?;
+        if seen.id != expected.id || seen.directory != expected.directory {
+            return Err(Error::Changed);
         }
         Ok(())
     }
@@ -539,12 +580,34 @@ impl Disk {
     }
 
     fn read(&self, path: &Path) -> Result<Vec<u8>> {
+        self.read_bytes(path, MAX_RECORD)
+    }
+
+    /// Opens a regular file for reading and gives its size, refusing a link or another name.
+    pub(super) fn open_read(&self, path: &Path) -> Result<(File, u64)> {
+        let entry = self.entry(path)?.ok_or(Error::Integrity)?;
+        if entry.directory {
+            return Err(Error::Unsafe);
+        }
+        let file = self.read_file(path, entry)?;
+        Ok((file, entry.bytes))
+    }
+
+    /// Whether `path` is a folder or a file, and its size; a link or special entry is unsafe.
+    pub(super) fn stat(&self, path: &Path) -> Result<Option<(bool, u64)>> {
+        Ok(self
+            .entry(path)?
+            .map(|entry| (entry.directory, entry.bytes)))
+    }
+
+    /// Reads a whole record-like file up to `limit` bytes.
+    pub(super) fn read_bytes(&self, path: &Path, limit: u64) -> Result<Vec<u8>> {
         let entry = self.entry(path)?.ok_or(Error::Integrity)?;
         let mut bytes = Vec::new();
         self.read_file(path, entry)?
-            .take(MAX_RECORD + 1)
+            .take(limit.saturating_add(1))
             .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_RECORD || bytes.len() as u64 != entry.bytes {
+        if bytes.len() as u64 > limit || bytes.len() as u64 != entry.bytes {
             return Err(Error::Integrity);
         }
         Ok(bytes)
@@ -636,13 +699,13 @@ pub(crate) fn require_folder(data: &Path, path: &Path) -> io::Result<()> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Tree(BTreeMap<PathBuf, Option<Stamp>>);
+pub(super) struct Tree(pub(super) BTreeMap<PathBuf, Option<Stamp>>);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Stamp {
-    bytes: u64,
-    sha256: Sha256,
+pub(super) struct Stamp {
+    pub(super) bytes: u64,
+    pub(super) sha256: Sha256,
 }
 
 impl Tree {
