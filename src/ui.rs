@@ -45,10 +45,10 @@ pub use screen::{
     ChangedOption, ChangesQuestion, Choice, CopiedReport, CrashNews, Elevate, Ending, Event,
     ExtraFolder, FolderBox, FolderSettings, Getting, GraphicsControl, GraphicsForm, GraphicsKind,
     GraphicsNotice, GraphicsRow, GraphicsSettings, INTERFACE_SIZES, LauncherAction, LogLines,
-    LogText, Logs, Match, ModAction, ModCard, ModWarning, Mods, More, NewLauncher, Offer, Offered,
-    Origin, Page, Phase, Picture, Platform, Progress, ProtonBuild, ProtonSettings, ProtonSwitch,
-    Readiness, Reason, Run, Running, Screen, Section, Slot, Source, SourceKind, SourceRow,
-    SourceSettings, Spot, Stage, SteamLine, SteamPage, Step, StorageBuild, StorageClear,
+    LogText, Logs, Match, ModAction, ModCard, ModTyping, ModWarning, Mods, More, NewLauncher,
+    Offer, Offered, Origin, Page, Phase, Picture, Platform, Progress, ProtonBuild, ProtonSettings,
+    ProtonSwitch, Readiness, Reason, Run, Running, Screen, Section, Slot, Source, SourceKind,
+    SourceRow, SourceSettings, Spot, Stage, SteamLine, SteamPage, Step, StorageBuild, StorageClear,
     StorageKind, StorageLine, StoragePage, StoragePart, TO_COME, UntestedCard, UpdateSettings,
     Variable, Which, WindowSettings,
 };
@@ -168,6 +168,10 @@ fn connect(window: &AppWindow, behind: &Behind) {
                 window.window().request_redraw();
             }
         }
+    });
+    window.on_question_opened({
+        let behind = behind.clone();
+        move || behind.tell(Launcher::question_opened)
     });
     let painted = {
         let behind = behind.clone();

@@ -26,8 +26,8 @@ use crate::engine::update::{Checked, Event as UpdateEvent, Updates};
 use crate::ui::launcher::{CheckRun, Message, Parts, Worker};
 use crate::ui::portal::Portal;
 use crate::ui::screen::{
-    BuildOffer, BuildRef, BuildSource, Event, Offered, Page, Screen, Section, Slot, SourceKind,
-    Stage, StorageClear,
+    BuildOffer, BuildRef, BuildSource, Event, Offered, Page, Screen, Section, SourceKind, Stage,
+    StorageClear,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -1302,7 +1302,7 @@ fn a_refused_data_folder_shows_beside_the_link_card() {
             .is_some_and(|offer| offer.version == "v1.3.1")
     });
     let consent = offered.builds.consents[0].clone();
-    direct.worker.screen.folder = Slot::Empty;
+    direct.worker.load_paths(&Settings::default());
     direct
         .worker
         .event(Event::InstallBuild(BuildRef::Official, consent, false));

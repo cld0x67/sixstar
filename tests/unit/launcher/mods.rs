@@ -37,11 +37,26 @@ fn worker(root: &Path, lists: Lists) -> (Worker, mpsc::Receiver<Message>) {
     (worker, rx)
 }
 
+fn inspected(path: &Path) -> Result<mods::Selection, String> {
+    mods::inspect(path).map_err(|error| error.to_string())
+}
+
+/// Hands the worker the next answer of its threads. The look at larp's files is one of them,
+/// because Play waits for it.
+fn take_next(worker: &mut Worker, rx: &mpsc::Receiver<Message>) {
+    match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
+        Message::Mod(reply) => worker.mod_reply(reply),
+        Message::Job(number, told) => worker.told(number, told),
+        Message::ChangesChecked(number, key, opened) => {
+            worker.changes_checked(number, &key, opened);
+        }
+        _ => {}
+    }
+}
+
 fn finish(worker: &mut Worker, rx: &mpsc::Receiver<Message>) {
     while worker.changing_mod() {
-        if let Message::Mod(reply) = rx.recv_timeout(Duration::from_secs(30)).unwrap() {
-            worker.mod_reply(reply);
-        }
+        take_next(worker, rx);
     }
     worker.show();
 }
@@ -50,7 +65,7 @@ fn finish(worker: &mut Worker, rx: &mpsc::Receiver<Message>) {
 fn add(worker: &mut Worker, rx: &mpsc::Receiver<Message>, number: i32, path: &Path) {
     worker.event(Event::Mod(ModAction::ChooseFile(number)));
     worker.mod_reply(Reply::Chosen(number, Ok(Some(path.to_owned()))));
-    worker.mod_reply(Reply::Inspected(number, mods::inspect(path)));
+    worker.mod_reply(Reply::Inspected(number, inspected(path)));
     worker.event(Event::Mod(ModAction::Confirm(number)));
     assert!(worker.changing_mod(), "{}", path.display());
     finish(worker, rx);
@@ -59,11 +74,13 @@ fn add(worker: &mut Worker, rx: &mpsc::Receiver<Message>, number: i32, path: &Pa
 /// Presses Play and lets the start end, which these tests let fail.
 fn play(worker: &mut Worker, rx: &mpsc::Receiver<Message>) -> Stage {
     worker.event(Event::Play);
+    while worker.play_kept.is_some() {
+        take_next(worker, rx);
+        worker.go_on_with_play();
+    }
     assert!(worker.job.is_some(), "Play did nothing");
     while worker.job.is_some() {
-        if let Message::Job(number, told) = rx.recv_timeout(Duration::from_secs(30)).unwrap() {
-            worker.told(number, told);
-        }
+        take_next(worker, rx);
     }
     worker.show();
     worker.screen.stage.clone()
@@ -283,8 +300,8 @@ fn page_folder_and_question_round_trips_discard_both_late_answers() {
         let before = worker.screen.mods.clone();
         worker.mod_reply(Reply::Chosen(number, Ok(Some(file.clone()))));
         worker.mod_reply(Reply::Chosen(number, Err(PortalError::Gone)));
-        worker.mod_reply(Reply::Inspected(number, mods::inspect(&file)));
-        worker.mod_reply(Reply::Inspected(number, Err(Error::Changed)));
+        worker.mod_reply(Reply::Inspected(number, inspected(&file)));
+        worker.mod_reply(Reply::Inspected(number, Err(Error::Changed.to_string())));
         worker.event(Event::Mod(ModAction::Confirm(number)));
         worker.show();
         assert_eq!(worker.screen.mods, before);
@@ -296,11 +313,11 @@ fn page_folder_and_question_round_trips_discard_both_late_answers() {
     }
     worker.event(Event::Mod(ModAction::ChooseFile(7)));
     worker.mod_reply(Reply::Chosen(7, Ok(Some(file.clone()))));
-    worker.mod_reply(Reply::Inspected(7, mods::inspect(&file)));
+    worker.mod_reply(Reply::Inspected(7, inspected(&file)));
     worker.show();
     let before = worker.screen.mods.clone();
     assert_eq!(before.warning.as_ref().unwrap().request, 7);
-    worker.mod_reply(Reply::Inspected(6, Err(Error::Path)));
+    worker.mod_reply(Reply::Inspected(6, Err(Error::Path.to_string())));
     worker.mod_reply(Reply::Chosen(7, Err(PortalError::Gone)));
     worker.event(Event::Mod(ModAction::Discard(6)));
     worker.show();
@@ -323,10 +340,15 @@ fn a_cancelled_request_cannot_leave_a_failure_on_the_next_visit() {
             worker.mod_reply(Reply::Chosen(request, Err(PortalError::Gone)));
         } else {
             worker.mod_reply(Reply::Chosen(request, Ok(Some(path.clone()))));
-            worker.mod_reply(Reply::Inspected(request, Err(Error::Changed)));
+            worker.mod_reply(Reply::Inspected(request, Err(Error::Changed.to_string())));
         }
         worker.show();
-        assert!(worker.screen.mods.problem.is_some());
+        if request == 1 {
+            assert!(worker.screen.mods.typing.is_some());
+            assert!(worker.screen.mods.problem.is_none());
+        } else {
+            assert!(worker.screen.mods.problem.is_some());
+        }
         // The reply was already queued when another question took the keyboard.
         worker.event(Event::Mod(ModAction::Discard(request)));
         worker.event(Event::OpenBuilds);
@@ -336,7 +358,7 @@ fn a_cancelled_request_cannot_leave_a_failure_on_the_next_visit() {
     }
     worker.event(Event::Mod(ModAction::ChooseFile(3)));
     worker.mod_reply(Reply::Chosen(3, Ok(Some(path.clone()))));
-    worker.mod_reply(Reply::Inspected(3, mods::inspect(&path)));
+    worker.mod_reply(Reply::Inspected(3, inspected(&path)));
     worker.event(Event::Mod(ModAction::Discard(2)));
     worker.event(Event::Mod(ModAction::Confirm(2)));
     assert!(!worker.changing_mod());
@@ -373,7 +395,7 @@ fn the_saves_and_the_mods_wait_for_each_other() {
     fs::write(&file, b"sample").unwrap();
     worker.event(Event::Mod(ModAction::ChooseFile(1)));
     worker.mod_reply(Reply::Chosen(1, Ok(Some(file.clone()))));
-    worker.mod_reply(Reply::Inspected(1, mods::inspect(&file)));
+    worker.mod_reply(Reply::Inspected(1, inspected(&file)));
     worker.event(Event::Mod(ModAction::Confirm(1)));
     worker.show();
     assert!(worker.changing_mod());
@@ -556,7 +578,7 @@ fn catalogue_refresh_never_redirects_an_action_or_claims_a_local_copy() {
     fs::write(folder.join("beam.asi"), b"local").unwrap();
     worker.event(Event::Mod(ModAction::ChooseFolder(1)));
     worker.mod_reply(Reply::Chosen(1, Ok(Some(folder.clone()))));
-    worker.mod_reply(Reply::Inspected(1, mods::inspect(&folder)));
+    worker.mod_reply(Reply::Inspected(1, inspected(&folder)));
     worker.event(Event::Mod(ModAction::Confirm(1)));
     finish(&mut worker, &rx);
     let local = worker.screen.mods.cards[0].clone();

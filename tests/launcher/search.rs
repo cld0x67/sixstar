@@ -22,6 +22,7 @@ fn refused(path: &Path, sentence: &str) -> Slot {
     Slot::Refused {
         path: Some(path.to_owned()),
         sentence: sentence.to_owned(),
+        kept: None,
     }
 }
 
@@ -224,8 +225,10 @@ fn a_folder_without_its_exe_says_to_choose_the_exe() {
     assert_eq!(exe, Slot::NotFound);
 }
 
+/// An exe that a search found is as good as one picked by hand: a refused folder leaves it, a list
+/// of several games leaves it in the settings, and only another game's folder takes it away.
 #[test]
-fn a_found_exe_goes_with_the_folder_it_was_found_from() {
+fn a_found_exe_goes_only_with_the_folder_it_was_found_from() {
     let home = Home::new("found-goes");
     let game = home.game_folder("my-game");
     let exe = home.exe("my-game/game.exe");
@@ -233,14 +236,21 @@ fn a_found_exe_goes_with_the_folder_it_was_found_from() {
     fs::create_dir_all(&plain).expect("create a folder without the game");
     home.game_folder("pack/first");
     home.game_folder("pack/second");
+    let bare = home.game_folder("new/box/bare");
     let mut run = Run::start(&home, &FakeCheck::default());
 
-    for next in [plain, home.games.join("pack"), home.games.join("gone")] {
+    let found_inside = filled(&exe, Origin::FoundInside);
+    for (next, shown, kept) in [
+        (&plain, &found_inside, Some(&exe)),
+        (&home.games.join("pack"), &Slot::Empty, Some(&exe)),
+        (&home.games.join("gone"), &found_inside, Some(&exe)),
+        (&bare, &Slot::NotFound, None),
+    ] {
         let (_, found) = pick(&mut run, Which::Folder, &game);
-        assert_eq!(found, filled(&exe, Origin::FoundInside));
-        let (folder, found) = pick(&mut run, Which::Folder, &next);
-        assert_eq!(found, Slot::Empty, "after {folder:?}");
-        assert_eq!(home.settings().game_exe, None);
+        assert_eq!(found, found_inside);
+        let (folder, found) = pick(&mut run, Which::Folder, next);
+        assert_eq!(&found, shown, "after {folder:?}");
+        assert_eq!(home.settings().game_exe.as_ref(), kept, "after {folder:?}");
     }
 }
 

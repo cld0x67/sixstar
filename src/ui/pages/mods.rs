@@ -1,6 +1,7 @@
 //! A warning may reach the window after another question. Only the chooser that started
 //! here can open it, and an answer consumes that request before the worker replies.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use slint::{ComponentHandle, SharedString};
@@ -33,6 +34,9 @@ pub(super) fn display(window: &AppWindow, screen: &Screen, folder_changed: bool)
     });
     view.set_status(text(mods.status.as_deref()));
     view.set_problem(text(mods.problem.as_deref()));
+    view.set_typing(mods.typing.is_some());
+    view.set_typing_note(text(mods.typing.as_ref().map(|typing| typing.why.as_str())));
+    view.set_typing_folder(mods.typing.as_ref().is_some_and(|typing| typing.folder));
     view.set_enabled(mods.status.is_none() && mods.cards.iter().all(|card| card.work.is_none()));
     replace(
         &view.get_cards(),
@@ -111,5 +115,15 @@ pub(super) fn connect(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
                 ModAction::ChooseFile(request)
             }));
         }
+    });
+    view.on_typed({
+        let report = Rc::clone(report);
+        move |text| {
+            report(Event::Mod(ModAction::Typed(PathBuf::from(text.as_str()))));
+        }
+    });
+    view.on_stop_typing({
+        let report = Rc::clone(report);
+        move || report(Event::Mod(ModAction::StopTyping))
     });
 }

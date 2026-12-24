@@ -3,7 +3,7 @@ import { Asking, BoxLeaving, PageTitle, Question, RailRow } from "controls.slint
 import { MainPage, MainView, Panel, Unfolding, WholePath } from "main-page.slint";
 import { ChangedQuestion, FolderBoxView, PageView, Questions, SettingsPage, SettingsView } from "settings.slint";
 import { SavesPage, SavesView } from "saves.slint";
-import { ModsPage, ModQuestions } from "mods.slint";
+import { ModsPage, ModQuestions, ModsView } from "mods.slint";
 import { BuildsPage } from "builds.slint";
 import { Ground } from "art.slint";
 import { Opening, StarRow } from "stars.slint";
@@ -62,6 +62,14 @@ export component AppWindow inherits Window {
     /// The page is in front, the opening is over and the system check has answered: the next frame
     /// paints it.
     callback page-shown();
+    /// A question opened over the page, or the person closes the window: a click on Play that
+    /// waits is no longer theirs.
+    callback question-opened();
+    changed asking => {
+        if (self.asking) {
+            root.question-opened();
+        }
+    }
 
     private property <bool> opening-started;
     private property <bool> opening-skipped;
@@ -251,7 +259,7 @@ export component AppWindow inherits Window {
         // here and closes an open box to type a path in.
         TouchArea {
             enabled: MainView.folder.typing || MainView.exe.typing
-                || SettingsView.typing != FolderBoxView.none;
+                || SettingsView.typing != FolderBoxView.none || ModsView.typing;
             pointer-event(event) => {
                 if (event.kind == PointerEventKind.down) {
                     BoxLeaving.ask();

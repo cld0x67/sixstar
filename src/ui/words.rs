@@ -470,6 +470,16 @@ pub(crate) fn no_portal(package: Option<&str>) -> String {
     )
 }
 
+/// The sentence in a path box whose desktop chooser failed before answering with a file.
+#[cfg(target_os = "linux")]
+// PLACEHOLDER(copy): the box to type a path in where the desktop's chooser failed.
+pub(crate) const CHOOSER_FAILED: &str = "The file chooser failed.";
+
+/// The sentence in a path box whose desktop chooser answered with no local file.
+#[cfg(target_os = "linux")]
+// PLACEHOLDER(copy): the box to type a path in where the desktop's chooser gave no local file.
+pub(crate) const CHOOSER_NO_LOCAL_FILE: &str = "The file chooser didn't return a local file.";
+
 #[cfg(any(target_os = "linux", windows))]
 fn missing_program(program: &str, package: Option<&str>) -> String {
     let need = match program {
@@ -707,6 +717,12 @@ fn shown_path(path: &Path, home: Option<&Path>) -> String {
         None => path.to_string_lossy().into_owned(),
     };
     shown.replace(char::is_control, "\u{fffd}")
+}
+
+/// The saved path Play keeps using when a typed path is refused in its place.
+pub(crate) fn still_using(path: &Path) -> String {
+    // PLACEHOLDER(copy): the Play page names the saved path Play keeps using after a refused one.
+    format!("Play still uses {}.", shown_path(path, None))
 }
 
 /// Beside Play while an extra folder says why the sandbox would refuse it.
@@ -1622,6 +1638,32 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
         | SetupError::NotUnicode { .. }
         | SetupError::DiskFull { .. }
         | SetupError::File { .. } => FAULT.to_owned(),
+    }
+}
+
+/// The sentence for a mod path typed without the full path it needs.
+#[cfg(target_os = "linux")]
+// PLACEHOLDER(copy): the typed mod path needs to start with a full path.
+pub(crate) const MOD_FULL_PATH: &str = "The mod path needs a full path, starting with /.";
+
+/// The sentence for a typed mod file that is not there.
+#[cfg(target_os = "linux")]
+// PLACEHOLDER(copy): the typed mod file does not exist.
+pub(crate) const MOD_FILE_MISSING: &str = "File not found.";
+
+/// The sentence for a typed mod folder that is not there.
+#[cfg(target_os = "linux")]
+// PLACEHOLDER(copy): the typed mod folder does not exist.
+pub(crate) const MOD_FOLDER_MISSING: &str = "Folder not found.";
+
+/// The sentence for a mod path of the other kind than the choice asked for.
+#[cfg(target_os = "linux")]
+// PLACEHOLDER(copy): FILE got a folder, or FOLDER got a file.
+pub(crate) fn mod_wrong_kind(folder: bool) -> String {
+    if folder {
+        "Choose a folder with a .dll or .asi file inside, not a file.".to_owned()
+    } else {
+        "Choose a .dll or .asi file, not a folder.".to_owned()
     }
 }
 
