@@ -1,9 +1,10 @@
 use std::fs;
+use std::time::{Duration, Instant};
 
 use sixstar::engine::hardware::Maker;
 use sixstar::engine::saves::{Kind, Saves};
 use sixstar::engine::state::{Profile, State};
-use sixstar::ui::{Event, Page, SaveAction, SaveState, Stage};
+use sixstar::ui::{BuildRef, Event, Page, SaveAction, SaveState, Stage, Which};
 
 use super::{FakeCheck, Home, Run, keep, parts, picked, ready, say};
 
@@ -1057,4 +1058,262 @@ fn a_reopened_window_reports_an_interrupted_operation_then_clears_it_on_success(
     let backed = run.until("replacement receipt", |s| s.saves.rows.len() == 1);
     assert_eq!(backed.saves.rows[0].bytes, 9);
     assert_ne!(backed.saves.notice, reopened.saves.notice);
+}
+
+/// Holds the game's lock so the read of the saves that coming to the front starts waits for it,
+/// and gives the lock back.
+fn hold_the_saves_read(run: &mut Run, home: &Home) -> fs::File {
+    let lock = lock_game(home);
+    run.launcher.came_to_front();
+    run.until("the saves being read", |screen| screen.saves.reading);
+    lock
+}
+
+/// Coming to the front starts the read of the saves; `act` is sent right behind it, so it is
+/// taken while the read still runs, and the lock is held until the screen shows the read.
+fn hold_the_saves_read_for(run: &mut Run, home: &Home, act: impl FnOnce(&mut Run)) -> fs::File {
+    let lock = lock_game(home);
+    run.launcher.came_to_front();
+    act(run);
+    run.until("the saves being read", |screen| screen.saves.reading);
+    lock
+}
+
+fn lock_game(home: &Home) -> fs::File {
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.folders().data.join("game.lock"))
+        .expect("open the game's lock");
+    lock.lock().expect("hold the game's lock");
+    lock
+}
+
+/// A data folder a focus reads the saves of, rather than a new one with nothing to recover.
+fn with_a_save_store(home: &Home) {
+    fs::create_dir_all(home.folders().data.join("save-store")).expect("make the save store");
+}
+
+/// U4: a click on Play that falls into the read of the saves is kept and starts the game once
+/// they are read, and a second click starts it no second time.
+#[test]
+fn a_click_on_play_during_the_read_of_the_saves_starts_once_they_are_read() {
+    let home = Home::new("play-during-saves-read");
+    keep(&home, &picked(&home));
+    with_a_save_store(&home);
+    let starts = home.root.join("starts");
+    say(
+        &home,
+        "stand-in.sh",
+        &format!("echo start >> '{}'\nexec sleep 600", starts.display()),
+    );
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    let lock = hold_the_saves_read_for(&mut run, &home, |run| {
+        run.handle(Event::Play);
+        run.handle(Event::Play);
+    });
+    drop(lock);
+    let shown = run.until("the read answered", |screen| !screen.saves.reading);
+    assert!(
+        matches!(shown.stage, Stage::Getting(_) | Stage::Running(_)),
+        "{:?}",
+        shown.stage
+    );
+    run.until("the game running", |screen| {
+        matches!(screen.stage, Stage::Running(_))
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !starts.exists() {
+        assert!(Instant::now() < deadline, "the stand-in did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        fs::read_to_string(&starts)
+            .expect("the stand-in started")
+            .lines()
+            .count(),
+        1
+    );
+    run.handle(Event::Stop);
+    run.until("the game stopped", |screen| {
+        matches!(screen.stage, Stage::Stopped | Stage::Closed)
+    });
+    // Another look at the saves starts the game no second time.
+    let lock = hold_the_saves_read(&mut run, &home);
+    drop(lock);
+    let again = run.until("the saves read again", |screen| !screen.saves.reading);
+    assert!(
+        !matches!(again.stage, Stage::Getting(_) | Stage::Running(_)),
+        "{:?}",
+        again.stage
+    );
+    assert_eq!(
+        fs::read_to_string(&starts)
+            .expect("the stand-in started")
+            .lines()
+            .count(),
+        1
+    );
+}
+
+/// U4: the click kept over a read of the saves is dropped when the person picks another folder or
+/// build, closes the window, or a question opens.
+#[test]
+fn a_click_on_play_during_the_read_of_the_saves_is_dropped_by_a_change() {
+    let stand_in = |home: &Home| {
+        let starts = home.root.join("starts");
+        say(
+            home,
+            "stand-in.sh",
+            &format!("echo start >> '{}'\nexec sleep 600", starts.display()),
+        );
+        starts
+    };
+    // Another folder.
+    {
+        let home = Home::new("play-during-read-folder");
+        keep(&home, &picked(&home));
+        with_a_save_store(&home);
+        let starts = stand_in(&home);
+        let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+        ready(&mut run);
+        home.exe("other-game/game.exe");
+        let other = home.game_folder("other-game");
+        let lock = hold_the_saves_read_for(&mut run, &home, |run| {
+            run.handle(Event::Play);
+            run.handle(Event::Typed(Which::Folder, other));
+        });
+        drop(lock);
+        let shown = run.until("the read answered", |screen| !screen.saves.reading);
+        assert!(
+            !matches!(shown.stage, Stage::Getting(_) | Stage::Running(_)),
+            "{:?}",
+            shown.stage
+        );
+        assert!(
+            !starts.exists(),
+            "the game started after another folder was picked"
+        );
+    }
+    // Another build.
+    {
+        let home = Home::new("play-during-read-build");
+        let mut settings = picked(&home);
+        settings.build = Some("fast".into());
+        keep(&home, &settings);
+        with_a_save_store(&home);
+        let starts = stand_in(&home);
+        let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+        run.until("ready", |screen| screen.stage == Stage::Ready);
+        let lock = hold_the_saves_read_for(&mut run, &home, |run| {
+            run.handle(Event::Play);
+            run.handle(Event::ChooseBuild(BuildRef::Official));
+        });
+        drop(lock);
+        let shown = run.until("the read answered", |screen| !screen.saves.reading);
+        assert!(
+            !matches!(shown.stage, Stage::Getting(_) | Stage::Running(_)),
+            "{:?}",
+            shown.stage
+        );
+        assert!(
+            !starts.exists(),
+            "the game started after another build was picked"
+        );
+    }
+    // The window closes.
+    {
+        let home = Home::new("play-during-read-close");
+        keep(&home, &picked(&home));
+        with_a_save_store(&home);
+        let starts = stand_in(&home);
+        let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+        ready(&mut run);
+        let lock = hold_the_saves_read_for(&mut run, &home, |run| {
+            run.handle(Event::Play);
+            run.handle(Event::StopAndClose);
+        });
+        drop(lock);
+        let shown = run.until("the read answered", |screen| !screen.saves.reading);
+        assert!(shown.close, "the window did not close");
+        assert!(
+            !matches!(shown.stage, Stage::Getting(_) | Stage::Running(_)),
+            "{:?}",
+            shown.stage
+        );
+        assert!(!starts.exists(), "the game started as the window closed");
+    }
+    // A question opens: the game's changed settings, while the read still runs.
+    {
+        let home = Home::new("play-during-read-question");
+        let mut settings = picked(&home);
+        settings.profile = Profile::named("balanced".to_owned());
+        keep(&home, &settings);
+        with_a_save_store(&home);
+        let starts = stand_in(&home);
+        let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+        ready(&mut run);
+        let title = home.folders().data.join("game/data/00000000");
+        fs::create_dir_all(title.join("saves")).expect("make the saves folder");
+        fs::write(title.join("saves/slot"), b"old").expect("write progress");
+        fs::write(title.join("settings.ini"), "gamma = 12\n").expect("write a change");
+        let lock = lock_game(&home);
+        // Another setting moves the key the last check was asked for, so coming to the front looks
+        // at larp's files again even while the first look still runs.
+        run.handle(Event::SetGraphics("LARP_HDR".into(), "on".into()));
+        run.launcher.came_to_front();
+        run.handle(Event::Play);
+        run.until("the question opened", |screen| screen.changes.showing);
+        drop(lock);
+        let shown = run.until("the read answered", |screen| !screen.saves.reading);
+        assert!(shown.changes.showing, "the question went");
+        assert!(
+            !matches!(shown.stage, Stage::Getting(_) | Stage::Running(_)),
+            "{:?}",
+            shown.stage
+        );
+        assert!(!starts.exists(), "the game started under the question");
+    }
+}
+
+/// U6: closing the window finishes a switch between shared and separate saves that was still
+/// copying, and the next start shows the switched set.
+#[test]
+fn closing_the_window_finishes_a_switch_between_save_sets() {
+    let home = Home::new("close-finishes-switch");
+    let folder = with_progress(&home);
+    // A larger set than a few bytes, so the copy still runs as the window closes.
+    fs::write(folder.join("slot"), vec![b'a'; 2 << 20]).expect("write the progress");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    assert!(!page.saves.private);
+    let lock = lock_game(&home);
+    run.handle(Event::Saves(page.saves.request, SaveAction::Private(true)));
+    run.until("the switch under way", |screen| {
+        screen.saves.state == SaveState::Working
+    });
+    drop(lock);
+    drop(run);
+    let private = home.folders().data.join("save-store/00000000/sets/larp");
+    let copied = private.join("00000000/saves/slot");
+    assert_eq!(
+        fs::read(&copied)
+            .expect("the separate set was copied")
+            .len(),
+        2 << 20,
+        "the switch was cut off halfway"
+    );
+    let mut next = Run::start_with(&home, &FakeCheck::default(), parts());
+    next.handle(Event::OpenSaves);
+    let shown = next.until("the switched set", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    assert!(shown.saves.private, "the switch went back");
 }

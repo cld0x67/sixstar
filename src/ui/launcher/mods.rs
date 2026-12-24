@@ -12,7 +12,7 @@ use crate::engine::list::Mod;
 use crate::engine::mods::{self, Error, Installed, ListedKey, Selection, Store};
 use crate::engine::state::{DataFolder, State};
 use crate::ui::portal::PortalError;
-use crate::ui::screen::{BuildWork, Choice, ModAction, ModCard, ModWarning, Mods, Page};
+use crate::ui::screen::{BuildWork, Choice, ModAction, ModCard, ModTyping, ModWarning, Mods, Page};
 use crate::ui::words;
 
 use super::{Kind, Message, Worker, deliver, progress_shown};
@@ -42,6 +42,11 @@ enum Step {
     Inspecting(Cancel),
     Warning(Selection),
     Failed(String),
+    /// The chooser did not open: the box to type the path stands in its place, with the reason.
+    Typing {
+        choice: Choice,
+        why: String,
+    },
 }
 
 struct Work {
@@ -311,6 +316,7 @@ impl Worker {
             status: self.mods_unavailable(),
             request: library.selection.as_ref().map(|request| request.number),
             warning: None,
+            typing: None,
         };
         // PLACEHOLDER(copy): progress before a local mod has a card.
         if let Some(request) = &library.selection {
@@ -323,6 +329,12 @@ impl Worker {
                         request: request.number,
                         name: chosen.name().to_owned(),
                         count: chosen.count(),
+                    });
+                }
+                Step::Typing { choice, why } => {
+                    shown.typing = Some(ModTyping {
+                        folder: *choice == Choice::ModFolder,
+                        why: why.clone(),
                     });
                 }
             }
@@ -348,6 +360,14 @@ impl Worker {
             return;
         }
         if self.screen.page != Page::Mods {
+            return;
+        }
+        if let ModAction::Typed(path) = &action {
+            self.mod_typed(path.clone());
+            return;
+        }
+        if matches!(&action, ModAction::StopTyping) {
+            self.discard_mod();
             return;
         }
         if let ModAction::Cancel(key) = &action {
@@ -409,8 +429,37 @@ impl Worker {
                 self.change_installed(key, |item| Change::Enable(item, on))
             }
             ModAction::Remove(key) => self.change_installed(key, Change::Remove),
-            ModAction::Cancel(_) | ModAction::Discard(_) | ModAction::Confirm(_) => {}
+            ModAction::Cancel(_)
+            | ModAction::Discard(_)
+            | ModAction::Confirm(_)
+            | ModAction::Typed(_)
+            | ModAction::StopTyping => {}
         }
+    }
+
+    /// Inspects the path the person typed in place of the chooser that did not open.
+    fn mod_typed(&mut self, path: PathBuf) {
+        let Some(Request {
+            number,
+            step: Step::Typing { choice, .. },
+        }) = self.library.selection.take()
+        else {
+            return;
+        };
+        self.inspect_mod(number, choice == Choice::ModFolder, path);
+    }
+
+    fn inspect_mod(&mut self, number: i32, folder: bool, path: PathBuf) {
+        let cancel = Cancel::default();
+        self.library.selection = Some(Request {
+            number,
+            step: Step::Inspecting(cancel.clone()),
+        });
+        self.mod_thread(move |sender| {
+            let answer =
+                past_links(&path).and_then(|path| mods::inspect_kind(&path, Some(folder), &cancel));
+            deliver(&sender, Message::Mod(Reply::Inspected(number, answer)));
+        });
     }
 
     fn change_installed(&mut self, key: String, make: impl FnOnce(Installed) -> Change) {
@@ -468,32 +517,22 @@ impl Worker {
                 if number != *current {
                     return;
                 }
-                let folder = *choice == Choice::ModFolder;
+                let choice = *choice;
+                let folder = choice == Choice::ModFolder;
                 match result {
                     Ok(None) => self.discard_mod(),
                     Err(error) => {
                         if !matches!(error, PortalError::NotAFile(_)) {
                             self.log("the mod chooser", &error);
                         }
-                        // PLACEHOLDER(copy): no fallback to a pasted address.
-                        let problem = "The file chooser couldn't open a local mod.".to_owned();
+                        // No chooser opened: the box takes the path to type, as Play and Folders do.
+                        let why = self.unopened_chooser();
                         self.library.selection = Some(Request {
                             number,
-                            step: Step::Failed(problem),
+                            step: Step::Typing { choice, why },
                         });
                     }
-                    Ok(Some(path)) => {
-                        let cancel = Cancel::default();
-                        self.library.selection = Some(Request {
-                            number,
-                            step: Step::Inspecting(cancel.clone()),
-                        });
-                        self.mod_thread(move |sender| {
-                            let answer = past_links(&path)
-                                .and_then(|path| mods::inspect_kind(&path, Some(folder), &cancel));
-                            deliver(&sender, Message::Mod(Reply::Inspected(number, answer)));
-                        });
-                    }
+                    Ok(Some(path)) => self.inspect_mod(number, folder, path),
                 }
             }
             Reply::Inspected(number, result) => {

@@ -710,6 +710,12 @@ fn shown_path(path: &Path, home: Option<&Path>) -> String {
     shown.replace(char::is_control, "\u{fffd}")
 }
 
+/// The saved path Play keeps using when a typed path is refused in its place.
+pub(crate) fn still_using(path: &Path) -> String {
+    // PLACEHOLDER(copy): the Play page names the saved path Play keeps using after a refused one.
+    format!("Play still uses {}.", shown_path(path, None))
+}
+
 /// Beside Play while an extra folder says why the sandbox would refuse it.
 #[cfg(target_os = "linux")]
 pub(crate) const EXTRA_FOLDER_TO_FIX: &str = "An extra folder needs fixing in More settings.";

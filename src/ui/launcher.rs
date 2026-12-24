@@ -39,13 +39,14 @@ mod steam;
 #[cfg(any(target_os = "linux", windows))]
 mod storage;
 mod updates;
+mod window;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 #[cfg(target_os = "linux")]
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
 #[cfg(any(target_os = "linux", windows))]
@@ -801,6 +802,9 @@ struct Worker {
     data_folder_problem: Option<String>,
     /// The box of the Folders page to type a path in that is open, and why it is there.
     typing_folder: Option<(FolderBox, String)>,
+    /// The box whose folder a "Back to recommended" of Folders dropped: the folder typed into it
+    /// before the box hands it over does not come back.
+    folders_reset: Option<FolderBox>,
     /// The settings file could not be read: said until the first saved change.
     recovered: Option<String>,
     /// The last change could not be saved.
@@ -949,6 +953,10 @@ struct Worker {
     /// The changed-in-game question and its files.
     #[cfg(any(target_os = "linux", windows))]
     changes: changes::Work,
+    /// A click on Play that came while the saves were read, and what it was for: it starts once
+    /// they are read, unless the person did something that would stop that start.
+    #[cfg(any(target_os = "linux", windows))]
+    play_kept: Option<PlayChoice>,
 }
 
 /// How the last game ended or why the last Play failed, as it stands beside Play.
@@ -1302,6 +1310,7 @@ impl Worker {
             state_problem: None,
             data_folder_problem: None,
             typing_folder: None,
+            folders_reset: None,
             recovered: None,
             unsaved: false,
             unsaved_spot: None,
@@ -1377,6 +1386,8 @@ impl Worker {
             importing: None,
             #[cfg(any(target_os = "linux", windows))]
             changes: changes::Work::default(),
+            #[cfg(any(target_os = "linux", windows))]
+            play_kept: None,
         };
         if goes_on {
             worker.settings_part = Page::Settings(Section::Updates);
@@ -1403,6 +1414,8 @@ impl Worker {
                 Message::Quit => {
                     self.quit();
                     self.finish_search(receiver);
+                    #[cfg(any(target_os = "linux", windows))]
+                    self.finish_saves_on_close(receiver);
                     return self.own.leave();
                 }
                 Message::Event(event) => {
@@ -1516,6 +1529,7 @@ impl Worker {
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Imported(number, result) => self.imported(number, result),
             }
+            self.go_on_with_play();
             self.go_on_with_relaunch();
             self.show();
         }
@@ -1592,20 +1606,30 @@ impl Worker {
         }
     }
 
-    /// The window is gone while a search runs, as after a path was typed and the window closed: its
-    /// answer still counts when it comes before a person would wait for a word.
+    /// The window is gone while a search runs, as after a path was typed and the window closed:
+    /// its answer still counts when it comes before a person would wait for a word, and the path
+    /// that was typed stays alone when the search is still running after that wait.
     fn finish_search(&mut self, receiver: &mpsc::Receiver<Message>) {
         let end = Instant::now() + PATIENCE;
         while self.cancel.is_some() {
-            match receiver.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match receiver.recv_timeout(left) {
                 Ok(Message::Found(search, found)) if search == self.search => {
                     self.cancel = None;
                     self.found(found);
                     self.save();
                 }
+                #[cfg(any(target_os = "linux", windows))]
+                Ok(Message::Saves(number, answer)) => self.saves_answered(number, *answer),
                 Ok(_) => {}
-                Err(_) => return,
+                Err(_) => break,
             }
+        }
+        if self.cancel.is_some() {
+            self.keep_typed_search();
         }
     }
 
@@ -2124,6 +2148,15 @@ impl Worker {
     }
 
     fn event(&mut self, event: Event) {
+        let dropped_folder = self.folders_reset.take();
+        if let Event::TypedFolder(folder, _) = &event
+            && dropped_folder == Some(*folder)
+        {
+            // Where the section scrolls, its reset reaches the launcher before the box hands
+            // over what was typed: the reset stands and the dropped folder does not come back.
+            self.stop_typing_folder(*folder);
+            return;
+        }
         match event {
             Event::ChooseFolder => self.choose(Choice::Slot(Which::Folder)),
             Event::ChooseExe => self.choose(Choice::Slot(Which::Exe)),
@@ -2260,9 +2293,16 @@ impl Worker {
                     }
                     Section::Folders => {
                         // The data folder in use stays until the recommended one is judged.
+                        let reset =
+                            self.more.data_folder.is_some() || !self.more.extra_folders.is_empty();
                         let in_use = self.more.data_folder.clone();
                         self.more.reset(Part::Folders);
                         let recommended = std::mem::replace(&mut self.more.data_folder, in_use);
+                        if reset {
+                            self.folders_reset =
+                                self.typing_folder.as_ref().map(|(folder, _)| *folder);
+                            self.typing_folder = None;
+                        }
                         self.changed(spot);
                         if recommended != self.more.data_folder {
                             self.change_data_folder(recommended);
@@ -2337,7 +2377,10 @@ impl Worker {
             }
             Event::GetLauncher(clicked) => self.get_launcher(clicked),
             Event::CancelLauncher => self.cancel_launcher(),
-            Event::Relaunch => self.try_relaunch(),
+            Event::Relaunch => {
+                self.forget_kept_play();
+                self.try_relaunch();
+            }
             #[cfg(any(target_os = "linux", windows))]
             Event::PickProfile(index) => self.pick_profile(index),
             #[cfg(any(target_os = "linux", windows))]
@@ -2347,7 +2390,7 @@ impl Worker {
             #[cfg(any(target_os = "linux", windows))]
             Event::OpenFullLog => self.open_full_log(),
             #[cfg(any(target_os = "linux", windows))]
-            Event::Play => self.begin(Kind::Game),
+            Event::Play => self.press_play(),
             #[cfg(target_os = "linux")]
             Event::ResetWindowsFolder => self.begin(Kind::Reset),
             #[cfg(target_os = "linux")]
@@ -2355,17 +2398,23 @@ impl Worker {
             #[cfg(any(target_os = "linux", windows))]
             Event::Stop => self.stop(),
             #[cfg(any(target_os = "linux", windows))]
-            Event::StopAndClose => match &mut self.job {
-                Some(job) if job.started.is_some() => {
-                    job.close_after = true;
-                    self.stop();
+            Event::StopAndClose => {
+                self.forget_kept_play();
+                match &mut self.job {
+                    Some(job) if job.started.is_some() => {
+                        job.close_after = true;
+                        self.stop();
+                    }
+                    // The game ended meanwhile, or never started.
+                    Some(_) | None => self.screen.close = true,
                 }
-                // The game ended meanwhile, or never started.
-                Some(_) | None => self.screen.close = true,
-            },
+            }
             // No game runs on macOS.
             #[cfg(not(any(target_os = "linux", windows)))]
-            Event::StopAndClose => self.screen.close = true,
+            Event::StopAndClose => {
+                self.forget_kept_play();
+                self.screen.close = true;
+            }
             #[cfg(any(target_os = "linux", windows))]
             Event::CancelGetting => {
                 if let Some(job) = &self.job {
@@ -3209,6 +3258,7 @@ impl Worker {
     /// The window is gone: the game it started ends with it, and so does anything getting ready.
     #[cfg(any(target_os = "linux", windows))]
     fn quit(&mut self) {
+        self.forget_kept_play();
         self.cancel_launcher();
         self.cancel_source_look();
         #[cfg(target_os = "linux")]
@@ -3230,6 +3280,7 @@ impl Worker {
     /// The window is gone. macOS started nothing else that would outlive it.
     #[cfg(not(any(target_os = "linux", windows)))]
     fn quit(&mut self) {
+        self.forget_kept_play();
         self.cancel_launcher();
         self.cancel_source_look();
     }
@@ -3430,6 +3481,7 @@ impl Worker {
             self.installed_protons.push(path.clone());
         }
         if !same_build(&proton, &self.more.proton) {
+            self.forget_kept_play();
             self.more.proton = proton;
             self.changed(Spot::ProtonVersion);
         }
@@ -3526,6 +3578,7 @@ impl Worker {
         let Ok(folders) = self.parts.folders.as_ref().map(Folders::clone) else {
             return;
         };
+        self.forget_kept_play();
         self.touched = true;
         // The recommended folder chosen by hand stays the recommended one.
         let chosen =
@@ -4197,6 +4250,14 @@ impl Worker {
     /// Takes a folder the person chose or typed: the page says beside it when it cannot be used.
     fn take_folder(&mut self, folder: FolderBox, path: PathBuf) {
         self.stop_typing_folder(folder);
+        self.forget_kept_play();
+        // A folder typed with `..` is the folder it leads to, not a path to refuse.
+        let path =
+            if path.is_absolute() && path.components().any(|part| part == Component::ParentDir) {
+                state::resolve(&path)
+            } else {
+                path
+            };
         match folder {
             FolderBox::Data => self.change_data_folder(Some(path)),
             FolderBox::Extra => {
@@ -4231,6 +4292,7 @@ impl Worker {
 
     /// Starts the search from a path the person picked; one still under way is dropped.
     fn pick(&mut self, which: Which, path: PathBuf) {
+        self.forget_kept_play();
         self.touched = true;
         *self.person_picked(which) = true;
         *self.of_a_pair(which) = false;
@@ -4304,6 +4366,7 @@ impl Worker {
         let Some(Match { path, origin }) = matches.get(index).cloned() else {
             return;
         };
+        self.forget_kept_play();
         self.touched = true;
         *self.person_picked(which) = false;
         match origin {
@@ -4374,11 +4437,13 @@ impl Worker {
                     Slot::Refused {
                         path: None,
                         sentence: words::stopped_without_match(Which::Exe),
+                        kept: None,
                     }
                 } else if !exe.problems.is_empty() {
                     Slot::Refused {
                         path: None,
                         sentence: words::UNREADABLE_NEARBY.to_owned(),
+                        kept: None,
                     }
                 } else {
                     Slot::NotFound
@@ -4398,6 +4463,7 @@ impl Worker {
                 self.empty_other(Which::Exe, Slot::Empty);
             }
             FolderOutcome::NotAGameFolder => {
+                let kept = self.saved_path(Which::Folder);
                 let refused = Slot::Refused {
                     path: Some(picked),
                     sentence: if stopped {
@@ -4405,9 +4471,12 @@ impl Worker {
                     } else {
                         words::NO_GAME_FOLDER.to_owned()
                     },
+                    kept: kept.clone(),
                 };
                 self.put(Which::Folder, refused);
-                self.forget_found(Which::Exe);
+                if kept.is_none() {
+                    self.forget_found(Which::Exe);
+                }
             }
             FolderOutcome::Config(problem) => {
                 self.log("the game folder's config", &problem);
@@ -4448,11 +4517,13 @@ impl Worker {
             Slot::Refused {
                 path: None,
                 sentence: words::stopped_without_match(Which::Folder),
+                kept: None,
             }
         } else if !answer.problems.is_empty() {
             Slot::Refused {
                 path: None,
                 sentence: words::UNREADABLE_NEARBY.to_owned(),
+                kept: None,
             }
         } else {
             Slot::NotFound
@@ -4515,13 +4586,17 @@ impl Worker {
     fn refuse(&mut self, which: Which, picked: PathBuf, stop: &Stop) {
         self.log("the search", stop);
         if let Some(sentence) = words::stop(stop, which) {
+            let kept = self.saved_path(which);
             let refused = Slot::Refused {
                 path: Some(picked),
                 sentence,
+                kept: kept.clone(),
             };
             self.put(which, refused);
             *self.person_picked(which) = false;
-            self.forget_found(other(which));
+            if kept.is_none() {
+                self.forget_found(other(which));
+            }
         }
     }
 

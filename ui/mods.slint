@@ -1,6 +1,7 @@
 import { Size, Theme } from "theme.slint";
-import { Asking, Control, FocusSpot, Press, Question, SwitchBox, TextButton } from "controls.slint";
+import { Asking, Control, FocusSpot, Press, PathEntry, Question, SwitchBox, TextButton } from "controls.slint";
 import { Scroller } from "builds.slint";
+import { Line } from "rows.slint";
 import { QuestionBox } from "settings.slint";
 
 export struct ModCardView {
@@ -23,11 +24,16 @@ export global ModsView {
     in property <string> status;
     in property <bool> enabled;
     in property <string> problem;
+    in property <bool> typing;
+    in property <string> typing-note;
+    in property <bool> typing-folder;
     in-out property <string> warning;
     in-out property <string> removing;
     in-out property <string> remove-name;
     in-out property <int> next-request;
     callback choose(int, bool);
+    callback typed(string);
+    callback stop-typing();
     callback confirm(int);
     callback install(string);
     callback switch-mod(string, bool);
@@ -240,9 +246,47 @@ export component ModsPage inherits Rectangle {
             width: self.preferred-width;
             text: ModsView.count;
         }
-        list := Scroller {
+        // The box to type a local mod's path in, where no window to choose in opened: the same
+        // box Play's fields and Folders' fields have.
+        box := Rectangle {
+            visible: ModsView.typing;
             x: root.left-x;
             y: add.y + add.height + root.gap;
+            width: root.right-end - root.left-x;
+            height: self.visible ? why.y + why.preferred-height + 10 * Size.px : 0px;
+
+            entry := PathEntry {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: Size.at(26, 30);
+                // PLACEHOLDER(copy): what a screen reader calls the box to type a mod's path in.
+                name: "Choose mod path";
+                accessible-description: ModsView.typing-note;
+                empty: true;
+                typing: ModsView.typing;
+                // PLACEHOLDER(copy): what a screen reader calls the box to type a mod's path in.
+                box-name: "Mod path";
+                typed-from: "";
+                takes-again: false;
+                in-front: root.visible;
+                awaited: add.has-focus || self.has-focus;
+                choose => { root.choose(ModsView.typing-folder); }
+                typed(text) => { ModsView.typed(text); }
+                stop-typing => { ModsView.stop-typing(); }
+            }
+
+            why := Line {
+                x: 0;
+                y: entry.height + 5 * Size.px;
+                width: parent.width;
+                height: self.preferred-height;
+                text: ModsView.typing-note;
+            }
+        }
+        list := Scroller {
+            x: root.left-x;
+            y: add.y + add.height + root.gap + (box.visible ? box.height + root.gap : 0px);
             width: root.right-end - root.left-x;
             height: root.height - root.bottom-edge - self.y;
             content-height: rows.preferred-height;

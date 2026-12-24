@@ -622,23 +622,35 @@ fn slot_view(slot: &Slot, which: Which, shown: &ModelRc<MatchView>) -> SlotView 
     }
 }
 
-fn slot_note(slot: &Slot, which: Which) -> &str {
+fn slot_note(slot: &Slot, which: Which) -> String {
     match (slot, which) {
-        (Slot::Empty, Which::Folder) => "The folder with game files (~208GB).",
-        (Slot::Empty, Which::Exe) => "The game executable (game_scarlett_master.exe).",
-        (Slot::Filled { origin, .. }, _) => origin_note(*origin),
-        (Slot::NotFound, Which::Folder) => "No game folder detected.",
-        (Slot::NotFound, Which::Exe) => "No exe found.",
-        (Slot::Searching { slow: true, .. }, Which::Folder) => "Searching for the exe.",
-        (Slot::Searching { slow: true, .. }, Which::Exe) => "Searching for the game folder.",
-        (Slot::Searching { slow: false, .. }, _) => "",
+        (Slot::Empty, Which::Folder) => "The folder with game files (~208GB).".to_owned(),
+        (Slot::Empty, Which::Exe) => "The game executable (game_scarlett_master.exe).".to_owned(),
+        (Slot::Filled { origin, .. }, _) => origin_note(*origin).to_owned(),
+        (Slot::NotFound, Which::Folder) => "No game folder detected.".to_owned(),
+        (Slot::NotFound, Which::Exe) => "No exe found.".to_owned(),
+        (Slot::Searching { slow: true, .. }, Which::Folder) => "Searching for the exe.".to_owned(),
+        (Slot::Searching { slow: true, .. }, Which::Exe) => {
+            "Searching for the game folder.".to_owned()
+        }
+        (Slot::Searching { slow: false, .. }, _) => String::new(),
+        (
+            Slot::Refused {
+                sentence,
+                kept: Some(kept),
+                ..
+            },
+            _,
+        ) => {
+            format!("{sentence} {}", words::still_using(kept))
+        }
         (
             Slot::Told { sentence, .. }
             | Slot::Refused { sentence, .. }
             | Slot::Several { sentence, .. }
             | Slot::Typing { sentence, .. },
             _,
-        ) => sentence,
+        ) => sentence.clone(),
     }
 }
 

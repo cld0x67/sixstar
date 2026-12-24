@@ -22,6 +22,7 @@ fn refused(path: &Path, sentence: &str) -> Slot {
     Slot::Refused {
         path: Some(path.to_owned()),
         sentence: sentence.to_owned(),
+        kept: None,
     }
 }
 

@@ -288,8 +288,8 @@ fn kept_paths(home: &Home) -> (Option<PathBuf>, Option<PathBuf>) {
 }
 
 /// What a person picks after an earlier game never stands beside that game's other path: not in the
-/// window, not in the settings and not after a restart. A pick that is no game at all takes only
-/// its own slot, and an exe no folder is found for joins the folder picked by hand.
+/// window, not in the settings and not after a restart. A pick that is refused leaves the earlier
+/// game whole, and an exe no folder is found for joins the folder picked by hand.
 #[test]
 fn a_pick_leaves_nothing_of_the_earlier_game_beside_it() {
     type Paths = (Option<PathBuf>, Option<PathBuf>);
@@ -321,10 +321,14 @@ fn a_pick_leaves_nothing_of_the_earlier_game_beside_it() {
             let exe = home.exe("new/box/alone/deep/game.exe");
             (Which::Exe, exe.clone(), (Some(folder.clone()), Some(exe)))
         }),
-        ("a folder without a game", |home, [_, exe]| {
+        ("a folder without a game", |home, [folder, exe]| {
             let plain = home.games.join("new/box/plain");
             fs::create_dir_all(&plain).expect("make a folder without a game");
-            (Which::Folder, plain, (None, Some(exe.clone())))
+            (
+                Which::Folder,
+                plain,
+                (Some(folder.clone()), Some(exe.clone())),
+            )
         }),
     ];
     for (what, pick) in picks {
@@ -415,11 +419,11 @@ static ASLEEP: AtomicBool = AtomicBool::new(true);
 
 /// A path that was typed as the window closed is searched from before the launcher ends, so that the
 /// next start has it: with what the search found, and alone where a list stayed open. A search that
-/// takes longer than a person waits confirmed nothing, and the earlier game stays whole. That case
-/// takes the second the launcher waits.
+/// still runs after the wait keeps the path that was typed, alone, and the earlier game's other
+/// path goes. That case takes the second the launcher waits.
 #[test]
 fn a_path_typed_as_the_window_closes_is_there_at_the_next_start() {
-    let (home, earlier) = with_an_earlier_game("typed-at-the-end");
+    let (home, _earlier) = with_an_earlier_game("typed-at-the-end");
     let next = home.game_folder("new/box/game");
     let exe = home.exe("new/box/game/game.exe");
     let twin = home.game_folder("other/box/twin");
@@ -441,11 +445,7 @@ fn a_path_typed_as_the_window_closes_is_there_at_the_next_start() {
         },
         ..Setup::default()
     };
-    let [folder, earlier_exe] = earlier;
-    assert_eq!(
-        type_and_close(&next, slow),
-        (Some(folder), Some(earlier_exe))
-    );
+    assert_eq!(type_and_close(&next, slow), (Some(next.clone()), None));
     ASLEEP.store(false, Ordering::SeqCst);
     assert_eq!(
         type_and_close(&next, Setup::default),

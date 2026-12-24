@@ -326,7 +326,12 @@ fn a_cancelled_request_cannot_leave_a_failure_on_the_next_visit() {
             worker.mod_reply(Reply::Inspected(request, Err(Error::Changed)));
         }
         worker.show();
-        assert!(worker.screen.mods.problem.is_some());
+        if request == 1 {
+            assert!(worker.screen.mods.typing.is_some());
+            assert!(worker.screen.mods.problem.is_none());
+        } else {
+            assert!(worker.screen.mods.problem.is_some());
+        }
         // The reply was already queued when another question took the keyboard.
         worker.event(Event::Mod(ModAction::Discard(request)));
         worker.event(Event::OpenBuilds);

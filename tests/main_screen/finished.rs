@@ -85,6 +85,7 @@ fn refused() -> Screen {
         folder: Slot::Refused {
             path: Some("/mnt/games/downloads".into()),
             sentence: "No game files found.".to_owned(),
+            kept: None,
         },
         ..screens::empty()
     }
@@ -250,6 +251,7 @@ fn slot_field_cases() -> Vec<SlotFieldCase> {
         exe: Slot::Refused {
             path: Some("/mnt/games/my-game-exe/game.exe".into()),
             sentence: "This file is not the game's exe.".to_owned(),
+            kept: None,
         },
         ..screens::empty()
     };
@@ -257,6 +259,7 @@ fn slot_field_cases() -> Vec<SlotFieldCase> {
         folder: Slot::Refused {
             path: None,
             sentence: "This folder could not be read.".to_owned(),
+            kept: None,
         },
         ..screens::empty()
     };

@@ -303,10 +303,15 @@ impl Worker {
         }
         // What the look found is asked before the game starts, but for the crash panel, whose
         // button is an answer of its own.
-        let asks = !self.changes.open.is_empty() && self.last_crash().is_none();
+        let asks = self.question_stands();
         if moved == Moved::PlayWaits && !asks {
             self.begin(play::Kind::Game);
         }
+    }
+
+    /// Whether a question over Play stands, which takes a click instead of a start behind it.
+    pub(super) fn question_stands(&self) -> bool {
+        !self.changes.open.is_empty() && self.last_crash().is_none()
     }
 
     /// Takes the answer of Keep or Go back.
