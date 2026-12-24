@@ -1223,13 +1223,28 @@ fn closing_the_window_while_the_replacement_writes_keeps_the_old_launcher() {
         fixture.temp_path().exists()
     });
     assert!(run.launcher.close().is_none(), "closed without Relaunch");
-    wait_until("the stopped replacement cleaned up", || {
-        !fixture.temp_path().exists() && !fixture.record_path().exists()
+    wait_until("the stopped replacement let go", || {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fixture.lock_path())
+            .is_ok_and(|file| file.try_lock().is_ok())
     });
     assert_eq!(
         fs::read(&fixture.launcher).expect("the old launcher at its path"),
         old_bytes
     );
+    // A scanner on Windows can hold the new file for longer than the replacement waits: its record
+    // stays then, and the next start removes both.
+    if cfg!(windows) && fixture.temp_path().exists() {
+        assert!(fixture.record_path().exists(), "nothing names the leftover");
+        let running = Running::at(&fixture.launcher).expect("the running file");
+        let _next = fixture.start(&list, Some(running), |_| {});
+        wait_until("the next start removed the leftover", || {
+            !fixture.temp_path().exists() && !fixture.record_path().exists()
+        });
+    }
+    assert!(!fixture.record_path().exists());
     assert_eq!(fixture.names(), vec![app_name().to_owned()]);
 }
 
