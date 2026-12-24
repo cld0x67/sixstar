@@ -410,6 +410,41 @@ mod tests {
     }
 
     #[test]
+    fn a_named_set_is_never_mounted_and_an_extra_covering_it_is_refused() {
+        let made = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(made.path()).unwrap();
+        let sandbox = layout(&root, true);
+        let data = root.join("home/.local/share/launcher");
+        let store = data.join("save-store");
+        let title = store.join("0000A1B2");
+        let named = title.join("named");
+        let private = title.join("sets/larp");
+        fs::create_dir_all(named.join("1/files")).unwrap();
+        fs::create_dir_all(&private).unwrap();
+        fs::create_dir_all(data.join("game/data")).unwrap();
+        let mut active = sandbox.clone();
+        active.saves.private = Some(private.clone());
+        let mounts = resolve(&active, None).unwrap();
+        assert!(mounts.iter().any(|mount| mount.real == private));
+        assert!(mounts.iter().all(|mount| !mount.real.starts_with(&named)));
+        let mut with_extra = sandbox;
+        with_extra.extra = vec![folder(named.clone(), false)];
+        let before = check_extra(&with_extra);
+        assert_eq!(before.len(), 1);
+        assert!(matches!(before[0], Err(Error::Protected { .. })));
+        let at_start = resolve(&with_extra, None)
+            .map(drop)
+            .map_err(|error| error.to_string())
+            .unwrap_err();
+        assert_eq!(before[0].as_ref().unwrap_err().to_string(), at_start);
+        assert!(!crate::engine::saves::private_mount(
+            &store,
+            &named.join("1")
+        ));
+        assert!(!crate::engine::saves::private_mount(&store, &named));
+    }
+
+    #[test]
     fn check_before_the_first_start_judges_the_game_folders_where_they_will_lie() {
         let made = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(made.path()).unwrap();

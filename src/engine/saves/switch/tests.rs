@@ -105,6 +105,7 @@ fn reopening_at_every_switch_boundary_preserves_bytes_or_exact_absence() {
                     previous: (!absent).then(|| disk.id(&title).unwrap()),
                     chosen: Some(chosen.identity()),
                     safety,
+                    named: None,
                 };
                 let digest = disk.record(&stage.join("switch.json"), &switch).unwrap();
                 let work = store.base().join(format!("switch-{digest}"));

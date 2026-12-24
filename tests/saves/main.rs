@@ -2,6 +2,8 @@
 
 #![cfg(any(target_os = "linux", windows))]
 
+mod sets;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -400,6 +402,7 @@ fn a_repository_larps_saves_belong_to_its_link_alone() {
 fn a_backup_of_the_links_larp_names_its_repository_and_old_ones_still_read() {
     use serde_json::Value;
     use sixstar::engine::builds;
+    use sixstar::engine::saves::{Destination, Source};
 
     const LINK: &str = "https://forge.example/maker/larp";
     const LINK_ID: &str = "larp-64be97e313cbac9005a9b7054a6db4b1";
@@ -488,6 +491,15 @@ fn a_backup_of_the_links_larp_names_its_repository_and_old_ones_still_read() {
     // The old backup already protects the saves: no second one is made.
     drop(store.before(&build, false).unwrap());
     assert_eq!(store.list().unwrap().len(), 1);
+
+    // The copy a move makes of the saves it replaces names the repository too.
+    let named = store.copy(Source::Shared, None).unwrap();
+    store
+        .move_named(&named, Destination::Shared, &build)
+        .unwrap();
+    let safety = store.list().unwrap().remove(0);
+    assert_eq!(safety.kind, Kind::Safety);
+    assert_eq!(safety.build.repository.as_deref(), Some(LINK));
 }
 
 #[test]
