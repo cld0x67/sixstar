@@ -1435,6 +1435,18 @@ fn publish_backup(staging: &Path, to: &Path) -> Result<(), BackupFailure> {
     }
 }
 
+/// The identity of the plain file at `path`, waiting on Windows while another program holds it.
+fn free_identity(path: &Path) -> io::Result<Option<Identity>> {
+    #[cfg(windows)]
+    {
+        crate::engine::saves::while_in_use(path, || path_identity(path))
+    }
+    #[cfg(not(windows))]
+    {
+        path_identity(path)
+    }
+}
+
 /// What this run made, for removing when a later step fails.
 struct Made {
     config: PathBuf,
@@ -1460,16 +1472,20 @@ impl Made {
         {
             self.moved_old = Some(moved);
         }
-        let mut left = false;
-        if let Some(temp) = self.temp_made.take() {
-            let ours = match self.temp_identity.take() {
-                Some(identity) => path_identity(&temp).ok().flatten() == Some(identity),
-                None => true,
+        let identity = self.temp_identity.take();
+        let mut left = self.temp_made.take().is_some_and(|temp| {
+            let ours = match identity {
+                Some(identity) => free_identity(&temp).map(|found| found == Some(identity)),
+                None => Ok(true),
             };
-            if ours && remove_plain(&temp).is_err() {
-                left = true;
+            // A file another program holds cannot be told: the record keeps its name then, or it
+            // would lie in the way of every later update.
+            match ours {
+                Ok(true) => remove_plain(&temp).is_err(),
+                Ok(false) => false,
+                Err(_) => true,
             }
-        }
+        });
         let old_at_path = path_identity(&record.path).ok().flatten() == Some(running.identity());
         if let Some(backup) = self.backup_made.take() {
             if !old_at_path {

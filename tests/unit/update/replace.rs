@@ -1422,6 +1422,57 @@ fn a_held_old_file_is_waited_for_when_it_is_put_back() {
     assert!(!place.backup_path().exists());
 }
 
+/// Windows: another program holds the new file alone while the replacement gives up. The record
+/// keeps naming it, and the next start removes both: a nameless one would refuse every later
+/// update.
+#[cfg(windows)]
+#[test]
+fn a_held_new_file_of_a_stopped_run_keeps_its_record_until_the_next_start() {
+    let stage = Stage::new("temporary-held");
+    let place = &stage.place;
+    let running = stage.running();
+    let (state, data) = stage.judged();
+    let held: Arc<Mutex<Option<fs::File>>> = Arc::new(Mutex::new(None));
+    let holding = Arc::clone(&held);
+    let temporary = place.temp_path();
+    let result = hook::during(
+        move |step, _| {
+            if step == Step::Backup {
+                let file = fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(&temporary)?;
+                *holding.lock().unwrap() = Some(file);
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        },
+        || {
+            stage.updates.replace_self(
+                &running,
+                &data,
+                &stage.offer,
+                &Cancel::default(),
+                &SwapGate::default(),
+                &mut |_| {},
+            )
+        },
+    );
+    drop((data, state));
+    assert!(result.is_err(), "{result:?}");
+    let file = held.lock().unwrap().take();
+    assert!(file.is_some(), "the new file was never held");
+    assert_eq!(fs::read(&place.launcher).unwrap(), script("old"));
+    assert!(place.temp_path().exists());
+    assert!(place.record_file().exists(), "nothing names the new file");
+    drop(file);
+
+    window_started(&place.config, &running).unwrap();
+    assert!(!place.record_file().exists());
+    assert_eq!(place.entries(), vec![app_name().to_owned()]);
+    assert_eq!(fs::read(&place.launcher).unwrap(), script("old"));
+}
+
 #[test]
 fn a_cancel_stops_the_replacement_until_the_swap_begins() {
     let stage = Stage::new("cancel-before-swap");
