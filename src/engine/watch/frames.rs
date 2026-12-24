@@ -176,7 +176,7 @@ fn one_percent_low(windows: &[Window]) -> Option<f64> {
             > frames
     });
     let ms = *times.get(first)?;
-    (ms > 0.0).then(|| 1000.0 / ms)
+    (ms > 0.0).then_some(1000.0 / ms)
 }
 
 /// Frames a second and draws a frame of a frame-rate line's message.

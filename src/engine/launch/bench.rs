@@ -188,7 +188,7 @@ impl Used {
                 let seconds = end.checked_duration_since(start)?.as_secs_f64();
                 let busy = now.checked_sub(then)?.as_secs_f64();
                 let threads = f64::from(threads.filter(|&threads| threads > 0)?);
-                (seconds > 0.0).then(|| 100.0 * busy / seconds / threads)
+                (seconds > 0.0).then_some(100.0 * busy / seconds / threads)
             });
         Usage {
             ram: self.resident.map(|bytes| bytes >> 20),

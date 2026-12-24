@@ -188,46 +188,6 @@ pub(super) enum Step {
     Swapped,
 }
 
-#[cfg(test)]
-pub(crate) mod hook {
-    use std::cell::RefCell;
-    use std::io;
-    use std::path::Path;
-
-    use super::Step;
-
-    type Hook = Box<dyn FnMut(Step, &Path) -> io::Result<()>>;
-
-    thread_local! {
-        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
-    }
-
-    struct Clear;
-
-    impl Drop for Clear {
-        fn drop(&mut self) {
-            HOOK.with_borrow_mut(|slot| *slot = None);
-        }
-    }
-
-    /// Runs `run` with `hook` called at every step the replacement passes.
-    pub(crate) fn during<T>(
-        mut hook: impl FnMut(Step, &Path) -> io::Result<()> + 'static,
-        run: impl FnOnce() -> T,
-    ) -> T {
-        HOOK.with_borrow_mut(|slot| *slot = Some(Box::new(move |step, path| hook(step, path))));
-        let _clear = Clear;
-        run()
-    }
-
-    pub(super) fn at(step: Step, path: &Path) -> io::Result<()> {
-        HOOK.with_borrow_mut(|slot| match slot {
-            Some(run) => run(step, path),
-            None => Ok(()),
-        })
-    }
-}
-
 #[cfg(not(test))]
 mod hook {
     use std::io;
@@ -1302,5 +1262,45 @@ impl Made {
             }
         }
         self.record_written = false;
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod hook {
+    use std::cell::RefCell;
+    use std::io;
+    use std::path::Path;
+
+    use super::Step;
+
+    type Hook = Box<dyn FnMut(Step, &Path) -> io::Result<()>>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    struct Clear;
+
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            HOOK.with_borrow_mut(|slot| *slot = None);
+        }
+    }
+
+    /// Runs `run` with `hook` called at every step the replacement passes.
+    pub(crate) fn during<T>(
+        mut hook: impl FnMut(Step, &Path) -> io::Result<()> + 'static,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        HOOK.with_borrow_mut(|slot| *slot = Some(Box::new(move |step, path| hook(step, path))));
+        let _clear = Clear;
+        run()
+    }
+
+    pub(super) fn at(step: Step, path: &Path) -> io::Result<()> {
+        HOOK.with_borrow_mut(|slot| match slot {
+            Some(run) => run(step, path),
+            None => Ok(()),
+        })
     }
 }
