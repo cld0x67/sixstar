@@ -16,8 +16,8 @@ use crate::markup::{
 };
 use crate::ui::screen::{
     Access, CrashNews, Elevate, Ending, Event, Getting, INTERFACE_SIZES, Offer, Offered, Origin,
-    Phase, Picture, Platform, Progress, Readiness, Reason, Running, Screen, Slot, Stage, Step,
-    Which,
+    Page, Phase, Picture, Platform, Progress, Readiness, Reason, Running, Screen, Section, Slot,
+    Stage, Step, Which,
 };
 use crate::ui::{pages, words};
 
@@ -169,11 +169,17 @@ impl AppWindow {
             }
             Reason::Unknown { card } => printable(&words::unknown_card(card.as_deref())).into(),
         });
-        view.set_profile_chosen(matches!(reason, Reason::ChosenByPerson));
+        // On the Graphics page the name carries its mark also while single changes are open over
+        // the preset: the last one undone takes that mark away again. Play's picker keeps its mark
+        // for a preset the person chose.
+        let marked = matches!(reason, Reason::ChosenByPerson)
+            || (screen.page == Page::Settings(Section::Graphics)
+                && screen.more.graphics.has_changes);
+        view.set_profile_chosen(marked);
         let mut shown_name = profiles
             .get(chosen)
             .map_or_else(String::new, |name| printable(name));
-        if matches!(reason, Reason::ChosenByPerson) {
+        if marked {
             shown_name.push_str(" *");
         }
         let (start, end) = preset_name_parts(&shown_name);
