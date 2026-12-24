@@ -1,0 +1,1397 @@
+// The Logs page: one list of the games played, the chosen game's log or report in the box under
+// it, and the comparison of their groups in the place of both.
+
+import { Size, Theme } from "theme.slint";
+import {
+    Control, Hairline, Motion, Press, SelectedBar, TextButton
+} from "controls.slint";
+import { ListView } from "graphics.slint";
+import { Scroller } from "builds.slint";
+
+/// One game played, as the Logs page lists it.
+export struct GameView {
+    /// When it was played and how it ended, and the same cut for a line shortened in its middle.
+    first: string,
+    first-start: string,
+    first-end: string,
+    /// Its build with its version, its preset and how long it ran, and the same cut.
+    second: string,
+    second-start: string,
+    second-end: string,
+    /// What a screen reader calls its row.
+    name: string,
+    /// Its figures, without their unit: "60", "52", "9.4 GB", or empty when not recorded.
+    average: string,
+    lowest: string,
+    memory: string,
+}
+
+/// One group of the comparison.
+export struct GroupView {
+    title: string,
+    title-start: string,
+    title-end: string,
+    /// Its count of sessions: "4 sessions".
+    count: string,
+    /// Its lowest and highest average of frames a second, without their unit.
+    lowest: string,
+    highest: string,
+    /// One sentence for each other group it may be set against.
+    lines: [string],
+}
+
+/// The full lines of a row shortened in its middle, shown while the pointer or the keyboard is on
+/// that row.
+export struct WholeView {
+    first: string,
+    second: string,
+    by-pointer: bool,
+    ring: bool,
+    x: length,
+    y: length,
+    width: length,
+    keep-top: length,
+    keep-bottom: length,
+}
+
+export global LogsView {
+    /// Every game played, newest first: a log, a record or both.
+    in property <[GameView]> games;
+    in property <int> chosen;
+    /// The box shows the chosen game's report, not its log.
+    in property <bool> showing-report;
+    /// The chosen game's record is kept, so its report can be shown.
+    in property <bool> report-available;
+    /// Why the chosen log cannot be shown.
+    in property <string> log-problem;
+    /// The chosen game's log is no longer kept.
+    in property <bool> log-gone;
+    /// The chosen log's lines. Only the ones in view are ever asked for.
+    in property <[string]> log;
+    /// Counts the logs shown, so that each new one starts at its top.
+    in property <int> log-generation;
+
+    /// The comparison's groups.
+    in property <[GroupView]> groups;
+    /// The groups take the place of the list and the box.
+    in property <bool> comparing;
+    /// The report is being made.
+    in property <bool> report-reading;
+    /// The report could not be made.
+    in property <bool> report-unreadable;
+    /// The report's lines are ready.
+    in property <bool> report-ready;
+    /// Its lines. Only the ones in view are ever asked for.
+    in property <[string]> report-lines;
+    in property <int> report-generation;
+    /// Said once the report is on the clipboard, and what the last SAVE left.
+    in property <string> report-copied;
+    in property <string> report-note;
+    in property <bool> report-note-failed;
+    in property <bool> report-saving;
+    /// The copy whose text was last put on the clipboard.
+    in-out property <int> copy-number: 0;
+
+    callback pick-game(index: int);
+    callback show-log();
+    callback show-report();
+    callback toggle-compare();
+    callback copy-report();
+    callback save-report();
+}
+
+/// One of two small choices over the box: the chosen one is white with a pink bar under it.
+component ChoiceTab inherits Control {
+    in property <string> text;
+    in property <bool> chosen;
+
+    width: label.preferred-width + 2 * root.pad;
+    height: 24 * Size.px;
+    private property <length> pad: Size.at(8, 10);
+    private property <color> ink: !root.usable ? Theme.muted
+        : root.chosen || root.has-hover || root.pressed ? Theme.white : Theme.body;
+
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+
+    Rectangle {
+        border-radius: 2 * Size.px;
+        border-width: Size.edge;
+        border-color: root.chosen ? Theme.pink.with-alpha(75%)
+            : root.has-hover ? Theme.white.with-alpha(50%) : Theme.white.with-alpha(24%);
+        background: root.chosen ? Theme.card.with-alpha(80%)
+            : root.pressed ? Theme.arrow
+            : root.has-hover ? Theme.arrow.with-alpha(60%) : Theme.field.with-alpha(40%);
+        animate background, border-color { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    label := Text {
+        x: root.pad;
+        y: Size.edge;
+        // Inside the border and above the line under the chosen one, so nothing sits inside
+        // its line box.
+        height: root.height - Size.edge - 4 * Size.px;
+        text: root.text;
+        color: root.ink;
+        font-family: Theme.display-font;
+        font-size: 12 * Size.px;
+        font-weight: 500;
+        letter-spacing: 0.08 * self.font-size;
+        vertical-alignment: center;
+        accessible-role: none;
+        animate color { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    if root.chosen: Rectangle {
+        x: 4 * Size.px;
+        y: root.height - 4 * Size.px;
+        width: root.width - 8 * Size.px;
+        height: 2 * Size.px;
+        border-radius: 1 * Size.px;
+        background: Theme.pink;
+    }
+}
+
+/// One game of the list: its two lines at the left, its three figures at the right, and the chosen
+/// one's white bar fading out to the right, with a solid white pill behind each figure so its dark
+/// text stays readable where the bar fades.
+component GameRow inherits Rectangle {
+    in property <GameView> item;
+    in property <int> index;
+    in property <bool> chosen;
+    in property <bool> wanted;
+    in property <length> origin-x;
+    in property <length> origin-y;
+    in property <length> col-average;
+    in property <length> col-lowest;
+    in property <length> col-memory;
+    in property <length> col-gap;
+    in property <length> inset;
+    in property <length> words-width;
+
+    callback picked(index: int);
+    callback got-focus(index: int);
+    callback show-whole(index: int, unfold: WholeView);
+
+    private property <length> line1-height: Size.at(18, 20);
+    private property <length> line2-height: Size.at(15, 16);
+    private property <length> line-gap: Size.at(1, 2);
+    private property <length> cell-height: 22 * Size.px;
+    private property <length> cell-y:
+        round((root.height - root.cell-height) / (2 * Size.px)) * Size.px;
+    private property <length> pill-pad: 5 * Size.px;
+    /// Pressed, an unchosen row's words step toward the game they open.
+    private property <length> step: !root.chosen && row-control.pressed ? 3 * Size.px : 0px;
+    private property <length> block: root.item.second == ""
+        ? root.line1-height : root.line1-height + root.line-gap + root.line2-height;
+    private property <length> block-y:
+        round((root.height - root.block) / (2 * Size.px)) * Size.px;
+    private property <length> line2-y: root.block-y + root.line1-height + root.line-gap;
+    private property <length> cols-width:
+        root.col-average + root.col-lowest + root.col-memory + 2 * root.col-gap;
+    private property <length> col-x: root.width - root.inset - root.cols-width;
+    private property <bool> split1: root.item.first != ""
+        && first-measure.preferred-width > root.words-width + 0.5px;
+    private property <bool> split2: root.item.second != ""
+        && second-measure.preferred-width > root.words-width + 0.5px;
+    private property <bool> open-whole:
+        (root.split1 || root.split2)
+            && (row-control.has-hover || row-control.has-focus);
+    private property <WholeView> unfolding: {
+        first: root.open-whole && root.split1 ? root.item.first : "",
+        second: root.open-whole && root.split2 ? root.item.second : "",
+        by-pointer: row-control.has-hover,
+        ring: row-control.has-focus,
+        x: self.absolute-position.x - root.origin-x + root.inset,
+        y: self.absolute-position.y - root.origin-y + root.block-y,
+        width: max(0px, root.words-width),
+        keep-top: self.absolute-position.y - root.origin-y,
+        keep-bottom: self.absolute-position.y - root.origin-y + root.height,
+    };
+
+    changed unfolding => {
+        root.show-whole(root.index, root.unfolding);
+    }
+
+    animate step { duration: Motion.duration; easing: Motion.easing; }
+
+    first-measure := Text {
+        visible: false;
+        text: root.item.first;
+        font-size: Size.at(15, 16);
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    second-measure := Text {
+        visible: false;
+        text: root.item.second;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    // The chosen row's white bar fading out to the right, and the same at a lower strength under
+    // the pointer on another row.
+    SelectedBar {
+        opacity: root.chosen ? 1 : row-control.has-hover || row-control.pressed ? 0.18 : 0;
+        animate opacity { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    // The row's control lies inside the row so that its ring stays whole at the list's edges.
+    row-control := Control {
+        x: 5 * Size.px;
+        y: 5 * Size.px;
+        width: root.width - 10 * Size.px;
+        height: root.height - 10 * Size.px;
+        name: root.item.name;
+        wanted: root.wanted;
+        accessible-role: radio-button;
+        accessible-checkable: true;
+        accessible-checked: root.chosen;
+        activated => {
+            root.picked(root.index);
+        }
+        came => {
+            root.got-focus(root.index);
+        }
+    }
+
+    if !root.split1: Text {
+        x: root.inset + root.step;
+        y: root.block-y;
+        width: root.words-width;
+        height: root.line1-height;
+        text: root.item.first;
+        color: root.chosen ? Theme.ink : Theme.white;
+        font-size: Size.at(15, 16);
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+        animate color { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    if root.split1: HorizontalLayout {
+        x: root.inset + root.step;
+        y: root.block-y;
+        width: root.words-width;
+        height: root.line1-height;
+        spacing: 0;
+
+        Text {
+            horizontal-stretch: 1;
+            height: parent.height;
+            text: root.item.first-start;
+            color: root.chosen ? Theme.ink : Theme.white;
+            font-size: Size.at(15, 16);
+            font-weight: 600;
+            letter-spacing: Theme.dashes(self.text);
+            overflow: elide;
+            vertical-alignment: center;
+            accessible-role: none;
+            animate color { duration: Motion.duration; easing: Motion.easing; }
+        }
+
+        Text {
+            horizontal-stretch: 0;
+            height: parent.height;
+            text: root.item.first-end;
+            color: root.chosen ? Theme.ink : Theme.white;
+            font-size: Size.at(15, 16);
+            font-weight: 600;
+            letter-spacing: Theme.dashes(self.text);
+            vertical-alignment: center;
+            accessible-role: none;
+            animate color { duration: Motion.duration; easing: Motion.easing; }
+        }
+    }
+
+    if root.item.second != "" && !root.split2: Text {
+        x: root.inset + root.step;
+        y: root.line2-y;
+        width: root.words-width;
+        height: root.line2-height;
+        text: root.item.second;
+        color: root.chosen ? Theme.ink : Theme.body;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+        animate color { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    if root.split2: HorizontalLayout {
+        x: root.inset + root.step;
+        y: root.line2-y;
+        width: root.words-width;
+        height: root.line2-height;
+        spacing: 0;
+
+        Text {
+            horizontal-stretch: 1;
+            height: parent.height;
+            text: root.item.second-start;
+            color: root.chosen ? Theme.ink : Theme.body;
+            font-size: Size.at(12, 13);
+            letter-spacing: Theme.dashes(self.text);
+            overflow: elide;
+            vertical-alignment: center;
+            accessible-role: none;
+            animate color { duration: Motion.duration; easing: Motion.easing; }
+        }
+
+        Text {
+            horizontal-stretch: 0;
+            height: parent.height;
+            text: root.item.second-end;
+            color: root.chosen ? Theme.ink : Theme.body;
+            font-size: Size.at(12, 13);
+            letter-spacing: Theme.dashes(self.text);
+            vertical-alignment: center;
+            accessible-role: none;
+            animate color { duration: Motion.duration; easing: Motion.easing; }
+        }
+    }
+
+    // The three figures at the right edge, in columns shared by every row and the heading above it.
+    // On the chosen row each stands on a solid white pill, so its dark text stays readable where
+    // the bar fades.
+    average-pill := Rectangle {
+        visible: root.chosen && root.item.average != "";
+        x: average-text.x + average-text.width - average-text.preferred-width - root.pill-pad;
+        y: root.cell-y;
+        width: average-text.preferred-width + 2 * root.pill-pad;
+        height: root.cell-height;
+        border-radius: 2 * Size.px;
+        background: Theme.white;
+    }
+
+    average-text := Text {
+        x: root.col-x;
+        y: root.cell-y;
+        width: root.col-average;
+        height: root.cell-height;
+        text: root.item.average;
+        color: root.chosen ? Theme.ink : Theme.white;
+        font-size: Size.at(12, 13);
+        font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+        animate color { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    lowest-pill := Rectangle {
+        visible: root.chosen && root.item.lowest != "";
+        x: lowest-text.x + lowest-text.width - lowest-text.preferred-width - root.pill-pad;
+        y: root.cell-y;
+        width: lowest-text.preferred-width + 2 * root.pill-pad;
+        height: root.cell-height;
+        border-radius: 2 * Size.px;
+        background: Theme.white;
+    }
+
+    lowest-text := Text {
+        x: root.col-x + root.col-average + root.col-gap;
+        y: root.cell-y;
+        width: root.col-lowest;
+        height: root.cell-height;
+        text: root.item.lowest;
+        color: root.chosen ? Theme.ink : Theme.white;
+        font-size: Size.at(12, 13);
+        font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+        animate color { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    memory-pill := Rectangle {
+        visible: root.chosen && root.item.memory != "";
+        x: memory-text.x + memory-text.width - memory-text.preferred-width - root.pill-pad;
+        y: root.cell-y;
+        width: memory-text.preferred-width + 2 * root.pill-pad;
+        height: root.cell-height;
+        border-radius: 2 * Size.px;
+        background: Theme.white;
+    }
+
+    memory-text := Text {
+        x: root.col-x + root.col-average + root.col-gap + root.col-lowest + root.col-gap;
+        y: root.cell-y;
+        width: root.col-memory;
+        height: root.cell-height;
+        text: root.item.memory;
+        color: root.chosen ? Theme.ink : Theme.white;
+        font-size: Size.at(12, 13);
+        font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+        animate color { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    Hairline {
+        visible: !root.chosen;
+        y: root.height - self.height;
+        strength: 26%;
+    }
+}
+
+/// One group of the comparison: its build, version and preset, its count, its highest and lowest
+/// average in the two columns above, and its sentences against the groups it may be set against.
+component GroupRow inherits Rectangle {
+    in property <GroupView> item;
+    in property <length> inset;
+    in property <length> col-highest;
+    in property <length> col-lowest;
+    in property <length> col-gap;
+
+    private property <length> row-height: Size.at(44, 52);
+    private property <length> line1-height: Size.at(18, 20);
+    private property <length> line2-height: Size.at(15, 16);
+    private property <length> line-gap: Size.at(1, 2);
+    private property <length> block: root.line1-height + root.line-gap + root.line2-height;
+    private property <length> block-y:
+        round((root.row-height - root.block) / (2 * Size.px)) * Size.px;
+    private property <length> line2-y: root.block-y + root.line1-height + root.line-gap;
+    private property <length> cols-width:
+        root.col-highest + root.col-lowest + root.col-gap;
+    private property <length> col-x: root.width - root.inset - root.cols-width;
+    private property <length> words-width:
+        max(0px, root.width - 2 * root.inset - root.cols-width - Size.at(4, 6));
+    private property <length> pad: Size.at(8, 10);
+    private property <bool> split: root.item.title != ""
+        && title-measure.preferred-width > root.words-width + 0.5px;
+
+    height: root.row-height + (root.item.lines.length > 0
+        ? root.pad + sentences.preferred-height + root.pad : 0px);
+
+    title-measure := Text {
+        visible: false;
+        text: root.item.title;
+        font-size: Size.at(15, 16);
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    if !root.split: Text {
+        x: root.inset;
+        y: root.block-y;
+        width: root.words-width;
+        height: root.line1-height;
+        text: root.item.title;
+        color: Theme.white;
+        font-size: Size.at(15, 16);
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if root.split: HorizontalLayout {
+        x: root.inset;
+        y: root.block-y;
+        width: root.words-width;
+        height: root.line1-height;
+        spacing: 0;
+
+        Text {
+            horizontal-stretch: 1;
+            height: parent.height;
+            text: root.item.title-start;
+            color: Theme.white;
+            font-size: Size.at(15, 16);
+            font-weight: 600;
+            letter-spacing: Theme.dashes(self.text);
+            overflow: elide;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        Text {
+            horizontal-stretch: 0;
+            height: parent.height;
+            text: root.item.title-end;
+            color: Theme.white;
+            font-size: Size.at(15, 16);
+            font-weight: 600;
+            letter-spacing: Theme.dashes(self.text);
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    Text {
+        x: root.inset;
+        y: root.line2-y;
+        width: root.words-width;
+        height: root.line2-height;
+        text: root.item.count;
+        color: Theme.body;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    Text {
+        x: root.col-x;
+        y: 0;
+        width: root.col-highest;
+        height: root.row-height;
+        text: root.item.highest;
+        color: Theme.white;
+        font-size: Size.at(12, 13);
+        font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    Text {
+        x: root.col-x + root.col-highest + root.col-gap;
+        y: 0;
+        width: root.col-lowest;
+        height: root.row-height;
+        text: root.item.lowest;
+        color: Theme.white;
+        font-size: Size.at(12, 13);
+        font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    sentences := VerticalLayout {
+        x: root.inset;
+        y: root.row-height + root.pad;
+        width: root.width - 2 * root.inset;
+        height: self.preferred-height;
+        spacing: Size.at(3, 4);
+
+        for line in root.item.lines: Text {
+            text: line;
+            color: Theme.body;
+            font-size: Size.at(11, 12);
+            line-height-factor: 17 / 15.6;
+            letter-spacing: Theme.dashes(self.text);
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+    }
+
+    Hairline {
+        x: 0;
+        y: parent.height - self.height;
+        width: parent.width;
+        strength: 18%;
+    }
+}
+
+/// The full lines of a row shortened in its middle, over the row while the pointer or the keyboard
+/// is on it.
+component WholeGame inherits Rectangle {
+    in property <WholeView> view;
+    in property <length> room-top;
+    in property <length> room-bottom;
+
+    private property <length> pad-x: 12 * Size.px;
+    private property <length> pad-y: 8 * Size.px;
+    private property <length> line-gap: Size.at(2, 3);
+    private property <length> first-height:
+        root.view.first == "" ? 0px : first-text.preferred-height;
+    private property <length> second-height:
+        root.view.second == "" ? 0px : second-text.preferred-height;
+    private property <length> gap:
+        root.first-height > 0px && root.second-height > 0px ? root.line-gap : 0px;
+
+    x: root.view.x - root.pad-x;
+    width: root.view.width + 2 * root.pad-x;
+    height: min(
+        root.first-height + root.second-height + root.gap + 2 * root.pad-y,
+        root.room-bottom - root.room-top);
+    y: max(root.room-top,
+        min(root.view.y - root.pad-y, root.room-bottom - self.height));
+    background: Theme.arrow;
+    border-width: root.view.ring ? 2 * Size.px : Size.edge;
+    border-color: root.view.ring ? Theme.white : Theme.white.with-alpha(30%);
+    border-radius: root.view.ring ? 3 * Size.px : 2 * Size.px;
+
+    // Keep clicks off the controls it covers, and leave the pointer to the short form: the box
+    // goes away when the pointer leaves that.
+    TouchArea {
+        y: 0;
+        height: clamp(root.view.keep-top - root.y, 0px, root.height);
+    }
+
+    TouchArea {
+        y: clamp(root.view.keep-bottom - root.y, 0px, root.height);
+        height: root.height - self.y;
+    }
+
+    first-text := Text {
+        visible: root.view.first != "";
+        x: root.pad-x;
+        y: root.pad-y;
+        width: root.view.width;
+        height: root.first-height;
+        text: root.view.first;
+        color: Theme.white;
+        font-size: Size.at(15, 16);
+        font-weight: 600;
+        line-height-factor: 1.05;
+        letter-spacing: Theme.dashes(self.text);
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+
+    second-text := Text {
+        visible: root.view.second != "";
+        x: root.pad-x;
+        y: root.pad-y + root.first-height + root.gap;
+        width: root.view.width;
+        height: root.second-height;
+        text: root.view.second;
+        color: Theme.white;
+        font-size: Size.at(12, 13);
+        line-height-factor: 1.05;
+        letter-spacing: Theme.dashes(self.text);
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+}
+
+export component LogsPage inherits Rectangle {
+    /// Logs is in front.
+    in property <bool> shown;
+    /// From this page's top down to where its own content starts, under the heading and its line.
+    in property <length> top-room;
+    /// The height of the heading's row, which holds COMPARE at its right end.
+    in property <length> heading-height;
+
+    private property <length> row-height: Size.at(44, 52);
+    private property <length> head-height: header-measure.preferred-height;
+    private property <length> head-gap: Size.at(6, 8);
+    private property <length> box-gap: Size.at(10, 12);
+    private property <length> inset: Size.at(12, 14);
+    private property <length> col-gap: Size.at(5, 7);
+    private property <length> words-gap: Size.at(4, 6);
+    private property <length> ring-room: 6 * Size.px;
+    private property <length> bar-height: Size.at(30, 34);
+    private property <length> bar-inset: Size.at(10, 12);
+    private property <length> choice-gap: Size.at(6, 8);
+    private property <length> line-height: 17 * Size.px;
+    private property <length> report-line: 16 * Size.px;
+    private property <length> note-strip: Size.at(36, 40);
+
+    // The widest word of each heading and the widest cell of each column, measured and never
+    // drawn: a heading gives way between its words so that its column stays narrow.
+    average-word := Text {
+        visible: false;
+        text: "AVERAGE";
+        font-family: Theme.display-font;
+        font-size: Size.at(11, 12);
+        font-weight: 500;
+        letter-spacing: 0.06 * self.font-size;
+        accessible-role: none;
+    }
+
+    lowest-word := Text {
+        visible: false;
+        text: "LOWEST";
+        font-family: Theme.display-font;
+        font-size: Size.at(11, 12);
+        font-weight: 500;
+        letter-spacing: 0.06 * self.font-size;
+        accessible-role: none;
+    }
+
+    memory-word := Text {
+        visible: false;
+        text: "MEMORY";
+        font-family: Theme.display-font;
+        font-size: Size.at(11, 12);
+        font-weight: 500;
+        letter-spacing: 0.06 * self.font-size;
+        accessible-role: none;
+    }
+
+    highest-words := Text {
+        visible: false;
+        text: "HIGHEST AVERAGE";
+        font-family: Theme.display-font;
+        font-size: Size.at(11, 12);
+        font-weight: 500;
+        letter-spacing: 0.06 * self.font-size;
+        accessible-role: none;
+    }
+
+    lowest-words := Text {
+        visible: false;
+        text: "LOWEST AVERAGE";
+        font-family: Theme.display-font;
+        font-size: Size.at(11, 12);
+        font-weight: 500;
+        letter-spacing: 0.06 * self.font-size;
+        accessible-role: none;
+    }
+
+    header-measure := Text {
+        visible: false;
+        x: 0;
+        y: 0;
+        width: root.col-average;
+        height: self.preferred-height;
+        text: "AVERAGE FPS";
+        font-family: Theme.display-font;
+        font-size: Size.at(11, 12);
+        font-weight: 500;
+        letter-spacing: 0.06 * self.font-size;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+
+    average-cell := Text {
+        visible: false;
+        text: "999";
+        font-size: Size.at(12, 13);
+        font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    lowest-cell := Text {
+        visible: false;
+        text: "999";
+        font-size: Size.at(12, 13);
+        font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    memory-cell := Text {
+        visible: false;
+        text: "24.0\u{a0}GB";
+        font-size: Size.at(12, 13);
+        font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    private property <length> col-average:
+        max(average-cell.preferred-width, average-word.preferred-width) + 2 * Size.px;
+    private property <length> col-lowest:
+        max(lowest-cell.preferred-width, lowest-word.preferred-width) + 2 * Size.px;
+    private property <length> col-memory:
+        max(memory-cell.preferred-width, memory-word.preferred-width) + 2 * Size.px;
+    private property <length> cols-width:
+        root.col-average + root.col-lowest + root.col-memory + 2 * root.col-gap;
+    private property <length> col-highest:
+        max(average-cell.preferred-width, highest-words.preferred-width) + 2 * Size.px;
+    private property <length> col-compare-lowest:
+        max(lowest-cell.preferred-width, lowest-words.preferred-width) + 2 * Size.px;
+    private property <length> compare-cols-width:
+        root.col-highest + root.col-compare-lowest + root.col-gap;
+    /// The room the list's scroll bar takes beside the rows.
+    private property <length> list-width: root.width - 16 * Size.px;
+    private property <length> words-width:
+        max(0px, root.list-width - 2 * root.inset - root.cols-width - root.words-gap);
+
+    /// Whole rows the list shows at once: three in the smallest window, five from the measured
+    /// one up.
+    private property <int> rows-in-view: Size.small > 0.5 ? 3 : 5;
+    private property <bool> has-games: LogsView.games.length > 0;
+    private property <int> visible-rows: min(root.rows-in-view, LogsView.games.length);
+    private property <length> page-height: root.height - root.top-room;
+    private property <length> list-y: root.head-height + root.head-gap;
+    private property <length> list-height: root.visible-rows * root.row-height;
+    private property <length> box-y: root.list-y + root.list-height + root.box-gap;
+    private property <length> box-height: max(0px, root.page-height - root.box-y);
+    private property <string> note:
+        LogsView.report-note != "" ? LogsView.report-note : LogsView.report-copied;
+
+    private property <int> wanted-row: -1;
+    private property <int> focused-row: -1;
+    private property <bool> focus-in-list: false;
+    private property <int> whole-row: -1;
+    private property <WholeView> whole: {
+        first: "", second: "", by-pointer: false, ring: false,
+        x: 0px, y: 0px, width: 0px, keep-top: 0px, keep-bottom: 0px,
+    };
+    private property <bool> comparing-view: LogsView.comparing;
+    private property <int> game-count: LogsView.games.length;
+
+    function forget-row-focus() {
+        root.focused-row = -1;
+        root.focus-in-list = false;
+        root.wanted-row = -1;
+    }
+
+    changed comparing-view => {
+        root.forget-row-focus();
+        if (LogsView.comparing) {
+            compare-list.to-top();
+        }
+    }
+
+    changed game-count => {
+        root.forget-row-focus();
+    }
+
+    /// Gives the keyboard to the row at `row`, bringing it wholly into view; false when there is
+    /// no such row.
+    function focus-row(row: int) -> bool {
+        if (row < 0 || row >= LogsView.games.length || LogsView.comparing) {
+            return false;
+        }
+        Press.by-pointer = false;
+        root.wanted-row = row;
+        list.ensure-row-visible(row, ScrollBehavior.instant);
+        return true;
+    }
+
+    /// Moves the keyboard to the next or previous game row; false at an end, so Tab leaves the
+    /// list.
+    function move-row(delta: int) -> bool {
+        if (!root.focus-in-list || root.focused-row < 0) {
+            return false;
+        }
+        let next = root.focused-row + delta;
+        if (next < 0 || next >= LogsView.games.length) {
+            return false;
+        }
+        return root.focus-row(next);
+    }
+
+    /// Scrolls the comparison by `delta` pixels, kept within its content.
+    function scroll-groups(delta: length) {
+        let hidden = max(0px, compare-list.content-height - compare-list.height);
+        compare-list.content-y = clamp(compare-list.content-y - delta, -hidden, 0px);
+    }
+
+    FocusScope {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        enabled: false;
+
+        key-pressed(event) => {
+            if (LogsView.comparing) {
+                if (event.text == Key.DownArrow) {
+                    root.scroll-groups(48 * Size.px);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.scroll-groups(-48 * Size.px);
+                    return accept;
+                }
+                if (event.text == Key.PageDown) {
+                    root.scroll-groups(max(1px, compare-list.height - 24 * Size.px));
+                    return accept;
+                }
+                if (event.text == Key.PageUp) {
+                    root.scroll-groups(-max(1px, compare-list.height - 24 * Size.px));
+                    return accept;
+                }
+                if (event.text == Key.Home) {
+                    compare-list.content-y = 0px;
+                    return accept;
+                }
+                if (event.text == Key.End) {
+                    compare-list.content-y = -max(0px,
+                        compare-list.content-height - compare-list.height);
+                    return accept;
+                }
+                reject
+            } else {
+                if (event.text == Key.Tab && !event.modifiers.control
+                    && !event.modifiers.alt && !event.modifiers.meta) {
+                    let delta = event.modifiers.shift ? -1 : 1;
+                    if (root.move-row(delta)) {
+                        return accept;
+                    }
+                    root.focus-in-list = false;
+                    return reject;
+                }
+                if (event.text == Key.Backtab && !event.modifiers.control
+                    && !event.modifiers.alt && !event.modifiers.meta) {
+                    if (root.move-row(-1)) {
+                        return accept;
+                    }
+                    root.focus-in-list = false;
+                    return reject;
+                }
+                reject
+            }
+        }
+
+        // COMPARE at the right end of the heading's row: dimmed below two groups, BACK in the
+        // comparison, and gone before any game is played.
+        compare := TextButton {
+            visible: LogsView.games.length > 0;
+            x: root.width - self.width;
+            y: round((root.heading-height - self.height) / (2 * Size.px)) * Size.px;
+            // PLACEHOLDER(copy): the button in the heading row that turns the list into its
+            // comparison and back.
+            text: LogsView.comparing ? "BACK" : "COMPARE";
+            // PLACEHOLDER(copy): what a screen reader calls the comparison button.
+            name: LogsView.comparing ? "Back to games" : "Compare games";
+            enabled: LogsView.comparing || LogsView.groups.length >= 2;
+            activated => {
+                LogsView.toggle-compare();
+            }
+            came => {
+                root.forget-row-focus();
+            }
+        }
+
+        page := Rectangle {
+            x: 0;
+            y: root.top-room;
+            width: root.width;
+            height: root.page-height;
+
+            // The names of the three columns, once above the rows.
+            Text {
+                visible: root.has-games && !LogsView.comparing;
+                x: root.list-width - root.inset - root.cols-width;
+                y: 0;
+                width: root.col-average;
+                height: root.head-height;
+                // PLACEHOLDER(copy): the column names above the games on the Logs page.
+                text: "AVERAGE FPS";
+                color: Theme.body;
+                font-family: Theme.display-font;
+                font-size: Size.at(11, 12);
+                font-weight: 500;
+                letter-spacing: 0.06 * self.font-size;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+
+            Text {
+                visible: root.has-games && !LogsView.comparing;
+                x: root.list-width - root.inset - root.cols-width + root.col-average + root.col-gap;
+                y: 0;
+                width: root.col-lowest;
+                height: root.head-height;
+                // PLACEHOLDER(copy): the column names above the games on the Logs page.
+                text: "LOWEST FPS";
+                color: Theme.body;
+                font-family: Theme.display-font;
+                font-size: Size.at(11, 12);
+                font-weight: 500;
+                letter-spacing: 0.06 * self.font-size;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+
+            Text {
+                visible: root.has-games && !LogsView.comparing;
+                x: root.list-width - root.inset - root.col-memory;
+                y: 0;
+                width: root.col-memory;
+                height: root.head-height;
+                // PLACEHOLDER(copy): the column names above the games on the Logs page.
+                text: "VIDEO MEMORY";
+                color: Theme.body;
+                font-family: Theme.display-font;
+                font-size: Size.at(11, 12);
+                font-weight: 500;
+                letter-spacing: 0.06 * self.font-size;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+
+            // The comparison's two columns: each group's highest and lowest average.
+            Text {
+                visible: root.has-games && LogsView.comparing;
+                x: root.list-width - root.inset - root.compare-cols-width;
+                y: 0;
+                width: root.col-highest;
+                height: root.head-height;
+                // PLACEHOLDER(copy): the column names above the comparison on the Logs page.
+                text: "HIGHEST AVERAGE FPS";
+                color: Theme.body;
+                font-family: Theme.display-font;
+                font-size: Size.at(11, 12);
+                font-weight: 500;
+                letter-spacing: 0.06 * self.font-size;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+
+            Text {
+                visible: root.has-games && LogsView.comparing;
+                x: root.list-width - root.inset - root.compare-cols-width
+                    + root.col-highest + root.col-gap;
+                y: 0;
+                width: root.col-compare-lowest;
+                height: root.head-height;
+                // PLACEHOLDER(copy): the column names above the comparison on the Logs page.
+                text: "LOWEST AVERAGE FPS";
+                color: Theme.body;
+                font-family: Theme.display-font;
+                font-size: Size.at(11, 12);
+                font-weight: 500;
+                letter-spacing: 0.06 * self.font-size;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+
+            // Nothing played yet: one plain line in the list's place, no empty box.
+            if !root.has-games: Text {
+                x: 0;
+                y: 0;
+                width: root.width;
+                height: self.preferred-height;
+                //Logs before the first start of the game.
+                text: "No game was started yet.";
+                color: Theme.body;
+                font-size: Size.at(12, 13);
+                letter-spacing: Theme.dashes(self.text);
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+
+            list-area := Rectangle {
+                visible: root.has-games && !LogsView.comparing;
+                x: 0;
+                y: root.list-y;
+                width: root.list-width;
+                height: root.list-height;
+
+                list := ListView {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    active: root.shown && !LogsView.comparing;
+                    ring-room: root.ring-room;
+
+                    for entry[index] in LogsView.games: GameRow {
+                        x: root.ring-room;
+                        width: root.list-width;
+                        height: root.row-height;
+                        item: entry;
+                        index: index;
+                        chosen: index == LogsView.chosen;
+                        wanted: index == root.wanted-row;
+                        origin-x: root.absolute-position.x;
+                        origin-y: root.absolute-position.y;
+                        col-average: root.col-average;
+                        col-lowest: root.col-lowest;
+                        col-memory: root.col-memory;
+                        col-gap: root.col-gap;
+                        inset: root.inset;
+                        words-width: root.words-width;
+                        picked(index) => {
+                            LogsView.pick-game(index);
+                        }
+                        got-focus(index) => {
+                            root.focused-row = index;
+                            root.focus-in-list = true;
+                            root.wanted-row = -1;
+                        }
+                        show-whole(index, unfold) => {
+                            if (unfold.first != "" || unfold.second != "") {
+                                root.whole = unfold;
+                                root.whole-row = index;
+                            } else if (root.whole-row == index) {
+                                root.whole = unfold;
+                                root.whole-row = -1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.has-games && !LogsView.comparing: Rectangle {
+                x: 0;
+                y: root.box-y;
+                width: parent.width;
+                height: root.box-height;
+                background: Theme.field.with-alpha(86%);
+                border-width: Size.edge;
+                border-color: Theme.white.with-alpha(14%);
+
+                // The slim bar at the box's top: LOG and REPORT at the left, COPY and SAVE at the
+                // right.
+                log-choice := ChoiceTab {
+                    x: root.bar-inset;
+                    y: round((root.bar-height - self.height) / (2 * Size.px)) * Size.px;
+                    // PLACEHOLDER(copy): the small choice that shows the chosen game's log.
+                    text: "LOG";
+                    // PLACEHOLDER(copy): what a screen reader calls the log choice.
+                    name: "Show the log";
+                    chosen: !LogsView.showing-report;
+                    activated => {
+                        LogsView.show-log();
+                    }
+                    came => {
+                        root.forget-row-focus();
+                    }
+                }
+
+                report-choice := ChoiceTab {
+                    x: log-choice.x + log-choice.width + root.choice-gap;
+                    y: log-choice.y;
+                    enabled: LogsView.report-available;
+                    // PLACEHOLDER(copy): the small choice that shows the chosen game's report.
+                    text: "REPORT";
+                    // PLACEHOLDER(copy): what a screen reader calls the report choice.
+                    name: "Show the report";
+                    chosen: LogsView.showing-report;
+                    activated => {
+                        LogsView.show-report();
+                    }
+                    came => {
+                        root.forget-row-focus();
+                    }
+                }
+
+                copy := TextButton {
+                    x: save.x - root.choice-gap - self.width;
+                    y: save.y;
+                    // PLACEHOLDER(copy): the button that copies the report.
+                    text: "COPY";
+                    // PLACEHOLDER(copy): what a screen reader calls the button that copies a report.
+                    name: "Copy report";
+                    enabled: LogsView.showing-report && LogsView.report-ready
+                        && !LogsView.report-saving;
+                    activated => {
+                        LogsView.copy-report();
+                    }
+                    came => {
+                        root.forget-row-focus();
+                    }
+                }
+
+                save := TextButton {
+                    x: parent.width - root.bar-inset - self.width;
+                    y: round((root.bar-height - self.height) / (2 * Size.px)) * Size.px;
+                    // PLACEHOLDER(copy): the button that saves the report as a ZIP.
+                    text: "SAVE";
+                    // PLACEHOLDER(copy): what a screen reader calls the button that saves a report.
+                    name: "Save report";
+                    enabled: LogsView.showing-report && LogsView.report-ready
+                        && !LogsView.report-saving;
+                    activated => {
+                        LogsView.save-report();
+                    }
+                    came => {
+                        root.forget-row-focus();
+                    }
+                }
+
+                Hairline {
+                    x: 0;
+                    y: root.bar-height;
+                    width: parent.width;
+                    strength: 18%;
+                }
+
+                log-view := Scroller {
+                    visible: !LogsView.showing-report && LogsView.log-problem == ""
+                        && !LogsView.log-gone;
+                    x: Size.surface-pixel;
+                    y: root.bar-height + Size.surface-pixel;
+                    width: parent.width - 2 * self.x - 16 * Size.px;
+                    height: max(0px, parent.height - self.y);
+                    active: root.shown && !LogsView.showing-report;
+                    content-height: LogsView.log.length * root.line-height + 18 * Size.px;
+                    // Only the lines in view are drawn: a log can hold millions.
+                    property <int> shown: ceil(self.height / root.line-height) + 1;
+                    property <int> first: max(0, floor(-self.content-y / root.line-height));
+                    property <int> generation: LogsView.log-generation;
+
+                    changed generation => {
+                        self.to-top();
+                    }
+
+                    for row in log-view.shown: Text {
+                        property <int> index: log-view.first + row;
+                        x: 11 * Size.px;
+                        y: 9 * Size.px + self.index * root.line-height;
+                        width: log-view.inner-width - 2 * self.x;
+                        height: root.line-height;
+                        visible: self.index < LogsView.log.length;
+                        text: self.visible ? LogsView.log[self.index] : "";
+                        color: Theme.body;
+                        font-family: Theme.log-font;
+                        font-size: 13 * Size.px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+
+                if !LogsView.showing-report && LogsView.log-problem != "": Text {
+                    x: 12 * Size.px;
+                    y: root.bar-height + 10 * Size.px;
+                    width: parent.width - 2 * self.x;
+                    height: self.preferred-height;
+                    text: LogsView.log-problem;
+                    color: Theme.error;
+                    font-size: Size.at(12, 13);
+                    letter-spacing: Theme.dashes(self.text);
+                    wrap: word-wrap;
+                }
+
+                if !LogsView.showing-report && LogsView.log-gone: Text {
+                    x: 12 * Size.px;
+                    y: root.bar-height + 10 * Size.px;
+                    width: parent.width - 2 * self.x;
+                    height: self.preferred-height;
+                    // PLACEHOLDER(copy): the line in the log's place when its log is no longer kept.
+                    text: "The log of this run is no longer kept.";
+                    color: Theme.body;
+                    font-size: Size.at(12, 13);
+                    letter-spacing: Theme.dashes(self.text);
+                    wrap: word-wrap;
+                }
+
+                if LogsView.showing-report && LogsView.report-reading: Text {
+                    x: 12 * Size.px;
+                    y: root.bar-height + 10 * Size.px;
+                    width: parent.width - 2 * self.x;
+                    height: self.preferred-height;
+                    // PLACEHOLDER(copy): the line while a game's report is being made.
+                    text: "Making the report…";
+                    color: Theme.body;
+                    font-size: Size.at(12, 13);
+                    letter-spacing: Theme.dashes(self.text);
+                    wrap: word-wrap;
+                }
+
+                if LogsView.showing-report && LogsView.report-unreadable: Text {
+                    x: 12 * Size.px;
+                    y: root.bar-height + 10 * Size.px;
+                    width: parent.width - 2 * self.x;
+                    height: self.preferred-height;
+                    // PLACEHOLDER(copy): why no report could be made, as the window says a fault
+                    // of its own.
+                    text: "Internal error. Send the report from Logs.";
+                    color: Theme.error;
+                    font-size: Size.at(12, 13);
+                    letter-spacing: Theme.dashes(self.text);
+                    wrap: word-wrap;
+                }
+
+                report-text := Scroller {
+                    visible: LogsView.showing-report && LogsView.report-ready;
+                    x: Size.surface-pixel;
+                    y: root.bar-height + Size.surface-pixel;
+                    width: parent.width - 2 * self.x - 16 * Size.px;
+                    height: max(0px, parent.height - self.y - root.note-strip);
+                    active: root.shown && LogsView.showing-report && LogsView.report-ready;
+                    content-height: LogsView.report-lines.length * root.report-line + 14 * Size.px;
+                    // Only the lines in view are drawn: a report can hold millions.
+                    property <int> shown: ceil(self.height / root.report-line) + 1;
+                    property <int> first: max(0, floor(-self.content-y / root.report-line));
+                    property <int> generation: LogsView.report-generation;
+
+                    changed generation => {
+                        self.to-top();
+                    }
+
+                    for at in report-text.shown: Text {
+                        property <int> line: report-text.first + at;
+                        x: 11 * Size.px;
+                        y: 7 * Size.px + self.line * root.report-line;
+                        width: report-text.inner-width - 2 * self.x;
+                        height: root.report-line;
+                        visible: self.line < LogsView.report-lines.length;
+                        text: self.visible ? LogsView.report-lines[self.line] : "";
+                        color: Theme.body;
+                        font-size: Size.at(12, 13);
+                        overflow: elide;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+
+                if LogsView.showing-report && LogsView.report-ready && root.note != "": Text {
+                    x: 12 * Size.px;
+                    y: parent.height - root.note-strip
+                        + max(0px, round((root.note-strip - self.preferred-height)
+                            / (2 * Size.px)) * Size.px);
+                    width: parent.width - 2 * self.x;
+                    height: self.preferred-height;
+                    text: root.note;
+                    color: LogsView.report-note-failed ? Theme.error : Theme.body;
+                    font-size: Size.at(11, 12);
+                    line-height-factor: 17 / 15.6;
+                    letter-spacing: Theme.dashes(self.text);
+                    wrap: word-wrap;
+                    accessible-live-region: AccessibleLiveness.polite;
+                }
+            }
+
+            compare-area := Rectangle {
+                visible: LogsView.comparing;
+                x: 0;
+                y: root.list-y;
+                width: root.list-width;
+                height: max(0px, parent.height - self.y);
+
+                compare-list := ListView {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    active: root.shown && LogsView.comparing;
+                    ring-room: 0px;
+
+                    for group in LogsView.groups: GroupRow {
+                        x: 0;
+                        width: root.list-width;
+                        item: group;
+                        inset: root.inset;
+                        col-highest: root.col-highest;
+                        col-lowest: root.col-compare-lowest;
+                        col-gap: root.col-gap;
+                    }
+                }
+            }
+        }
+    }
+
+    // The whole lines of a row shortened in its middle, over it while the pointer or the keyboard
+    // is on that row.
+    if root.whole.first != "" || root.whole.second != "": WholeGame {
+        view: root.whole;
+        room-top: root.top-room;
+        room-bottom: root.height;
+    }
+}

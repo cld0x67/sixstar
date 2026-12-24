@@ -334,7 +334,7 @@ fn nothing_is_cut_overlaps_or_leaves_the_window_at_any_of_the_sizes() {
             let what = format!("{place} at {width}x{height}");
             opened.headless.resize(width, height);
             opened.settle();
-            opened.assert_tidy_in_view(&what);
+            opened.assert_tidy_in_view_cutting(&what, |text| screens::logs_middle_cut(&text.text));
             for text in opened.texts() {
                 // A text that sets no size takes the window's own, which is 12.
                 assert!(
@@ -382,7 +382,9 @@ fn every_place_is_laid_out_the_same_at_every_display_scale() {
                 opened.headless.set_scale(scale);
                 opened.headless.resize(scaled_width, scaled_height);
                 opened.settle();
-                opened.assert_tidy_in_view(&what);
+                opened.assert_tidy_in_view_cutting(&what, |text| {
+                    screens::logs_middle_cut(&text.text)
+                });
                 let scaled = settled(laid_out(&opened));
                 assert_eq!(scaled.len(), unscaled.len(), "{what}");
                 for ((name, edges), (unscaled_name, unscaled_edges)) in scaled.iter().zip(&unscaled)

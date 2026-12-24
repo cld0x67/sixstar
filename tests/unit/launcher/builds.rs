@@ -4067,7 +4067,7 @@ fn an_outside_game_leaves_the_builds_and_logs_of_the_chosen_data_folder_shown() 
     assert_eq!(playing.builds.chosen, 1);
     run.handle(Event::OpenLogs);
     let logs = run.until("Logs", |screen| screen.page == Page::Logs);
-    assert_eq!(logs.logs.runs.len(), 1);
+    assert_eq!(logs.logs.games.len(), 1);
 
     drop(game);
     let ended = run.until("the game ended", |screen| screen.stage == Stage::Ready);

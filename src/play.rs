@@ -143,7 +143,7 @@ pub(crate) struct Planned {
     release: sixstar::engine::saves::Build,
     automatic: bool,
     host: Host,
-    _log: RunLog,
+    log: RunLog,
     _state: State,
 }
 
@@ -215,6 +215,12 @@ fn play_until(planned: &Planned, wait: impl FnOnce(Game) -> Outcome) -> Result<u
     let played = history::Played {
         build: history::BuildInfo::of(&planned.release),
         preset: planned.preset_info.clone(),
+        log: planned
+            .log
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned),
     };
     let (run, error) = history::begin(&planned.data, played, Box::new(history::SystemClock::new()));
     if let Some(error) = error {
@@ -479,7 +485,7 @@ fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Pl
         release,
         automatic: settings.automatic_backups,
         host,
-        _log: log,
+        log,
         _state: state,
     })
 }

@@ -136,13 +136,14 @@ impl Opened {
     }
 
     /// The starts of the game that Logs lists: the rows after the last part of Settings in its
-    /// list, which is Logs itself.
+    /// list, which is Logs itself, and not the two choices over the box under it.
     pub(crate) fn starts(&self) -> Vec<Node> {
         self.controls()
             .into_iter()
             .filter(|node| node.role == AccessibleRole::RadioButton)
             .skip_while(|node| node.name != "Logs")
             .skip(1)
+            .filter(|node| node.name != "Show the log" && node.name != "Show the report")
             .collect()
     }
 

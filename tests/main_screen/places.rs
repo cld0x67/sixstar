@@ -361,7 +361,7 @@ fn settings_shows_its_list_at_the_left_and_the_chosen_parts_controls_beside_it()
                     control.edges
                 );
             }
-            opened.assert_tidy_in_view(&what);
+            opened.assert_tidy_in_view_cutting(&what, |text| screens::logs_middle_cut(&text.text));
         }
     }
 }
@@ -447,7 +447,7 @@ fn the_sandbox_off_line_stands_above_the_title_across_both_columns_on_every_plac
                     "{what}: {control:?} on the line"
                 );
             }
-            opened.assert_tidy_in_view(&what);
+            opened.assert_tidy_in_view_cutting(&what, |text| screens::logs_middle_cut(&text.text));
         }
     }
 }
@@ -557,7 +557,7 @@ fn controls_that_wait_for_a_later_part_are_marked_and_do_nothing() {
                 "{what}: Tab left out the rail"
             );
             assert_eq!(opened.events(), [], "{what}: Tab pressed something");
-            opened.assert_tidy_in_view(&what);
+            opened.assert_tidy_in_view_cutting(&what, |text| screens::logs_middle_cut(&text.text));
         }
     }
 }

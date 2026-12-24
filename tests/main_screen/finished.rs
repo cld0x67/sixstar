@@ -483,7 +483,7 @@ fn changes() -> Vec<Change> {
     let updates = screens::settings(Section::Updates);
     let advanced = screens::settings(Section::Advanced);
     let graphics = screens::settings(Section::Graphics);
-    let logs = screens::logs(SystemTime::now());
+    let logs = screens::logs_short_lines(SystemTime::now());
     let mut changes: Vec<Change> = flipped_pages()
         .into_iter()
         .map(|flip| Change::flip(flip.page, flip.before, flip.after, flip.switch))
@@ -1040,7 +1040,7 @@ fn differs_inside(one: &Picture, other: &Picture, area: Edges) -> bool {
 
 #[test]
 fn every_more_settings_control_shows_a_hover_and_a_pressed_look() {
-    let logs = screens::logs(SystemTime::now());
+    let logs = screens::logs_short_lines(SystemTime::now());
     let pages = [
         (
             screens::settings(Section::Proton),

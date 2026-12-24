@@ -39,6 +39,7 @@ use crate::engine::setup::OtherCards;
 use crate::engine::setup::{self, SetupError};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::state::LogError;
+use crate::engine::state::history;
 use crate::engine::state::{FolderError, Recovered, SourceError, StartError, Unreadable};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::steam;
@@ -2268,9 +2269,13 @@ fn last_game(ran: &watch::Summary) -> String {
 
 /// How the last game ran, as far as larp's log told, and what its start left out of what the
 /// person saved; `None` where there is nothing to say.
-pub(crate) fn last_start(ran: Option<&watch::Summary>, left_out: &[String]) -> Option<String> {
+pub(crate) fn last_start(
+    length: Option<u64>,
+    ran: Option<&watch::Summary>,
+    left_out: &[String],
+) -> Option<String> {
     let said: Vec<String> = ran
-        .map(last_game)
+        .map(|ran| after_game(length, ran))
         .into_iter()
         .chain(settings_left_out(left_out))
         .collect();
@@ -3772,6 +3777,175 @@ fn steam_problem(failure: &steam::Failure) -> String {
         Failure::SteamRunning | Failure::SteamUnknown { .. } => {
             unreachable!("the running state has its own sentence")
         }
+    }
+}
+
+// Run history: Play's strip, the Logs page's sessions and the report's save line.
+
+/// The play-time line over Play's stars: all play time and when the newest run was played.
+// PLACEHOLDER(copy): the play-time line above the stars on Play.
+pub(crate) fn play_time(total: u64, last: SystemTime, now: SystemTime) -> String {
+    format!(
+        "Play time: {}. Last played {}.",
+        watch::play_time(total),
+        ago_lower(last, now)
+    )
+}
+
+/// How long ago `then` was, with its first letter in small letters for the middle of a sentence.
+fn ago_lower(then: SystemTime, now: SystemTime) -> String {
+    let ago = ago(then, now);
+    let mut letters = ago.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_lowercase().chain(letters).collect()
+    })
+}
+
+/// How the last game ran, with how long it ran in front when the record gave its length.
+// PLACEHOLDER(copy): the length in front of the after-game line.
+pub(crate) fn after_game(length: Option<u64>, ran: &watch::Summary) -> String {
+    match length {
+        Some(length) => format!("{}. {}", watch::play_time(length), last_game(ran)),
+        None => last_game(ran),
+    }
+}
+
+/// How a recorded run ended, as its row on the Logs page says it.
+pub(crate) fn history_ending(ending: history::Ending) -> &'static str {
+    match ending {
+        // PLACEHOLDER(copy): how a run that is still going ended on the Logs page.
+        history::Ending::Running => "The game is running.",
+        history::Ending::ByItself => "The game closed normally.",
+        history::Ending::Stopped => "The game was stopped.",
+        history::Ending::Crashed => "The game crashed.",
+        // PLACEHOLDER(copy): how a run the launcher stopped writing ended on the Logs page.
+        history::Ending::CutOff => "The game was cut off.",
+    }
+}
+
+/// A game row's first line: when it was played and how it ended.
+// PLACEHOLDER(copy): a game row's first line on the Logs page.
+pub(crate) fn game_when(
+    started: SystemTime,
+    ending: Option<history::Ending>,
+    now: SystemTime,
+) -> String {
+    match ending {
+        Some(ending) => format!("{} - {}", ago(started, now), history_ending(ending)),
+        None => ago(started, now),
+    }
+}
+
+/// A game row's second line: its build with its version, its preset, and how long it ran.
+// PLACEHOLDER(copy): a game row's second line on the Logs page.
+pub(crate) fn game_details(
+    build: &str,
+    version: &str,
+    preset: Option<&str>,
+    length: Option<u64>,
+) -> String {
+    if build.is_empty() {
+        return String::new();
+    }
+    let mut parts = vec![format!("{build} {version}")];
+    if let Some(preset) = preset {
+        parts.push(preset.to_owned());
+    }
+    if let Some(length) = length {
+        parts.push(watch::play_time(length));
+    }
+    parts.join(" - ")
+}
+
+/// What a screen reader calls one game row on the Logs page.
+// PLACEHOLDER(copy): what a screen reader calls a game row on the Logs page.
+pub(crate) fn game_name(
+    when: &str,
+    details: &str,
+    average: Option<&str>,
+    lowest: Option<&str>,
+    memory: Option<&str>,
+) -> String {
+    let mut parts = Vec::new();
+    for part in [when, details] {
+        if !part.is_empty() {
+            parts.push(part.to_owned());
+        }
+    }
+    if let Some(average) = average {
+        parts.push(format!("average {average} FPS"));
+    }
+    if let Some(lowest) = lowest {
+        parts.push(format!("lowest {lowest} FPS"));
+    }
+    if let Some(memory) = memory {
+        parts.push(format!("video memory {memory}"));
+    }
+    parts.join(", ")
+}
+
+/// A comparison group's build with its version and its preset.
+// PLACEHOLDER(copy): a comparison group's title on the Logs page.
+pub(crate) fn group_title(build: &str, version: &str, preset: Option<&str>) -> String {
+    match preset {
+        Some(preset) => format!("{build} {version} - {preset}"),
+        None => format!("{build} {version}"),
+    }
+}
+
+/// A comparison group's count of sessions.
+// PLACEHOLDER(copy): one comparison group's count on the Logs page.
+pub(crate) fn group_count(count: usize) -> String {
+    let sessions = if count == 1 { "session" } else { "sessions" };
+    format!("{count} {sessions}")
+}
+
+/// The difference between two groups whose average ranges do not overlap.
+// PLACEHOLDER(copy): the difference between two groups in the comparison on the Logs page.
+pub(crate) fn group_apart(
+    faster: &str,
+    slower: &str,
+    gap: &str,
+    higher: &str,
+    lower: &str,
+) -> String {
+    format!("{faster} is {gap} FPS faster than {slower} ({higher} against {lower} FPS average).")
+}
+
+/// Two groups whose runs spread too much to tell them apart.
+// PLACEHOLDER(copy): two groups whose average ranges overlap in the comparison on the Logs page.
+pub(crate) fn group_spread(one: &str, other: &str) -> String {
+    format!("The runs spread too much to tell between {one} and {other}.")
+}
+
+/// A group with fewer than three sessions, set against another.
+// PLACEHOLDER(copy): a group with too few sessions to compare in the comparison on the Logs page.
+pub(crate) fn group_too_few(one: &str, other: &str) -> String {
+    format!("Too few runs to tell between {one} and {other}.")
+}
+
+/// Where a saved report lies, with the home part of its path shown as `~`.
+// PLACEHOLDER(copy): the line under an opened report after SAVE.
+pub(crate) fn report_saved(path: &Path, home: Option<&Path>) -> String {
+    format!("Report saved to {}.", shown_path(path, home))
+}
+
+/// Why a report could not be saved: no window to choose where in opened.
+// PLACEHOLDER(copy): the line under an opened report when the save dialog could not open.
+pub(crate) const REPORT_DIALOG_FAILED: &str = "Couldn't open the save dialog.";
+
+/// Why a report could not be saved.
+// PLACEHOLDER(copy): the line under an opened report when SAVE failed.
+pub(crate) fn report_failed(error: &io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+            "The drive is full, so the report wasn't saved. Free some space and try again."
+                .to_owned()
+        }
+        std::io::ErrorKind::IsADirectory | std::io::ErrorKind::InvalidInput => {
+            "That place isn't a file. Choose another one.".to_owned()
+        }
+        _ => "Couldn't save the report there. Check the folder and try again.".to_owned(),
     }
 }
 

@@ -405,19 +405,42 @@ fn ring_goes_around_each_settings_control_the_keyboard_is_on() {
     const WHITE: [u8; 3] = [0xF9; 3];
 
     let opened = Opened::new(&screens::found(), SIZES[0]);
-    // On Logs the starts follow the list of Settings.
-    let logs = [
-        &sections_menu_first()[..],
-        &["2 minutes ago", "3 hours ago", "2 days ago"],
-    ]
-    .concat();
+    // On Logs the game rows follow the list of Settings, then the two choices over the box.
+    let logs_page = screens::logs_short_lines(SystemTime::now());
+    let mut logs: Vec<String> = sections_menu_first()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    logs.extend([
+        screens::row_name(
+            &logs_page.logs.games[0],
+            "2 minutes ago",
+            "larp v1.3.0 - High - 14 min",
+        ),
+        screens::row_name(
+            &logs_page.logs.games[1],
+            "3 hours ago",
+            "larp v1.3.0 - Balanced - 22 min",
+        ),
+        screens::row_name(
+            &logs_page.logs.games[2],
+            "2 days ago",
+            "larp v1.3.0 - High - 50 min",
+        ),
+        "Show the log".to_owned(),
+        "Show the report".to_owned(),
+    ]);
     let pages = BUILT
         .map(|section| {
-            let names = [&sections_menu_first()[..], &controls_after_menu(section)].concat();
+            let names: Vec<String> = [&sections_menu_first()[..], &controls_after_menu(section)]
+                .concat()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
             (screens::settings(section), names, SIZES[0])
         })
         .into_iter()
-        .chain(SIZES.map(|size| (screens::logs(SystemTime::now()), logs.clone(), size)));
+        .chain(SIZES.map(|size| (logs_page.clone(), logs.clone(), size)));
     for (screen, names, (width, height)) in pages {
         opened.headless.resize(width, height);
         opened.display(&screen);
@@ -431,7 +454,7 @@ fn ring_goes_around_each_settings_control_the_keyboard_is_on() {
         for _ in opened.places() {
             opened.headless.press(Key::Tab);
         }
-        for name in names {
+        for name in &names {
             let what = format!("{:?} at {width}x{height}: {name}", screen.page);
             opened.headless.press(Key::Tab);
             opened.settle();
@@ -947,59 +970,74 @@ fn removed_row_gives_the_keyboard_to_the_button_that_adds_one() {
 fn keyboard_that_opens_a_page_or_picks_a_row_keeps_its_ring() {
     let (width, height) = SIZES[0];
     let opened = Opened::new(&screens::found(), SIZES[0]);
-    let mut older = screens::logs(SystemTime::now());
-    older.logs.chosen = 1;
+    let logs = screens::logs(SystemTime::now());
+    let second = screens::row_name(
+        &logs.logs.games[1],
+        "3 hours ago - The game was stopped.",
+        "larp v1.3.0 - Balanced - 22 min",
+    );
+    let older = Screen {
+        logs: sixstar::ui::Logs {
+            chosen: 1,
+            ..logs.logs.clone()
+        },
+        ..logs.clone()
+    };
     // The control pressed, what it reports, the screen that follows and where the keyboard is.
     // Settings opens from the rail, and Logs from the list of Settings, whose row keeps the
     // keyboard: it stays on the page.
-    for (from, pressed, event, then, focused) in [
+    for (label, from, pressed, event, then, focused) in [
         (
+            "settings",
             screens::found(),
-            "Settings",
+            "Settings".to_owned(),
             Event::OpenSettings,
             screens::settings(Section::Proton),
-            "Proton",
+            "Proton".to_owned(),
         ),
         (
+            "folders",
             screens::settings(Section::Proton),
-            "Folders",
+            "Folders".to_owned(),
             Event::ShowSection(Section::Folders),
             screens::settings(Section::Folders),
-            "Folders",
+            "Folders".to_owned(),
         ),
         (
+            "open logs",
             screens::settings(Section::Proton),
-            "Logs",
+            "Logs".to_owned(),
             Event::OpenLogs,
             screens::logs(SystemTime::now()),
-            "Logs",
+            "Logs".to_owned(),
         ),
         (
-            screens::logs(SystemTime::now()),
-            "3 hours ago",
-            Event::PickLog(1),
+            "pick a game",
+            logs,
+            second.clone(),
+            Event::PickGame(1),
             older,
-            "3 hours ago",
+            second,
         ),
     ] {
         for by_key in [true, false] {
-            let what = format!("{pressed}, by key: {by_key}");
+            let what = format!("{label}: {pressed}, by key: {by_key}");
             opened.display(&from);
             opened.headless.point_at((1.0, 1.0));
             opened.clear_focus();
             let in_rail = from.page == Page::Main;
             if by_key {
                 if in_rail {
-                    opened.tab_to_place(pressed);
+                    opened.tab_to_place(&pressed);
                 } else {
-                    opened.tab_to(pressed);
+                    opened.tab_to(&pressed);
                 }
                 opened.headless.press(Key::Space);
             } else {
                 let pressed = if in_rail {
-                    opened.place(pressed)
+                    opened.place(&pressed)
                 } else {
-                    opened.control(pressed)
+                    opened.control(&pressed)
                 };
                 opened.headless.click(pressed.edges.centre());
                 opened.headless.point_at((1.0, 1.0));
@@ -1009,13 +1047,17 @@ fn keyboard_that_opens_a_page_or_picks_a_row_keeps_its_ring() {
             // The rows a picture makes take the keyboard as the page opens.
             opened.headless.picture(width, height);
             opened.settle();
-            assert_eq!(opened.focused().as_deref(), Some(focused), "{what}");
+            assert_eq!(
+                opened.focused().as_deref(),
+                Some(focused.as_str()),
+                "{what}"
+            );
             let with = opened.headless.picture(width, height);
             opened.clear_focus();
             opened.settle();
             let ring = with.difference(&opened.headless.picture(width, height));
             if by_key {
-                assert_ring_whole(ring, opened.control(focused).edges, &what);
+                assert_ring_whole(ring, opened.control(&focused).edges, &what);
             } else {
                 assert_eq!(ring, None, "{what}");
             }
@@ -1307,10 +1349,13 @@ fn screen_reader_finds_every_control_of_every_page_and_question() {
         let names: Vec<&str> = controls.iter().map(|node| node.name.as_str()).collect();
         assert_eq!(names, wanted, "{what}");
         for node in &controls {
-            assert!(
-                node.enabled || node.name == "Back to recommended",
-                "{what}: {node:?}"
-            );
+            let waits = node.name == "Back to recommended"
+                || (what == "Logs"
+                    && matches!(
+                        node.name.as_str(),
+                        "Compare games" | "Copy report" | "Save report"
+                    ));
+            assert!(node.enabled || waits, "{what}: {node:?}");
             let checkable = matches!(node.role, Switch | RadioButton);
             assert_eq!(node.checked.is_some(), checkable, "{what}: {node:?}");
             assert!(
@@ -1344,12 +1389,34 @@ fn screen_reader_finds_every_control_of_every_page_and_question() {
         .click(opened.control("Reset Windows folder").edges.centre());
     check("reset question", &["Cancel", "Reset"]);
     opened.headless.press(Key::Escape);
-    opened.display(&screens::logs(std::time::SystemTime::now()));
-    let logs = [
-        &sections_menu_first()[..],
-        &["2 minutes ago", "3 hours ago", "2 days ago"],
-    ]
-    .concat();
+    let logs_page = screens::logs(std::time::SystemTime::now());
+    let logs_names = [
+        screens::row_name(
+            &logs_page.logs.games[0],
+            "2 minutes ago - The game crashed.",
+            "larp v1.3.0 - High - 14 min",
+        ),
+        screens::row_name(
+            &logs_page.logs.games[1],
+            "3 hours ago - The game was stopped.",
+            "larp v1.3.0 - Balanced - 22 min",
+        ),
+        screens::row_name(
+            &logs_page.logs.games[2],
+            "2 days ago - The game was stopped.",
+            "larp v1.3.0 - High - 50 min",
+        ),
+    ];
+    let mut logs: Vec<&str> = sections_menu_first();
+    logs.push("Compare games");
+    logs.extend(logs_names.iter().map(String::as_str));
+    logs.extend([
+        "Show the log",
+        "Show the report",
+        "Copy report",
+        "Save report",
+    ]);
+    opened.display(&logs_page);
     check("Logs", &logs);
     let saves = Screen {
         page: Page::Saves,
