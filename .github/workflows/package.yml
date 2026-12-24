@@ -1,0 +1,118 @@
+name: package
+
+# Only a push to a dev-package-* branch starts the package builds, so the ordinary CI run pays
+# nothing for them. Nothing here is signed with an identity, selected for release or uploaded
+# anywhere: the files stay artifacts of the run.
+on:
+  push:
+    branches: ["dev-package-*"]
+
+# Least privilege: the workflow reads the repository and writes nothing back.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "10"
+  CARGO_HTTP_MULTIPLEXING: "false"
+  CARGO_INCREMENTAL: "0"
+  # Only the test builds in this workflow use these; the package scripts unset them.
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
+jobs:
+  windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: rust toolchain (stable, windows-gnu target, std licences)
+        run: |
+          rustup toolchain install stable --profile minimal --component rust-docs
+          rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+      # The runner image adds package sources the workflow never asks for; read Ubuntu's archive
+      # alone so one of them going bad cannot fail the install.
+      - name: apt sources (ubuntu archive only)
+        run: |
+          . /etc/os-release
+          codename="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
+          : "${codename:?no Ubuntu codename in /etc/os-release}"
+          cat > "$RUNNER_TEMP/ubuntu.list" <<EOF
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu $codename main restricted universe multiverse
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu $codename-updates main restricted universe multiverse
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu $codename-backports main restricted universe multiverse
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://security.ubuntu.com/ubuntu $codename-security main restricted universe multiverse
+          EOF
+      - name: windows build tools
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- update
+          sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- install -y \
+            binutils-mingw-w64-x86-64 \
+            gcc-mingw-w64-x86-64 \
+            icoutils \
+            unzip \
+            zip
+      - name: build the windows package
+        run: ./packaging/build-windows.sh
+      - name: package tests
+        run: cargo test --locked --release --test package
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sixstar-windows
+          path: target/package/release/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-run:
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: sixstar-windows
+          path: dist
+      - name: the exe prints its version and help on stdout
+        shell: pwsh
+        run: |
+          $version = & ./dist/sixstar.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "sixstar.exe --version exited $LASTEXITCODE" }
+          if (-not ($version -match '^sixstar [0-9]+\.[0-9]+\.[0-9]+$')) { throw "sixstar.exe --version printed '$version'" }
+          $help = (& ./dist/sixstar.exe --help) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw "sixstar.exe --help exited $LASTEXITCODE" }
+          if ($help -notmatch 'Usage:' -or $help -notmatch '--play') { throw "sixstar.exe --help printed '$help'" }
+      - name: play with redirected handles does not crash
+        shell: pwsh
+        run: |
+          $scratch = Join-Path $env:RUNNER_TEMP "play"
+          New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+          $env:APPDATA = Join-Path $scratch "AppData/Roaming"
+          $env:LOCALAPPDATA = Join-Path $scratch "AppData/Local"
+          $env:USERPROFILE = Join-Path $scratch "Users/runner"
+          $empty = Join-Path $scratch "empty.in"
+          New-Item -ItemType File -Force -Path $empty | Out-Null
+          $proc = Start-Process -FilePath (Resolve-Path ./dist/sixstar.exe) -ArgumentList "--play" -NoNewWindow -Wait -PassThru -RedirectStandardInput $empty -RedirectStandardOutput (Join-Path $scratch "play.out") -RedirectStandardError (Join-Path $scratch "play.err")
+          if ($proc.ExitCode -notin 0, 2) { throw "sixstar.exe --play exited $($proc.ExitCode)" }
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: rust toolchain (stable, both slices, std licences)
+        run: |
+          rustup toolchain install stable --profile minimal --component rust-docs
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: build the macOS package
+        run: ./packaging/build-macos.sh
+      - name: package tests
+        run: cargo test --locked --release --test package
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sixstar-macos
+          path: target/package/release/
+          if-no-files-found: error
+          retention-days: 7
