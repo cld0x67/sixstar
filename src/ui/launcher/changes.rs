@@ -89,6 +89,18 @@ pub(super) struct Work {
     threads: Vec<thread::JoinHandle<()>>,
 }
 
+impl Work {
+    /// Whether a look at larp's changed files runs now, which Play waits for.
+    pub(super) fn look_pending(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    /// Whether Play's own wait at the look after files were moved stands.
+    pub(super) fn moved_waiting(&self) -> bool {
+        self.moved == Moved::Yes
+    }
+}
+
 /// What the person answered.
 #[derive(Clone, Copy)]
 pub(super) enum Answer {
@@ -309,10 +321,15 @@ impl Worker {
         }
         // What the look found is asked before the game starts, but for the crash panel, whose
         // button is an answer of its own.
-        let asks = !self.changes.open.is_empty() && self.last_crash().is_none();
+        let asks = self.question_stands();
         if moved == Moved::PlayWaits && !asks {
             self.begin(play::Kind::Game);
         }
+    }
+
+    /// Whether a question over Play stands, which takes a click instead of a start behind it.
+    pub(super) fn question_stands(&self) -> bool {
+        !self.changes.open.is_empty() && self.last_crash().is_none()
     }
 
     /// Takes the answer of Keep or Go back.
@@ -703,5 +720,61 @@ mod tests {
                 worker.told(number, told);
             }
         }
+    }
+
+    /// W3: Play pressed while the window looks at larp's files again waits for that look, and
+    /// does not start the game under a question it opens.
+    #[test]
+    fn play_waits_for_a_recheck_of_the_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, _) = home_folders(root);
+        let updates = Arc::new(
+            Updates::start(
+                Lists::open(&folders.config),
+                &folders.config,
+                None,
+                false,
+                |_| {},
+            )
+            .unwrap(),
+        );
+        let parts = parts_on(root, folders, updates);
+        let (sender, _receiver) = mpsc::channel();
+        let mut worker = Worker::new(parts, Box::new(|_| {}), sender);
+        worker.open_state();
+        worker.show();
+        worker.report = Some(Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: None,
+            threads: None,
+            display: None,
+            problems: Vec::new(),
+        });
+        let (key, _) = worker.current_settings().expect("the settings are open");
+        worker.changes.epoch = 1;
+        worker.changes.in_flight = Some(1);
+        worker.changes.pending_key = Some(key.clone());
+        worker.changes.last_checked = Some(key.clone());
+        worker.event(Event::Play);
+        assert!(worker.job.is_none(), "Play started before the look ended");
+        assert!(worker.play_kept.is_some(), "the click was dropped");
+
+        let change = Change {
+            name: "LARP_HDR",
+            key: "HDR",
+            label: "HDR",
+            sixstar: "off".to_owned(),
+            file: "on".to_owned(),
+            custom: None,
+        };
+        worker.changes_checked(1, &key, Some(vec![change]));
+        assert!(worker.question_stands(), "the question did not open");
+        assert!(
+            worker.job.is_none(),
+            "Play started the game under the question"
+        );
     }
 }

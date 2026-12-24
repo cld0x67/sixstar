@@ -181,6 +181,17 @@ pub struct Mods {
     pub status: Option<String>,
     pub problem: Option<String>,
     pub warning: Option<ModWarning>,
+    /// A box to type a local mod's path in, where no chooser opened, and why it is there.
+    pub typing: Option<ModTyping>,
+}
+
+/// A box to type a local mod's path in, where no window to choose in opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModTyping {
+    /// The chooser was for a folder, else for a file.
+    pub folder: bool,
+    /// Why the box stands in place of the chooser.
+    pub why: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -208,6 +219,10 @@ pub struct ModWarning {
 pub enum ModAction {
     ChooseFile(i32),
     ChooseFolder(i32),
+    /// A path typed into the box a chooser that did not open left.
+    Typed(PathBuf),
+    /// That box closed without a path.
+    StopTyping,
     Discard(i32),
     Confirm(i32),
     Install(String),
@@ -1538,6 +1553,8 @@ pub enum Slot {
     Refused {
         path: Option<PathBuf>,
         sentence: String,
+        /// The playable path the slot held before, which stays what Play uses.
+        kept: Option<PathBuf>,
     },
     /// A search from the path in this slot is under way; `slow` once it took longer than a person
     /// waits without a word.
@@ -1591,9 +1608,9 @@ impl Slot {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::Filled { path, .. } | Self::Told { path, .. } => Some(path),
+            Self::Refused { kept, .. } => kept.as_deref(),
             Self::Empty
             | Self::NotFound
-            | Self::Refused { .. }
             | Self::Searching { .. }
             | Self::Several { .. }
             | Self::Typing { .. } => None,

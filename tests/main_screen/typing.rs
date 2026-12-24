@@ -634,3 +634,254 @@ fn a_long_name_or_value_of_a_variable_follows_the_caret() {
         opened.settle();
     }
 }
+
+/// U7: a typed game path that is refused keeps what was typed and its reason in the box, while
+/// the saved folder and exe stay what Play uses and the page names the folder, until a good path
+/// takes their place.
+#[test]
+fn a_refused_typed_game_path_keeps_the_saved_game() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
+    fs::create_dir_all(&dir).expect("create the picture directory");
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for (width, height) in SIZES {
+        let home = Home::new(&format!("refused-path-{width}"));
+        let saved = home.game_folder("earlier/box/game");
+        let exe = home.exe("earlier/box/game/game.exe");
+        let mut kept = Settings::default();
+        kept.game_folder = Some(saved.clone());
+        kept.game_exe = Some(exe.clone());
+        kept.save(&home.folders().config)
+            .expect("keep the saved game");
+        let mut run = Run::start(&home, &FakeCheck::default());
+        let found = run.until("the saved game", |screen| screen.stage == Stage::Ready);
+
+        opened.headless.resize(width, height);
+        opened.display(&found);
+        opened.clear_focus();
+        let button = opened.control("Change game folder").edges;
+        opened.headless.click(button.centre());
+        let events = opened.events();
+        assert_eq!(events, [Event::ChooseFolder]);
+        for event in events {
+            run.handle(event);
+        }
+        let typing = run.until("the box", |screen| {
+            matches!(screen.folder, Slot::Typing { .. })
+        });
+        opened.display(&typing);
+        assert_eq!(opened.focused().as_deref(), Some("Game folder path"));
+        opened.headless.type_text("/mnt/games/absent");
+        opened.headless.press(Key::Return);
+        let events = opened.events();
+        assert_eq!(
+            events,
+            [Event::Typed(Which::Folder, "/mnt/games/absent".into())]
+        );
+        for event in events {
+            run.handle(event);
+        }
+
+        let refused = run.until("the refusal", |screen| {
+            matches!(screen.folder, Slot::Refused { .. })
+        });
+        assert_eq!(
+            refused.folder,
+            Slot::Refused {
+                path: Some("/mnt/games/absent".into()),
+                sentence: "folder not found.".to_owned(),
+                kept: Some(saved.clone()),
+            }
+        );
+        assert_eq!(refused.folder.path(), Some(saved.as_path()));
+        assert_eq!(refused.exe.path(), Some(exe.as_path()));
+        assert_eq!(refused.stage, Stage::Ready);
+        opened.display(&refused);
+        assert_eq!(opened.text("/mnt/games/absent").text, "/mnt/games/absent");
+        let note = opened.text(&format!(
+            "folder not found. Play still uses {}.",
+            saved.display()
+        ));
+        assert!(!note.is_cut && !note.is_clipped, "{note:?}");
+        assert!(
+            opened.control("Play").enabled,
+            "Play left the saved game off"
+        );
+        let settings = home.settings();
+        assert_eq!(
+            (settings.game_folder, settings.game_exe),
+            (Some(saved), Some(exe))
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        opened
+            .headless
+            .picture(width, height)
+            .write(&dir.join(format!("refused-path-saved-{width}x{height}.ppm")));
+
+        // A good path takes the refused one's place and the saved one's.
+        let good = home.game_folder("new/box/game");
+        let good_exe = home.exe("new/box/game/game.exe");
+        let button = opened.control("Change game folder").edges;
+        opened.headless.click(button.centre());
+        let events = opened.events();
+        assert_eq!(events, [Event::ChooseFolder]);
+        for event in events {
+            run.handle(event);
+        }
+        let typing = run.until("the box again", |screen| {
+            matches!(screen.folder, Slot::Typing { .. })
+        });
+        opened.display(&typing);
+        assert_eq!(opened.field("Game folder path").value, "/mnt/games/absent");
+        opened.headless.press(Key::Backspace);
+        opened.headless.type_text(&good.display().to_string());
+        opened.headless.press(Key::Return);
+        let events = opened.events();
+        assert_eq!(events, [Event::Typed(Which::Folder, good.clone())]);
+        for event in events {
+            run.handle(event);
+        }
+        let filled = run.until("the good game", |screen| {
+            matches!(screen.folder, Slot::Filled { .. })
+                && matches!(screen.exe, Slot::Filled { .. })
+        });
+        assert_eq!(
+            filled.folder,
+            Slot::Filled {
+                path: good.clone(),
+                origin: Origin::Chosen,
+            }
+        );
+        assert_eq!(
+            filled.exe,
+            Slot::Filled {
+                path: good_exe.clone(),
+                origin: Origin::FoundInside,
+            }
+        );
+        let settings = home.settings();
+        assert_eq!(
+            (settings.game_folder, settings.game_exe),
+            (Some(good), Some(good_exe))
+        );
+    }
+}
+
+/// F3: Enter on the path a refused box shows searches again, and finds the game once it is there.
+#[test]
+fn enter_on_the_refused_path_searches_again() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
+    fs::create_dir_all(&dir).expect("create the picture directory");
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for (width, height) in SIZES {
+        let home = Home::new(&format!("refused-enters-{width}"));
+        let saved = home.game_folder("earlier/box/game");
+        let exe = home.exe("earlier/box/game/game.exe");
+        let mut kept = Settings::default();
+        kept.game_folder = Some(saved.clone());
+        kept.game_exe = Some(exe);
+        kept.save(&home.folders().config)
+            .expect("keep the saved game");
+        let mut run = Run::start(&home, &FakeCheck::default());
+        let found = run.until("the saved game", |screen| screen.stage == Stage::Ready);
+        let missing = home.games.join("new/box/absent");
+
+        let open_box = |opened: &Opened, run: &mut Run, screen: &Screen| {
+            opened.headless.resize(width, height);
+            opened.display(screen);
+            opened.clear_focus();
+            let button = opened.control("Change game folder").edges;
+            opened
+                .headless
+                .click((button.left + 40.0, button.centre().1));
+            let events = opened.events();
+            assert_eq!(events, [Event::ChooseFolder]);
+            for event in events {
+                run.handle(event);
+            }
+            run.until("the box", |screen| {
+                matches!(screen.folder, Slot::Typing { .. })
+            })
+        };
+
+        let typing = open_box(&opened, &mut run, &found);
+        opened.display(&typing);
+        assert_eq!(opened.focused().as_deref(), Some("Game folder path"));
+        opened.headless.press(Key::Backspace);
+        opened.headless.type_text(&missing.display().to_string());
+        opened.headless.press(Key::Return);
+        let events = opened.events();
+        assert_eq!(events, [Event::Typed(Which::Folder, missing.clone())]);
+        for event in events {
+            run.handle(event);
+        }
+        let refused = run.until("the refusal", |screen| {
+            matches!(screen.folder, Slot::Refused { .. })
+        });
+        assert!(matches!(
+            &refused.folder,
+            Slot::Refused { kept: Some(kept), .. } if kept == &saved
+        ));
+
+        let typing = open_box(&opened, &mut run, &refused);
+        opened.display(&typing);
+        assert_eq!(
+            opened.field("Game folder path").value,
+            missing.display().to_string()
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        opened
+            .headless
+            .picture(width, height)
+            .write(&dir.join(format!("refused-path-box-{width}x{height}.ppm")));
+
+        opened.display(&typing);
+        let field = opened.field("Game folder path").edges;
+        opened.headless.click(field.centre());
+        assert_eq!(opened.focused().as_deref(), Some("Game folder path"));
+        home.game_folder("new/box/absent");
+        home.exe("new/box/absent/game.exe");
+        opened.headless.press(Key::Return);
+        let events = opened.events();
+        assert_eq!(events, [Event::Typed(Which::Folder, missing.clone())]);
+        for event in events {
+            run.handle(event);
+        }
+        let filled = run.until("the game found", |screen| {
+            screen.folder.path() == Some(missing.as_path())
+        });
+        assert!(matches!(filled.folder, Slot::Filled { .. }));
+    }
+}
+
+/// F3: a folder whose config cannot be read shows why beside the refused path and names the game
+/// Play keeps.
+#[test]
+fn a_refused_config_keeps_the_saved_game_shown() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
+    fs::create_dir_all(&dir).expect("create the picture directory");
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    let saved = Path::new(FOLDER);
+    let bad = Path::new("/mnt/games/broken-game");
+    let sentence = "Can't read the game's config file.";
+    for (width, height) in SIZES {
+        let mut screen = screens::found();
+        screen.folder = Slot::Refused {
+            path: Some(bad.to_path_buf()),
+            sentence: sentence.to_owned(),
+            kept: Some(saved.to_path_buf()),
+        };
+        opened.headless.resize(width, height);
+        opened.display(&screen);
+        let note = opened.text(&format!("{sentence} Play still uses {}.", saved.display()));
+        assert!(!note.is_cut && !note.is_clipped, "{note:?}");
+        assert!(opened.control("Play").enabled);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        opened
+            .headless
+            .picture(width, height)
+            .write(&dir.join(format!("refused-config-saved-{width}x{height}.ppm")));
+    }
+}

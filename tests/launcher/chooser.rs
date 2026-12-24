@@ -593,3 +593,158 @@ fn export_asks_the_portal_to_save_with_the_larp_file_name() {
         }
     );
 }
+
+/// F4, F5: a typed mod path that is missing, relative or the other kind each says so, and the two
+/// kinds ask for their own.
+#[test]
+fn a_mod_path_box_names_what_is_wrong_with_the_typed_path() {
+    let home = Home::new("mod-typed-errors");
+    let file = home.file("kit/shade.dll", b"shade");
+    let folder = home.root.join("empty-mod-folder");
+    fs::create_dir_all(&folder).unwrap();
+    let mut settings = home.settings();
+    settings.game_folder = Some(home.game_folder("original"));
+    settings.game_exe = Some(home.exe("original/game.exe"));
+    settings
+        .save(&home.folders().config)
+        .expect("keep the settings");
+    let mut run = Run::start(&home, &FakeCheck::default());
+    run.handle(Event::OpenMods);
+    run.until("the empty catalogue", |s| s.page == Page::Mods);
+    let mut problems = Vec::new();
+    for (request, folder_choice, path) in [
+        (1, false, home.root.join("absent/shade.dll")),
+        (2, true, home.root.join("absent-folder")),
+        (3, false, PathBuf::from("kit/shade.dll")),
+        (4, false, folder),
+        (5, true, file),
+    ] {
+        let choose = if folder_choice {
+            ModAction::ChooseFolder(request)
+        } else {
+            ModAction::ChooseFile(request)
+        };
+        run.handle(Event::Mod(choose));
+        let typing = run.until("the box takes the path", |s| s.mods.typing.is_some());
+        assert_eq!(
+            typing.mods.typing.as_ref().map(|typing| typing.folder),
+            Some(folder_choice)
+        );
+        run.handle(Event::Mod(ModAction::Typed(path)));
+        let failed = run.until("the path refused", |s| {
+            s.mods.problem.is_some() && s.mods.typing.is_none()
+        });
+        problems.push(failed.mods.problem.expect("the sentence"));
+    }
+    let [
+        missing_file,
+        missing_folder,
+        relative,
+        wrong_file,
+        wrong_folder,
+    ]: [String; 5] = problems.try_into().expect("five sentences");
+    assert_ne!(missing_file, relative, "a relative path is named as such");
+    assert_ne!(missing_file, wrong_file, "a wrong kind is named as such");
+    assert_ne!(relative, wrong_file, "a wrong kind is named as such");
+    assert_ne!(
+        wrong_file, wrong_folder,
+        "each kind asks for the kind it needs"
+    );
+    assert_ne!(missing_file, missing_folder);
+}
+
+/// W4, F5: the box blames the missing portal only when the check found it missing; a chooser
+/// that opened and failed says that instead.
+#[test]
+fn a_mod_box_blames_the_portal_only_when_it_is_missing() {
+    const NO_CHOOSER: &str =
+        "The file chooser needs xdg-desktop-portal. Until it's installed, type the path.";
+    let open = |home: &Home, check: &FakeCheck, portal: Portal| {
+        let mut settings = home.settings();
+        settings.game_folder = Some(home.game_folder("original"));
+        settings.game_exe = Some(home.exe("original/game.exe"));
+        settings
+            .save(&home.folders().config)
+            .expect("keep the settings");
+        let mut run = Run::start_with(
+            home,
+            check,
+            Setup {
+                portal,
+                ..Setup::default()
+            },
+        );
+        run.until("the check answered", |s| s.stage != Stage::Checking);
+        run.handle(Event::OpenMods);
+        run.until("the empty catalogue", |s| s.page == Page::Mods);
+        run
+    };
+    let why = |run: &mut Run, request: i32, folder: bool| -> String {
+        run.handle(Event::Mod(if folder {
+            ModAction::ChooseFolder(request)
+        } else {
+            ModAction::ChooseFile(request)
+        }));
+        run.until("the box takes the path", |s| s.mods.typing.is_some())
+            .mods
+            .typing
+            .expect("the box")
+            .why
+    };
+
+    // The check found the portal missing: its package is named.
+    let home = Home::new("mod-portal-missing");
+    let check = FakeCheck::finding(vec![Problem::NoDesktopPortal {
+        package: Some("xdg-desktop-portal-gtk"),
+    }]);
+    let mut run = open(
+        &home,
+        &check,
+        Portal::at("unix:path=/nonexistent/sixstar-test-bus".to_owned()),
+    );
+    let missing = why(&mut run, 1, false);
+    assert_eq!(
+        missing,
+        "The file chooser needs xdg-desktop-portal-gtk. Until it's installed, type the path."
+    );
+
+    // The portal answered with an error: not the missing-portal sentence.
+    let home = Home::new("mod-portal-ended");
+    let bus = Bus::start(&home.root);
+    drop(portal(&bus, Answer::Failed));
+    let mut run = open(
+        &home,
+        &FakeCheck::default(),
+        Portal::at(bus.address.clone()),
+    );
+    let ended = why(&mut run, 1, false);
+    assert_ne!(ended, NO_CHOOSER);
+
+    // The portal closed mid-choice: not the missing-portal sentence.
+    let home = Home::new("mod-portal-gone");
+    let bus = Bus::start(&home.root);
+    drop(portal(&bus, Answer::Vanishes));
+    let mut run = open(
+        &home,
+        &FakeCheck::default(),
+        Portal::at(bus.address.clone()),
+    );
+    let gone = why(&mut run, 1, false);
+    assert_ne!(gone, NO_CHOOSER);
+
+    // The portal answered no local file: its own failure, not the missing portal's.
+    let home = Home::new("mod-portal-uri");
+    let bus = Bus::start(&home.root);
+    drop(portal(
+        &bus,
+        Answer::Chosen("https://example.invalid/shade.dll".to_owned()),
+    ));
+    let mut run = open(
+        &home,
+        &FakeCheck::default(),
+        Portal::at(bus.address.clone()),
+    );
+    let no_file = why(&mut run, 1, false);
+    assert_ne!(no_file, NO_CHOOSER);
+    assert_ne!(no_file, ended, "the two failures are told apart");
+}

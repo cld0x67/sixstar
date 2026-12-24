@@ -569,6 +569,7 @@ impl Worker {
         };
         self.shelf.sheet = false;
         if choice != self.more.build {
+            self.forget_kept_play();
             self.more.build = choice;
             self.touched = true;
             self.save();

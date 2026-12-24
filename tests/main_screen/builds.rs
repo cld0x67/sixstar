@@ -476,6 +476,34 @@ fn an_install_asks_first_with_cancel_focused_and_only_its_answer_installs() {
     assert_eq!(opened.events(), []);
 }
 
+/// Any question opening over the page tells the launcher, so a click kept on Play is dropped
+/// instead of starting the game behind it.
+#[test]
+fn a_question_opening_tells_the_launcher() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let opened = Opened::new(&page(), SIZES[0]);
+    let told = Rc::new(Cell::new(0));
+    opened.window.on_question_opened({
+        let told = Rc::clone(&told);
+        move || told.set(told.get() + 1)
+    });
+    opened
+        .headless
+        .click(opened.control("Install Fast").edges.centre());
+    opened.settle();
+    assert_eq!(told.get(), 1, "the install question told nobody");
+    opened.headless.press(Key::Escape);
+    opened.settle();
+    assert_eq!(told.get(), 1, "closing the question told again");
+    opened
+        .headless
+        .click(opened.control("Remove Wide").edges.centre());
+    opened.settle();
+    assert_eq!(told.get(), 2, "the removal question told nobody");
+}
+
 /// REMOVE asks once with Cancel focused; only its answer asks for the removal.
 #[test]
 fn a_removal_asks_once_with_cancel_focused() {
