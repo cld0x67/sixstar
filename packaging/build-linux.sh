@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the files for Linux into target/package/release: an AppImage, an archive with the same
-# program, and their SHA-256 sums.
+# program, and their SHA-256 sums. What another build script put there from the same commit stays.
 # Needs Rust, a C compiler, binutils, curl, desktop-file-utils, git, tar and xz. Installs nothing.
 set -euo pipefail # a step that failed must never end in a release
 shopt -s inherit_errexit
@@ -26,22 +26,12 @@ say() {
     printf '==> %s\n' "$1"
 }
 
-# Puts the download $1 at $tools/$1. A file from an earlier run counts only with the right hash.
-fetch() {
-    local hash name url line
-    line=$(awk -v name="$1" '!/^#/ && $2 == name' packaging/downloads.txt)
-    read -r hash name url <<<"$line"
-    [[ -n $url ]] || die "packaging/downloads.txt does not name $1"
-    local file=$tools/$name
-    if ! sha256sum --check --status <<<"$hash  $file" 2>/dev/null; then
-        mkdir -p "${file%/*}"
-        curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 -o "$file.part" "$url" ||
-            die "cannot download $url"
-        sha256sum --check --status <<<"$hash  $file.part" ||
-            die "$url is not the file that packaging/downloads.txt names: its hash is $(sha256sum <"$file.part")"
-        mv -f -- "$file.part" "$file"
-    fi
-}
+# shellcheck source=packaging/fetch.sh
+. packaging/fetch.sh
+# shellcheck source=packaging/release.sh
+. packaging/release.sh
+# shellcheck source=packaging/licences.sh
+. packaging/licences.sh
 
 # Unpacks the download $1 into $tools/$2, without the archive's own top folder.
 unpack() {
@@ -57,7 +47,8 @@ for tool in awk cargo cc curl desktop-file-validate git readelf rustc sha256sum 
 done
 desktop-file-validate "${desktop_files[0]}" || die "${desktop_files[0]} is not a valid desktop file"
 
-rm -rf -- "${out:?}/release" "${stage:?}"
+clear_release 'sixstar-*.AppImage' 'sixstar-*.tar.gz'
+rm -rf -- "${stage:?}"
 mkdir -p "$stage/release"
 
 say "tools"
@@ -109,6 +100,7 @@ install -Dm644 LICENSE "$licenses/LICENSE"
 std_licenses=$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html
 [[ -f $std_licenses ]] || die "this Rust comes without $std_licenses, the licences of its library"
 install -Dm644 "$std_licenses" "$licenses/RUST-STANDARD-LIBRARY.html"
+zig_licences "$tools/zig" >"$licenses/ZIG-RUNTIME.txt"
 packaging/notices.sh "$licenses/THIRD-PARTY-NOTICES.txt" "$tools/cargo-about/cargo-about" "$(git rev-parse HEAD)"
 
 say "the files"
@@ -128,7 +120,7 @@ tar --create --directory "$stage" --sort=name --format=gnu --mtime="@$epoch" \
 # Copies, not links: a tool that unpacks only the desktop file and the icon finds them either way.
 image_root=$stage/image-root
 mkdir -p "$image_root/usr"
-cp -r "$share" "$image_root/usr/share"
+cp -R "$share" "$image_root/usr/share"
 icon=$image_root/usr/share/icons/hicolor/256x256/apps/$app_id.png
 [[ -f $icon ]] || die "assets/ has no icon of 256 pixels named $app_id.png"
 cp -- "$image_root/usr/share/applications/$app_id.desktop" "$image_root/"
@@ -152,8 +144,7 @@ answer=$("$appimage" --version 2>"$stage/log") || die "the AppImage does not sta
 say "the search for this computer's names"
 (cd "$stage/release" && PATH=$stage/bin:$PATH ../../../../packaging/check-private.sh ./*)
 
-(cd "$stage/release" && sha256sum -- * >SHA256SUMS)
-mv -- "$stage/release" "$out/release"
+add_to_release
 rm -rf -- "${stage:?}"
 say "done"
 [[ -z $(git status --porcelain) ]] || echo "built from files that no commit holds" >&2

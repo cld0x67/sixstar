@@ -5,6 +5,9 @@ pub mod ui;
 /// The Windows calls `engine` needs: the one module that may hold `unsafe`, behind a safe interface.
 #[cfg(windows)]
 mod windows;
+/// Gives a program built without a console the console that started it, when it has one.
+#[cfg(windows)]
+pub use windows::attach_parent_console;
 
 /// What `build.rs` generates from `ui/*.slint`, and nothing else: the generated code allows
 /// `unsafe_code` for itself, which does not compile under a `forbid`.
