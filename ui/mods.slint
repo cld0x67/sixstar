@@ -37,6 +37,9 @@ export global ModsView {
     /// That tells of a fault, and of nothing that ends by itself.
     in property <bool> status-is-fault;
     in property <bool> enabled;
+    /// Holds while a file window is waited for too, which can stay unanswered for good: another
+    /// one takes its place.
+    in property <bool> can-add;
     in property <string> problem;
     in property <bool> typing;
     in property <string> typing-note;
@@ -406,7 +409,7 @@ export component ModsPage inherits Rectangle {
             glyph: Glyphs.add;
             text: "ADD MOD";
             name: "Add mod";
-            enabled: ModsView.enabled;
+            enabled: ModsView.can-add;
             activated => {
                 root.pick();
             }
@@ -423,7 +426,7 @@ export component ModsPage inherits Rectangle {
             text: ".dll or .asi file";
             tall: ModsView.empty;
             name: "Choose a mod file";
-            enabled: ModsView.enabled && self.visible;
+            enabled: ModsView.can-add && self.visible;
             activated => {
                 root.choose(false);
             }
@@ -439,7 +442,7 @@ export component ModsPage inherits Rectangle {
             text: "Folder with one inside";
             tall: file.tall;
             name: "Choose a mod folder";
-            enabled: ModsView.enabled && self.visible;
+            enabled: ModsView.can-add && self.visible;
             activated => {
                 root.choose(true);
             }
@@ -515,7 +518,7 @@ export component ModsPage inherits Rectangle {
                     text: "Add a .dll, .asi or folder";
                     tall: true;
                     name: self.text;
-                    enabled: ModsView.enabled;
+                    enabled: ModsView.can-add;
                     activated => {
                         root.pick();
                     }

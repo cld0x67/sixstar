@@ -1,8 +1,8 @@
 //! The Windows calls the engine needs and std does not make: the graphics cards' answers through
 //! DXGI and Direct3D 12, a process created inside a job that ends with the launcher, a program run
-//! with administrator rights, whether Steam runs, and a few of Windows' own settings. Everything
-//! here sits behind safe functions; each `unsafe` block holds one call, with what keeps it sound
-//! beside it.
+//! with administrator rights, whether Steam runs, when a file came to its name, and a few of
+//! Windows' own settings. Everything here sits behind safe functions; each `unsafe` block holds one
+//! call, with what keeps it sound beside it.
 
 #![expect(
     unsafe_code,
@@ -18,7 +18,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA,
@@ -41,6 +41,9 @@ use windows::Win32::Security::{
     EqualSid, GetFileSecurityW, GetLengthSid, GetSecurityDescriptorOwner, GetTokenInformation,
     IsValidSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_INFORMATION_CLASS,
     TOKEN_QUERY, TokenOwner, TokenUser,
+};
+use windows::Win32::Storage::FileSystem::{
+    FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
 };
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -88,6 +91,9 @@ const HIDDEN: i32 = 0;
 /// `GetQueuedCompletionStatus` waits forever on this many milliseconds, so a long wait stops short
 /// of it.
 const LONGEST_WAIT: u32 = u32::MAX - 1;
+/// Windows counts a file's times in ticks of 100 ns from the start of 1601.
+const TICKS_PER_SECOND: u64 = 10_000_000;
+const FROM_1601_TO_1970: Duration = Duration::from_hours(134_774 * 24);
 
 /// A job that ends every process in it when its last handle closes: when the launcher ends, even by
 /// a kill, so do they. Its port tells of each process that joins it and of the moment it is empty.
@@ -895,6 +901,31 @@ fn sid_matches(left: &[u64], right: &[u64]) -> bool {
         )
     }
     .is_ok()
+}
+
+/// When what `file` opened last changed, a move to another name included; `None` where its file
+/// system keeps no such time.
+pub(crate) fn change_time(file: BorrowedHandle<'_>) -> io::Result<Option<SystemTime>> {
+    let mut found = FILE_BASIC_INFO::default();
+    // SAFETY: the handle is open for its borrow; Windows writes one `FILE_BASIC_INFO`, whose size
+    // it is given, into the local.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileBasicInfo,
+            (&raw mut found).cast::<c_void>(),
+            size_u32::<FILE_BASIC_INFO>(),
+        )
+    }?;
+    let ticks = u64::try_from(found.ChangeTime).unwrap_or(0);
+    if ticks == 0 {
+        return Ok(None);
+    }
+    let since_1601 = Duration::from_secs(ticks / TICKS_PER_SECOND)
+        .saturating_add(Duration::from_nanos(ticks % TICKS_PER_SECOND * 100));
+    Ok(UNIX_EPOCH
+        .checked_sub(FROM_1601_TO_1970)
+        .and_then(|start| start.checked_add(since_1601)))
 }
 
 /// How a program run with administrator rights ended.

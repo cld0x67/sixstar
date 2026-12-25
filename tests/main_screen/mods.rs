@@ -252,6 +252,30 @@ fn leaving_discards_the_request_before_a_queued_screen_can_take_focus() {
     assert_eq!(opened.events(), [Event::Mod(ModAction::Confirm(fresh))]);
 }
 
+/// The window for a mod can stay unanswered for good. "Add mod" goes on working beside it: another
+/// window is asked for, and the first request is discarded.
+#[test]
+fn a_silent_window_for_a_mod_leaves_add_mod_working() {
+    let mut screen = page(vec![]);
+    let opened = Opened::new(&screen, SIZES[0]);
+    let number = choose(&opened);
+    screen.mods.request = Some(number);
+    screen.mods.status = Some("Choosing a mod".into());
+    screen.mods.choosing = true;
+    opened.display(&screen);
+    opened.invoke("Add mod");
+    opened.settle();
+    opened.invoke("Choose a mod folder");
+    opened.settle();
+    assert_eq!(
+        opened.events(),
+        [
+            Event::Mod(ModAction::Discard(number)),
+            Event::Mod(ModAction::ChooseFolder(number + 1))
+        ]
+    );
+}
+
 #[test]
 fn another_question_even_when_cancelled_consumes_the_selection() {
     let screen = page(vec![local()]);

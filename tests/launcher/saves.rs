@@ -2808,6 +2808,62 @@ fn a_chooser_that_never_answers_blocks_neither_play_nor_the_next_one() {
     );
 }
 
+/// Whatever gives the wait for a window of the desktop up closes that window: the button pressed
+/// again, another chooser, a cancel, a page that is left, and Play. No press is held up by a window
+/// that has not answered.
+#[test]
+fn a_window_of_the_desktop_closes_with_the_wait_for_it() {
+    use sixstar::ui::{ModAction, Portal};
+
+    let home = Home::new("windows-close");
+    let _folder = with_progress(&home);
+    say(&home, "stand-in.sh", "echo '[larp exited with code 0]'");
+    let bus = crate::chooser::Bus::start(&home.root);
+    let desktop = crate::chooser::Desktop::on(&bus, false);
+    let mut setup = parts();
+    setup.portal = Portal::at(bus.address.clone());
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    ready(&mut run);
+
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready
+    });
+    let request = page.saves.request;
+    let export = SaveAction::Export(SetTarget::Shared);
+    run.handle(Event::Saves(request, export.clone()));
+    desktop.until("an export", 1, 1);
+    run.handle(Event::Saves(request, export));
+    desktop.until("the export again", 2, 1);
+    run.handle(Event::Saves(request, SaveAction::Import));
+    desktop.until("an import", 3, 1);
+    run.handle(Event::Saves(request, SaveAction::CancelChoosing));
+    desktop.until("the cancel", 3, 0);
+    run.handle(Event::Saves(request, SaveAction::Import));
+    desktop.until("the import again", 4, 1);
+    run.handle(Event::Back);
+    desktop.until("Saves left", 4, 0);
+
+    run.handle(Event::OpenMods);
+    run.until("Mods", |s| s.page == Page::Mods);
+    run.handle(Event::Mod(ModAction::ChooseFile(1)));
+    desktop.until("a mod", 5, 1);
+    let waits = run.until("the wait for a mod", |s| s.mods.request == Some(1));
+    assert!(waits.mods.choosing, "ADD MOD is off while its window waits");
+    run.handle(Event::Mod(ModAction::Discard(1)));
+    run.handle(Event::Mod(ModAction::ChooseFile(2)));
+    desktop.until("a mod again", 6, 1);
+    run.handle(Event::Back);
+    desktop.until("Mods left", 6, 0);
+
+    run.until("Play", |s| s.page == Page::Main && s.stage == Stage::Ready);
+    run.handle(Event::ChooseFolder);
+    desktop.until("the folder", 7, 1);
+    run.handle(Event::Play);
+    desktop.until("Play", 7, 0);
+    run.until("the game ended", |s| s.stage == Stage::Closed);
+}
+
 /// The desktop's window asks about a file that lies there when it opens. Another program puts one
 /// there after that: only the page can ask about it.
 #[test]

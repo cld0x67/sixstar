@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::thread;
 #[cfg(any(target_os = "linux", windows))]
 use std::time::Duration;
+use std::time::SystemTime;
 
 use crate::engine::state::{self, DataFolder, Settings, history};
 use crate::engine::watch::{self, KeptLog, LOG_TAIL, PcFacts, Person, RunReport, RunSource};
@@ -391,13 +392,17 @@ impl Worker {
 
     /// Writes the report the save dialog was opened for to the place chosen in it. Where no dialog
     /// opened the person types the path.
-    pub(super) fn report_place_chosen(&mut self, answer: Result<Option<PathBuf>, PortalError>) {
+    pub(super) fn report_place_chosen(
+        &mut self,
+        opened: SystemTime,
+        answer: Result<Option<PathBuf>, PortalError>,
+    ) {
         let Some((number, zip)) = self.report_to_save.take() else {
             return;
         };
         match answer {
             Ok(None) => {}
-            Ok(Some(path)) => self.save_report(number, zip, path, Agreed::WhatLiesThere),
+            Ok(Some(path)) => self.save_report(number, zip, path, Agreed::InWindow(opened)),
             Err(error) => {
                 self.log("the desktop's window to save in", &error);
                 if number == self.report_open {

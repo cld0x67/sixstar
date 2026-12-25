@@ -3,12 +3,13 @@ use std::fs;
 use std::io::{self, Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::super::harness::{Drive, seed, seen, temporaries, tree, work_gone, write};
 #[cfg(target_os = "linux")]
 use super::super::switch::tests::safety::stopped;
 use super::super::{FileSeen, NamedSource, SetError, Source};
-use super::ArchiveError;
+use super::{ArchiveError, save_file};
 use crate::engine::saves::{Step, during};
 use zip::write::SimpleFileOptions;
 
@@ -235,8 +236,8 @@ fn a_file_written_while_an_export_works_is_not_the_one_agreed_to() {
 fn a_window_asked_about_no_file_that_came_after_it_opened() {
     let scratch = tempfile::tempdir().unwrap();
     let dest = fs::canonicalize(scratch.path()).unwrap().join("export.zip");
-    let now = std::time::SystemTime::now();
-    let later = now + std::time::Duration::from_secs(60);
+    let now = SystemTime::now();
+    let later = now + Duration::from_secs(60);
     assert_eq!(FileSeen::since_before(&dest, later), None);
     write(&dest, b"a file");
     assert_eq!(FileSeen::since_before(&dest, now), None);
@@ -248,6 +249,73 @@ fn a_window_asked_about_no_file_that_came_after_it_opened() {
         let elsewhere = Path::new("/proc/version");
         assert_ne!(seen(elsewhere), None);
         assert_eq!(FileSeen::since_before(elsewhere, later), None);
+    }
+}
+
+/// Another program moves an older file to the chosen name while the window is open. The move keeps
+/// when the file was made and written: only the file system's own time of a change tells of it.
+#[test]
+fn a_window_asked_about_no_older_file_that_was_moved_there_since() {
+    let scratch = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(scratch.path()).unwrap();
+    let [older, dest] = ["older.zip", "export.zip"].map(|name| folder.join(name));
+    write(&older, b"another program's");
+    let long_ago = UNIX_EPOCH + Duration::from_hours(400_000);
+    let times = fs::FileTimes::new().set_modified(long_ago);
+    #[cfg(windows)]
+    let times = std::os::windows::fs::FileTimesExt::set_created(times, long_ago);
+    let file = fs::File::options().write(true).open(&older).unwrap();
+    file.set_times(times).unwrap();
+    drop(file);
+    // The new times are a change too, which the move has to be told apart from.
+    let touched = SystemTime::now();
+    std::thread::sleep(Duration::from_millis(200));
+    let opened = SystemTime::now();
+    fs::rename(&older, &dest).unwrap();
+    assert_eq!(FileSeen::since_before(&dest, opened), None);
+    let arrived = seen(&dest).unwrap().arrived().expect("the time of a move");
+    assert!(arrived > touched + Duration::from_millis(100));
+}
+
+/// A report or a settings file goes the way of an export: over the file the person agreed to lose,
+/// as it was then, and over no other, whenever that one came.
+#[test]
+fn a_saved_file_replaces_the_one_agreed_to_and_no_other() {
+    for (lies, agrees, comes, is_saved) in [
+        (false, false, None, true),
+        (true, true, None, true),
+        (true, false, None, false),
+        // While the new file is written, and right before it gets its name.
+        (true, true, Some(Step::Create), false),
+        (false, false, Some(Step::BeforeRename), false),
+    ] {
+        let at = format!("lies {lies}, agrees {agrees}, comes {comes:?}");
+        let scratch = tempfile::tempdir().unwrap();
+        let folder = fs::canonicalize(scratch.path()).unwrap();
+        let dest = folder.join("report.zip");
+        if lies {
+            write(&dest, b"theirs");
+        }
+        let agreed = seen(&dest).filter(|_| agrees);
+        let chosen = dest.clone();
+        let other = during(
+            move |step, _| {
+                if Some(step) == comes {
+                    fs::write(&chosen, b"another one")?;
+                }
+                Ok(())
+            },
+            || save_file(&dest, b"the report", agreed.as_ref()),
+        )
+        .unwrap();
+        let kept: &[u8] = match (is_saved, comes) {
+            (true, _) => b"the report",
+            (false, None) => b"theirs",
+            (false, Some(_)) => b"another one",
+        };
+        assert_eq!(fs::read(&dest).unwrap(), kept, "{at}");
+        assert_eq!(other, if is_saved { None } else { seen(&dest) }, "{at}");
+        assert_eq!(temporaries(&folder), Vec::<PathBuf>::new(), "{at}");
     }
 }
 

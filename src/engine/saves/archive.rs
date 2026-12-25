@@ -1304,27 +1304,70 @@ pub(super) fn clean_cut_copy(temporary: &Path, copy: &Path) -> bool {
     clean_temporary(temporary)
 }
 
-/// FAT keeps the time of a change to two seconds.
+/// Longer than any step a file system tells the time of a change in: ext3 keeps whole seconds.
 const COARSEST_TIME: Duration = Duration::from_secs(2);
 
 impl FileSeen {
     /// The file at `destination` that has lain there unchanged since before `moment`. A window
     /// that opened then to choose where to save has seen it, and asked before it took its name.
-    /// On Linux it is `None` as well where the drive's file system cannot tell a file that came
-    /// there since.
+    /// It is `None` as well where the drive's file system cannot tell a file that came there since.
     #[must_use]
     pub fn since_before(destination: &Path, moment: SystemTime) -> Option<Self> {
-        let place = Place::open(destination).ok()?;
-        #[cfg(target_os = "linux")]
-        if !place.disk.tells_arrivals() {
-            return None;
-        }
-        let file = place.file().ok()??;
-        moment
-            .duration_since(file.changed())
-            .is_ok_and(|age| age > COARSEST_TIME)
-            .then_some(file)
+        let file = Place::open(destination).ok()?.file().ok()??;
+        let age = moment.duration_since(file.arrived()?).ok()?;
+        (age > COARSEST_TIME).then_some(file)
     }
+}
+
+/// Writes `bytes` whole to `destination`, through a file beside it that gets the name once it is
+/// finished, so that a full drive or a kill takes nothing from what lay there. `agreed` is the one
+/// file there the person agreed to lose, as it was when they were asked. `Some` is another one that
+/// has the name, which stays, and nothing was saved.
+///
+/// # Errors
+///
+/// Refuses a destination that is a folder or a link, and any failure of writing.
+pub(crate) fn save_file(
+    destination: &Path,
+    bytes: &[u8],
+    agreed: Option<&FileSeen>,
+) -> io::Result<Option<FileSeen>> {
+    let mut full = std::path::absolute(destination)?;
+    if !is_full_path(&full) {
+        full = crate::engine::state::resolve(&full);
+    }
+    match write_file(&full, bytes, agreed) {
+        Ok(()) => Ok(None),
+        Err(SetError::DestinationExists { file, .. }) => Ok(Some(file)),
+        Err(SetError::Saves(Error::File(error))) => Err(error),
+        Err(error @ (SetError::DestinationFolder { .. } | SetError::DestinationLink { .. })) => {
+            Err(io::Error::new(io::ErrorKind::InvalidInput, error))
+        }
+        Err(error) => Err(io::Error::other(error)),
+    }
+}
+
+fn write_file(destination: &Path, bytes: &[u8], agreed: Option<&FileSeen>) -> SetResult<()> {
+    let place = Place::open(destination)?;
+    // Before the work too, so that a question costs none.
+    place.holds_agreed(agreed)?;
+    let temporary = place.temporary()?;
+    let on_disk = |error| destination_error(&place.folder, error);
+    let mut file = place.disk.new_file(&temporary).map_err(on_disk)?;
+    let filled = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let written = filled
+        .map_err(|error| on_disk(error.into()))
+        .and_then(|()| place.publish(&temporary, agreed, || Ok(())));
+    let drop_temporary = || match place.disk.drop_name(&temporary) {
+        Err(Error::File(error)) => Err(error),
+        Ok(()) | Err(_) => Ok(()),
+    };
+    // A virus scanner opens a file just made, and Windows takes no name from one that it holds.
+    #[cfg(windows)]
+    let drop_temporary = || super::while_in_use(&temporary, drop_temporary);
+    drop(drop_temporary());
+    written
 }
 
 fn destination_open_error(folder: &Path, error: &io::Error) -> SetError {
@@ -1392,7 +1435,7 @@ fn readback_error(folder: &Path, error: SetError) -> SetError {
     }
 }
 
-/// Where an export goes: the chosen path in its real folder, on a disk of that folder's own.
+/// Where a file goes: the chosen path in its real folder, on a disk of that folder's own.
 struct Place {
     disk: Disk,
     folder: PathBuf,
@@ -1431,7 +1474,58 @@ impl Place {
         }
     }
 
-    /// A free name beside the chosen one for the archive while it is written.
+    /// Whether the file in `agreed`, which the person agreed to lose, has the chosen name now. Any
+    /// other file there is refused.
+    fn holds_agreed(&self, agreed: Option<&FileSeen>) -> SetResult<bool> {
+        match self.file()? {
+            Some(file) if Some(&file) != agreed => Err(SetError::DestinationExists {
+                path: self.path.clone(),
+                file,
+            }),
+            found => Ok(found.is_some()),
+        }
+    }
+
+    /// Gives the finished file at `temporary` the chosen name: over the file the person agreed to
+    /// lose, and over nothing else. `before_a_copy` runs where the drive leaves no other way than
+    /// to write the file a second time.
+    fn publish(
+        &self,
+        temporary: &Path,
+        agreed: Option<&FileSeen>,
+        before_a_copy: impl FnOnce() -> SetResult<()>,
+    ) -> SetResult<()> {
+        let published = if self.holds_agreed(agreed)? {
+            self.disk.publish_over(temporary, &self.path)
+        } else {
+            match self.disk.publish(temporary, &self.path) {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    before_a_copy()?;
+                    self.disk.copy_new(temporary, &self.path)
+                }
+                Err(error) => Err(error),
+            }
+        };
+        let Err(error) = published else {
+            return Ok(());
+        };
+        let taken =
+            matches!(&error, Error::File(error) if error.kind() == io::ErrorKind::AlreadyExists);
+        // What has the name now says more than the step that was refused.
+        Err(match self.file() {
+            Err(
+                refusal @ (SetError::DestinationFolder { .. } | SetError::DestinationLink { .. }),
+            ) => refusal,
+            Ok(Some(file)) if taken => SetError::DestinationExists {
+                path: self.path.clone(),
+                file,
+            },
+            Ok(_) | Err(_) => destination_error(&self.folder, error),
+        })
+    }
+
+    /// A free name beside the chosen one for the file while it is written.
     fn temporary(&self) -> SetResult<PathBuf> {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1538,14 +1632,7 @@ impl Saves {
         }
         let contents = Contents::of(&source.tree)?;
         let place = Place::open(destination)?;
-        if let Some(file) = place.file()?
-            && Some(&file) != agreed
-        {
-            return Err(SetError::DestinationExists {
-                path: place.path,
-                file,
-            });
-        }
+        place.holds_agreed(agreed)?;
         let temporary = place.temporary()?;
         let record = ArchiveRecord {
             format: FORMAT,
@@ -1569,7 +1656,14 @@ impl Saves {
         };
         self.write_archive(file, &source.path, &contents.dirs, &record, &place.folder)?;
         place.read_back(&temporary, &record, self.id())?;
-        let published = self.publish_export(&place, &temporary, &work, agreed);
+        let published = place.publish(&temporary, agreed, || {
+            let copying = Op::ExportCopy {
+                temporary: temporary.clone(),
+                copy: place.path.clone(),
+            };
+            self.set_op(&work, copying)
+                .map_err(|error| super::at_store(&base, error))
+        });
         // What another end leaves is cleaned up by its record at the next look.
         let over =
             published.is_ok() || matches!(published, Err(SetError::DestinationExists { .. }));
@@ -1580,58 +1674,6 @@ impl Saves {
             return Ok(());
         }
         published
-    }
-
-    /// Gives the finished archive at `temporary` its chosen name: over the file the person agreed
-    /// to lose, and over nothing else.
-    fn publish_export(
-        &self,
-        place: &Place,
-        temporary: &Path,
-        work: &Path,
-        agreed: Option<&FileSeen>,
-    ) -> SetResult<()> {
-        let disk = &place.disk;
-        let published = match place.file()? {
-            Some(file) if Some(&file) == agreed => disk.replace_file(temporary, &place.path),
-            Some(file) => {
-                return Err(SetError::DestinationExists {
-                    path: place.path.clone(),
-                    file,
-                });
-            }
-            None => match disk.publish(temporary, &place.path) {
-                Ok(true) => Ok(()),
-                Ok(false) => {
-                    self.set_op(
-                        work,
-                        Op::ExportCopy {
-                            temporary: temporary.to_owned(),
-                            copy: place.path.clone(),
-                        },
-                    )
-                    .map_err(|error| super::at_store(&self.base(), error))?;
-                    disk.copy_new(temporary, &place.path)
-                }
-                Err(error) => Err(error),
-            },
-        };
-        let Err(error) = published else {
-            return Ok(());
-        };
-        let taken =
-            matches!(&error, Error::File(error) if error.kind() == io::ErrorKind::AlreadyExists);
-        // What has the name now says more than the step that was refused.
-        Err(match place.file() {
-            Err(
-                refusal @ (SetError::DestinationFolder { .. } | SetError::DestinationLink { .. }),
-            ) => refusal,
-            Ok(Some(file)) if taken => SetError::DestinationExists {
-                path: place.path.clone(),
-                file,
-            },
-            Ok(_) | Err(_) => destination_error(&place.folder, error),
-        })
     }
 
     /// Writes the set at `source` into the new `file` of the folder `parent`: its `dirs`, the

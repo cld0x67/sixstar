@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
 
+use super::place::Agreed;
 use super::{Cause, Message, Worker, deliver, words};
 use crate::engine::hardware::Card;
 use crate::engine::saves::{
@@ -17,8 +18,8 @@ use crate::engine::saves::{
 use crate::engine::state::{DataFolder, Settings};
 use crate::engine::update::Updates;
 use crate::engine::{builds, find};
-use crate::ui::{BackupRow, Page, SaveAction, SaveState, SavesPage, SetTarget, Stage};
-use sets::{Agreed, JobExtra, Outcome};
+use crate::ui::{BackupRow, Choice, Page, SaveAction, SaveState, SavesPage, SetTarget, Stage};
+use sets::{JobExtra, Outcome};
 
 pub(super) const BACKED_UP: &str = words::SAVES_BACKED_UP;
 const BUSY: &str = "A game or save operation is still running.";
@@ -627,6 +628,15 @@ impl Worker {
         }
         if self.screen.page != Page::Saves {
             sets::leave_page(&mut self.saves);
+        }
+        if self.saves.choice.is_none() {
+            // The person gave the wait up, or left the page or the saves it was for.
+            self.give_up_window(|choice| {
+                matches!(
+                    choice,
+                    Choice::SaveSet { .. } | Choice::SaveArchive | Choice::SaveFolder
+                )
+            });
         }
         self.screen.saves.automatic = self.more.automatic_backups;
         self.screen.saves.request = self.saves.request;

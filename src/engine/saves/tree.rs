@@ -14,6 +14,8 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -123,12 +125,14 @@ pub struct FileSeen {
     id: Identity,
     bytes: u64,
     changed: SystemTime,
+    /// Whether `changed` counts the file's arrival at its name too, by this computer's clock.
+    tells_arrival: bool,
 }
 
 impl FileSeen {
-    /// When the file last changed or came to its place, as far as its file system tells.
-    pub(super) fn changed(&self) -> SystemTime {
-        self.changed
+    /// When the file last changed or came to its name, where its file system tells.
+    pub(super) fn arrived(&self) -> Option<SystemTime> {
+        self.tells_arrival.then_some(self.changed)
     }
 }
 
@@ -468,6 +472,21 @@ impl Disk {
         Ok(true)
     }
 
+    /// As [`Self::publish`], over the file that has the name `to`.
+    pub(super) fn publish_over(&self, from: &Path, to: &Path) -> Result<()> {
+        if !self.file(from)? || !self.file(to)? {
+            return Err(Error::Changed);
+        }
+        let folder = self.move_folder(parent(to)?)?;
+        #[cfg(test)]
+        at(Step::BeforeRename, to)?;
+        folder.rename(name(from)?, &folder, name(to)?, true)?;
+        #[cfg(test)]
+        at(Step::Renamed, to)?;
+        drop(folder.sync());
+        Ok(())
+    }
+
     /// Copies the file `from` to the free name `to`. A name another program took is an
     /// `AlreadyExists`, and a failure takes the copy it began away again.
     pub(super) fn copy_new(&self, from: &Path, to: &Path) -> Result<()> {
@@ -513,20 +532,13 @@ impl Disk {
         Ok(())
     }
 
-    /// Whether [`FileSeen::changed`] tells here when a file came to its name, by this computer's
-    /// clock.
-    #[cfg(target_os = "linux")]
-    pub(super) fn tells_arrivals(&self) -> bool {
-        self.checked_root(false)
-            .is_ok_and(|root| root.tells_arrivals())
-    }
-
     /// The file at `path` as it is now, or `None` where there is nothing.
     pub(super) fn file_seen(&self, path: &Path) -> Result<Option<FileSeen>> {
         if !self.file(path)? {
             return Ok(None);
         }
-        let file = self.folder(parent(path)?)?.probe(name(path)?)?;
+        let folder = self.folder(parent(path)?)?;
+        let file = folder.probe(name(path)?)?;
         let entry = Entry::read(&file)?;
         let metadata = file.metadata()?;
         // A rename keeps the time of the last write: only this one tells when a file came here.
@@ -536,12 +548,18 @@ impl Disk {
             .zip(u32::try_from(metadata.ctime_nsec()).ok())
             .and_then(|(seconds, nanos)| UNIX_EPOCH.checked_add(Duration::new(seconds, nanos)))
             .ok_or(Error::Integrity)?;
+        #[cfg(unix)]
+        let tells_arrival = folder.tells_arrivals();
         #[cfg(windows)]
-        let changed = metadata.modified()?.max(metadata.created()?);
+        let (changed, tells_arrival) = match crate::windows::change_time(file.as_handle())? {
+            Some(changed) => (changed, true),
+            None => (metadata.modified()?.max(metadata.created()?), false),
+        };
         Ok(Some(FileSeen {
             id: entry.id,
             bytes: entry.bytes,
             changed,
+            tells_arrival,
         }))
     }
 

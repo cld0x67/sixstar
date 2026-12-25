@@ -30,7 +30,9 @@ pub(super) fn display(window: &AppWindow, screen: &Screen, folder_changed: bool)
     view.set_typing(mods.typing.is_some());
     view.set_typing_note(text(mods.typing.as_ref().map(|typing| typing.why.as_str())));
     view.set_typing_folder(mods.typing.as_ref().is_some_and(|typing| typing.folder));
-    view.set_enabled(mods.status.is_none() && mods.cards.iter().all(|card| card.work.is_none()));
+    let is_working = mods.cards.iter().any(|card| card.work.is_some());
+    view.set_enabled(mods.status.is_none() && !is_working);
+    view.set_can_add((mods.status.is_none() || mods.choosing) && !is_working);
     replace(
         &view.get_cards(),
         mods.cards
