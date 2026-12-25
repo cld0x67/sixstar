@@ -251,7 +251,8 @@ impl Desktop {
                         unopened.push(message.clone());
                         let wanted = if is_slow { 2 } else { 1 };
                         if windows.asked >= wanted {
-                            windows.open.extend(unopened.drain(..).map(open_window));
+                            let unopened = std::mem::take(&mut unopened);
+                            windows.open.extend(unopened.into_iter().map(open_window));
                         }
                     }
                     "Close" => {
