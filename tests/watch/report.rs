@@ -4,7 +4,7 @@ use std::env;
 #[cfg(target_os = "linux")]
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sixstar::engine::state::{ExtraFolder, OwnPreset, Profile, Proton, Settings, history};
 use sixstar::engine::watch::{
@@ -870,7 +870,9 @@ fn account_numbers_and_network_cards_go_alone() {
 /// A long line of what a search begins at costs no more than its length: the report would never
 /// come.
 #[test]
-fn a_long_line_is_filtered_in_under_a_second() {
+fn a_long_line_is_filtered_at_once() {
+    // Without optimisation the same work takes several times as long.
+    let limit = Duration::from_secs(if cfg!(debug_assertions) { 5 } else { 1 });
     for part in [
         "@",
         "ab://",
@@ -884,7 +886,7 @@ fn a_long_line_is_filtered_in_under_a_second() {
         let begun = Instant::now();
         drop(report_with(&line, &zebra(), &Settings::default()));
         let took = begun.elapsed();
-        assert!(took.as_secs() < 1, "{part:?} took {took:?}");
+        assert!(took < limit, "{part:?} took {took:?}");
     }
 }
 
