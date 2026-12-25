@@ -66,9 +66,10 @@ export component PresetStepper inherits Rectangle {
     private property <bool> own: MainView.profile-own-at(MainView.profile);
     private property <string> whole: MainView.profile-start + MainView.profile-end;
     /// What the name and its star explain, for the keyboard, which stops at the arrows alone.
-    private property <string> about: self.joined(
-        self.joined(self.split ? self.whole + "." : "", MainView.profile-frames),
-        MainView.recommended-for);
+    private property <string> measured:
+        self.joined(MainView.profile-frames, MainView.recommended-for);
+    private property <string> about: !self.split ? self.measured
+        : self.measured == "" ? self.whole : self.whole + ". " + self.measured;
     private property <length> mark-room: 24 * Size.px;
     private property <length> name-x: self.arrow-size + self.mark-room;
     private property <length> name-width: max(0px, self.width - 2 * self.name-x);

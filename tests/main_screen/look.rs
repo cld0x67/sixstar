@@ -371,12 +371,12 @@ fn a_text_on_a_fill_of_its_own_is_read_against_that_fill() {
 fn button_under_the_pointer_turns_pink() {
     // A text button of Settings whose word no other one shares.
     let opened = Opened::new(&screens::settings(Section::Proton), SIZES[0]);
-    assert_eq!(opened.text("OPEN WINECFG").color, [0xF9, 0xF9, 0xF9]);
+    assert_eq!(opened.text("OPEN").color, [0xF9, 0xF9, 0xF9]);
     opened
         .headless
         .point_at(opened.control("Open winecfg").edges.centre());
     opened.settle();
-    assert_eq!(opened.text("OPEN WINECFG").color, [0xFE, 0xC4, 0xD7]);
+    assert_eq!(opened.text("OPEN").color, [0xFE, 0xC4, 0xD7]);
 }
 
 /// Linux's window alone: Windows and macOS stand their permanent lines above the title.
@@ -414,23 +414,20 @@ fn text_without_room_ends_in_dots_and_never_in_half_a_letter() {
     };
     let digits = "0123456789".repeat(20);
     let cut = log(digits.clone());
-    let fits = |count: usize| {
-        let dotted = log(format!("{}\u{2026}", &digits[..count]));
-        cut.difference(&dotted).is_none()
-    };
-    // The longest run of whole letters that fits before the dots.
-    let (mut low, mut high) = (20_usize, 80_usize);
-    assert!(fits(low), "even twenty letters do not fit");
-    assert!(!fits(high), "eighty letters fit in the box");
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        if fits(middle) {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    assert!(fits(low), "{low} letters do not fit before the dots");
+    // The longest run of whole letters that fits with the dots after it.
+    let (count, whole) = (20..80)
+        .rev()
+        .find_map(|count| {
+            let line = format!("{}\u{2026}", &digits[..count]);
+            let picture = log(line.clone());
+            (!opened.text(&line).is_cut).then_some((count, picture))
+        })
+        .expect("twenty letters and the dots fit in the box");
+    assert_eq!(
+        cut.difference(&whole),
+        None,
+        "not {count} whole letters and the dots"
+    );
 }
 
 fn with_other_switches(screen: Screen) -> Screen {

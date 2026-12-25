@@ -92,6 +92,23 @@ export component AppWindow inherits Window {
     changed section => { Tips.hide(); }
     changed panel => { Tips.hide(); }
 
+    /// What Escape does where nothing nearer to the keyboard takes it: it closes the tip, and
+    /// without one it leads back to Play.
+    function escape(key: string) -> EventResult {
+        if (key != Key.Escape) {
+            return reject;
+        }
+        if (Tips.shown) {
+            Tips.hide();
+            return accept;
+        }
+        if (root.page != PageView.main && !root.asking) {
+            SettingsView.back();
+            return accept;
+        }
+        reject
+    }
+
     private property <bool> opening-started;
     private property <bool> opening-skipped;
     private property <bool> awaits-first-draw;
@@ -277,11 +294,7 @@ export component AppWindow inherits Window {
             reject
         }
         key-pressed(event) => {
-            if (event.text == Key.Escape && root.page != PageView.main && !root.asking) {
-                SettingsView.back();
-                return accept;
-            }
-            reject
+            root.escape(event.text)
         }
 
         // Around every place: a press that no control takes, Play while it is off included, ends
@@ -592,18 +605,25 @@ export component AppWindow inherits Window {
         scroll-event(event) => { accept }
     }
 
-    if !root.opened: FocusScope {
+    // Has the keyboard from the start until a control takes it, so that Escape works for a person
+    // who has used the pointer alone: a key reaches nothing while nothing has the keyboard. Neither
+    // Tab nor a click comes back to it.
+    FocusScope {
         x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
         init => {
             self.focus();
         }
         key-pressed(event) => {
-            // The page's own once the window has opened, should a key find this still there.
-            if (root.opened) {
-                return reject;
+            if (!root.opened) {
+                root.finish();
+                return accept;
             }
-            root.finish();
-            accept
+            root.escape(event.text)
         }
     }
 }

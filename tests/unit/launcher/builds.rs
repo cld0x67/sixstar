@@ -860,11 +860,12 @@ fn play_gets_the_chosen_build_ready_in_larps_place() {
     let Stage::Getting(getting) = getting.stage else {
         unreachable!("the screen waited for")
     };
+    // It is installed, so nothing of it is left to download and its step is done from the start.
     assert_eq!(
         getting.steps,
         [Shown {
             name: "Fast v1".to_owned(),
-            progress: Progress::Waiting,
+            progress: Progress::Done,
         }]
     );
     run.until("Play ended", |screen| {
@@ -4600,11 +4601,12 @@ fn an_installed_build_plays_offline_without_asking_any_host() {
     let Stage::Getting(getting) = getting.stage else {
         unreachable!("the screen waited for")
     };
+    // It is installed, so nothing of it is left to download and its step is done from the start.
     assert_eq!(
         getting.steps,
         [Shown {
             name: "Fast v1".to_owned(),
-            progress: Progress::Waiting,
+            progress: Progress::Done,
         }]
     );
     run.until("Play ended", |screen| {

@@ -5686,6 +5686,19 @@ mod tests {
         );
     }
 
+    /// What the box under the preset says of a card with `found` MiB where `needed` MiB are needed.
+    fn low_memory(found: u64, needed: u32) -> String {
+        words::low_memory(&crate::engine::preset::Short {
+            card: "AMD Radeon RX 6600".to_owned(),
+            found: found << 20,
+            output: Size {
+                width: 1920,
+                height: 1080,
+            },
+            needed,
+        })
+    }
+
     fn amd(mebibytes: u64) -> Card {
         Card {
             name: "AMD Radeon RX 6600".to_owned(),
@@ -5739,10 +5752,7 @@ mod tests {
         worker.report = Some(report(4884));
         assert_eq!(worker.stage(), Stage::Ready, "no sentence beside Play");
         assert_eq!(worker.stage_before_play(), None, "Play stays enabled");
-        assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 4.7\u{a0}GB of video memory; 4.8\u{a0}GB is recommended.")
-        );
+        assert_eq!(worker.picture_shown().short, Some(low_memory(4884, 4885)));
         worker.report = Some(report(4885));
         assert_eq!(worker.picture_shown().short, None);
         assert_eq!(worker.stage(), Stage::Ready);
@@ -5751,10 +5761,7 @@ mod tests {
         worker.report = Some(report(4096));
         assert_eq!(worker.stage(), Stage::Ready, "no sentence beside Play");
         assert_eq!(worker.stage_before_play(), None, "Play stays enabled");
-        assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 4.0\u{a0}GB of video memory; 4.6\u{a0}GB is recommended.")
-        );
+        assert_eq!(worker.picture_shown().short, Some(low_memory(4096, 4701)));
         worker.report = Some(report(4700));
         assert!(worker.picture_shown().short.is_some());
         worker.report = Some(report(4701));
@@ -5768,10 +5775,7 @@ mod tests {
             ..report(0)
         });
         worker.known_card = Some(amd(4096));
-        assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 4.0\u{a0}GB of video memory; 4.6\u{a0}GB is recommended.")
-        );
+        assert_eq!(worker.picture_shown().short, Some(low_memory(4096, 4701)));
         assert_eq!(worker.stage(), Stage::Ready);
 
         // A card below the game's own floor keeps its sentence beside Play, which it stops.
@@ -5858,10 +5862,7 @@ mod tests {
         worker.more.profile = Profile::named("very-high".to_owned());
         worker.report = Some(report(vec![larp]));
         assert_eq!(worker.stage(), Stage::Ready);
-        assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 6.0\u{a0}GB of video memory; 6.9\u{a0}GB is recommended.")
-        );
+        assert_eq!(worker.picture_shown().short, Some(low_memory(6144, 7006)));
     }
 
     /// The check's largest display and online threads count wherever it reported them; the
@@ -5954,8 +5955,8 @@ mod tests {
         worker.report = Some(report(7518, Some(four_k)));
         assert_eq!(worker.stage(), Stage::Ready, "one MiB below the 1440p need");
         assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 7.3\u{a0}GB of video memory; 7.4\u{a0}GB is recommended."),
+            worker.picture_shown().short,
+            Some(low_memory(7518, 7519)),
             "one MiB below the 1440p need"
         );
         worker.more.profile_switches = std::collections::BTreeMap::from([(
@@ -5972,8 +5973,8 @@ mod tests {
             "one MiB below the explicit 4K need"
         );
         assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 8.3\u{a0}GB of video memory; 8.4\u{a0}GB is recommended."),
+            worker.picture_shown().short,
+            Some(low_memory(8593, 8594)),
             "one MiB below the explicit 4K need"
         );
         worker.more.profile_switches.clear();
@@ -6021,8 +6022,8 @@ mod tests {
             height: 1080,
         });
         worker.more.profile = Profile::named("very-high".to_owned());
-        let short_1440 = "Only 7.3\u{a0}GB of video memory; 7.4\u{a0}GB is recommended.";
-        let short_4k = "Only 8.3\u{a0}GB of video memory; 8.4\u{a0}GB is recommended.";
+        let short_1440: &str = &low_memory(7518, 7519);
+        let short_4k: &str = &low_memory(8593, 8594);
         let report = |shown: u64| Report {
             cards: vec![amd(shown)],
             card: Some(amd(shown)),

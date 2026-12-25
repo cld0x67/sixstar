@@ -802,6 +802,7 @@ component ExtraFoldersSection inherits VerticalLayout {
             empty: true;
             typing: SettingsView.typing == FolderBoxView.extra;
             box-name: "Extra folders";
+            said-below: 5 * Size.px + why.height;
             in-front: root.shown;
             awaited: add.has-focus || self.has-focus;
             choose => { SettingsView.add-extra-folder(); }

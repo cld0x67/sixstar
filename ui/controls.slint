@@ -567,6 +567,9 @@ export component PathEntry inherits PathField {
     in property <bool> in-front;
     /// The keyboard is on what asked for the box, which then takes it.
     in property <bool> awaited: self.has-focus;
+    /// How far its sentence, which says why there is no window to choose in, reaches below the
+    /// field: a box that opens in a list that scrolls brings it into view as well.
+    in property <length> said-below: 0px;
     private property <bool> box-focus;
     /// The last press that was one of the arrow beside the open box, as `BoxLeaving` counts them.
     private property <int> arrow-pressed: -1;
@@ -630,8 +633,8 @@ export component PathEntry inherits PathField {
         init => {
             if (root.awaited) {
                 self.take-typing();
-                FocusSpot.reveal(
-                    self.absolute-position.x, self.absolute-position.y, self.height);
+                FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y,
+                    self.height + root.said-below);
             }
             root.box-focus = self.has-focus;
             self.had-focus = self.has-focus;

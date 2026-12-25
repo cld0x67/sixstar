@@ -560,15 +560,11 @@ fn the_page_shows_only_inside_the_hexagon_and_keeps_its_light_and_dark() {
             }
         }
         assert!(shown > 100, "{frame}: {shown} pixels show the page");
-        // The page is a fifth lit at 141 and two fifths lit at 143.
+        // Until 148 the hexagon shows only the page's middle, which is bare ground; from then on
+        // it reaches Play's white bar above it.
         let [dark, bright] = greens;
-        let contrast = match frame {
-            141 => 25,
-            143 => 60,
-            _ => 100,
-        };
         assert!(
-            bright - dark >= contrast,
+            frame < 148 || bright - dark >= 100,
             "{frame}: a blank page, {dark} to {bright}"
         );
     }
@@ -666,13 +662,14 @@ fn the_push_softens_the_path_and_chevron_then_hands_over_a_sharp_page() {
     };
     let aperture = draw(148);
     assert_eq!(aperture.pixel(20, 100), DARK);
-    assert!(aperture.pixel(500, 315)[1] > 220);
+    // Play's bar, which stands above the middle of the page.
+    assert!(aperture.pixel(450, 282)[1] > 220);
     let push = draw(154);
     // In the aperture the white bar and dark path field are distinct, but neither
     // the path's strokes nor the arrow's edges should repeat along the zoom.
-    assert_eq!(push.pixel(400, 315), [255; 3]);
-    assert!(push.pixel(500, 198)[1] < 85);
-    for (name, columns, rows) in [("path", 372..416, 181..211), ("arrow", 646..692, 301..333)] {
+    assert_eq!(push.pixel(400, 227), [255; 3]);
+    assert!(push.pixel(500, 112)[1] < 85);
+    for (name, columns, rows) in [("path", 372..416, 98..128), ("arrow", 646..692, 211..243)] {
         for y in rows {
             for x in columns.clone() {
                 let step = push.pixel(x, y)[1].abs_diff(push.pixel(x + 2, y)[1]);
@@ -863,10 +860,18 @@ fn pressing_over_play_during_the_landing_only_skips_even_if_released_after_it() 
             opened.headless.picture(1000, 680);
             assert!(opened.controls().is_empty() && opened.places().is_empty());
             let window = opened.window.window();
-            let position = LogicalPosition::new(300.0, 315.0);
+            let position = LogicalPosition::new(300.0, 246.0);
             window.dispatch_event(WindowEvent::PointerPressed { position, button });
             let play = opened.control("Play");
             assert!(play.enabled);
+            assert!(
+                play.edges.left < position.x
+                    && position.x < play.edges.right
+                    && play.edges.top < position.y
+                    && position.y < play.edges.bottom,
+                "{position:?} is not on Play at {:?}",
+                play.edges
+            );
             let resting = settled(&screens::found(), SIZES[0]);
             assert_eq!(
                 opened.headless.picture(1000, 680).difference(&resting),
@@ -1035,7 +1040,7 @@ fn a_click_during_the_opening_only_ends_it() {
     opened.headless.advance(Duration::from_millis(300));
     opened.headless.picture(width, height);
     // Where Play stands once the page is there.
-    let on_play = (300.0, 315.0);
+    let on_play = (300.0, 246.0);
     opened.headless.click(on_play);
     assert_eq!(opened.events(), [], "the click reached the page");
     let play = opened.control("Play").edges;

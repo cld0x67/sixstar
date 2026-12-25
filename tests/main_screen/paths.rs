@@ -208,7 +208,8 @@ fn whole_path_never_leaves_the_window() {
 
 #[test]
 fn whole_path_with_no_room_below_its_row_moves_up_instead_of_losing_its_end() {
-    let path = format!("/mnt{}/game.exe", "/0123456789/abcdefgh".repeat(45));
+    // 24 lines at the small size, where 22 fit below the row and 25 under the title.
+    let path = format!("/mnt{}/game.exe", "/0123456789/abcdefgh".repeat(41));
     let opened = Opened::new(&with_exe(&path), SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
