@@ -2435,3 +2435,756 @@ fn play_does_not_start_while_a_set_operation_works() {
     }
     drop(lock);
 }
+
+/// A desktop portal whose window opens and waits for `release` before answering.
+struct HeldPortal {
+    release: std::sync::mpsc::Sender<Option<String>>,
+    asked: std::sync::mpsc::Receiver<()>,
+}
+
+fn held_portal(bus: &crate::chooser::Bus) -> HeldPortal {
+    use std::collections::HashMap;
+    use std::sync::mpsc;
+    use std::thread;
+    use zbus::blocking::MessageIterator;
+    use zbus::blocking::connection::Builder;
+    use zbus::message::Type;
+    use zbus::names::MemberName;
+    use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+
+    let connection = Builder::address(bus.address.as_str())
+        .expect("the bus's address")
+        .build()
+        .expect("connect the held portal");
+    let messages = MessageIterator::from(&connection);
+    connection
+        .request_name("org.freedesktop.portal.Desktop")
+        .expect("the portal's name");
+    let (release, release_answers) = mpsc::channel::<Option<String>>();
+    let (asked, asked_requests) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        for message in messages {
+            let Ok(message) = message else { return };
+            let header = message.header();
+            let method = header.member().map_or_default(MemberName::as_str);
+            if header.message_type() != Type::MethodCall
+                || !matches!(method, "OpenFile" | "SaveFile")
+            {
+                continue;
+            }
+            let (_parent, _title, options): (String, String, HashMap<String, OwnedValue>) = message
+                .body()
+                .deserialize()
+                .expect("the window's arguments");
+            let token = String::try_from(
+                options
+                    .get("handle_token")
+                    .expect("a handle token")
+                    .try_clone()
+                    .expect("a copy of the token"),
+            )
+            .expect("a string token");
+            let sender = header.sender().expect("a caller").to_string();
+            let handle = format!(
+                "/org/freedesktop/portal/desktop/request/{}/{token}",
+                sender.trim_start_matches(':').replace('.', "_")
+            );
+            let _ = asked.send(());
+            let answer = release_answers.recv().ok().flatten();
+            connection
+                .reply(
+                    &header,
+                    &ObjectPath::try_from(handle.as_str()).expect("a path"),
+                )
+                .expect("answer the window");
+            let (code, results): (u32, HashMap<&str, Value<'_>>) = match answer {
+                Some(uri) => (0, HashMap::from([("uris", Value::from(vec![uri]))])),
+                None => (1, HashMap::new()),
+            };
+            connection
+                .emit_signal(
+                    Some(sender.as_str()),
+                    handle.as_str(),
+                    "org.freedesktop.portal.Request",
+                    "Response",
+                    &(code, results),
+                )
+                .expect("send the answer");
+        }
+    });
+    HeldPortal {
+        release,
+        asked: asked_requests,
+    }
+}
+
+#[test]
+fn a_pending_chooser_keeps_the_list_and_other_clicks_until_its_answer() {
+    use sixstar::ui::Portal;
+
+    let home = Home::new("sets-pending-chooser");
+    let _folder = with_progress(&home);
+    let bus = crate::chooser::Bus::start(&home.root);
+    let portal = held_portal(&bus);
+    let out = home.root.join("out.zip");
+    let mut setup = parts();
+    setup.portal = Portal::at(bus.address.clone());
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready
+    });
+    let rows = page.saves.rows.len();
+    run.handle(Event::Saves(
+        page.saves.request,
+        SaveAction::Export(SetTarget::Shared),
+    ));
+    portal
+        .asked
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the chooser opened");
+
+    // A look at the window while the dialog is open starts no second job.
+    let lock = lock_game(&home);
+    run.launcher.came_to_front();
+    let quiet = run.during(Duration::from_millis(300));
+    assert!(
+        quiet.iter().all(|s| s.saves.state == SaveState::Ready
+            && s.saves.notice.is_none()
+            && s.saves.rows.len() == rows),
+        "{quiet:?}"
+    );
+    drop(lock);
+
+    // A legacy control pressed while the chooser is open is refused, not started.
+    run.handle(Event::Saves(page.saves.request, SaveAction::Backup));
+    let refused = run.until("the busy refusal", |s| {
+        s.saves.notice.as_deref() == Some("A game or save operation is still running.")
+    });
+    assert_eq!(refused.saves.state, SaveState::Ready);
+    assert_eq!(refused.saves.rows.len(), rows);
+
+    // The chosen path then starts one export job and keeps its answer.
+    drop(
+        portal
+            .release
+            .send(Some(format!("file://{}", out.display()))),
+    );
+    let done = run.until("the export done", |s| {
+        s.saves.state == SaveState::Ready
+            && s.saves
+                .sets
+                .iter()
+                .any(|set| set.title == "Shared saves" && set.done == "Exported to ~/out.zip.")
+    });
+    assert!(out.exists());
+    assert_eq!(done.saves.rows.len(), rows, "the refused backup ran");
+    assert!(
+        done.saves.sets.iter().all(|set| set.problem.is_empty()),
+        "{:?}",
+        done.saves.sets
+    );
+    assert!(done.saves.notice.is_none(), "{:?}", done.saves.notice);
+}
+
+#[test]
+fn a_failed_legacy_action_settles_the_page_while_the_typed_export_box_stays() {
+    let home = Home::new("sets-typed-failure");
+    let _folder = with_progress(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready
+    });
+    run.handle(Event::Saves(page.saves.request, SaveAction::Backup));
+    let backed = run.until("a backup", |s| s.saves.rows.len() == 1);
+    let backup_id = backed.saves.rows[0].id.clone();
+    run.handle(Event::Saves(
+        backed.saves.request,
+        SaveAction::Export(SetTarget::Shared),
+    ));
+    let typing = run.until("the export path box", |s| {
+        s.saves.typing.as_ref().is_some_and(|typed| typed.export)
+    });
+    let backups = home.folders().data.join("save-store/00000000/backups");
+    let folder = fs::read_dir(&backups)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_file(folder.join("files/saves/slot")).unwrap();
+    run.handle(Event::Saves(
+        typing.saves.request,
+        SaveAction::Restore(backup_id),
+    ));
+    let settled = run.until("the page settled with the path box open", |s| {
+        s.saves.state == SaveState::Ready
+            && s.saves.typing.as_ref().is_some_and(|typed| typed.export)
+            && s.saves
+                .notice
+                .as_deref()
+                .is_some_and(|why| why.contains("backup"))
+    });
+    assert!(!settled.saves.reading);
+    assert!(
+        settled
+            .saves
+            .sets
+            .iter()
+            .any(|set| set.title == "Shared saves")
+    );
+    run.handle(Event::Saves(
+        settled.saves.request,
+        SaveAction::CancelTyping,
+    ));
+    run.until("the path box closes", |s| s.saves.typing.is_none());
+}
+
+#[test]
+fn a_typed_export_that_exists_asks_before_replacing() {
+    let home = Home::new("sets-replace-ask");
+    let _folder = with_progress(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready
+    });
+    let out = home.root.join("out.zip");
+    fs::write(&out, b"old").unwrap();
+    run.handle(Event::Saves(
+        page.saves.request,
+        SaveAction::Export(SetTarget::Shared),
+    ));
+    let typing = run.until("the export path box", |s| {
+        s.saves.typing.as_ref().is_some_and(|typed| typed.export)
+    });
+    run.handle(Event::Saves(
+        typing.saves.request,
+        SaveAction::ExportPath(out.display().to_string()),
+    ));
+    let asked = run.until("the replace question", |s| s.saves.question.is_some());
+    let question = asked.saves.question.clone().expect("the question");
+    assert!(question.text.contains("~/out.zip"), "{}", question.text);
+    assert!(question.text.contains("Replace"), "{}", question.text);
+    assert_eq!(question.risky_text, "REPLACE");
+    assert_eq!(question.risky_name, "Replace");
+    assert_eq!(question.card, "shared");
+    assert!(asked.saves.typing.is_none());
+    assert_eq!(fs::read(&out).unwrap(), b"old");
+    run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(false)));
+    let kept = run.until("the replace question cancelled", |s| {
+        s.saves.question.is_none() && s.saves.state == SaveState::Ready
+    });
+    assert_eq!(fs::read(&out).unwrap(), b"old");
+    assert!(
+        kept.saves
+            .sets
+            .iter()
+            .all(|set| set.done.is_empty() && set.problem.is_empty())
+    );
+    run.handle(Event::Saves(
+        kept.saves.request,
+        SaveAction::Export(SetTarget::Shared),
+    ));
+    let typing = run.until("the export path box again", |s| {
+        s.saves.typing.as_ref().is_some_and(|typed| typed.export)
+    });
+    run.handle(Event::Saves(
+        typing.saves.request,
+        SaveAction::ExportPath(out.display().to_string()),
+    ));
+    let asked = run.until("the replace question again", |s| s.saves.question.is_some());
+    run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(true)));
+    let replaced = run.until("the export done", |s| {
+        s.saves.state == SaveState::Ready
+            && s.saves
+                .sets
+                .iter()
+                .any(|set| set.done == "Exported to ~/out.zip.")
+    });
+    assert!(replaced.saves.question.is_none());
+    let bytes = fs::read(&out).unwrap();
+    assert_ne!(bytes, b"old");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a zip");
+    archive.by_name("sixstar-saves.json").expect("the record");
+}
+
+#[test]
+fn a_blank_or_invisible_name_keeps_the_name_box_open() {
+    let home = Home::new("sets-blank-names");
+    let _folder = with_progress(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready
+    });
+    run.handle(Event::Saves(
+        page.saves.request,
+        SaveAction::Copy(SetTarget::Shared),
+    ));
+    let copied = run.until("a copy", |s| s.saves.sets.iter().any(|set| set.naming == 1));
+    let card = copied
+        .saves
+        .sets
+        .iter()
+        .find(|set| set.naming == 1)
+        .cloned()
+        .expect("the copy");
+    for blank in ["   ", "\u{200b}\u{200d}"] {
+        run.handle(Event::Saves(
+            copied.saves.request,
+            SaveAction::Rename(named_target(&card.receipt), blank.into()),
+        ));
+        let refused = run.until("a blank name refused", |s| {
+            s.saves.sets.iter().any(|set| {
+                set.receipt == card.receipt
+                    && set.naming == 1
+                    && set.rename_problem.contains("Enter a name")
+            })
+        });
+        run.handle(Event::Saves(
+            refused.saves.request,
+            SaveAction::NameEdited(named_target(&card.receipt)),
+        ));
+        let cleared = run.until("the refusal cleared", |s| {
+            s.saves.sets.iter().any(|set| {
+                set.receipt == card.receipt && set.naming == 1 && set.rename_problem.is_empty()
+            })
+        });
+        assert_eq!(
+            cleared
+                .saves
+                .sets
+                .iter()
+                .find(|set| set.receipt == card.receipt)
+                .map(|set| set.naming),
+            Some(1)
+        );
+    }
+    run.handle(Event::Saves(
+        copied.saves.request,
+        SaveAction::Rename(named_target(&card.receipt), "Run A".into()),
+    ));
+    let named = run.until("the set renamed", |s| {
+        s.saves
+            .sets
+            .iter()
+            .any(|set| set.title == "Run A" && set.naming == 0)
+    });
+    let run_a = named
+        .saves
+        .sets
+        .iter()
+        .find(|set| set.title == "Run A")
+        .cloned()
+        .expect("Run A");
+    run.handle(Event::Saves(
+        named.saves.request,
+        SaveAction::RenameStart(named_target(&run_a.receipt)),
+    ));
+    let renaming = run.until("the rename box", |s| {
+        s.saves
+            .sets
+            .iter()
+            .any(|set| set.title == "Run A" && set.naming == 2)
+    });
+    run.handle(Event::Saves(
+        renaming.saves.request,
+        SaveAction::Rename(named_target(&run_a.receipt), "\u{200b}".into()),
+    ));
+    let refused = run.until("the invisible rename refused", |s| {
+        s.saves.sets.iter().any(|set| {
+            set.title == "Run A" && set.naming == 2 && set.rename_problem.contains("Enter a name")
+        })
+    });
+    assert!(refused.saves.sets.iter().any(|set| set.title == "Run A"));
+}
+
+#[test]
+fn export_and_import_refusals_name_the_paths_they_failed_at() {
+    let home = Home::new("sets-path-refusals");
+    let _folder = with_progress(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready
+    });
+    let folder = home.root.join("taken");
+    fs::create_dir_all(&folder).unwrap();
+    run.handle(Event::Saves(
+        page.saves.request,
+        SaveAction::Export(SetTarget::Shared),
+    ));
+    let typing = run.until("the export box", |s| {
+        s.saves.typing.as_ref().is_some_and(|typed| typed.export)
+    });
+    run.handle(Event::Saves(
+        typing.saves.request,
+        SaveAction::ExportPath(folder.display().to_string()),
+    ));
+    let refused = run.until("the folder refusal", |s| {
+        s.saves.state == SaveState::Ready
+            && s.saves.sets.iter().any(|set| {
+                set.key == "shared"
+                    && set.problem.contains("is a folder")
+                    && set.problem.contains("~/taken")
+            })
+    });
+    assert!(
+        refused
+            .saves
+            .sets
+            .iter()
+            .all(|set| !set.problem.contains("save files")),
+        "{:?}",
+        refused.saves.sets
+    );
+    let absent = home.root.join("absent/out.zip");
+    run.handle(Event::Saves(
+        refused.saves.request,
+        SaveAction::Export(SetTarget::Shared),
+    ));
+    let typing = run.until("the export box again", |s| {
+        s.saves.typing.as_ref().is_some_and(|typed| typed.export)
+    });
+    run.handle(Event::Saves(
+        typing.saves.request,
+        SaveAction::ExportPath(absent.display().to_string()),
+    ));
+    let missing = run.until("the missing folder refusal", |s| {
+        s.saves.state == SaveState::Ready
+            && s.saves.sets.iter().any(|set| {
+                set.key == "shared"
+                    && set.problem.contains("~/absent")
+                    && set.problem.contains("wasn't found")
+            })
+    });
+    let nowhere = home.root.join("nowhere.zip");
+    run.handle(Event::Saves(missing.saves.request, SaveAction::Import));
+    let typing = run.until("the import box", |s| {
+        s.saves.typing.as_ref().is_some_and(|typed| !typed.export)
+    });
+    run.handle(Event::Saves(
+        typing.saves.request,
+        SaveAction::ImportPath(nowhere.display().to_string()),
+    ));
+    let refused = run.until("the import missing refusal", |s| {
+        s.saves.state == SaveState::Ready && s.saves.set_problem.contains("~/nowhere.zip")
+    });
+    assert!(
+        !refused.saves.set_problem.contains("save-store"),
+        "{}",
+        refused.saves.set_problem
+    );
+    assert!(
+        !refused.saves.set_problem.contains("Couldn't access"),
+        "{}",
+        refused.saves.set_problem
+    );
+}
+
+#[test]
+fn a_changed_named_set_names_its_own_files_not_a_backup() {
+    let home = Home::new("sets-integrity-name");
+    let _folder = with_progress(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready
+    });
+    run.handle(Event::Saves(
+        page.saves.request,
+        SaveAction::Copy(SetTarget::Shared),
+    ));
+    let copied = run.until("a copy", |s| s.saves.sets.iter().any(|set| set.naming == 1));
+    let card = copied
+        .saves
+        .sets
+        .iter()
+        .find(|set| set.naming == 1)
+        .cloned()
+        .expect("the copy");
+    run.handle(Event::Saves(
+        copied.saves.request,
+        SaveAction::CancelNaming(named_target(&card.receipt)),
+    ));
+    let kept = run.until("the copy named", |s| {
+        s.saves
+            .sets
+            .iter()
+            .any(|set| set.receipt == card.receipt && set.naming == 0)
+    });
+    let number = card.key.strip_prefix("named:").expect("named key");
+    fs::write(
+        home.folders().data.join(format!(
+            "save-store/00000000/named/{number}/files/saves/slot"
+        )),
+        b"changed",
+    )
+    .unwrap();
+    run.handle(Event::Saves(
+        kept.saves.request,
+        SaveAction::Copy(named_target(&card.receipt)),
+    ));
+    let refused = run.until("the changed set refused", |s| {
+        s.saves.state == SaveState::Ready
+            && s.saves
+                .sets
+                .iter()
+                .any(|set| set.receipt == card.receipt && set.problem.contains("match its record"))
+    });
+    assert!(
+        refused
+            .saves
+            .sets
+            .iter()
+            .all(|set| !set.problem.contains("backup")),
+        "{:?}",
+        refused.saves.sets
+    );
+}
+
+#[test]
+fn a_link_in_the_set_in_play_is_named_by_a_use() {
+    use std::os::unix::fs::symlink;
+
+    let home = Home::new("sets-use-dest-link");
+    let _folder = with_progress(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready
+    });
+    run.handle(Event::Saves(
+        page.saves.request,
+        SaveAction::Copy(SetTarget::Shared),
+    ));
+    let copied = run.until("a copy", |s| s.saves.sets.iter().any(|set| set.naming == 1));
+    let card = copied
+        .saves
+        .sets
+        .iter()
+        .find(|set| set.naming == 1)
+        .cloned()
+        .expect("the copy");
+    run.handle(Event::Saves(
+        copied.saves.request,
+        SaveAction::CancelNaming(named_target(&card.receipt)),
+    ));
+    let kept = run.until("the copy named", |s| {
+        s.saves
+            .sets
+            .iter()
+            .any(|set| set.receipt == card.receipt && set.naming == 0)
+    });
+    symlink(
+        "/nowhere",
+        home.folders().data.join("game/data/00000000/saves/link"),
+    )
+    .unwrap();
+    run.handle(Event::Saves(
+        kept.saves.request,
+        SaveAction::Use(named_target(&card.receipt)),
+    ));
+    let asked = run.until("the use question", |s| s.saves.question.is_some());
+    run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(true)));
+    let refused = run.until("the use refused by the set in play", |s| {
+        s.saves.sets.iter().any(|set| {
+            set.receipt == card.receipt
+                && set.problem.contains("Remove links")
+                && set.problem.contains("game/data/00000000")
+        })
+    });
+    assert!(
+        refused
+            .saves
+            .sets
+            .iter()
+            .all(|set| !set.problem.contains("named/")),
+        "{:?}",
+        refused
+            .saves
+            .sets
+            .iter()
+            .map(|set| set.problem.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn an_own_sets_export_keeps_the_host_and_owner_on_screen_only() {
+    use crate::chooser::{Answer, Bus, portal};
+    use sixstar::engine::builds;
+    use sixstar::ui::Portal;
+
+    const LINK: &str = "https://forge.invalid/maker/larp";
+    const LABEL: &str = "larp (forge.invalid/maker)";
+    let home = Home::new("sets-own-export-name");
+    let slot = home.folders().data.join("game/data/00000000/saves/slot");
+    fs::create_dir_all(slot.parent().unwrap()).unwrap();
+    fs::write(&slot, b"progress").unwrap();
+    let settings = picked(&home);
+    keep(&home, &settings);
+    let bus = Bus::start(&home.root);
+    let out = home.root.join("out.zip");
+    let uri = format!("file://{}", out.display());
+    let asked = portal(&bus, Answer::Chosen(uri));
+    let mut setup = parts();
+    setup.portal = Portal::at(bus.address.clone());
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready
+    });
+    assert_eq!(page.saves.build, "larp (official)");
+    run.handle(Event::UseLarpSource(LINK.to_owned()));
+    let linked = run.until("the link larp named", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready && s.saves.build == LABEL
+    });
+    run.handle(Event::Saves(
+        linked.saves.request,
+        SaveAction::Private(true),
+    ));
+    let own_title = format!("{LABEL} saves");
+    let private = run.until("the link larp's own set", |s| {
+        s.saves.state == SaveState::Ready
+            && s.saves.private
+            && s.saves
+                .sets
+                .iter()
+                .any(|set| set.title == own_title && set.in_play)
+    });
+    let own = private
+        .saves
+        .sets
+        .iter()
+        .find(|set| set.title == own_title)
+        .cloned()
+        .expect("the own card");
+    let build = builds::larp_build(LINK).expect("the link's build");
+    let link_id = format!(
+        "larp-{}",
+        &builds::Source::of(&build).key().to_string()[..32]
+    );
+    let identity = own
+        .receipt
+        .strip_prefix(&format!("own:{link_id}:"))
+        .expect("the own receipt")
+        .to_owned();
+    let target = SetTarget::Own {
+        build: link_id,
+        identity,
+    };
+    run.handle(Event::Saves(
+        private.saves.request,
+        SaveAction::Export(target),
+    ));
+    assert_eq!(
+        asked.recv().expect("the save window was asked"),
+        crate::chooser::Asked {
+            method: "SaveFile".to_owned(),
+            title: "Export save set".to_owned(),
+            directory: false,
+            current_folder: None,
+            current_name: Some("sixstar-saves-larp saves-2026-12-22.zip".to_owned()),
+        }
+    );
+    let exported = run.until("the own set exported", |s| {
+        s.saves.state == SaveState::Ready
+            && s.saves
+                .sets
+                .iter()
+                .any(|set| set.title == own_title && set.done == "Exported to ~/out.zip.")
+    });
+    assert!(exported.saves.sets.iter().any(|set| set.title == own_title));
+    let mut archive = zip::ZipArchive::new(fs::File::open(&out).expect("the zip")).expect("a zip");
+    let mut record = String::new();
+    std::io::Read::read_to_string(
+        &mut archive.by_name("sixstar-saves.json").expect("the record"),
+        &mut record,
+    )
+    .expect("read the record");
+    let record: serde_json::Value = serde_json::from_str(&record).expect("record JSON");
+    assert_eq!(record["name"], "larp saves");
+    assert!(!record.to_string().contains("forge.invalid"), "{record}");
+    assert!(!record.to_string().contains("maker"), "{record}");
+}
+
+#[test]
+fn a_failed_ended_choice_save_shows_the_real_settings_and_refreshes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::new("sets-ended-save-fails");
+    let _folder = with_progress(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready
+    });
+    run.handle(Event::Saves(page.saves.request, SaveAction::Private(true)));
+    let private = run.until("separate saves", |s| {
+        s.saves.state == SaveState::Ready
+            && s.saves.private
+            && s.saves
+                .sets
+                .iter()
+                .any(|set| set.title == "larp (official) saves" && set.in_play)
+    });
+    let own = private
+        .saves
+        .sets
+        .iter()
+        .find(|set| set.title == "larp (official) saves")
+        .cloned()
+        .expect("the own card");
+    let identity = own
+        .receipt
+        .strip_prefix("own::")
+        .expect("the official own receipt")
+        .to_owned();
+    let target = SetTarget::Own {
+        build: String::new(),
+        identity,
+    };
+    let config = home.folders().config;
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o500)).unwrap();
+    run.handle(Event::Saves(
+        private.saves.request,
+        SaveAction::Delete(target),
+    ));
+    let asked = run.until("the delete question", |s| s.saves.question.is_some());
+    run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(true)));
+    let failed = run.until("the page shows the real settings", |s| {
+        s.saves.state == SaveState::Missing
+            && s.saves
+                .notice
+                .as_deref()
+                .is_some_and(|why| why.contains("save this choice"))
+    });
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o700)).unwrap();
+    let shared = failed
+        .saves
+        .sets
+        .iter()
+        .find(|set| set.key == "shared")
+        .cloned()
+        .expect("the shared card");
+    assert!(!shared.in_play, "{:?}", failed.saves.sets);
+    assert!(
+        failed
+            .saves
+            .sets
+            .iter()
+            .all(|set| set.title != "larp (official) saves")
+    );
+}

@@ -100,7 +100,7 @@ fn export_stops_at_every_step_and_the_next_opening_removes_its_temporary() {
         let store = drive.saves(&mut state);
         let (name, mut predicate) = export_stops(&drive, &dest).into_iter().nth(index).unwrap();
         let (result, reached) = run_stop(Box::new(move |step, path| predicate(step, path)), || {
-            store.export(Source::Shared, &dest)
+            store.export(Source::Shared, &dest, true)
         });
         assert!(reached, "{name}: the hook did not fire");
         assert!(result.is_err(), "{name}: a stop must not report success");
@@ -158,7 +158,7 @@ fn export_verifies_the_written_zip_and_leaves_an_older_file_untouched() {
             }
             Ok(())
         },
-        || store.export(Source::Shared, &dest),
+        || store.export(Source::Shared, &dest, true),
     );
     assert!(hit.get(), "the read-back hook did not fire");
     assert!(
@@ -389,4 +389,13 @@ fn import_from_a_folder_stops_at_its_extraction_steps() {
             "{name}"
         );
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_drive_root_is_read_as_its_own_folder() {
+    assert!(matches!(
+        super::open_source(Path::new(r"C:\")),
+        Ok(super::SourceRead::Folder { leaf: None, .. })
+    ));
 }

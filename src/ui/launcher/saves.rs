@@ -335,8 +335,16 @@ impl Job {
             SaveAction::Export(target) => {
                 let source = self.source(target)?;
                 let path = self.path.as_ref().ok_or(Error::Changed)?;
-                saves.export(source, path)?;
-                *outcome = Outcome::Exported(path.clone());
+                match saves.export(source, path, self.confirmed) {
+                    Ok(()) => *outcome = Outcome::Exported(path.clone()),
+                    Err(SetError::DestinationExists { .. }) if !self.confirmed => {
+                        *outcome = Outcome::AskExport {
+                            target: target.clone(),
+                            path: path.clone(),
+                        };
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             SaveAction::Rename(target, name) => {
                 let named = self.named.as_ref().ok_or(Error::Changed)?;
@@ -359,8 +367,11 @@ impl Job {
                     let identity = self.identity.as_deref().unwrap_or_default();
                     let title = saves.id();
                     let mut next = self.settings.clone();
-                    saves.delete_own_set_at(build, identity, &mut next)?;
-                    *ended_own = Some((build.id.clone(), title));
+                    let deleted = saves.delete_own_set_at(build, identity, &mut next);
+                    if deleted.is_ok() || next != self.settings {
+                        *ended_own = Some((build.id.clone(), title));
+                    }
+                    deleted?;
                     saves = Saves::open(self.data.clone(), &next).map_err(SetError::from)?;
                     *outcome = Outcome::Deleted;
                 }
@@ -633,9 +644,9 @@ impl Worker {
                 self.screen.saves.state = SaveState::Working;
                 return;
             }
-            // An open question or typed path box holds the list until it closes; a card's name box
-            // follows its card's key and record, so a refresh keeps it on a card that still stands.
-            if self.saves.question.is_some() || self.saves.typing.is_some() {
+            // A chooser or a question still waits for its answer, so the list holds until then; a
+            // typed path box and a card's name box keep their place across a refresh.
+            if self.choosing || self.saves.choice.is_some() || self.saves.question.is_some() {
                 return;
             }
             // On the Mods page the read waits until the person leaves it: their click must not find
@@ -729,6 +740,10 @@ impl Worker {
             self.set_action(action);
             return;
         }
+        if self.choosing || self.saves.choice.is_some() || self.saves.question.is_some() {
+            self.refuse_saves(BUSY.to_owned());
+            return;
+        }
         let enabled = match action {
             SaveAction::Refresh => true,
             SaveAction::Automatic(_) if self.screen.saves.state == SaveState::ChooseGame => true,
@@ -806,6 +821,15 @@ impl Worker {
     }
 
     fn launch_save(&mut self, action: SaveAction, extra: JobExtra) {
+        if self.saves.reading
+            || self.saves.writing
+            || self.saves.question.is_some()
+            || self.choosing
+            || self.saves.choice.is_some()
+        {
+            self.refuse_saves(BUSY.to_owned());
+            return;
+        }
         let context = self.saves.context.clone();
         let Some(state) = self.state.as_mut() else {
             return;
@@ -903,6 +927,11 @@ impl Worker {
         let is_recorded = switched.is_none_or(|(private, title)| {
             self.remember_saves_choice(private, title, data, answer_context.as_ref())
         });
+        // A deleted build's own set ended its choice on the disk whatever the window shows now or
+        // whether the look after it failed; the settings record it before anything is shown.
+        let ended = ended_own
+            .as_ref()
+            .map(|(build, title)| self.remember_ended_choice(build.as_deref(), *title, data));
         if !current {
             if moved_files || matches!(&result, Ok((_, inventory)) if inventory.recovery.is_some())
             {
@@ -945,14 +974,19 @@ impl Worker {
             Err(error) => {
                 self.log("the saves", &error);
                 if set_op {
+                    let recovery = matches!(&error, SetError::Saves(Error::Recovery));
                     let folder = sets::target_folder(
                         &self.saves,
-                        target.as_ref(),
+                        if recovery { None } else { target.as_ref() },
                         title_id,
                         self.data_folder().as_deref(),
                     );
-                    let reason =
-                        sets::refusal(&error, folder.as_deref(), self.parts.home.as_deref());
+                    let reason = sets::refusal(
+                        &error,
+                        folder.as_deref(),
+                        target.as_ref(),
+                        self.parts.home.as_deref(),
+                    );
                     self.settle_set_failure(card_key.as_deref(), reason, &error);
                     return;
                 }
@@ -962,7 +996,7 @@ impl Worker {
                 };
                 let reason = match error_ref {
                     Some(error) => problem(error).to_owned(),
-                    None => sets::refusal(&error, None, self.parts.home.as_deref()),
+                    None => sets::refusal(&error, None, None, self.parts.home.as_deref()),
                 };
                 let interrupted = error_ref.and_then(Error::interrupted);
                 let recovery = matches!(error_ref, Some(Error::Recovery));
@@ -980,7 +1014,12 @@ impl Worker {
                 return;
             }
         };
-        if !is_recorded {
+        if !is_recorded || ended == Some(false) {
+            self.saves.work = None;
+            if ended == Some(false) {
+                self.saves.notice = Some(NOT_SAVED.into());
+                self.screen.saves.notice = Some(NOT_SAVED.into());
+            }
             // The page goes on showing the set the settings name, and why.
             self.refresh_saves();
             return;
@@ -1026,12 +1065,6 @@ impl Worker {
             self.saves.notice = answer_notice;
         }
         self.screen.saves.notice.clone_from(&self.saves.notice);
-        if let Some((build, title)) = ended_own
-            && !self.remember_ended_choice(build.as_deref(), title, data)
-        {
-            self.saves.notice = Some(NOT_SAVED.into());
-            self.screen.saves.notice = Some(NOT_SAVED.into());
-        }
         self.settle_outcome(outcome, card_key.as_deref());
     }
 

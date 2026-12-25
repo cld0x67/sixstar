@@ -22,7 +22,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::named::{FILES, NAMED, NamedSet, NamedSource, Op, STAGED, valid_name};
 use super::tree::{Disk, Stamp, Tree};
-use super::{Error, Saves, SetError, SetResult, Source};
+use super::{Error, Saves, SetError, SetResult, Source, SourceProblem};
 use crate::engine::fetch::record::Hasher;
 use crate::engine::fetch::unpack::{ZipName, device_name, folded, zip_parts};
 
@@ -374,10 +374,10 @@ fn zip_error(error: zip::result::ZipError) -> SetError {
     }
 }
 
-fn zip_write(error: zip::result::ZipError) -> SetError {
+fn zip_write(error: zip::result::ZipError) -> Error {
     match error {
-        zip::result::ZipError::Io(error) => Error::File(error).into(),
-        other => Error::File(io::Error::other(other)).into(),
+        zip::result::ZipError::Io(error) => Error::File(error),
+        other => Error::File(io::Error::other(other)),
     }
 }
 
@@ -631,6 +631,7 @@ struct DirEntry {
 fn list_dir(disk: &Disk, dir: &Path) -> SetResult<Vec<DirEntry>> {
     let paths = disk.children(dir).map_err(|error| match error {
         Error::Unsafe => SetError::Archive(ArchiveError::BadName),
+        Error::File(error) => source_io_error(dir, &error),
         other => other.into(),
     })?;
     let mut list = Vec::new();
@@ -642,8 +643,14 @@ fn list_dir(disk: &Disk, dir: &Path) -> SetResult<Vec<DirEntry>> {
         check_component(name)?;
         let (dir_entry, size) = match disk.stat(&path) {
             Ok(Some(found)) => found,
-            Ok(None) => return Err(Error::Changed.into()),
+            Ok(None) => {
+                return Err(SetError::Source {
+                    path,
+                    problem: SourceProblem::Changed,
+                });
+            }
             Err(Error::Unsafe) => return Err(classify_refusal(&path)),
+            Err(Error::File(error)) => return Err(source_io_error(&path, &error)),
             Err(error) => return Err(error.into()),
         };
         let name = name.to_owned();
@@ -734,13 +741,18 @@ fn locate_folder(
     };
     let record = match record_path {
         Some(path) => {
-            let bytes = source.read_bytes(&path, MAX_RECORD).map_err(|error| {
-                if matches!(error, Error::Integrity) {
-                    SetError::Archive(ArchiveError::BadRecord)
-                } else {
-                    SetError::from(error)
-                }
-            })?;
+            let bytes = source
+                .read_bytes(&path, MAX_RECORD)
+                .map_err(|error| match error {
+                    Error::Integrity => SetError::Archive(ArchiveError::BadRecord),
+                    Error::Unsafe => classify_refusal(&path),
+                    Error::Changed => SetError::Source {
+                        path: path.clone(),
+                        problem: SourceProblem::Changed,
+                    },
+                    Error::File(error) => source_io_error(&path, &error),
+                    other => SetError::from(other),
+                })?;
             Some(parse_record(&bytes, our_title)?)
         }
         None => None,
@@ -879,13 +891,16 @@ fn extract_zip(
     plan: &Plan,
     disk: &Disk,
     files_root: &Path,
+    source: &Path,
 ) -> SetResult<Tree> {
     let mut tree = prepare_files(disk, files_root, &plan.dirs)?;
     let mut total = 0_u64;
     let mut stamps = BTreeMap::new();
     for planned in &plan.files {
         let index = planned.zip.ok_or(Error::Integrity)?;
-        let mut entry = archive.by_index(index).map_err(zip_error)?;
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| zip_source_error(source, zip_error(error)))?;
         let relative = path_from_slash(&planned.path);
         let target = files_root.join(&relative);
         if let Some(parent) = target.parent() {
@@ -899,7 +914,7 @@ fn extract_zip(
             Some(planned.size),
             |error| {
                 if error.raw_os_error().is_some() {
-                    SetError::from(Error::File(error))
+                    source_io_error(source, &error)
                 } else {
                     SetError::from(ArchiveError::Corrupt)
                 }
@@ -926,10 +941,18 @@ fn extract_folder(
         let input_path = title_root.join(path_from_slash(&planned.path));
         let (mut input, size) = source.open_read(&input_path).map_err(|error| match error {
             Error::Unsafe => classify_refusal(&input_path),
+            Error::Changed | Error::Integrity => SetError::Source {
+                path: input_path.clone(),
+                problem: SourceProblem::Changed,
+            },
+            Error::File(error) => source_io_error(&input_path, &error),
             other => other.into(),
         })?;
         if size != planned.size {
-            return Err(Error::Changed.into());
+            return Err(SetError::Source {
+                path: input_path,
+                problem: SourceProblem::Changed,
+            });
         }
         let relative = path_from_slash(&planned.path);
         let target = files_root.join(&relative);
@@ -942,7 +965,7 @@ fn extract_folder(
             &mut output,
             &mut total,
             Some(planned.size),
-            |error| SetError::from(Error::File(error)),
+            |error| source_io_error(&input_path, &error),
         )?;
         tree.0.insert(relative, Some(stamp.clone()));
         stamps.insert(planned.path.clone(), stamp);
@@ -995,7 +1018,79 @@ fn hash_zip(archive: &mut ZipArchive<fs::File>, plan: &Plan) -> SetResult<BTreeM
     Ok(stamps)
 }
 
-fn open_source(source: &Path) -> SetResult<(Disk, PathBuf, OsString)> {
+enum SourceRead {
+    /// A folder to read, with the disk rooted at it: a mount point or drive root is the root
+    /// itself, and links or other mounts below it stay refused.
+    Folder {
+        disk: Disk,
+        root: PathBuf,
+        leaf: Option<OsString>,
+    },
+    /// A zip file to read, on a disk rooted at the folder that holds it.
+    File {
+        disk: Disk,
+        path: PathBuf,
+        leaf: OsString,
+    },
+}
+
+#[cfg(unix)]
+fn crosses_mount(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(rustix::io::Errno::XDEV.raw_os_error())
+}
+
+#[cfg(not(unix))]
+fn crosses_mount(_error: &io::Error) -> bool {
+    false
+}
+
+fn source_open_error(path: &Path, error: &io::Error) -> SetError {
+    let problem = if error.kind() == io::ErrorKind::NotFound {
+        SourceProblem::Missing
+    } else {
+        SourceProblem::Unreadable
+    };
+    SetError::Source {
+        path: path.to_owned(),
+        problem,
+    }
+}
+
+fn source_io_error(path: &Path, error: &io::Error) -> SetError {
+    let problem = if crosses_mount(error) {
+        SourceProblem::OtherDrive
+    } else if error.kind() == io::ErrorKind::NotFound {
+        SourceProblem::Missing
+    } else {
+        SourceProblem::Unreadable
+    };
+    SetError::Source {
+        path: path.to_owned(),
+        problem,
+    }
+}
+
+/// A chosen source that is itself a link or a special file is named as the source, not as an
+/// entry an archive holds.
+fn chosen_source_refusal(path: &Path) -> SetError {
+    match classify_refusal(path) {
+        SetError::Archive(ArchiveError::Link | ArchiveError::Special)
+        | SetError::Saves(Error::Unsafe) => SetError::Source {
+            path: path.to_owned(),
+            problem: SourceProblem::Link,
+        },
+        other => other,
+    }
+}
+
+fn zip_source_error(path: &Path, error: SetError) -> SetError {
+    match error {
+        SetError::Saves(Error::File(error)) => source_io_error(path, &error),
+        other => other,
+    }
+}
+
+fn open_source(source: &Path) -> SetResult<SourceRead> {
     if !source.is_absolute()
         || source
             .components()
@@ -1003,19 +1098,60 @@ fn open_source(source: &Path) -> SetResult<(Disk, PathBuf, OsString)> {
     {
         return Err(SetError::Path);
     }
-    let leaf = source.file_name().ok_or(SetError::Path)?.to_os_string();
-    let parent_raw = source.parent().ok_or(SetError::Path)?;
+    let (Some(parent_raw), Some(leaf)) = (source.parent(), source.file_name()) else {
+        // A Unix root, a Windows drive root or a share root: the folder itself holds the set.
+        let root = crate::engine::state::resolve(source);
+        let disk = Disk::open(&root).map_err(|error| source_open_error(source, &error))?;
+        return Ok(SourceRead::Folder {
+            disk,
+            root,
+            leaf: None,
+        });
+    };
     let parent = crate::engine::state::resolve(parent_raw);
-    let disk = Disk::open(&parent).map_err(|error| SetError::from(Error::File(error)))?;
-    let leaf_path = parent.join(&leaf);
-    Ok((disk, leaf_path, leaf))
+    let disk = Disk::open(&parent).map_err(|error| source_open_error(source, &error))?;
+    let leaf_path = parent.join(leaf);
+    match disk.stat(&leaf_path) {
+        Ok(Some((true, _))) => {
+            let disk =
+                Disk::open(&leaf_path).map_err(|error| source_open_error(&leaf_path, &error))?;
+            Ok(SourceRead::Folder {
+                disk,
+                root: leaf_path,
+                leaf: Some(leaf.to_os_string()),
+            })
+        }
+        Ok(Some((false, _))) => Ok(SourceRead::File {
+            disk,
+            path: leaf_path,
+            leaf: leaf.to_os_string(),
+        }),
+        Ok(None) => Err(SetError::Source {
+            path: leaf_path,
+            problem: SourceProblem::Missing,
+        }),
+        Err(Error::Unsafe) => Err(chosen_source_refusal(&leaf_path)),
+        Err(Error::File(error)) if crosses_mount(&error) => {
+            // The chosen folder is itself the root of a drive or mount: read it from its own root.
+            match Disk::open(&leaf_path) {
+                Ok(disk) => Ok(SourceRead::Folder {
+                    disk,
+                    root: leaf_path,
+                    leaf: Some(leaf.to_os_string()),
+                }),
+                Err(error) => Err(source_open_error(source, &error)),
+            }
+        }
+        Err(Error::File(error)) => Err(source_io_error(&leaf_path, &error)),
+        Err(error) => Err(error.into()),
+    }
 }
 
-fn import_base(plan: &Plan, leaf: &OsStr, is_dir: bool) -> String {
+fn import_base(plan: &Plan, leaf: Option<&OsStr>, is_dir: bool) -> String {
     if let Some(record) = &plan.record {
         return format!("{} copy", record.name);
     }
-    let Some(text) = leaf.to_str() else {
+    let Some(text) = leaf.and_then(OsStr::to_str) else {
         // PLACEHOLDER(copy): the default name of a set imported from a source with no usable name.
         return "Imported saves".to_owned();
     };
@@ -1028,7 +1164,7 @@ fn import_base(plan: &Plan, leaf: &OsStr, is_dir: bool) -> String {
             .unwrap_or(text)
             .to_owned()
     };
-    if raw.is_empty() || raw.chars().any(hidden) {
+    if raw.is_empty() || raw.chars().any(hidden) || !super::has_visible_name(&raw) {
         // PLACEHOLDER(copy): the default name of a set imported from a source with no usable name.
         return "Imported saves".to_owned();
     }
@@ -1068,17 +1204,88 @@ pub(super) fn clean_temporary(path: &Path) {
     }
 }
 
+fn destination_open_error(folder: &Path, error: &io::Error) -> SetError {
+    if error.kind() == io::ErrorKind::NotFound {
+        SetError::DestinationMissing {
+            path: folder.to_owned(),
+        }
+    } else {
+        SetError::DestinationUnwritable {
+            path: folder.to_owned(),
+        }
+    }
+}
+
+fn destination_error(folder: &Path, error: Error) -> SetError {
+    match error {
+        Error::File(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+            ) =>
+        {
+            SetError::Saves(Error::File(error))
+        }
+        Error::File(error) if error.kind() == io::ErrorKind::NotFound && !crosses_mount(&error) => {
+            SetError::DestinationMissing {
+                path: folder.to_owned(),
+            }
+        }
+        Error::File(_) | Error::Unsafe | Error::Changed => SetError::DestinationUnwritable {
+            path: folder.to_owned(),
+        },
+        other => SetError::Saves(other),
+    }
+}
+
+/// What a chosen export destination is now: `Some(true)` a folder, `Some(false)` a plain file,
+/// `None` missing. A link, a special file or a hard-linked file is refused as a link.
+fn destination_entry(disk: &Disk, path: &Path, folder: &Path) -> SetResult<Option<bool>> {
+    match disk.stat(path) {
+        Ok(Some((directory, _))) => Ok(Some(directory)),
+        Ok(None) => Ok(None),
+        Err(Error::Unsafe) => Err(SetError::DestinationLink {
+            path: path.to_owned(),
+        }),
+        Err(Error::File(error)) if crosses_mount(&error) => {
+            // A mount point or drive root named as the destination is a folder.
+            if Disk::open(path).is_ok() {
+                Ok(Some(true))
+            } else {
+                Err(SetError::DestinationUnwritable {
+                    path: folder.to_owned(),
+                })
+            }
+        }
+        Err(Error::File(error)) => Err(destination_open_error(folder, &error)),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn readback_error(folder: &Path, error: SetError) -> SetError {
+    match error {
+        SetError::Saves(Error::File(error)) => destination_error(folder, Error::File(error)),
+        other => other,
+    }
+}
+
 impl Saves {
     /// Reads `from` into a zip at `destination`: written under a temporary name beside it, read
-    /// back against the set, then renamed over the chosen path.
+    /// back against the set, then renamed over the chosen path. `replace` says the person was
+    /// asked before an existing file there was replaced.
     ///
     /// # Errors
     ///
     /// Refuses a source that is empty, damaged or has a link, a destination that is not a full path
-    /// or holds a folder or link, and any failure of writing or reading back the archive.
-    pub fn export(&self, from: Source<'_>, destination: &Path) -> SetResult<()> {
-        let _held = self.enter()?;
-        self.recover()?;
+    /// or holds a folder or link, an existing file when `replace` is false, and any failure of
+    /// writing or reading back the archive.
+    pub fn export(&self, from: Source<'_>, destination: &Path, replace: bool) -> SetResult<()> {
+        let base = self.base();
+        let _held = self
+            .enter()
+            .map_err(|error| super::at_store(&base, error))?;
+        self.recover()
+            .map_err(|error| super::at_store(&base, error))?;
         let source = self.source_data(&from)?;
         if !valid_name(&source.label) {
             return Err(SetError::BadName);
@@ -1119,11 +1326,24 @@ impl Saves {
         {
             return Err(SetError::Path);
         }
-        let leaf = destination.file_name().ok_or(SetError::Path)?;
+        let Some(leaf) = destination.file_name() else {
+            return Err(SetError::DestinationFolder {
+                path: destination.to_owned(),
+            });
+        };
         let parent_raw = destination.parent().ok_or(SetError::Path)?;
         let parent = crate::engine::state::resolve(parent_raw);
         let dest_path = parent.join(leaf);
-        let disk = Disk::open(&parent).map_err(|error| SetError::from(Error::File(error)))?;
+        let disk = Disk::open(&parent).map_err(|error| destination_open_error(&parent, &error))?;
+        match destination_entry(&disk, &dest_path, &parent)? {
+            Some(true) => {
+                return Err(SetError::DestinationFolder { path: dest_path });
+            }
+            Some(false) if !replace => {
+                return Err(SetError::DestinationExists { path: dest_path });
+            }
+            Some(false) | None => {}
+        }
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
@@ -1138,7 +1358,7 @@ impl Saves {
                     break;
                 }
                 Ok(Some(_)) | Err(Error::Unsafe) => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(destination_error(&parent, error)),
             }
         }
         let temp_name = chosen_temp.ok_or_else(|| {
@@ -1153,28 +1373,30 @@ impl Saves {
             seconds: now_seconds()?,
             files: files.clone(),
         };
-        let work = self.begin_job(Op::Export {
-            temporary: temp_path.clone(),
-        })?;
+        let work = self
+            .begin_job(Op::Export {
+                temporary: temp_path.clone(),
+            })
+            .map_err(|error| super::at_store(&base, error))?;
         let file = match disk.new_file(&temp_path) {
             Ok(file) => file,
             Err(error) => {
                 // No temporary came into being, so nothing is left to clean up at the next look.
                 drop(self.clear_work(&work));
-                return Err(error.into());
+                return Err(destination_error(&parent, error));
             }
         };
         let mut zip = ZipWriter::new(file);
         let dir_options = SimpleFileOptions::default();
         for dir in &dirs {
             zip.add_directory(format!("{title}/{dir}/"), dir_options)
-                .map_err(zip_write)?;
+                .map_err(|error| destination_error(&parent, zip_write(error)))?;
         }
         let file_options =
             SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         for (relative, expected) in &files {
             zip.start_file(format!("{title}/{relative}"), file_options)
-                .map_err(zip_write)?;
+                .map_err(|error| destination_error(&parent, zip_write(error)))?;
             let source_path = source.path.join(path_from_slash(relative));
             let (mut input, size) = self.disk.open_read(&source_path)?;
             if size != expected.bytes {
@@ -1196,7 +1418,7 @@ impl Saves {
                 }
                 hasher.update(&buffer[..count]);
                 zip.write_all(&buffer[..count])
-                    .map_err(|error| SetError::from(Error::File(error)))?;
+                    .map_err(|error| destination_error(&parent, Error::File(error)))?;
             }
             if bytes != expected.bytes || hasher.finish() != expected.sha256 {
                 return Err(Error::Integrity.into());
@@ -1207,24 +1429,31 @@ impl Saves {
             return Err(ArchiveError::BadRecord.into());
         }
         zip.start_file(RECORD_NAME, file_options)
-            .map_err(zip_write)?;
+            .map_err(|error| destination_error(&parent, zip_write(error)))?;
         zip.write_all(&record_bytes)
-            .map_err(|error| SetError::from(Error::File(error)))?;
-        let file = zip.finish().map_err(zip_write)?;
+            .map_err(|error| destination_error(&parent, Error::File(error)))?;
+        let file = zip
+            .finish()
+            .map_err(|error| destination_error(&parent, zip_write(error)))?;
         file.sync_all()
-            .map_err(|error| SetError::from(Error::File(error)))?;
+            .map_err(|error| destination_error(&parent, Error::File(error)))?;
         drop(file);
-        let (file, size) = disk.open_read(&temp_path)?;
+        let (file, size) = disk
+            .open_read(&temp_path)
+            .map_err(|error| destination_error(&parent, error))?;
         if size > MAX_ARCHIVE {
             return Err(ArchiveError::ArchiveTooLarge.into());
         }
-        let mut archive = ZipArchive::new(file).map_err(zip_error)?;
-        let plan = plan_zip(&mut archive, self.id())?;
+        let mut archive =
+            ZipArchive::new(file).map_err(|error| readback_error(&parent, zip_error(error)))?;
+        let plan =
+            plan_zip(&mut archive, self.id()).map_err(|error| readback_error(&parent, error))?;
         let parsed = plan.record.as_ref().ok_or(ArchiveError::BadRecord)?;
         if parsed != &record {
             return Err(ArchiveError::BadRecord.into());
         }
-        let hashed = hash_zip(&mut archive, &plan)?;
+        let hashed =
+            hash_zip(&mut archive, &plan).map_err(|error| readback_error(&parent, error))?;
         if hashed.len() != record.files.len() {
             return Err(ArchiveError::ExtraMember.into());
         }
@@ -1239,8 +1468,45 @@ impl Saves {
         }
         // Windows cannot rename a file this handle is still open on.
         drop(archive);
-        disk.replace_file(&temp_path, &dest_path)?;
-        self.clear_work(&work)?;
+        match destination_entry(&disk, &dest_path, &parent)? {
+            Some(true) => {
+                return Err(SetError::DestinationFolder { path: dest_path });
+            }
+            Some(false) if !replace => {
+                let removed = disk.remove_file(&temp_path).is_ok();
+                if removed {
+                    drop(self.clear_work(&work));
+                }
+                return Err(SetError::DestinationExists { path: dest_path });
+            }
+            Some(false) | None => {}
+        }
+        let moved = if replace {
+            disk.replace_file(&temp_path, &dest_path)
+        } else {
+            // A rename that refuses an existing file closes the gap between the look above and
+            // the rename itself.
+            disk.rename_file(&temp_path, &dest_path)
+        };
+        if let Err(error) = moved {
+            match destination_entry(&disk, &dest_path, &parent) {
+                Ok(Some(true)) => return Err(SetError::DestinationFolder { path: dest_path }),
+                Err(link @ SetError::DestinationLink { .. }) => return Err(link),
+                Ok(Some(false) | None) | Err(_) => {}
+            }
+            if !replace
+                && matches!(&error, Error::File(error) if error.kind() == io::ErrorKind::AlreadyExists)
+            {
+                let removed = disk.remove_file(&temp_path).is_ok();
+                if removed {
+                    drop(self.clear_work(&work));
+                }
+                return Err(SetError::DestinationExists { path: dest_path });
+            }
+            return Err(destination_error(&parent, error));
+        }
+        self.clear_work(&work)
+            .map_err(|error| super::at_store(&base, error))?;
         Ok(())
     }
 
@@ -1251,35 +1517,43 @@ impl Saves {
     /// Refuses a source that is not a full path, any hostile or damaged archive or folder, a taken
     /// name and a store that cannot be read without links.
     pub fn import(&self, source: &Path, name: Option<&str>) -> SetResult<NamedSet> {
-        let _held = self.enter()?;
-        self.recover()?;
-        let (source_disk, leaf_path, leaf) = open_source(source)?;
+        let base = self.base();
+        let _held = self
+            .enter()
+            .map_err(|error| super::at_store(&base, error))?;
+        self.recover()
+            .map_err(|error| super::at_store(&base, error))?;
+        let opened = open_source(source)?;
         let our_title = self.id();
-        let (is_dir, _) = match source_disk.stat(&leaf_path) {
-            Ok(Some(found)) => found,
-            Ok(None) => {
-                return Err(Error::File(io::Error::from(io::ErrorKind::NotFound)).into());
-            }
-            Err(Error::Unsafe) => return Err(classify_refusal(&leaf_path)),
-            Err(error) => return Err(error.into()),
+        let (is_dir, leaf) = match &opened {
+            SourceRead::Folder { leaf, .. } => (true, leaf.clone()),
+            SourceRead::File { leaf, .. } => (false, Some(leaf.clone())),
         };
-        let (plan, mut zip, folder) = if is_dir {
-            let (title_root, record) = locate_folder(&source_disk, &leaf_path, our_title)?;
-            let plan = plan_folder(&source_disk, &title_root, record)?;
-            (plan, None, Some(title_root))
-        } else {
-            let (file, size) = source_disk
-                .open_read(&leaf_path)
-                .map_err(|error| match error {
-                    Error::Unsafe => classify_refusal(&leaf_path),
+        let (plan, title_root, mut zip) = match &opened {
+            SourceRead::Folder { disk, root, .. } => {
+                let (title_root, record) = locate_folder(disk, root, our_title)?;
+                let plan = plan_folder(disk, &title_root, record)?;
+                (plan, Some(title_root), None)
+            }
+            SourceRead::File { disk, path, .. } => {
+                let (file, size) = disk.open_read(path).map_err(|error| match error {
+                    Error::Unsafe => chosen_source_refusal(path),
+                    Error::Changed | Error::Integrity => SetError::Source {
+                        path: path.clone(),
+                        problem: SourceProblem::Changed,
+                    },
+                    Error::File(error) => source_io_error(path, &error),
                     other => other.into(),
                 })?;
-            if size > MAX_ARCHIVE {
-                return Err(ArchiveError::ArchiveTooLarge.into());
+                if size > MAX_ARCHIVE {
+                    return Err(ArchiveError::ArchiveTooLarge.into());
+                }
+                let mut archive = ZipArchive::new(file)
+                    .map_err(|error| zip_source_error(path, zip_error(error)))?;
+                let plan = plan_zip(&mut archive, our_title)
+                    .map_err(|error| zip_source_error(path, error))?;
+                (plan, None, Some(archive))
             }
-            let mut archive = ZipArchive::new(file).map_err(zip_error)?;
-            let plan = plan_zip(&mut archive, our_title)?;
-            (plan, Some(archive), None)
         };
         let chosen = match name {
             Some(name) => {
@@ -1287,21 +1561,26 @@ impl Saves {
                 name.to_owned()
             }
             None => {
-                let base = import_base(&plan, &leaf, is_dir);
-                self.auto_name(&base, None)?
+                let base_name = import_base(&plan, leaf.as_deref(), is_dir);
+                self.auto_name(&base_name, None)?
             }
         };
-        let base = self.base();
         let store = self.data.path().join("save-store");
         let base_existed = self.disk.missing(&base)?.is_none();
         let store_existed = self.disk.missing(&store)?.is_none();
-        let work = self.begin_job(Op::Import { number: 0 })?;
+        let work = self
+            .begin_job(Op::Import { number: 0 })
+            .map_err(|error| super::at_store(&base, error))?;
         let staged = work.join(STAGED);
         let files = staged.join(FILES);
         self.disk.create(&staged)?;
-        let extracted = match (&mut zip, &folder) {
-            (Some(archive), None) => extract_zip(archive, &plan, &self.disk, &files),
-            (None, Some(root)) => extract_folder(&source_disk, root, &plan, &self.disk, &files),
+        let extracted = match (&mut zip, &title_root, &opened) {
+            (Some(archive), None, SourceRead::File { path, .. }) => {
+                extract_zip(archive, &plan, &self.disk, &files, path)
+            }
+            (None, Some(root), SourceRead::Folder { disk, .. }) => {
+                extract_folder(disk, root, &plan, &self.disk, &files)
+            }
             _ => Err(Error::Integrity.into()),
         };
         let extracted = match extracted {

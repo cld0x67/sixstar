@@ -10,7 +10,7 @@ use super::{Work, row};
 use crate::engine::builds;
 use crate::engine::saves::{
     ArchiveError, Backup, Build, Destination, Error, Inventory, Kind, NamedSet, NamedSource,
-    SetError,
+    SetError, SourceProblem,
 };
 use crate::engine::state::resolve;
 use crate::ui::screen::Choice;
@@ -48,6 +48,10 @@ pub(super) enum Outcome {
         named: NamedSet,
         destination: Destination,
     },
+    AskExport {
+        target: SetTarget,
+        path: PathBuf,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +74,7 @@ pub(super) struct Running {
 pub(super) enum AskKind {
     Delete,
     Use,
+    ReplaceExport,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +85,8 @@ pub(super) struct Ask {
     text: String,
     risky_text: String,
     risky_name: String,
+    /// The typed export path a replace question is about.
+    path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,7 +178,12 @@ fn file_stem(name: &str) -> String {
 
 /// The sentence under a card or the heading for a refusal, naming the folder a link or a held
 /// file blocks where there is one.
-pub(super) fn refusal(error: &SetError, folder: Option<&Path>, home: Option<&Path>) -> String {
+pub(super) fn refusal(
+    error: &SetError,
+    folder: Option<&Path>,
+    target: Option<&SetTarget>,
+    home: Option<&Path>,
+) -> String {
     match error {
         // PLACEHOLDER(copy): a set name refused by the engine for an empty, taken or invalid name.
         SetError::NameTaken => "That name is taken. Pick another.".to_owned(),
@@ -183,13 +195,72 @@ pub(super) fn refusal(error: &SetError, folder: Option<&Path>, home: Option<&Pat
         // PLACEHOLDER(copy): an export or import path that is not a full path.
         SetError::Path => "Enter a full path.".to_owned(),
         SetError::Archive(error) => archive_refusal(error),
-        SetError::Saves(Error::Changed) => CHANGED_SET.to_owned(),
-        SetError::Saves(error) => saves_refusal(error, folder, home),
+        SetError::InSet { folder, error } => saves_refusal(error, Some(folder), target, home),
+        SetError::DestinationFolder { path } => format!(
+            "The export destination is a folder: {}. Enter a file name.",
+            shown_path(path, home)
+        ),
+        SetError::DestinationLink { path } => format!(
+            "The export destination is a link or special file: {}. Choose another path.",
+            shown_path(path, home)
+        ),
+        SetError::DestinationMissing { path } => {
+            format!("The folder {} wasn't found.", shown_path(path, home))
+        }
+        SetError::DestinationUnwritable { path } => format!(
+            "Couldn't write the export to {}. Check the folder permissions.",
+            shown_path(path, home)
+        ),
+        SetError::DestinationExists { path } => format!(
+            "A file already exists at {}. Choose another path.",
+            shown_path(path, home)
+        ),
+        SetError::Source { path, problem } => source_refusal(path, *problem, home),
+        SetError::Saves(error) => saves_refusal(error, folder, target, home),
     }
 }
 
-fn saves_refusal(error: &Error, folder: Option<&Path>, home: Option<&Path>) -> String {
+fn source_refusal(path: &Path, problem: SourceProblem, home: Option<&Path>) -> String {
+    let shown = shown_path(path, home);
+    match problem {
+        SourceProblem::Missing => format!("The file or folder {shown} wasn't found."),
+        SourceProblem::Unreadable => format!("Couldn't read {shown}. Check its permissions."),
+        SourceProblem::Changed => {
+            format!("The file or folder {shown} changed while it was read. Try again.")
+        }
+        SourceProblem::Link => {
+            format!("The file or folder {shown} is a link or special file. Choose another path.")
+        }
+        SourceProblem::OtherDrive => format!(
+            "The save set crosses into another drive at {shown}. Copy it to one drive first."
+        ),
+    }
+}
+
+fn integrity_refusal(target: Option<&SetTarget>) -> String {
+    match target {
+        Some(SetTarget::Backup(_)) => super::problem(&Error::Integrity).to_owned(),
+        Some(SetTarget::Named(_)) => {
+            "The save set's files don't match its record. Delete it and make a new copy.".to_owned()
+        }
+        Some(SetTarget::Shared | SetTarget::Own { .. }) => CHANGED_SET.to_owned(),
+        None => "The imported save set doesn't match its record. Import it again.".to_owned(),
+    }
+}
+
+fn saves_refusal(
+    error: &Error,
+    folder: Option<&Path>,
+    target: Option<&SetTarget>,
+    home: Option<&Path>,
+) -> String {
+    // A failed install or cleanup keeps its own decision sentence, as on the old backup page.
+    if error.interrupted().is_some() {
+        return super::problem(error).to_owned();
+    }
     match error {
+        Error::Changed => CHANGED_SET.to_owned(),
+        Error::Integrity => integrity_refusal(target),
         // PLACEHOLDER(copy): a folder with a link or a special file that blocks the save store.
         Error::Unsafe => match folder {
             Some(folder) => format!(
@@ -422,7 +493,7 @@ impl Worker {
                     if !self.current_saves() {
                         return;
                     }
-                    self.start_set_export(target, card, path);
+                    self.start_set_export(target, card, path, true);
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -527,6 +598,11 @@ impl Worker {
             Outcome::AskUse { named, destination } => {
                 self.ask_use(&named, destination);
             }
+            Outcome::AskExport { target, path } => {
+                if let Some(card) = card_key {
+                    self.ask_replace(&target, card, &path);
+                }
+            }
         }
     }
 
@@ -542,21 +618,31 @@ impl Worker {
         } else {
             self.saves.set_problem = Some(sentence);
         }
-        if matches!(error, SetError::Saves(Error::Busy)) {
+        if matches!(error.save_error(), Some(Error::Busy)) {
             self.saves.blocked = None;
         }
         self.saves.notice = None;
         self.screen.saves.notice = None;
         let refresh = matches!(
-            error,
-            SetError::Saves(
+            error.save_error(),
+            Some(
                 Error::Changed
                     | Error::Integrity
                     | Error::Unsafe
+                    | Error::Removal(_)
+                    | Error::Left(_)
                     | Error::File(_)
                     | Error::Recovery
                     | Error::Busy
             )
+        ) || matches!(
+            error,
+            SetError::DestinationFolder { .. }
+                | SetError::DestinationLink { .. }
+                | SetError::DestinationMissing { .. }
+                | SetError::DestinationUnwritable { .. }
+                | SetError::DestinationExists { .. }
+                | SetError::Source { .. }
         );
         if refresh {
             self.refresh_saves();
@@ -575,6 +661,21 @@ impl Worker {
     }
 
     fn begin_set_job(&mut self, action: SaveAction, extra: JobExtra, running: Running) {
+        if self.saves.reading
+            || self.saves.writing
+            || self.saves.question.is_some()
+            || self.choosing
+            || self.saves.choice.is_some()
+        {
+            let busy = super::BUSY.to_owned();
+            if let Some(card) = running.card {
+                self.saves.problems.insert(card, busy);
+            } else {
+                self.saves.set_problem = Some(busy);
+            }
+            self.count_answer();
+            return;
+        }
         self.saves.work = Some(running);
         self.saves.question = None;
         self.launch_save(action, extra);
@@ -613,19 +714,43 @@ impl Worker {
         }
     }
 
-    fn own_build(&self, build_id: &str) -> Build {
-        let label = if build_id.is_empty() {
-            words::OFFICIAL_BUILD.to_owned()
+    fn neutral_build_name(&self, build_id: &str) -> String {
+        if build_id.is_empty() || super::larp_saves_id(build_id) {
+            crate::engine::builds::LARP.to_owned()
         } else {
-            self.saves_build_label(Some(build_id))
-        };
-        let name: String = label.chars().take(64).collect();
+            self.build_name(build_id)
+        }
+    }
+
+    fn own_build(&self, build_id: &str) -> Build {
+        let name: String = self.neutral_build_name(build_id).chars().take(64).collect();
         Build {
             id: (!build_id.is_empty()).then(|| build_id.to_owned()),
             name,
             version: Build::UNKNOWN.into(),
             repository: None,
         }
+    }
+
+    /// A typed path: `~` is this computer's home, and an absolute path with `..` is the path it
+    /// leads to, as the Folders page takes one.
+    fn typed_path(&self, text: &str) -> PathBuf {
+        let mut path = PathBuf::from(text);
+        if let Some(home) = &self.parts.home {
+            if let Some(rest) = text.strip_prefix("~/") {
+                path = home.join(rest);
+            } else if text == "~" {
+                path.clone_from(home);
+            }
+        }
+        if path.is_absolute()
+            && path
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir))
+        {
+            path = crate::engine::state::resolve(&path);
+        }
+        path
     }
 
     fn card_key(&self, target: &SetTarget) -> Option<String> {
@@ -726,12 +851,7 @@ impl Worker {
         let label = match target {
             SetTarget::Shared => "Shared saves".to_owned(),
             SetTarget::Own { build, .. } => {
-                let label = if build.is_empty() {
-                    words::OFFICIAL_BUILD.to_owned()
-                } else {
-                    self.saves_build_label(Some(build))
-                };
-                format!("{label} saves")
+                format!("{} saves", self.neutral_build_name(build))
             }
             SetTarget::Named(identity) => self
                 .saves
@@ -787,12 +907,13 @@ impl Worker {
         self.choose(Choice::SaveSet { name });
     }
 
-    fn start_set_export(&mut self, target: SetTarget, card: String, path: PathBuf) {
+    fn start_set_export(&mut self, target: SetTarget, card: String, path: PathBuf, replace: bool) {
         let Ok(mut extra) = self.resolve_extra(&target, &card) else {
             self.stale_sets();
             return;
         };
         extra.path = Some(path);
+        extra.confirmed = replace;
         extra.target = Some(target.clone());
         extra.card_key = Some(card.clone());
         self.saves.typing = None;
@@ -846,7 +967,8 @@ impl Worker {
         if text.is_empty() || !self.current_saves() {
             return;
         }
-        self.start_set_export(target, card, PathBuf::from(text));
+        let path = self.typed_path(text);
+        self.start_set_export(target, card, path, false);
     }
 
     fn import_dialog(&mut self, folder: bool) {
@@ -888,7 +1010,8 @@ impl Worker {
         if text.is_empty() || !self.current_saves() {
             return;
         }
-        self.start_set_import(PathBuf::from(text));
+        let path = self.typed_path(text);
+        self.start_set_import(path);
     }
 
     fn start_set_import(&mut self, path: PathBuf) {
@@ -951,8 +1074,8 @@ impl Worker {
             return;
         };
         let key = named_key(&named);
-        if name.is_empty() {
-            // PLACEHOLDER(copy): a name box left empty when the person saves it.
+        if !crate::engine::saves::has_visible_name(name) {
+            // PLACEHOLDER(copy): a name box left empty or with no visible characters when saved.
             self.saves.problems.insert(key, "Enter a name.".to_owned());
             self.count_answer();
             return;
@@ -1038,6 +1161,7 @@ impl Worker {
             text,
             risky_text: "DELETE".to_owned(),
             risky_name: "Delete".to_owned(),
+            path: None,
         });
     }
 
@@ -1100,6 +1224,24 @@ impl Worker {
             text,
             risky_text: "USE".to_owned(),
             risky_name: "Use".to_owned(),
+            path: None,
+        });
+    }
+
+    fn ask_replace(&mut self, target: &SetTarget, card: &str, path: &Path) {
+        let shown = shown_path(
+            &crate::engine::state::resolve(path),
+            self.parts.home.as_deref(),
+        );
+        self.saves.question = Some(Ask {
+            kind: AskKind::ReplaceExport,
+            target: target.clone(),
+            card: card.to_owned(),
+            // PLACEHOLDER(copy): the question before an export replaces a file the person typed.
+            text: format!("Replace {shown}? This overwrites the file there and can't be undone."),
+            risky_text: "REPLACE".to_owned(),
+            risky_name: "Replace".to_owned(),
+            path: Some(path.to_owned()),
         });
     }
 
@@ -1172,6 +1314,12 @@ impl Worker {
                         label: "Moving...".to_owned(),
                     },
                 );
+            }
+            AskKind::ReplaceExport => {
+                let Some(path) = ask.path else {
+                    return;
+                };
+                self.start_set_export(ask.target, ask.card, path, true);
             }
         }
     }
@@ -1467,5 +1615,50 @@ impl Worker {
             self.saves.notice = Some(sentence.clone());
             self.screen.saves.notice = Some(sentence);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::refusal;
+    use crate::engine::saves::{Error, Interrupted, SetError, SourceProblem};
+    use crate::ui::SetTarget;
+
+    #[test]
+    fn a_decided_restore_keeps_its_sentence_through_a_wrapped_failure() {
+        let folder = Path::new("/store/named/1/files");
+        let target = SetTarget::Named("one".into());
+        let rolled = SetError::Saves(Error::interrupted_after(
+            Error::File(std::io::Error::from(std::io::ErrorKind::StorageFull)),
+            Interrupted::RolledBack,
+        ));
+        let sentence = refusal(&rolled, Some(folder), Some(&target), None);
+        assert!(sentence.contains("previous saves are back"), "{sentence}");
+        assert!(!sentence.contains(folder.to_str().unwrap()), "{sentence}");
+        let cleaned = SetError::Saves(Error::interrupted_after(
+            Error::File(std::io::Error::other("held")),
+            Interrupted::Cleanup,
+        ));
+        let sentence = refusal(&cleaned, Some(folder), Some(&target), None);
+        assert!(sentence.contains("Retry to finish cleanup"), "{sentence}");
+        assert!(!sentence.contains(folder.to_str().unwrap()), "{sentence}");
+    }
+
+    #[test]
+    fn source_refusals_name_the_path_and_the_other_drive() {
+        let path = Path::new("/home/person/save-set");
+        let sentence = refusal(
+            &SetError::Source {
+                path: path.to_owned(),
+                problem: SourceProblem::OtherDrive,
+            },
+            None,
+            None,
+            Some(Path::new("/home/person")),
+        );
+        assert!(sentence.contains("~/save-set"), "{sentence}");
+        assert!(sentence.contains("another drive"), "{sentence}");
     }
 }

@@ -1164,10 +1164,25 @@ fn names_are_text_for_people_and_never_duplicate_ignoring_case() {
         store.copy(Source::Shared, Some("shared SAVES COPY 2")),
         Err(SetError::NameTaken)
     ));
-    for bad in ["", "a\nb", "a\rb", "a\tb"] {
+    for bad in [
+        "",
+        "a\nb",
+        "a\rb",
+        "a\tb",
+        "   ",
+        "\u{200b}",
+        "\u{200c}\u{200d}",
+    ] {
         assert!(
             matches!(store.rename(&first, bad), Err(SetError::BadName)),
             "{bad:?}"
+        );
+        assert!(
+            matches!(
+                store.copy(Source::Shared, Some(bad)),
+                Err(SetError::BadName)
+            ),
+            "copy {bad:?}"
         );
     }
     let eighty = "x".repeat(80);
@@ -1576,7 +1591,7 @@ fn scene() -> Scene {
     let named = store.copy(Source::Shared, Some("Named")).unwrap();
     let zip = drive.scratch().join("set.zip");
     super::super::harness::write(&zip, b"older");
-    store.export(Source::Shared, &zip).unwrap();
+    store.export(Source::Shared, &zip, true).unwrap();
     super::super::harness::write(&slot, b"backed up");
     let backup = store.backup(&drive.official(), Kind::Manual).unwrap();
     super::super::harness::write(&slot, b"in play");
@@ -1650,7 +1665,7 @@ const ACTS: [(&str, Option<&[u8]>, Act); 8] = [
         scene.store.delete_backup(&scene.backup)
     }),
     ("export", None, |scene| {
-        scene.store.export(Source::Shared, &scene.zip)
+        scene.store.export(Source::Shared, &scene.zip, true)
     }),
     ("import", None, |scene| {
         scene.store.import(&scene.zip, None).map(drop)
@@ -1992,7 +2007,7 @@ fn an_export_that_fails_before_its_temporary_exists_clears_its_record_at_once() 
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| name.starts_with(".sixstar-export-"))
         }),
-        || store.export(Source::Shared, &dest),
+        || store.export(Source::Shared, &dest, true),
     );
     assert!(reached, "the create hook did not fire");
     assert!(result.is_err());
@@ -2044,7 +2059,7 @@ fn an_unusable_or_unreachable_export_temporary_never_fails_an_opening() {
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| name.starts_with(".sixstar-export-"))
         }),
-        || store.export(Source::Shared, &dest),
+        || store.export(Source::Shared, &dest, true),
     );
     assert!(reached, "the read-back hook did not fire");
     assert!(result.is_err());
@@ -2092,7 +2107,7 @@ fn an_unusable_or_unreachable_export_temporary_never_fails_an_opening() {
                         .and_then(|name| name.to_str())
                         .is_some_and(|name| name.starts_with(".sixstar-export-"))
             }),
-            || store.export(Source::Shared, &dest),
+            || store.export(Source::Shared, &dest, true),
         );
         assert!(reached);
         assert!(result.is_err());
