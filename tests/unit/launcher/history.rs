@@ -60,10 +60,76 @@ fn view(worker: &Worker) -> &ReportView {
 fn next_saved(messages: &mpsc::Receiver<Message>) -> Message {
     loop {
         let message = messages.recv_timeout(WAIT).expect("the save's answer");
-        if matches!(message, Message::ReportSaved(..)) {
+        if matches!(message, Message::ReportSaved(..) | Message::Replace(_)) {
             return message;
         }
     }
+}
+
+/// Hands the worker how the save under way ended, or the question it asks, and gives that
+/// question's number.
+fn settle(worker: &mut Worker, messages: &mpsc::Receiver<Message>) -> Option<i32> {
+    match next_saved(messages) {
+        Message::ReportSaved(number, result) => worker.report_saved(number, result),
+        Message::Replace(replacing) => worker.ask_to_replace(*replacing),
+        _ => unreachable!("the save's answer"),
+    }
+    let question = worker.screen.replacing.as_ref();
+    question.map(|question| question.number)
+}
+
+/// A save at a typed path replaces a file only once the person agreed to lose that very one: one
+/// that came in its place since the question is asked about anew. The desktop's own window asked
+/// about what lies at the path it gives.
+#[test]
+fn a_save_replaces_the_file_the_person_agreed_to_lose_alone() {
+    let folder = TempDir::new().expect("a test folder");
+    let (mut worker, messages) = worker(folder.path());
+    worker.screen.page = Page::Logs;
+    let target = folder.path().join("report.zip");
+    let holds = || fs::read_to_string(&target).expect("the file");
+    let typed = target.to_str().expect("a plain path");
+    put_report(&mut worker, "the report");
+
+    fs::write(&target, "the first file").expect("a file in the way");
+    worker.report_place_typed(typed);
+    let asked = settle(&mut worker, &messages).expect("a question");
+    let question = worker.screen.replacing.as_ref().expect("a question");
+    assert_eq!(question.title, "Replace report.zip?");
+    assert!(view(&worker).saving);
+    worker.answer_replacing(asked, false);
+    assert_eq!(
+        (worker.screen.replacing.as_ref(), &*holds()),
+        (None, "the first file")
+    );
+    assert!(!view(&worker).saving && view(&worker).note.is_none());
+
+    worker.report_place_typed(typed);
+    let asked = settle(&mut worker, &messages).expect("a question");
+    fs::write(&target, "another file").expect("a file that came since");
+    worker.answer_replacing(asked, true);
+    let again = settle(&mut worker, &messages).expect("a question about the other file");
+    assert_eq!(&*holds(), "another file");
+    // An answer to the question before says nothing about this one.
+    worker.answer_replacing(asked, true);
+    assert!(worker.screen.replacing.is_some());
+    worker.answer_replacing(again, true);
+    assert_eq!(settle(&mut worker, &messages), None);
+    assert_eq!(&*holds(), "the report");
+
+    put_report(&mut worker, "the next report");
+    worker.ask_save_report();
+    worker.chosen(Choice::ReportSave, Ok(Some(target.clone())));
+    assert_eq!(settle(&mut worker, &messages), None);
+    assert_eq!(&*holds(), "the next report");
+
+    let left = fs::read_dir(folder.path()).expect("the folder");
+    let left = left.filter_map(|entry| Some(entry.ok()?.file_name()));
+    assert_eq!(
+        left.filter(|name| name.to_string_lossy().ends_with(".tmp"))
+            .count(),
+        0
+    );
 }
 
 /// A report stays with the game it was opened for: the save dialog writes that one, whatever the

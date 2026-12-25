@@ -3,20 +3,19 @@
 
 use std::env;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::names::Filter;
 use super::{Crash, Ending, Verdict, settings};
-use crate::engine::state::{Settings, history};
+use crate::engine::state::{Proton, Settings, history};
 
 /// How much of one log a run's report keeps, as its end.
 pub const LOG_TAIL: u64 = 2 << 20;
 /// The name the save dialog suggests for a run's report.
 pub const ZIP_NAME: &str = "sixstar-report.zip";
 
-const BEST_EFFORT: &str = "SixStar's report of a game. The user name, the host name and the home \
-                           folder are taken out where they were found; that is best effort, so read \
-                           it before you share it.";
+/// What a report begins with: the same that stands beside its buttons in the window.
+const CHECK_FIRST: &str = "Logs can still name you. Check and clean them before sharing.";
 
 /// What ran, as the caller knows it.
 #[derive(Debug, Clone, Copy)]
@@ -244,8 +243,7 @@ pub fn run_report(source: &RunSource<'_>, person: &Person, sources: &[String]) -
         .filter_map(|(name, contents)| Some((&**name, settings::larp(name, contents)?)))
         .collect();
 
-    let mut text = String::new();
-    text.push_str("SixStar's report of a run.\nRead it before you share it.\n");
+    let mut text = format!("SixStar's report of a run.\n{CHECK_FIRST}\n");
     put_numbers(&mut text, source.run, &filter);
     match &own_log {
         Some((name, log)) => {
@@ -479,10 +477,13 @@ pub struct Person {
     pub user: String,
     pub host: String,
     pub home: PathBuf,
+    /// The folders they chose, which can lie on a drive with their name.
+    pub folders: Vec<PathBuf>,
 }
 
 impl Person {
-    /// The person this launcher runs for, as far as the system says.
+    /// The person this launcher runs for, as far as the system says, which knows of no folder they
+    /// chose.
     #[must_use]
     pub fn this() -> Self {
         #[cfg(unix)]
@@ -504,7 +505,39 @@ impl Person {
             let home = env::var_os("USERPROFILE").map_or_default(PathBuf::from);
             (user, host, home)
         };
-        Self { user, host, home }
+        Self {
+            user,
+            host,
+            home,
+            folders: Vec::new(),
+        }
+    }
+
+    /// The same person with the folders `settings` name: the game's, the extra ones, the one their
+    /// own Proton lies in, and the data folder, of which `data` is the one in use.
+    #[must_use]
+    pub fn with_folders_of(&self, settings: &Settings, data: Option<&Path>) -> Self {
+        let parent = |path: &PathBuf| path.parent().map(Path::to_path_buf);
+        let proton = match &settings.proton {
+            Proton::Installed { path, .. } => parent(path),
+            Proton::Tested { .. } | Proton::Unknown { .. } => None,
+        };
+        let chosen = [
+            data.map(Path::to_path_buf),
+            settings.data_folder.clone(),
+            settings.game_folder.clone(),
+            settings.game_exe.as_ref().and_then(parent),
+            proton,
+        ];
+        let extra = settings.extra_folders.iter();
+        Self {
+            folders: chosen
+                .into_iter()
+                .flatten()
+                .chain(extra.map(|folder| folder.path.clone()))
+                .collect(),
+            ..self.clone()
+        }
     }
 }
 
@@ -526,8 +559,8 @@ impl Ending {
             .lists
             .map_or_default(|lists| format!("lists: {}\n", filter.hide(lists)));
         let mut text = format!(
-            "{BEST_EFFORT}\nlauncher: sixstar {}\nlarp: {}\nProton: {}\ncard: {card}\n{lists}\
-             verdict: {verdict}\nthe last lines of the log:\n",
+            "SixStar's report of a game.\n{CHECK_FIRST}\nlauncher: sixstar {}\nlarp: {}\nProton: \
+             {}\ncard: {card}\n{lists}verdict: {verdict}\nthe last lines of the log:\n",
             env!("CARGO_PKG_VERSION"),
             filter.hide(about.larp),
             filter.hide(about.proton),

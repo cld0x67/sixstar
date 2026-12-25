@@ -10,8 +10,45 @@ import { MainView } from "main-view.slint";
 import { QuestionBox, QuestionPanel, QuestionTitle } from "question-box.slint";
 import { SettingsView } from "settings.slint";
 
+/// Whether a save replaces the file that lies at its place. The launcher asks it, once it has
+/// looked there.
+export global ReplaceView {
+    /// Counts the questions; 0 while none is asked.
+    in property <int> number;
+    in property <string> title;
+    in property <string> text;
+    /// The last question that was answered.
+    in-out property <int> answered;
+
+    callback answer(number: int, replace: bool);
+}
+
 /// The question that stands over every page while one is asked.
 export component Questions inherits Rectangle {
+    /// The launcher's question waits until no other one is asked.
+    private property <bool> replace-waits: ReplaceView.number != 0
+        && ReplaceView.number != ReplaceView.answered && Question.asking == Asking.nothing;
+    changed replace-waits => {
+        if (self.replace-waits) {
+            Question.ask(Asking.replace-file);
+        }
+    }
+
+    if Question.asking == Asking.replace-file: QuestionBox {
+        glyph: Glyphs.save;
+        title: ReplaceView.title;
+        text: ReplaceView.text;
+        safe-text: "KEEP";
+        safe-name: "Keep";
+        risky-text: "REPLACE";
+        risky-name: "Replace";
+        answered(risky) => {
+            ReplaceView.answered = ReplaceView.number;
+            Question.asking = Asking.nothing;
+            ReplaceView.answer(ReplaceView.number, risky);
+        }
+    }
+
     if Question.asking == Asking.lists-off: QuestionBox {
         title: "Turn on unlisted settings?";
         text: "The game may run badly or not start. With the sandbox off, an older Proton may download its own runtime, which SixStar doesn't check.";

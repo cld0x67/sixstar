@@ -6,6 +6,8 @@ use super::spelling;
 /// How many lines a value that opened a quote, a bracket or a key block takes with it at most, so
 /// that one unpaired bracket cannot take the rest of the log.
 const LONGEST: usize = 100;
+/// The bytes of a word that say whether it can be a secret.
+const LONGEST_WORD: usize = 256;
 
 /// A word that holds one of these names a secret wherever it stands.
 const SECRETS: [&str; 10] = [
@@ -46,7 +48,7 @@ const SECRET_KEYS: [&str; 18] = [
     "activation",
 ];
 /// Words that also mean something harmless: they count with a value behind `=` or `:` alone.
-const ACCOUNTS: [&str; 11] = [
+const ACCOUNTS: [&str; 12] = [
     "session",
     "sessionid",
     "sid",
@@ -58,11 +60,12 @@ const ACCOUNTS: [&str; 11] = [
     "steamid",
     "onlineid",
     "pass",
+    "psk",
 ];
 /// What makes an `id` behind it one of [`ACCOUNTS`].
 const ACCOUNT_IDS: [&str; 5] = ["session", "account", "user", "steam", "online"];
 /// One of these stands in every key above: a line without them needs no closer look.
-const HINTS: [&str; 15] = [
+const HINTS: [&str; 18] = [
     "pass",
     "pwd",
     "token",
@@ -78,6 +81,9 @@ const HINTS: [&str; 15] = [
     "sid",
     "login",
     "auth",
+    "pin",
+    "otp",
+    "psk",
 ];
 const ID_HINTS: [&str; 4] = ["account", "user", "steam", "online"];
 /// Values that keep no secret.
@@ -139,17 +145,18 @@ enum Until {
 }
 
 impl Credentials {
-    /// Whether `line`, the next of its log, leaves the report.
-    pub(super) fn take(&mut self, line: &str) -> bool {
+    /// Whether `line`, the next of its log, leaves the report. `with_names` is the same line before
+    /// the person's names went: a user called `steam` takes the key out of `steam_id=`.
+    pub(super) fn take(&mut self, line: &str, with_names: &str) -> bool {
         if let Some(open) = self.open.take()
             && open.lines < LONGEST
         {
-            self.go_on(goes_on(open.until, line), open.lines + 1);
+            self.go_on(goes_on(open.until, with_names), open.lines + 1);
             return true;
         }
         // As it stands alone: an escape undone can join two harmless words into a long one.
         let mut found = has_token(line);
-        for letters in spelling::readings(line) {
+        for letters in spelling::readings(with_names) {
             if let Some(until) = credential(&spelling::text_of(&letters)) {
                 found = true;
                 self.go_on(until, 0);
@@ -167,7 +174,7 @@ impl Credentials {
 
 /// Whether `text`, a value alone, looks like a secret.
 pub(super) fn is_secret(text: &str) -> bool {
-    Credentials::default().take(text)
+    Credentials::default().take(text, text)
 }
 
 /// Where a value ends that goes on into `line` and was to run until `until`.
@@ -193,7 +200,7 @@ fn end_of(value: &str) -> Until {
     match value.trim_start_matches('\\').chars().next() {
         None => Until::Value,
         Some('[' | '{') => end_of_brackets(0, value),
-        Some(quote @ ('"' | '\'')) if value.matches(quote).count() == 1 => Until::Quote(quote),
+        Some(quote @ ('"' | '\'')) if value.matches(quote).nth(1).is_none() => Until::Quote(quote),
         Some(_) => Until::Here,
     }
 }
@@ -220,15 +227,19 @@ fn credential(line: &str) -> Option<Until> {
     if line.contains("-----BEGIN") {
         return Some(goes_on(Until::BlockEnd, line));
     }
-    let mut found = None;
     let small = line.to_lowercase();
     if !HINTS
         .iter()
         .chain(&ID_HINTS)
         .any(|hint| small.contains(hint))
     {
-        return found;
+        return None;
     }
+    // Looked at once: a line can be long and hold thousands of keys.
+    let is_digest_shown = names_a_digest(line);
+    let last_number = end_of_last_number(line);
+    // The last key's value, if one follows it.
+    let mut found: Option<Option<&str>> = None;
     let words = words(line);
     for (index, word) in words.iter().enumerate() {
         let before = index
@@ -237,19 +248,19 @@ fn credential(line: &str) -> Option<Until> {
             .filter(|before| before.touches(word, line));
         let behind = &line[word.to..];
         if word.is_secret() || (word.is_key() && before.is_some_and(Word::makes_a_secret_key)) {
-            found = Some(value(behind).map_or(Until::Here, end_of));
+            found = Some(value(behind));
         } else if behind.starts_with("::") || line[..word.from].ends_with("::") {
             // The name of a module, as each line of larp's begins with.
         } else if let Some(value) = value(behind)
             && word.names_an_account(before, value)
-            && !(word.is_key() && is_hex(first_word(value)) && names_a_digest(line))
+            && !(word.is_key() && is_hex(first_word(value)) && is_digest_shown)
         {
-            found = Some(end_of(value));
-        } else if word.is_account_id(before) && has_number(behind) {
-            found = Some(Until::Here);
+            found = Some(Some(value));
+        } else if word.is_account_id(before) && last_number.is_some_and(|end| end > word.to) {
+            found = Some(None);
         }
     }
-    found
+    found.map(|value| value.map_or(Until::Here, end_of))
 }
 
 /// The value behind a key, when a `:` or `=` follows the key and what quotes it.
@@ -259,10 +270,17 @@ fn value(behind: &str) -> Option<&str> {
     Some(value.trim_start_matches(['=', '>', ':']).trim())
 }
 
-/// Whether `text` holds a number an account can have.
-fn has_number(text: &str) -> bool {
-    text.split(|c: char| !c.is_ascii_digit())
-        .any(|number| number.len() >= 4)
+/// Where the last number of `line` ends that an account can have.
+fn end_of_last_number(line: &str) -> Option<usize> {
+    let mut end = line.len();
+    for number in line.rsplit(|c: char| !c.is_ascii_digit()) {
+        if number.len() >= 4 {
+            return Some(end);
+        }
+        let before = line.get(..end.checked_sub(number.len())?)?;
+        end = before.char_indices().next_back()?.0;
+    }
+    None
 }
 
 /// Whether `value` can be a secret: more than a switch and more than a small count.
@@ -274,8 +292,10 @@ fn can_be_secret(value: &str) -> bool {
     value.is_empty() || !(is_count || says_nothing)
 }
 
+/// The first word of `value`, as far as it takes to judge it.
 fn first_word(value: &str) -> &str {
     let value = value.trim_start_matches(|c: char| "\"'[{(\\ ".contains(c));
+    let value = &value[..value.floor_char_boundary(LONGEST_WORD)];
     let end = value.find(|c: char| c.is_whitespace() || "\"'`,;)]}\\".contains(c));
     &value[..end.unwrap_or(value.len())]
 }
@@ -323,7 +343,11 @@ impl Word {
         match (small, before) {
             // "shadow pass: 1024 px" is a picture's, "db_pass: k3y" is not.
             ("pass", Some(_)) => is_mixed(first_word(value)),
-            ("key", Some(_)) => first_word(value).len() >= 6 && is_mixed(first_word(value)),
+            ("key", _) => first_word(value).len() >= 6 && is_mixed(first_word(value)),
+            ("pin" | "otp", _) => {
+                let code = first_word(value);
+                code.len() >= 4 && code.bytes().any(|byte| byte.is_ascii_digit())
+            }
             ("id", _) => self.is_account_id(before),
             _ => ACCOUNTS.contains(&small),
         }

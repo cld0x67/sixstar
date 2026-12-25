@@ -28,6 +28,7 @@ pub(super) mod lists;
 mod mods;
 #[cfg(any(target_os = "linux", windows))]
 mod picture;
+mod place;
 #[cfg(any(target_os = "linux", windows))]
 mod play;
 #[cfg(any(target_os = "linux", windows))]
@@ -44,7 +45,7 @@ mod undo;
 mod updates;
 mod window;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Display;
 #[cfg(target_os = "linux")]
 use std::fs;
@@ -536,6 +537,8 @@ enum Message {
     ReportOpened(u64, Option<(String, Vec<u8>, bool)>),
     /// Where SAVE put the report, by the number of the save.
     ReportSaved(u64, Result<PathBuf, io::Error>),
+    /// Another file lies where a save was to go: the person is asked first.
+    Replace(Box<place::Replacing>),
     /// The installed Protons the picker lists after the tested one.
     #[cfg(target_os = "linux")]
     Protons(Vec<Build>),
@@ -896,6 +899,10 @@ struct Worker {
     report_open: u64,
     /// The report the open save dialog is for, as a ZIP under the number it was opened with.
     report_to_save: Option<(u64, Vec<u8>)>,
+    /// The saves that wait for an answer about the file that lies at their place, and how many were
+    /// asked about so far.
+    replacing: VecDeque<place::Replacing>,
+    replace_asks: i32,
     /// Counts the copies of an opened report put on the clipboard.
     report_copies: i32,
     /// The sandbox switch the last check that started was asked with.
@@ -1628,6 +1635,8 @@ impl Worker {
             report_zip: None,
             report_open: 0,
             report_to_save: None,
+            replacing: VecDeque::new(),
+            replace_asks: 0,
             report_copies: 0,
             #[cfg(target_os = "linux")]
             checked_sandbox_off: None,
@@ -1790,6 +1799,7 @@ impl Worker {
                 }
                 Message::ReportOpened(number, built) => self.report_opened(number, built),
                 Message::ReportSaved(number, result) => self.report_saved(number, result),
+                Message::Replace(replacing) => self.ask_to_replace(*replacing),
                 #[cfg(target_os = "linux")]
                 Message::Protons(builds) => {
                     self.protons = builds;
@@ -2521,6 +2531,9 @@ impl Worker {
             Event::ShowReport => self.show_report(),
             Event::ToggleCompare => self.toggle_compare(),
             Event::SaveReport => self.ask_save_report(),
+            Event::ReportPath(text) => self.report_place_typed(&text),
+            Event::StopReportPath => self.screen.logs.typing_report = None,
+            Event::AnswerReplace(number, is_agreed) => self.answer_replacing(number, is_agreed),
             #[cfg(any(target_os = "linux", windows))]
             Event::ClearStorage(part) => self.storage_clear(part),
             #[cfg(any(target_os = "linux", windows))]
@@ -4570,7 +4583,9 @@ impl Worker {
             (Choice::DataFolder, Ok(Some(path))) => self.take_folder(FolderBox::Data, path),
             (Choice::ExtraFolder, Ok(Some(path))) => self.take_folder(FolderBox::Extra, path),
             #[cfg(any(target_os = "linux", windows))]
-            (Choice::ExportSave, Ok(Some(path))) => self.start_export(path),
+            (Choice::ExportSave, Ok(Some(path))) => {
+                self.start_export(path, place::Agreed::WhatLiesThere);
+            }
             #[cfg(any(target_os = "linux", windows))]
             (Choice::SettingsFile, Ok(Some(path))) => self.start_import(path),
             (Choice::Slot(which), Err(error)) => {
@@ -5503,6 +5518,7 @@ pub(crate) fn test_person() -> Person {
         user: "zebra".to_owned(),
         host: "stripes".to_owned(),
         home: PathBuf::from("/home/zebra"),
+        folders: Vec::new(),
     }
 }
 

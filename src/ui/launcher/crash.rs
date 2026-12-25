@@ -207,7 +207,14 @@ impl Worker {
             card: card.as_ref(),
             lists: crashed.run.lists.as_deref(),
         };
-        let text: Arc<str> = ending.report(&about, &self.parts.person, false).into();
+        let mut settings = self.more.clone();
+        self.keep_game(&mut settings);
+        let data = self.data_folder();
+        let person = self
+            .parts
+            .person
+            .with_folders_of(&settings, data.as_deref());
+        let text: Arc<str> = ending.report(&about, &person, false).into();
         self.copies = self.copies.wrapping_add(1);
         let number = self.copies;
         if let Some(crashed) = self.after.as_mut().and_then(|after| after.crash.as_mut()) {

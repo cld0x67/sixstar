@@ -27,9 +27,8 @@ const KEYBOARD_DEVICE: &str = "pci0000:00/usb1/1-3/1-3:1.0/input/input31";
 const KEYBOARD_ID: (&str, &str) = ("046d", "c31c");
 /// The name the watch's thread carries.
 const WATCH_THREAD: &str = "pad watch\n";
-const BEST_EFFORT: &str = "SixStar's report of a game. The user name, the host name and the home \
-                           folder are taken out where they were found; that is best effort, so read \
-                           it before you share it.";
+const HEAD: &str = "SixStar's report of a game.\n\
+                    Logs can still name you. Check and clean them before sharing.";
 
 fn about() -> About<'static> {
     About {
@@ -45,6 +44,7 @@ fn zebra() -> Person {
         user: "zebra".into(),
         host: "zebra-desk".into(),
         home: PathBuf::from("/home/zebra"),
+        folders: Vec::new(),
     }
 }
 
@@ -196,7 +196,7 @@ fn a_keyboard_that_takes_a_passed_pads_number_stops_the_game_as_stop_does_and_sa
     assert_eq!(
         outcome.report(&about(), &zebra()),
         format!(
-            "{BEST_EFFORT}\nlauncher: sixstar {}\nlarp: v1.3.0\nProton: GE-Proton10-25\ncard: \
+            "{HEAD}\nlauncher: sixstar {}\nlarp: v1.3.0\nProton: GE-Proton10-25\ncard: \
              unknown\nverdict: stopped by SixStar's controller watch\nthe last lines of the \
              log:\n",
             env!("CARGO_PKG_VERSION")
@@ -397,7 +397,7 @@ fn the_watch_runs_while_the_game_runs_and_ends_with_it_leaving_no_thread_or_file
     assert_eq!(
         outcome.report(&about(), &zebra()),
         format!(
-            "{BEST_EFFORT}\nlauncher: sixstar {}\nlarp: v1.3.0\nProton: GE-Proton10-25\ncard: \
+            "{HEAD}\nlauncher: sixstar {}\nlarp: v1.3.0\nProton: GE-Proton10-25\ncard: \
              unknown\nverdict: stopped by the person\nthe last lines of the log:\n",
             env!("CARGO_PKG_VERSION")
         )

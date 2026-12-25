@@ -20,8 +20,8 @@ use crate::opened::Opened;
 
 const UPDATE: &str = "Update larp to v1.4.0";
 const FIX: &str = "Fix and play";
-/// Said once a report is on the clipboard: what was taken out of it, before the person shares it.
-const COPIED: &str = "Copied, with your user name";
+/// Said once a report is on the clipboard.
+const COPIED: &str = "Report copied.";
 
 /// Every place there is a way to, in the states that fill it.
 fn places_with_a_way() -> Vec<(String, Screen)> {
@@ -573,11 +573,7 @@ fn a_failed_backup_stands_with_how_the_game_ended() {
             text: Arc::from("a report"),
         });
         opened.display(&copied);
-        let confirmation = opened
-            .texts()
-            .into_iter()
-            .find(|text| text.text.starts_with("Copied, "))
-            .expect("the confirmation");
+        let confirmation = opened.saying(COPIED);
         assert!(!confirmation.is_clipped, "{what}: {confirmation:?}");
     }
 }

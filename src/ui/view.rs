@@ -14,7 +14,8 @@ use slint::{
 use crate::engine::watch;
 use crate::markup::{
     AccessView, AppWindow, Asking, BoxLeaving, Elevation, MainView, MatchView, Panel, PathView,
-    Question, SettingsView, Size, SlotState, SlotView, StepState, StepView, SwitchView,
+    Question, ReplaceView, SettingsView, Size, SlotState, SlotView, StepState, StepView,
+    SwitchView,
 };
 use crate::ui::screen::{
     Access, CrashNews, Elevate, Event, Getting, INTERFACE_SIZES, Origin, Phase, Picture, Platform,
@@ -255,6 +256,12 @@ impl AppWindow {
         view.set_stars_value(stars_value(stars));
         self.show_interface_size(screen.more.window.interface_size);
         pages::display(self, screen);
+        let replace = self.global::<ReplaceView<'_>>();
+        if let Some(question) = &screen.replacing {
+            replace.set_title(printable(&question.title).into());
+            replace.set_text(printable(&question.text).into());
+        }
+        replace.set_number(screen.replacing.as_ref().map_or(0, |asked| asked.number));
         super::loom::display(self);
         if screen.maximize {
             self.window().set_maximized(true);
@@ -380,6 +387,10 @@ impl AppWindow {
         view.on_copy_report(always(Event::CopyReport));
         view.on_open_full_log(always(Event::OpenFullLog));
         view.on_elevate(always(Event::Elevate));
+        self.global::<ReplaceView<'_>>().on_answer({
+            let report = Rc::clone(&report);
+            move |number, is_agreed| report(Event::AnswerReplace(number, is_agreed))
+        });
         view.on_switch_access({
             let report = Rc::clone(&report);
             move |index, on| {

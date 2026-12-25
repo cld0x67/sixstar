@@ -6,8 +6,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use sixstar::engine::state::history;
 use sixstar::ui::{
-    CopiedReport, Event, Game, Group, LogLines, LogText, Logs, Report, ReportNote, ReportState,
-    Screen,
+    CopiedReport, Event, Game, Group, LogLines, LogText, Logs, ReplaceQuestion, Report, ReportNote,
+    ReportState, Screen,
 };
 use slint::platform::Key;
 
@@ -16,8 +16,10 @@ use crate::common::tree::{DrawnText, painted, scroll_boxes};
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
-/// Said once a report is on the clipboard: what was taken out of it, before the person shares it.
-const COPIED: &str = "Copied, with your user name";
+/// Said once a report is on the clipboard.
+const COPIED: &str = "Report copied.";
+/// What stands beside the buttons that hand a report on.
+const NOTICE: &str = "Logs can still name you. Check and clean them before sharing.";
 
 fn pictures() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
@@ -1044,6 +1046,162 @@ fn a_report_copies_once_saves_and_the_keyboard_walks_the_bar() {
     );
     opened.display(&screen);
     assert!(!opened.words().iter().any(|word| word.contains(COPIED)));
+}
+
+/// Whoever hands a report on reads first that it can still name them: the notice stands whole
+/// beside COPY, on Logs and in the crash panel, before a click and after one.
+#[test]
+fn the_notice_stands_beside_copy_before_a_report_is_handed_on() {
+    let now = SystemTime::now();
+    let noted = |text: &str| {
+        let mut screen = screens::logs_report(now);
+        if let ReportState::Ready(view) = &mut screen.logs.report.state {
+            view.note = Some(ReportNote {
+                text: text.to_owned(),
+                failed: false,
+            });
+        }
+        screen
+    };
+    let mut typing = screens::logs_report(now);
+    typing.logs.typing_report = Some(
+        "The file chooser needs xdg-desktop-portal. Until it's installed, type the path.".into(),
+    );
+    let mut everything = screens::crash_with_a_step();
+    everything.no_backup =
+        Some("Not enough room for the backup. Free up space and try again.".into());
+    everything.more.advanced.sandbox_off = true;
+    let opened = Opened::new(&screens::logs_report(now), SIZES[0]);
+    for (name, screen) in [
+        ("logs", screens::logs_report(now)),
+        ("logs-saved", noted("Report saved to ~/report.zip.")),
+        ("logs-typing", typing),
+        ("crash", screens::crash()),
+        ("crash-known", screens::known_crash()),
+        ("crash-everything", everything),
+    ] {
+        for (width, height) in SIZES {
+            let what = format!("{name} at {width}x{height}");
+            opened.headless.resize(width, height);
+            opened.display(&screen);
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+            save(&opened, &format!("notice-{name}"), (width, height));
+            let notice = opened.text(NOTICE);
+            assert!(
+                !notice.is_cut && !notice.is_clipped,
+                "{what}: {notice:?} is cut"
+            );
+            let copy = opened.control("Copy report").edges;
+            let below = notice.edges.top - copy.bottom;
+            assert!(
+                (-8.0..24.0).contains(&below),
+                "{what}: {notice:?} away from {copy:?}"
+            );
+            opened.assert_tidy_in_view(&what);
+            // Nor does a button's tip hide it from who is about to press.
+            for (button, tip) in [
+                ("Copy report", "Copy report"),
+                ("Save report", "Save the report as a ZIP file"),
+            ] {
+                if opened.controls().iter().all(|node| node.name != button) {
+                    continue;
+                }
+                opened.clear_focus();
+                opened.tab_to(button);
+                opened.settle();
+                opened.settle();
+                let tip = opened.text(tip).edges;
+                assert!(!tip.overlaps(notice.edges), "{what}: {button}: {tip:?}");
+            }
+        }
+    }
+}
+
+/// The question whether a save replaces a file: the safe answer has the keyboard, each answer names
+/// its question, and one that was answered is not asked again.
+#[test]
+fn a_save_asks_over_the_page_before_it_replaces_a_file() {
+    let ask = |number| Screen {
+        replacing: Some(ReplaceQuestion {
+            number,
+            title: "Replace report.zip?".into(),
+            text: "The one in ~/Documents is lost for good.".into(),
+        }),
+        ..screens::logs_report(SystemTime::now())
+    };
+    let opened = Opened::new(&screens::logs_report(SystemTime::now()), SIZES[0]);
+    for (number, answer, is_agreed) in [(1, "Keep", false), (2, "Replace", true)] {
+        opened.display(&ask(number));
+        for (width, height) in SIZES {
+            opened.headless.resize(width, height);
+            opened.settle();
+            save(&opened, "replace-question", (width, height));
+            opened.text("Replace report.zip?");
+            opened.text("The one in ~/Documents is lost for good.");
+            opened.assert_tidy_in_view(&format!("the question at {width}x{height}"));
+        }
+        assert_eq!(opened.focused().as_deref(), Some("Keep"));
+        opened.events();
+        opened.headless.click(opened.control(answer).edges.centre());
+        assert_eq!(opened.events(), [Event::AnswerReplace(number, is_agreed)]);
+        // The launcher's next screen can still hold the question.
+        opened.display(&ask(number));
+        opened.text("SixStar's report of a run.");
+        assert!(
+            !opened
+                .words()
+                .iter()
+                .any(|word| word.starts_with("Replace"))
+        );
+    }
+}
+
+/// Where no window to save in opens, the report's path is typed as on the other pages, and the
+/// keyboard goes back to SAVE once the save has ended.
+#[test]
+fn a_report_is_saved_at_a_typed_path_where_no_dialog_opens() {
+    let mut typing = screens::logs_report(SystemTime::now());
+    let opened = Opened::new(&typing, SIZES[0]);
+    typing.logs.typing_report = Some("The file chooser failed.".into());
+    opened.display(&typing);
+    assert_eq!(opened.focused().as_deref(), Some("Report path"));
+    opened.text("The file chooser failed.");
+    opened.headless.press(Key::Escape);
+    assert_eq!(opened.events(), [Event::StopReportPath]);
+
+    // The box goes, and a second try opens it anew.
+    typing.logs.typing_report = None;
+    opened.display(&typing);
+    save(&opened, "report-typing-closed", SIZES[0]);
+    assert_eq!(opened.focused().as_deref(), Some("Save report"));
+    typing.logs.typing_report = Some("The file chooser failed.".into());
+    opened.display(&typing);
+    assert_eq!(opened.focused().as_deref(), Some("Report path"));
+    opened.headless.type_text("/mnt/report.zip");
+    opened.events();
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::ReportPath("/mnt/report.zip".into())]
+    );
+    if let ReportState::Ready(view) = &mut typing.logs.report.state {
+        view.saving = true;
+    }
+    opened.display(&typing);
+    assert!(!opened.control("Save report").enabled);
+    // A file lies there, and the question takes the keyboard meanwhile.
+    typing.replacing = Some(ReplaceQuestion {
+        number: 1,
+        title: "Replace report.zip?".into(),
+        text: "The one in /mnt is lost for good.".into(),
+    });
+    opened.display(&typing);
+    assert_eq!(opened.focused().as_deref(), Some("Keep"));
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.events(), [Event::AnswerReplace(1, false)]);
+    opened.display(&screens::logs_report(SystemTime::now()));
+    assert_eq!(opened.focused().as_deref(), Some("Save report"));
 }
 
 /// PB4-b and the brief: a full history of five hundred games opens without freezing the window, a

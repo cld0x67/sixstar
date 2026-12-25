@@ -13,6 +13,7 @@ use crate::ui::screen::{Choice, GraphicsForm, GraphicsNotice, Spot};
 use crate::ui::words;
 
 use super::changes::read_import;
+use super::place::{Agreed, Saving};
 use super::{Message, Worker, deliver};
 
 impl Worker {
@@ -168,13 +169,14 @@ impl Worker {
         self.choose(Choice::SettingsFile);
     }
 
-    /// A path typed for an export where no desktop dialog opened.
+    /// A path typed for an export where no desktop dialog opened. The form stands until the export
+    /// has ended, so that the keyboard goes back to its button after a question too.
     pub(super) fn export_typed(&mut self, text: &str) {
-        self.graphics_form = None;
         if self.state.is_none() || text.is_empty() {
+            self.graphics_form = None;
             return;
         }
-        self.start_export(PathBuf::from(text));
+        self.start_export(PathBuf::from(text), Agreed::Nothing);
     }
 
     /// A path typed for an import where no desktop dialog opened.
@@ -187,7 +189,7 @@ impl Worker {
     }
 
     /// Writes larp's settings export to `path` beside the window.
-    pub(super) fn start_export(&mut self, path: PathBuf) {
+    pub(super) fn start_export(&mut self, path: PathBuf, agreed: Agreed) {
         if self.state.is_none() || self.exporting.is_some() {
             return;
         }
@@ -197,22 +199,33 @@ impl Worker {
         self.export_seq = self.export_seq.wrapping_add(1);
         let number = self.export_seq;
         self.exporting = Some(number);
-        let sender = self.sender.clone();
-        let log = Arc::clone(&self.parts.log);
-        let spawned = thread::Builder::new()
-            .name("export settings".to_owned())
-            .spawn(move || {
-                let result = super::history::write_whole(&path, &bytes).map(|()| path);
-                deliver(&sender, Message::Exported(number, result));
-            });
-        if let Err(error) = spawned {
-            log(&format!("the export settings thread: {error}"));
-            self.exporting = None;
-            self.graphics_notice = Some(GraphicsNotice {
-                text: words::export_failed(&error),
-                failed: true,
-            });
+        self.save_export(number, bytes, path, agreed);
+    }
+
+    /// Writes the `bytes` of the export of this number, which is under way.
+    pub(super) fn save_export(
+        &mut self,
+        number: u64,
+        bytes: Vec<u8>,
+        path: PathBuf,
+        agreed: Agreed,
+    ) {
+        if let Err(error) = self.save_beside(Saving::Settings { number, bytes }, path, agreed) {
+            self.exported(number, Err(error));
         }
+    }
+
+    /// The person kept the file that lies where the export of this number was to go.
+    pub(super) fn export_given_up(&mut self, number: u64) {
+        if self.exporting == Some(number) {
+            self.end_export();
+        }
+    }
+
+    fn end_export(&mut self) {
+        self.exporting = None;
+        self.graphics_form
+            .take_if(|form| matches!(form, GraphicsForm::ExportPath { .. }));
     }
 
     /// Reads larp's settings export at `path` beside the window.
@@ -247,7 +260,7 @@ impl Worker {
         if self.exporting != Some(number) {
             return;
         }
-        self.exporting = None;
+        self.end_export();
         match result {
             Ok(path) => {
                 let saved = display_path(&path);

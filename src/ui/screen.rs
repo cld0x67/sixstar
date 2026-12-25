@@ -71,6 +71,17 @@ pub struct Screen {
     pub no_backup: Option<String>,
     /// The question about larp settings changed in the game or another program.
     pub changes: Box<ChangesQuestion>,
+    /// The question whether a save replaces the file that lies at its place.
+    pub replacing: Option<ReplaceQuestion>,
+}
+
+/// Whether a save replaces the file that lies at its place, a question over every page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplaceQuestion {
+    /// Counts the questions, so that each is asked and answered once.
+    pub number: i32,
+    pub title: String,
+    pub text: String,
 }
 
 impl Default for Screen {
@@ -106,6 +117,7 @@ impl Default for Screen {
             play_time: None,
             no_backup: None,
             changes: Box::default(),
+            replacing: None,
         }
     }
 }
@@ -1811,6 +1823,8 @@ pub struct Logs {
     pub comparing: bool,
     /// The chosen game's report, and its last copy or save.
     pub report: Report,
+    /// No desktop dialog opened to save the report in, so the path is typed for this reason.
+    pub typing_report: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2291,6 +2305,12 @@ pub enum Event {
     ToggleCompare,
     /// SAVE of the report: the desktop's save dialog chooses where its ZIP goes.
     SaveReport,
+    /// A path typed for the report where no desktop dialog opened.
+    ReportPath(String),
+    /// The box for that path closes without one.
+    StopReportPath,
+    /// The answer to the [`ReplaceQuestion`] of this number: `true` replaces the file.
+    AnswerReplace(i32, bool),
     /// The person pressed CLEAR on the Storage page and confirmed the question.
     ClearStorage(StorageClear),
     /// Opens the folder of this part of the data folder.

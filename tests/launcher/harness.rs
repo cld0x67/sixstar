@@ -463,6 +463,7 @@ impl Run {
                 user: "zebra".to_owned(),
                 host: "stripes".to_owned(),
                 home: home.root.clone(),
+                folders: Vec::new(),
             },
             look_up: setup.look_up,
             install_build: setup.install_build,

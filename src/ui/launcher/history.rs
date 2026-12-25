@@ -1,11 +1,11 @@
 //! Run history in the launcher: the data folder's record for Play's strip and the Logs page, the
 //! sessions and their comparison, and the report of a row opened in place.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+#[cfg(any(target_os = "linux", windows))]
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 #[cfg(any(target_os = "linux", windows))]
 use std::time::Duration;
@@ -19,9 +19,8 @@ use crate::ui::screen::{
 };
 use crate::ui::words;
 
+use super::place::{Agreed, Saving};
 use super::{Log, Message, Page, Worker, deliver, log_end};
-
-static TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// How long a time on show, as in "2 minutes ago", holds.
 #[cfg(any(target_os = "linux", windows))]
@@ -125,6 +124,7 @@ impl Worker {
     /// Lets go of the opened report: one still being made is dropped once it is there.
     pub(super) fn close_report(&mut self) {
         self.screen.logs.report = Report::default();
+        self.screen.logs.typing_report = None;
         self.report_zip = None;
         self.report_open = self.report_open.wrapping_add(1);
     }
@@ -299,7 +299,10 @@ impl Worker {
             .map_or_else(|| self.more.clone(), |state| state.settings().clone());
         self.keep(&mut settings);
         let pc = self.pc_facts();
-        let person = self.parts.person.clone();
+        let person = self
+            .parts
+            .person
+            .with_folders_of(&settings, Some(data.path()));
         let sources: Vec<String> = self
             .more
             .sources
@@ -367,40 +370,62 @@ impl Worker {
         }
     }
 
+    /// The ZIP of the opened report, while no save of it is under way.
+    fn report_to_write(&mut self) -> Option<Vec<u8>> {
+        let ReportState::Ready(report) = &mut self.screen.logs.report.state else {
+            return None;
+        };
+        let zip = self
+            .report_zip
+            .clone()
+            .filter(|_| !report.saving && !self.choosing)?;
+        report.note = None;
+        Some(zip)
+    }
+
     /// SAVE of an opened report: asks the desktop where its ZIP goes. The dialog takes this very
     /// report along, whatever game is chosen before it is answered.
     pub(super) fn ask_save_report(&mut self) {
-        let ReportState::Ready(report) = &mut self.screen.logs.report.state else {
-            return;
-        };
-        let Some(zip) = self
-            .report_zip
-            .as_ref()
-            .filter(|_| !report.saving && !self.choosing)
-        else {
-            return;
-        };
-        report.note = None;
-        self.report_to_save = Some((self.report_open, zip.clone()));
-        self.choose(Choice::ReportSave);
+        if let Some(zip) = self.report_to_write() {
+            self.report_to_save = Some((self.report_open, zip));
+            self.choose(Choice::ReportSave);
+        }
     }
 
-    /// Writes the report the save dialog was opened for to the place chosen in it.
+    /// Writes the report the save dialog was opened for to the place chosen in it. Where no dialog
+    /// opened the person types the path.
     pub(super) fn report_place_chosen(&mut self, answer: Result<Option<PathBuf>, PortalError>) {
         let Some((number, zip)) = self.report_to_save.take() else {
             return;
         };
         match answer {
             Ok(None) => {}
-            Ok(Some(path)) => self.start_save_report(number, zip, path),
+            Ok(Some(path)) => self.save_report(number, zip, path, Agreed::WhatLiesThere),
             Err(error) => {
                 self.log("the desktop's window to save in", &error);
-                let note = ReportNote {
-                    text: words::REPORT_DIALOG_FAILED.to_owned(),
-                    failed: true,
-                };
-                self.note_report(number, note);
+                if number == self.report_open {
+                    self.screen.logs.typing_report = Some(self.unopened_chooser(&error));
+                }
             }
+        }
+    }
+
+    /// A path typed for the opened report where no save dialog opened.
+    pub(super) fn report_place_typed(&mut self, text: &str) {
+        if text.is_empty() {
+            self.screen.logs.typing_report = None;
+        } else if let Some(zip) = self.report_to_write() {
+            self.save_report(self.report_open, zip, PathBuf::from(text), Agreed::Nothing);
+        }
+    }
+
+    /// The person kept the file that lies where the report opened as `number` was to go.
+    pub(super) fn report_given_up(&mut self, number: u64) {
+        if number == self.report_open
+            && let ReportState::Ready(report) = &mut self.screen.logs.report.state
+        {
+            report.saving = false;
+            self.screen.logs.typing_report = None;
         }
     }
 
@@ -411,25 +436,18 @@ impl Worker {
         {
             report.saving = false;
             report.note = Some(note);
+            self.screen.logs.typing_report = None;
         }
     }
 
     /// Writes the ZIP of the report opened as `number` to `path` beside the window.
-    fn start_save_report(&mut self, number: u64, zip: Vec<u8>, path: PathBuf) {
+    pub(super) fn save_report(&mut self, number: u64, zip: Vec<u8>, path: PathBuf, agreed: Agreed) {
         if number == self.report_open
             && let ReportState::Ready(report) = &mut self.screen.logs.report.state
         {
             report.saving = true;
         }
-        let sender = self.sender.clone();
-        let spawned = thread::Builder::new()
-            .name("report save".to_owned())
-            .spawn(move || {
-                let result = write_whole(&path, &zip).map(|()| path);
-                deliver(&sender, Message::ReportSaved(number, result));
-            });
-        if let Err(error) = spawned {
-            self.log("the report save thread", &error);
+        if let Err(error) = self.save_beside(Saving::Report { number, zip }, path, agreed) {
             self.report_saved(number, Err(error));
         }
     }
@@ -565,52 +583,4 @@ fn build_settings(data: &DataFolder, settings: &Settings) -> Vec<(String, String
 #[cfg(not(any(target_os = "linux", windows)))]
 fn build_settings(_data: &DataFolder, _settings: &Settings) -> Vec<(String, String)> {
     Vec::new()
-}
-
-/// Writes `bytes` whole to `path`, through a new file beside it and one rename, so that a kill
-/// or a full disk leaves either the old file or the whole new one and no partial file.
-pub(super) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if path.file_name().is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "it has no file name",
-        ));
-    }
-    let parent = path
-        .parent()
-        .filter(|folder| !folder.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if path.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::IsADirectory,
-            "it is a folder",
-        ));
-    }
-    let sequence = TEMP.fetch_add(1, Ordering::Relaxed);
-    let temporary = parent.join(format!(
-        ".sixstar-export-{}-{sequence}.tmp",
-        std::process::id()
-    ));
-    let written = (|| -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, path)
-    })();
-    // The file is in its place whole by now. A folder that cannot be opened or flushed, as one
-    // the person may write to and not read, takes nothing from that.
-    #[cfg(target_os = "linux")]
-    if written.is_ok()
-        && let Ok(folder) = fs::File::open(parent)
-    {
-        drop(folder.sync_all());
-    }
-    if written.is_err() {
-        drop(fs::remove_file(&temporary));
-    }
-    written
 }

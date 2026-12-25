@@ -755,6 +755,35 @@ fn export_writes_the_file_whole_and_says_where_it_lies() {
         })
     });
     assert!(!home.root.join("not-there").exists());
+
+    // A file of the person's own is asked about first, and stays unless they say yes.
+    fs::write(&target, "a file of their own").expect("write their file");
+    for is_agreed in [false, true] {
+        run.handle(Event::Export);
+        run.until("the typed export path", |screen| {
+            matches!(form_of(screen), Some(GraphicsForm::ExportPath { .. }))
+        });
+        run.handle(Event::ExportPath(target.to_string_lossy().into_owned()));
+        let asked = run.until("the question", |screen| screen.replacing.is_some());
+        let question = asked.replacing.expect("a question");
+        assert_eq!(
+            (&*question.title, &*question.text),
+            (
+                "Replace larp-settings-export.ini?",
+                "The one in ~/exports is lost for good."
+            )
+        );
+        assert_eq!(
+            fs::read_to_string(&target).expect("their file"),
+            "a file of their own"
+        );
+        run.handle(Event::AnswerReplace(question.number, is_agreed));
+        let answered = run.until("the answer", |screen| {
+            screen.replacing.is_none() && form_of(screen).is_none()
+        });
+        assert_eq!(answered.more.graphics.notice.is_some(), is_agreed);
+    }
+    assert_eq!(fs::read(&target).expect("the export"), bytes);
 }
 
 /// graphics.md: after a game ends with changed settings the question asks once for the save set

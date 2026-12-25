@@ -2361,9 +2361,8 @@ pub(crate) fn fix_changes(setting: &Setting) -> String {
     format!("{label}: {value}")
 }
 
-/// R14, once the report of a crash is on the clipboard.
-pub(crate) const REPORT_COPIED: &str = "Copied, with your user name, computer name and home \
-                                        folder removed where found. Check it before sharing.";
+/// Once a report is on the clipboard.
+pub(crate) const REPORT_COPIED: &str = "Report copied.";
 
 /// The tip of the last game's average frames, which stand beside it.
 pub(crate) fn last_frames(lowest: u32) -> String {
@@ -3981,8 +3980,19 @@ pub(crate) fn report_saved(path: &Path, home: Option<&Path>) -> String {
     format!("Report saved to {}.", shown_path(path, home))
 }
 
-/// Why a report could not be saved: no window to choose where in opened.
-pub(crate) const REPORT_DIALOG_FAILED: &str = "Couldn't open the save dialog.";
+/// The question whether a save replaces the file at `path`: its title and its text.
+pub(crate) fn replace_question(path: &Path, home: Option<&Path>) -> (String, String) {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let title = format!("Replace {}?", shown_path(Path::new(name), None));
+    let text = match path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+    {
+        Some(folder) => format!("The one in {} is lost for good.", shown_path(folder, home)),
+        None => "The one there now is lost for good.".to_owned(),
+    };
+    (title, text)
+}
 
 /// Why a report could not be saved.
 pub(crate) fn report_failed(error: &io::Error) -> String {

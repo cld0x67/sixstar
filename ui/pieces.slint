@@ -236,6 +236,13 @@ export component ProblemLine inherits Rectangle {
     }
 }
 
+/// Stands beside what hands a report on, before anybody presses it. Its owner gives it a width.
+export component ShareNotice inherits ProblemLine {
+    text: "Logs can still name you. Check and clean them before sharing.";
+    calm: true;
+    remark: true;
+}
+
 /// What a card is doing now, with a spinner before it unless something else shows how far it is.
 export component WorkLine inherits HorizontalLayout {
     in property <string> text;

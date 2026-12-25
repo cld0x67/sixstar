@@ -7,7 +7,7 @@ import {
     TextButton
 } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
-import { Badge, IconButton, StateGlyph, TipSpot, ToggleTile } from "pieces.slint";
+import { Badge, IconButton, ShareNotice, StateGlyph, TipSpot, ToggleTile } from "pieces.slint";
 import { Stars } from "stars.slint";
 import { BuildSheet, BuildsView, PlayedBuild, Scroller } from "builds.slint";
 import {
@@ -522,8 +522,9 @@ component CrashPanel inherits Rectangle {
     private property <length> line: 17 * Size.px;
     private property <bool> fixable: MainView.fix-changes != "";
     private property <length> left: self.pad + 6 * Size.px;
-    /// What the panel takes around the part that scrolls: its title, and the room under it.
-    private property <length> head: max(32 * Size.px, title.preferred-height + 10 * Size.px);
+    /// What the panel takes around the part that scrolls: its title with what to know before the
+    /// report is handed on, and the room under it.
+    private property <length> head: notice.y + notice.height + 4 * Size.px - self.pad / 2;
     private property <length> around: self.pad / 2 + self.head + self.pad;
     private property <length> content: copied.y + copied.height;
 
@@ -598,6 +599,13 @@ component CrashPanel inherits Rectangle {
         activated => {
             MainView.open-full-log();
         }
+    }
+
+    notice := ShareNotice {
+        x: root.left;
+        y: root.pad / 2 + max(32 * Size.px, title.preferred-height + 10 * Size.px);
+        // Clear of the tips that open under the two buttons.
+        width: copy.x - self.x - 30 * Size.px;
     }
 
     body := Scroller {
