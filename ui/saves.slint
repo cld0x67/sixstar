@@ -177,6 +177,8 @@ component CardChevron inherits Rectangle {
 /// A box to type a card's name in, in place of the name. Escape closes it without renaming.
 component NameBox inherits FocusScope {
     in property <string> name;
+    /// 0 none, 1 the given name of a new set, 2 renaming.
+    in property <int> mode;
 
     callback accepted();
     callback cancelled();
@@ -226,6 +228,13 @@ component NameBox inherits FocusScope {
         input.take-typing();
         FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y, self.height);
     }
+
+    // A box that changes from naming a new set to renaming, or back, starts with its name selected.
+    changed mode => {
+        if (root.mode != 0) {
+            input.take-typing();
+        }
+    }
 }
 
 /// One backup, which opens downwards to its COPY, EXPORT and DELETE. Its RESTORE stays at its
@@ -263,8 +272,9 @@ component BackupCard inherits Rectangle {
     open-control := Control {
         x: 0;
         y: 0;
-        width: root.width;
-        height: root.panel-height;
+        // Up to its RESTORE button, which keeps the pointer and the keyboard for itself.
+        width: restore.x;
+        height: root.header-height;
         // PLACEHOLDER(copy): what a screen reader calls a backup card, and says of it.
         name: "Backup " + root.receipt.set + " from " + root.receipt.date;
         accessible-description: root.receipt.detail;
@@ -490,6 +500,10 @@ component SetCard inherits Rectangle {
     private property <bool> open: SavesView.open-card == root.card.key;
     private property <bool> narrow: Size.small > 0.5;
     private property <bool> can: SavesView.can-change;
+    // Its click area: beside its own controls, which keep the pointer for themselves.
+    private property <length> open-width: root.naming
+        ? root.text-x
+        : root.card.use_right ? use-button.x : root.width;
     private property <length> text-x: Size.at(26, 30);
     private property <length> inset: Size.at(12, 16);
     private property <length> gap: 10 * Size.px;
@@ -561,8 +575,8 @@ component SetCard inherits Rectangle {
     open-control := Control {
         x: 0;
         y: 0;
-        width: root.width;
-        height: root.panel-height;
+        width: root.open-width;
+        height: root.header-height;
         // PLACEHOLDER(copy): what a screen reader calls a set card, and says of it.
         name: root.card.title;
         accessible-description: root.card.second;
@@ -635,6 +649,7 @@ component SetCard inherits Rectangle {
             width: root.name-width;
             // PLACEHOLDER(copy): what a screen reader calls a set's name box.
             name: "Set name";
+            mode: root.card.naming;
             enabled: root.can;
             accepted => {
                 SavesView.card-rename(SavesView.request,root.card.receipt, SavesView.naming-draft);

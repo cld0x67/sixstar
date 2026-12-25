@@ -1079,6 +1079,14 @@ fn hold_the_saves_read_for(run: &mut Run, home: &Home, act: impl FnOnce(&mut Run
     lock
 }
 
+/// The target of a card's `named:<digest>` receipt, as the page's card action hands it over.
+fn named_target(receipt: &str) -> SetTarget {
+    match SetTarget::from_receipt(receipt) {
+        Some(target @ SetTarget::Named(_)) => target,
+        other => panic!("not a named set's receipt: {receipt} ({other:?})"),
+    }
+}
+
 fn lock_game(home: &Home) -> fs::File {
     let lock = fs::File::options()
         .read(true)
@@ -1524,7 +1532,7 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
 
     run.handle(Event::Saves(
         copied.saves.request,
-        SaveAction::Rename(SetTarget::Named(copy.receipt.clone()), "Run A".into()),
+        SaveAction::Rename(named_target(&copy.receipt), "Run A".into()),
     ));
     let named = run.until("a renamed set", |screen| {
         screen
@@ -1542,7 +1550,7 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
         .expect("Run A");
     run.handle(Event::Saves(
         named.saves.request,
-        SaveAction::RenameStart(SetTarget::Named(run_a.receipt.clone())),
+        SaveAction::RenameStart(named_target(&run_a.receipt)),
     ));
     let renaming = run.until("the rename box", |screen| {
         screen
@@ -1553,7 +1561,7 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
     });
     run.handle(Event::Saves(
         renaming.saves.request,
-        SaveAction::Rename(SetTarget::Named(run_a.receipt.clone()), String::new()),
+        SaveAction::Rename(named_target(&run_a.receipt), String::new()),
     ));
     let empty = run.until("an empty name refused", |screen| {
         screen.saves.sets.iter().any(|card| {
@@ -1564,7 +1572,7 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
     });
     run.handle(Event::Saves(
         empty.saves.request,
-        SaveAction::CancelNaming(SetTarget::Named(run_a.receipt.clone())),
+        SaveAction::CancelNaming(named_target(&run_a.receipt)),
     ));
     let closed =
         run.until("the rename box closed", |screen| {
@@ -1575,7 +1583,7 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
 
     run.handle(Event::Saves(
         closed.saves.request,
-        SaveAction::Copy(SetTarget::Named(run_a.receipt.clone())),
+        SaveAction::Copy(named_target(&run_a.receipt)),
     ));
     let second = run.until("a second copy", |screen| {
         screen
@@ -1593,10 +1601,7 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
         .expect("the second copy");
     run.handle(Event::Saves(
         second.saves.request,
-        SaveAction::Rename(
-            SetTarget::Named(second_card.receipt.clone()),
-            "run a".into(),
-        ),
+        SaveAction::Rename(named_target(&second_card.receipt), "run a".into()),
     ));
     let taken = run.until("a taken name refused", |screen| {
         screen
@@ -1615,7 +1620,7 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
     assert!(taken_card.rename_problem.contains("taken"));
     run.handle(Event::Saves(
         taken.saves.request,
-        SaveAction::CancelNaming(SetTarget::Named(second_card.receipt)),
+        SaveAction::CancelNaming(named_target(&second_card.receipt)),
     ));
     let kept = run.until("given name kept", |screen| {
         screen
@@ -1628,7 +1633,7 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
     fs::write(folder.join("slot"), b"changed-longer").unwrap();
     run.handle(Event::Saves(
         kept.saves.request,
-        SaveAction::Export(SetTarget::Named(run_a.receipt.clone())),
+        SaveAction::Export(named_target(&run_a.receipt)),
     ));
     let typing = run.until("the export path box", |screen| {
         screen
@@ -1705,7 +1710,7 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
     assert_eq!(imported.saves.open, imported_card.key);
     run.handle(Event::Saves(
         imported.saves.request,
-        SaveAction::CancelNaming(SetTarget::Named(imported_card.receipt.clone())),
+        SaveAction::CancelNaming(named_target(&imported_card.receipt)),
     ));
     let after_import = run.until("the imported name kept", |screen| {
         screen
@@ -1755,7 +1760,7 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
 
     run.handle(Event::Saves(
         refused.saves.request,
-        SaveAction::Use(SetTarget::Named(run_a.receipt.clone())),
+        SaveAction::Use(named_target(&run_a.receipt)),
     ));
     let asked = run.until("the use question", |screen| screen.saves.question.is_some());
     let question = asked.saves.question.clone().expect("the question");
@@ -1771,7 +1776,7 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
     });
     run.handle(Event::Saves(
         cancelled.saves.request,
-        SaveAction::Use(SetTarget::Named(run_a.receipt.clone())),
+        SaveAction::Use(named_target(&run_a.receipt)),
     ));
     let asked = run.until("the use question again", |screen| {
         screen.saves.question.is_some()
@@ -1819,7 +1824,7 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
         .expect("the second copy");
     run.handle(Event::Saves(
         moved.saves.request,
-        SaveAction::Delete(SetTarget::Named(victim.receipt)),
+        SaveAction::Delete(named_target(&victim.receipt)),
     ));
     let deleting = run.until("the delete question", |screen| {
         screen.saves.question.is_some()
@@ -1956,11 +1961,12 @@ fn deleting_a_builds_own_set_asks_about_its_play_and_refuses_a_changed_tree() {
     .unwrap();
     run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(true)));
     let changed = run.until("the changed tree refused", |screen| {
-        screen
-            .saves
-            .sets
-            .iter()
-            .any(|card| card.title == own_title && card.problem.contains("changed"))
+        screen.saves.state == SaveState::Ready
+            && screen
+                .saves
+                .sets
+                .iter()
+                .any(|card| card.title == own_title && card.problem.contains("changed"))
     });
     assert!(changed.saves.private);
     assert!(
@@ -2074,7 +2080,7 @@ fn stale_or_changed_clicks_never_remove_another_set_and_a_held_lock_refuses() {
 
     run.handle(Event::Saves(
         stale.saves.request,
-        SaveAction::Delete(SetTarget::Named(first.receipt.clone())),
+        SaveAction::Delete(named_target(&first.receipt)),
     ));
     let asked = run.until("the delete question", |screen| {
         screen.saves.question.is_some()
@@ -2108,7 +2114,7 @@ fn stale_or_changed_clicks_never_remove_another_set_and_a_held_lock_refuses() {
     let lock = lock_game(&home);
     run.handle(Event::Saves(
         refused.saves.request,
-        SaveAction::Delete(SetTarget::Named(second.receipt)),
+        SaveAction::Delete(named_target(&second.receipt)),
     ));
     let asked = run.until("the delete question with the lock held", |screen| {
         screen.saves.question.is_some()
@@ -2181,7 +2187,7 @@ fn a_link_in_a_named_set_names_its_folder_and_a_retry_deletes_it() {
         .expect("the copy");
     run.handle(Event::Saves(
         copied.saves.request,
-        SaveAction::CancelNaming(SetTarget::Named(card.receipt.clone())),
+        SaveAction::CancelNaming(named_target(&card.receipt)),
     ));
     let kept = run.until("named", |screen| {
         screen
@@ -2200,16 +2206,17 @@ fn a_link_in_a_named_set_names_its_folder_and_a_retry_deletes_it() {
     symlink("/nowhere", files.join("saves/link")).unwrap();
     run.handle(Event::Saves(
         kept.saves.request,
-        SaveAction::Delete(SetTarget::Named(card.receipt.clone())),
+        SaveAction::Delete(named_target(&card.receipt)),
     ));
     let asked = run.until("delete asked", |screen| screen.saves.question.is_some());
     run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(true)));
     let refused = run.until("the link refused", |screen| {
-        screen.saves.sets.iter().any(|set| {
-            set.receipt == card.receipt
-                && set.problem.contains("Remove links")
-                && set.problem.contains(&format!("named/{number}"))
-        })
+        screen.saves.state == SaveState::Ready
+            && screen.saves.sets.iter().any(|set| {
+                set.receipt == card.receipt
+                    && set.problem.contains("Remove links")
+                    && set.problem.contains(&format!("named/{number}"))
+            })
     });
     assert!(files.exists());
     assert!(
@@ -2222,7 +2229,7 @@ fn a_link_in_a_named_set_names_its_folder_and_a_retry_deletes_it() {
     fs::remove_file(files.join("saves/link")).unwrap();
     run.handle(Event::Saves(
         refused.saves.request,
-        SaveAction::Delete(SetTarget::Named(card.receipt.clone())),
+        SaveAction::Delete(named_target(&card.receipt)),
     ));
     let asked = run.until("delete asked again", |screen| {
         screen.saves.question.is_some()
@@ -2282,7 +2289,7 @@ fn export_and_import_ask_the_desktop_with_their_names_and_choices() {
         .expect("the copy");
     run.handle(Event::Saves(
         copied.saves.request,
-        SaveAction::Rename(SetTarget::Named(card.receipt), "Run A".into()),
+        SaveAction::Rename(named_target(&card.receipt), "Run A".into()),
     ));
     let named = run.until("Run A", |screen| {
         screen
@@ -2301,7 +2308,7 @@ fn export_and_import_ask_the_desktop_with_their_names_and_choices() {
 
     run.handle(Event::Saves(
         named.saves.request,
-        SaveAction::Export(SetTarget::Named(run_a.receipt)),
+        SaveAction::Export(named_target(&run_a.receipt)),
     ));
     assert_eq!(
         asked.recv().expect("the save window was asked"),
@@ -2349,7 +2356,7 @@ fn export_and_import_ask_the_desktop_with_their_names_and_choices() {
         .expect("the imported set");
     run.handle(Event::Saves(
         imported.saves.request,
-        SaveAction::CancelNaming(SetTarget::Named(imported_card.receipt)),
+        SaveAction::CancelNaming(named_target(&imported_card.receipt)),
     ));
     let settled = run.until("named", |screen| {
         screen.saves.sets.iter().all(|set| set.naming == 0)

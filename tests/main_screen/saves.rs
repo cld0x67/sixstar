@@ -807,7 +807,14 @@ fn typed_paths_take_enter_escape_and_the_chooser_again() {
     );
 
     opened.display(&sets_page());
+    assert!(
+        !opened
+            .controls()
+            .iter()
+            .any(|node| node.name == "Choose export path")
+    );
     opened.display(&export);
+    assert_eq!(opened.focused().as_deref(), Some("Export path"));
     opened.headless.press(Key::Escape);
     assert_eq!(
         opened.events(),

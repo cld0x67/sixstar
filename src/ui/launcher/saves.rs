@@ -633,11 +633,9 @@ impl Worker {
                 self.screen.saves.state = SaveState::Working;
                 return;
             }
-            // An open box or question keeps the list it is about still until it closes.
-            if self.saves.question.is_some()
-                || self.saves.typing.is_some()
-                || self.saves.naming.is_some()
-            {
+            // An open question or typed path box holds the list until it closes; a card's name box
+            // follows its card's key and record, so a refresh keeps it on a card that still stands.
+            if self.saves.question.is_some() || self.saves.typing.is_some() {
                 return;
             }
             // On the Mods page the read waits until the person leaves it: their click must not find

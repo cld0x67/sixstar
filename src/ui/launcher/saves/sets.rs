@@ -19,7 +19,7 @@ use crate::ui::{
     SetTarget, words,
 };
 
-// PLACEHOLDER(copy): a click on a card whose set changed or went before it was answered.
+// PLACEHOLDER(copy): a set card whose set changed or went, or whose click came from an older list.
 pub(super) const CHANGED_SET: &str = "The saves changed. Try again.";
 
 /// What a job of the save sets carries beyond the old ones.
@@ -52,6 +52,7 @@ pub(super) enum Outcome {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Naming {
+    /// The named set's identity digest, without its `named:` receipt prefix.
     receipt: String,
     key: String,
     /// 1 the given name of a new set, 2 renaming.
@@ -182,6 +183,7 @@ pub(super) fn refusal(error: &SetError, folder: Option<&Path>, home: Option<&Pat
         // PLACEHOLDER(copy): an export or import path that is not a full path.
         SetError::Path => "Enter a full path.".to_owned(),
         SetError::Archive(error) => archive_refusal(error),
+        SetError::Saves(Error::Changed) => CHANGED_SET.to_owned(),
         SetError::Saves(error) => saves_refusal(error, folder, home),
     }
 }
@@ -558,13 +560,12 @@ impl Worker {
         );
         if refresh {
             self.refresh_saves();
-        } else {
-            self.screen.saves.state = if self.saves.blocked.is_some() {
-                SaveState::Missing
-            } else {
-                SaveState::Ready
-            };
         }
+        self.screen.saves.state = if self.saves.blocked.is_some() {
+            SaveState::Missing
+        } else {
+            SaveState::Ready
+        };
     }
 
     fn stale_sets(&mut self) {
@@ -1378,14 +1379,16 @@ impl Worker {
             }
             for named in &self.saves.named {
                 let key = named_key(named);
-                let receipt = format!("named:{}", named.identity());
+                let identity = named.identity();
+                let receipt = format!("named:{identity}");
                 let phrase = self.origin_phrase(named, now);
                 let second = format!("{}  /  {phrase}", crate::ui::saves::size(named.bytes));
+                // The box belongs to this very record; one whose record changed closes it.
                 let mode = self
                     .saves
                     .naming
                     .as_ref()
-                    .filter(|naming| naming.receipt == receipt && naming.key == key)
+                    .filter(|naming| naming.receipt == identity && naming.key == key)
                     .map_or(0, |naming| naming.mode);
                 let bad = self.saves.problems.get(&key).cloned().unwrap_or_default();
                 let (rename_problem, problem) = if mode != 0 {
