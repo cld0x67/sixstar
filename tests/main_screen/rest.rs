@@ -604,10 +604,16 @@ fn a_change_that_cannot_be_used_says_so_beside_its_row() {
 /// shortest and the longest crash text.
 #[test]
 fn the_confirmation_after_copy_stands_wholly_in_view() {
+    // The longest step, a backup that failed and the red line over the page.
+    let mut everything = screens::crash_with_a_step();
+    everything.no_backup =
+        Some("Not enough room for the backup. Free up space and try again.".into());
+    everything.more.advanced.sandbox_off = true;
     let crashes = [
         ("no sentences", screens::crash()),
         ("the short cause", screens::known_crash()),
         ("the longest step", screens::crash_with_a_step()),
+        ("all there can be", everything),
     ];
     let opened = Opened::new(&screens::crash(), SIZES[0]);
     // A panel with room for all of it has nothing to turn out of view.

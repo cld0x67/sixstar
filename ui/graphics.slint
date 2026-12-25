@@ -595,16 +595,22 @@ component GraphicsRow inherits Rectangle {
     in property <bool> handoff-undo;
     /// Why a custom row's value box refused what was typed, while it is that row's.
     in property <string> row-refusal;
+    /// Counts the times the list was moved.
+    in property <int> moves;
     private property <bool> named-wanted: false;
     private property <bool> named-wanted-undo: false;
     /// The row's undo button holds the keyboard: the row reports when the button goes.
     private property <bool> undo-focused: false;
     private property <bool> wants-named: root.named-wanted
         && root.handoff-name == root.item.name;
-    private property <bool> wants-control: root.wants-named
-        && (!root.named-wanted-undo || !root.item.undo || root.item.proton);
-    private property <bool> wants-undo: root.wants-named && root.named-wanted-undo
-        && root.item.undo && !root.item.proton;
+    /// The row has an undo button or a bin, and nothing else the keyboard can stand on.
+    private property <bool> has-secondary: (root.item.undo || root.item.remove) && !root.item.proton;
+    private property <bool> only-secondary: root.has-secondary
+        && root.item.control == GraphicsControlKind.none
+        && (root.item.kind != GraphicsRowKind.custom || root.item.dimmed);
+    private property <bool> wants-undo: root.wants-named && root.has-secondary
+        && (root.named-wanted-undo || root.only-secondary);
+    private property <bool> wants-control: root.wants-named && !root.wants-undo;
 
     callback got-focus();
     callback got-undo-focus();
@@ -627,7 +633,7 @@ component GraphicsRow inherits Rectangle {
     }
 
     changed item => {
-        if (root.undo-focused && !(root.item.undo && !root.item.proton)) {
+        if (root.undo-focused && !root.has-secondary) {
             root.undo-focused = false;
             root.undo-gone();
         }
@@ -975,6 +981,7 @@ component GraphicsRow inherits Rectangle {
         // Hidden on every other row, whose own control the keyboard is meant for.
         wanted: self.visible && (root.wanted || root.wants-control);
         secondary-wanted: self.visible && (root.undo-wanted || root.wants-undo);
+        moves: root.moves;
         submit(value) => {
             root.set-custom-value(root.item.name, value);
         }
@@ -1292,8 +1299,18 @@ component GroupChips inherits FocusScope {
                 accessible-label: "Groups";
 
                 for group[index] in root.groups: GroupChip {
+                    /// How far the row is moved with this chip in its middle.
+                    property <length> middle: self.x - (box.width - self.width) / 2;
+
                     function show-whole() {
-                        root.scroll-to(self.x - (box.width - self.width) / 2);
+                        root.scroll-to(self.middle);
+                    }
+
+                    // The window or the groups before it changed their size.
+                    changed middle => {
+                        if (self.shown) {
+                            self.show-whole();
+                        }
                     }
 
                     name: group.name;
@@ -1309,9 +1326,11 @@ component GroupChips inherits FocusScope {
                             }
                         }
                     }
+                    // One made as the shown one is no change.
                     init => {
                         if (self.shown) {
                             root.at = index;
+                            self.show-whole();
                         }
                     }
                     came => {
@@ -1463,6 +1482,10 @@ export component GraphicsSection inherits Rectangle {
     /// Where the keyboard goes once the rows that replace a removed row are there.
     private property <string> pending-name: "";
     private property <bool> pending-undo: false;
+    /// The first of the rows the person removed one after the other that still stand here, or -1.
+    private property <int> leaving-from: -1;
+    /// Counts the times the list was moved.
+    private property <int> moves;
     private property <PresetFormKind> last-form: PresetFormKind.none;
     private property <bool> form-open: root.form != PresetFormKind.none;
     /// The title's buttons stand side by side, 34 px from one to the next.
@@ -1823,6 +1846,7 @@ export component GraphicsSection inherits Rectangle {
             ring-room: root.ring-room;
             moved => {
                 root.pressed-group = "";
+                root.moves += 1;
             }
 
             for entry[index] in root.rows: GraphicsRow {
@@ -1852,6 +1876,7 @@ export component GraphicsSection inherits Rectangle {
                 }
                 wanted: index == root.wanted-row;
                 undo-wanted: index == root.wanted-undo-row;
+                moves: root.moves;
                 handoff-name: root.handoff-name;
                 handoff-undo: root.handoff-undo;
                 locked: root.locked;
@@ -2026,6 +2051,7 @@ export component GraphicsSection inherits Rectangle {
         root.handoff-undo = name != "" && undo;
         root.pending-name = "";
         root.pending-undo = false;
+        root.leaving-from = -1;
         root.maybe-reveal();
     }
 
@@ -2080,15 +2106,31 @@ export component GraphicsSection inherits Rectangle {
         if (row < 0 || row >= root.rows.length) {
             return;
         }
+        root.wanted-row = -1;
+        root.wanted-undo-row = -1;
+        root.leave-row(row);
+    }
+
+    /// `row` goes: the keyboard moves to the stop after it, or to the one before all rows that are
+    /// on their way out, and is remembered by its row's name for the rows that replace these.
+    function leave-row(row: int) {
+        if (root.leaving-from < 0 || row < root.leaving-from) {
+            root.leaving-from = row;
+        }
+        let next = root.rows[row].next-focus;
+        let target = next >= 0 ? next : root.rows[root.leaving-from].prev-focus;
         root.pending-name = "";
         root.pending-undo = false;
-        let next = root.rows[row].next-focus;
-        let target = next >= 0 ? next : root.rows[row].prev-focus;
         if (target >= 0 && target < root.rows.length) {
-            let target-row = root.rows[target];
-            root.pending-name = target-row.name;
-            root.pending-undo = false;
-            root.wanted-row = target;
+            // An own setting that is left out has nothing but its bin.
+            let undo = !root.has-control(target) && root.has-secondary(target);
+            root.pending-name = root.rows[target].name;
+            root.pending-undo = undo;
+            if (undo) {
+                root.wanted-undo-row = target;
+            } else {
+                root.wanted-row = target;
+            }
             list.ensure-row-visible(target, ScrollBehavior.instant);
         }
     }
@@ -2117,6 +2159,10 @@ export component GraphicsSection inherits Rectangle {
             return false;
         }
         Press.by-pointer = false;
+        // The person goes on from here, whatever a row that is on its way out had picked.
+        root.pending-name = "";
+        root.pending-undo = false;
+        root.leaving-from = -1;
         root.aim(row, undo);
         return true;
     }
@@ -2172,20 +2218,7 @@ export component GraphicsSection inherits Rectangle {
         if (!item.undo && !item.remove) {
             return;
         }
-        let next = item.next-focus;
-        let target = next >= 0 ? next : item.prev-focus;
-        if (target >= 0 && target < root.rows.length) {
-            let target_row = root.rows[target];
-            let undo = !root.has-control(target);
-            root.pending-name = target_row.name;
-            root.pending-undo = undo;
-            if (undo) {
-                root.wanted-undo-row = target;
-            } else {
-                root.wanted-row = target;
-            }
-            list.ensure-row-visible(target, ScrollBehavior.instant);
-        }
+        root.leave-row(row);
     }
 
     /// The keyboard was on a row's undo button and the new row data took it away: hand it to the

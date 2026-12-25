@@ -409,8 +409,9 @@ fn a_refused_preset_name_stays_in_its_field_with_the_reason_beside_it() {
             problem.edges.top >= field.bottom && problem.edges.top - field.bottom < 24.0,
             "{what}: {problem:?} not beside {field:?}"
         );
+        // The letters typed stand 8 pixels inside the field.
         assert!(
-            (problem.edges.left - field.left).abs() < 0.75,
+            (field.left - problem.edges.left - 8.0).abs() < 0.75,
             "{what}: the refusal at {:?} against the field at {field:?}",
             problem.edges
         );
@@ -1206,7 +1207,7 @@ fn the_changed_question_waits_for_another_question() {
     let screen = crate::saves::page();
     let opened = Opened::new(&screen, SIZES[0]);
     let target = "Restore Alpine saves from 2024-02-28 11:23:45 UTC";
-    let question = "Restore this backup of Alpine?";
+    let question = "Restore this backup of Alpine saves?";
     opened.headless.click(opened.control(target).edges.centre());
     opened.settle();
     opened.text(question);

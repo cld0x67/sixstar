@@ -63,7 +63,11 @@ fn on_its_thread(run: impl FnOnce() + Send + 'static) {
 }
 
 fn assert_clean(opened: &Opened, picture: &Picture, what: &str) {
-    opened.assert_tidy_in_view_cutting(what, |text| text.text.starts_with("https://"));
+    // A long address ends in dots with a tip that has all of it. In the smallest window the link's
+    // name does too on Play's card, which a screen reader says whole, as the Builds page's tip does.
+    opened.assert_tidy_in_view_cutting(what, |text| {
+        text.text.starts_with("https://") || text.text == LINK_NAME
+    });
     let texts = opened.texts();
     for (index, text) in texts.iter().enumerate() {
         if text.is_clipped
@@ -648,6 +652,9 @@ fn the_link_addresses_and_hosts_refuse_bad_input_and_report_good_input() {
     );
     assert_eq!(opened.events(), []);
     opened.headless.press(Key::Escape);
+    // The closed field makes the page shorter: the button comes back into view in the next turn.
+    opened.settle();
+    assert_eq!(opened.focused().as_deref(), Some("Add Update hosts"));
     opened
         .headless
         .click(opened.control("Add Update hosts").edges.centre());
@@ -1065,7 +1072,8 @@ fn link_build_cards_say_whether_the_larp_is_damaged_or_changed_by_its_maker() {
                 .collect();
             assert_eq!(acts, [format!("{act} {LINK_NAME}")], "{what}");
             opened.text(&format!("{} 96\u{a0}MB", act.to_uppercase()));
-            opened.assert_tidy_in_view(&what);
+            // The card's tip has the name whole where it is cut.
+            opened.assert_tidy_in_view_cutting(&what, |text| text.text == LINK_NAME);
         }
     }
 }

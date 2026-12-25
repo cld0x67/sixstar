@@ -1255,6 +1255,51 @@ fn a_removed_row_hands_the_keyboard_to_the_stop_return_to_row_picks() {
     }
 }
 
+/// The launcher takes a moment to bring the new rows. A person who undoes two rows in that moment,
+/// or goes back with Shift and Tab, still has the keyboard on a stop once they are there.
+#[test]
+fn the_keyboard_stays_with_who_is_faster_than_the_new_rows() {
+    let both = changed_frame(&[("future_one", "1"), ("future_two", "2")]);
+    let first = changed_frame(&[("future_one", "1")]);
+    let none = changed_frame(&[]);
+    let opened = Opened::new(&both, SIZES[0]);
+
+    // Undone one after the other: the stop before both.
+    opened.tab_to("Put back future_one");
+    opened.headless.press(Key::Return);
+    opened.settle();
+    opened.headless.press(Key::Return);
+    opened.settle();
+    assert_eq!(
+        opened.events(),
+        [
+            Event::UndoGraphics("future_one".into()),
+            Event::UndoGraphics("future_two".into())
+        ]
+    );
+    let stop = opened.focused();
+    assert!(
+        stop.as_ref()
+            .is_some_and(|stop| !stop.starts_with("Put back future_")),
+        "{stop:?}"
+    );
+    opened.display(&none);
+    assert_eq!(opened.focused(), stop, "after two at once");
+
+    // Back from the one before the row that goes: the keyboard stays where it was moved.
+    opened.display(&both);
+    opened.clear_focus();
+    opened.tab_to("Put back future_two");
+    opened.headless.press(Key::Return);
+    opened.settle();
+    assert_eq!(opened.focused().as_deref(), Some("Put back future_one"));
+    opened.headless.press(Key::Backtab);
+    opened.settle();
+    assert_eq!(opened.focused(), stop, "Shift and Tab");
+    opened.display(&first);
+    assert_eq!(opened.focused(), stop, "pulled back by the new rows");
+}
+
 /// graphics.md: an undo button that goes while it has the keyboard hands the keyboard to the row's
 /// own control when the new row data arrives, even after a Tab that still saw the old row; pictures
 /// of the stale undo focus and the control it lands on at both sizes.

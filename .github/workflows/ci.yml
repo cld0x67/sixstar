@@ -74,7 +74,7 @@ jobs:
         shell: bash
         env:
           TMPDIR: ${{ runner.temp }}
-        run: cargo nextest run --locked --release --all-features --no-fail-fast --lib --test main_screen --test storage --test launcher -E 'binary(main_screen) | binary(storage) | (binary(launcher) & test(storage)) | (kind(lib) & (test(storage) | test(updates)))'
+        run: cargo nextest run --locked --release --all-features --no-fail-fast --lib --test main_screen --test launcher --test storage -E 'binary(main_screen) | binary(storage) | (binary(launcher) & (test(lists) | test(presets) | test(storage))) | (kind(lib) & (test(updates) | test(storage)))'
       # A launcher test leaves a folder nobody may read, which would stop the upload: pictures only.
       - name: gather the pictures
         if: ${{ always() && runner.os == 'Linux' }}

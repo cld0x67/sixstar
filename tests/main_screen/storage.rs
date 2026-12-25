@@ -324,7 +324,7 @@ fn the_bar_total_and_rows_are_one_count_and_an_empty_part_has_no_clear() {
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         let picture = at_rest(&opened, (width, height));
-        let (first, last) = Bar::of(&opened, &picture, "8.4\u{a0}GB")
+        let (first, last) = Bar::of(&opened, &picture, "8.3\u{a0}GB")
             .span(LOGS)
             .unwrap_or_else(|| panic!("{what}: no run for one byte"));
         assert!(

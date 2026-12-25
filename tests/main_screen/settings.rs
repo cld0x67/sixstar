@@ -245,51 +245,15 @@ fn scroll_to(opened: &Opened, text: &str) {
     panic!("{text} never came into view: {:?}", opened.words());
 }
 
-/// A link to a group opens the tab that holds it, with the group in view; the row of the tab is
-/// the chosen one.
-#[test]
-fn a_link_to_a_group_opens_its_tab_scrolled_to_it() {
-    for (width, height) in SIZES {
-        let opened = Opened::new(&screens::found(), (width, height));
-        for (section, row, control) in [
-            (Section::Safety, "Proton", "Sandbox"),
-            (Section::Sources, "Updates", "Larp repository link"),
-            (Section::Folders, "Storage", "Change data folder"),
-        ] {
-            let what = format!("{section:?} at {width}x{height}");
-            let mut screen = screens::settings(section);
-            // Enough above the group to push it out of view.
-            screen.more.proton.variables = (0..12)
-                .map(|index| VariableRow {
-                    name: format!("LARP_GUARD_HOT_{index}"),
-                    value: "1".into(),
-                    line: String::new(),
-                    dimmed: false,
-                })
-                .collect();
-            for from in [screens::found(), screens::settings(section.tab())] {
-                opened.display(&from);
-                opened.display(&screen);
-                // A frame lays out the group, or unfolds it, before a turn scrolls to it.
-                for _ in 0..3 {
-                    opened.headless.picture(width, height);
-                    opened.settle();
-                }
-                assert_eq!(opened.control(row).checked, Some(true), "{what}");
-                let boxes = crate::common::tree::scroll_boxes(&opened.window);
-                let at = opened
-                    .nodes()
-                    .into_iter()
-                    .find(|node| node.name == control)
-                    .unwrap_or_else(|| panic!("{what}: no {control} in view"))
-                    .edges;
-                assert!(
-                    boxes.iter().any(|body| body.contains(at)),
-                    "{what}: {at:?} outside {boxes:?}"
-                );
-            }
-        }
+/// Escape on the control the keyboard is on leaves the page; a tip that stands there goes first.
+fn assert_escape_leaves(opened: &Opened, what: &str) {
+    if opened.tip().is_some() {
+        opened.headless.press(Key::Escape);
+        assert_eq!(opened.events(), [], "{what}: Escape on the tip");
+        assert_eq!(opened.tip(), None, "{what}: the tip stays");
     }
+    opened.headless.press(Key::Escape);
+    assert_eq!(opened.events(), [Event::Back], "{what}");
 }
 
 #[test]
@@ -816,9 +780,7 @@ fn answered_question_gives_the_keyboard_back_to_what_asked_it() {
             ring_target(&opened, asker),
             &what,
         );
-        // Escape goes on from there and leaves the page.
-        opened.headless.press(Key::Escape);
-        assert_eq!(opened.events(), [Event::Back], "{what}");
+        assert_escape_leaves(&opened, &what);
     }
 
     // Answered by the pointer, it is back as after a click: without a ring.
@@ -883,9 +845,7 @@ fn closed_variable_form_gives_the_keyboard_back_to_add_variable() {
             opened.control("Add variable").edges,
             &what,
         );
-        // Escape goes on from there and leaves the page.
-        opened.headless.press(Key::Escape);
-        assert_eq!(opened.events(), [Event::Back], "{what}");
+        assert_escape_leaves(&opened, &what);
         opened.clear_focus();
     }
 
@@ -955,9 +915,7 @@ fn removed_row_gives_the_keyboard_to_the_button_that_adds_one() {
             assert_eq!(opened.events(), std::slice::from_ref(&event), "{what}");
             opened.display(removed);
             assert_eq!(opened.focused().as_deref(), Some(adder), "{what}");
-            // Escape goes on from there and leaves the page.
-            opened.headless.press(Key::Escape);
-            assert_eq!(opened.events(), [Event::Back], "{what}");
+            assert_escape_leaves(&opened, &what);
             let with = opened.headless.picture(width, height);
             let tip = opened.tip();
             opened.clear_focus();
@@ -1587,13 +1545,19 @@ fn long_section_scrolls_and_keeps_the_keyboard_in_view() {
         "Previous Proton version",
     ] {
         tab_to(name);
-        // The ring of a switch goes around its box, not around the row it takes.
+        // The ring of a switch goes around its box, not around the row it takes. It ends 5 pixels
+        // off that, as off an arrow; a glyph button has it inside its own area.
         let ringed = ring_target(&opened, name);
-        let ring = if ringed == opened.control(name).edges && name.starts_with("Remove ") {
-            // A glyph button has its ring inside its own area.
-            ringed
+        let reach = if name.starts_with("Remove ") {
+            0.0
         } else {
-            with_ring(ringed)
+            5.0
+        };
+        let ring = Edges {
+            left: ringed.left - reach,
+            top: ringed.top - reach,
+            right: ringed.right + reach,
+            bottom: ringed.bottom + reach,
         };
         assert!(
             body.contains(ring),

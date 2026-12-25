@@ -74,6 +74,25 @@ fn scroll_control_until(opened: &Opened, name: &str) {
     panic!("the control {name} never came wholly into view");
 }
 
+/// Where the list stands is told by its group alone: the chip of the shown one is there, and whole
+/// where the row of groups is cut off.
+fn assert_shown_group_in_view(opened: &Opened, what: &str) {
+    let rail = opened.place("Settings").edges.right;
+    let chips: Vec<_> = opened
+        .places()
+        .into_iter()
+        .filter(|node| node.selected == Some(true) && node.edges.left > rail)
+        .collect();
+    assert_eq!(chips.len(), 1, "{what}: {chips:?}");
+    for row in tree::sideways_boxes(&opened.window) {
+        assert!(
+            row.contains(chips[0].edges),
+            "{what}: {:?} cut off by {row:?}",
+            chips[0]
+        );
+    }
+}
+
 fn graphics_screen(settings: &Settings) -> Screen {
     let mut screen = screens::settings(Section::Graphics);
     screen.more.advanced.lists_off = settings.lists_off;
@@ -611,6 +630,7 @@ fn a_custom_row_keeps_its_value_and_remove_works_dimmed() {
         );
         assert_eq!(opened.field("Value of foo").value, "7");
         assert_eq!(opened.control("Remove foo").role, AccessibleRole::Button);
+        assert_shown_group_in_view(&opened, &format!("{width}x{height}"));
         opened.assert_tidy_in_view(&format!("custom rows at {width}x{height}"));
         opened
             .headless
@@ -732,6 +752,106 @@ fn a_custom_row_keeps_its_value_and_remove_works_dimmed() {
             .any(|word| word == OWN_HEADING || word == ADD_LINE),
         "the own settings group stands with the switch off and no entry"
     );
+}
+
+/// The person's own settings `foo` and `goo` in larp's picture file, both 7.
+fn two_own_settings(lists_off: bool) -> Settings {
+    let mut settings = Settings::default();
+    settings.lists_off = lists_off;
+    settings.profile_switches = BTreeMap::from([
+        ("picture/foo".to_owned(), "7".to_owned()),
+        ("picture/goo".to_owned(), "7".to_owned()),
+    ]);
+    settings
+}
+
+/// What a person typed into the box of an own setting is what the next start uses, or it is gone
+/// from the box: however the box is left the value is handed on once, and Escape gives back the
+/// one that stood there.
+#[test]
+fn a_value_typed_for_an_own_setting_is_taken_when_its_box_is_left() {
+    type Leave = fn(&Opened);
+
+    let screen = graphics_screen(&two_own_settings(true));
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    let taken = [Event::SetGraphics("picture/foo".into(), "8".into())];
+    let ways: [(&str, Leave); 6] = [
+        ("Enter", |opened| opened.headless.press(Key::Return)),
+        ("Tab", |opened| opened.headless.press(Key::Tab)),
+        ("the other box", |opened| {
+            opened
+                .headless
+                .click(opened.field("Value of goo").edges.centre());
+        }),
+        ("a control elsewhere", |opened| {
+            opened
+                .headless
+                .click(opened.control("Graphics").edges.centre());
+        }),
+        ("a place of the rail", |opened| opened.go_to("Builds")),
+        ("the wheel", |opened| {
+            opened.headless.scroll(list_box(opened).centre(), 4000.0);
+        }),
+    ];
+    for (way, leave) in ways {
+        opened.display(&screens::found());
+        opened.display(&screen);
+        scroll_control_until(&opened, "Remove goo");
+        type_in(&opened, "Value of foo", "");
+        opened.headless.press(Key::Backspace);
+        opened.headless.type_text("8");
+        opened.settle();
+        assert_eq!(opened.events(), [], "{way}: taken while it is typed");
+        leave(&opened);
+        opened.settle();
+        let mut events = opened.events();
+        events.retain(|event| matches!(event, Event::SetGraphics(..)));
+        assert_eq!(events, taken, "{way}");
+    }
+
+    // Escape stays on the page and gives the old value back; there is nothing to take then.
+    opened.display(&screens::found());
+    opened.display(&screen);
+    scroll_control_until(&opened, "Remove goo");
+    type_in(&opened, "Value of foo", "9");
+    opened.headless.press(Key::Escape);
+    assert_eq!(opened.field("Value of foo").value, "7");
+    opened.headless.press(Key::Tab);
+    opened.settle();
+    assert_eq!(opened.events(), []);
+
+    // The bin takes the setting away with what stands in its box.
+    type_in(&opened, "Value of foo", "9");
+    opened
+        .headless
+        .click(opened.control("Remove foo").edges.centre());
+    opened.settle();
+    assert_eq!(
+        opened.events().last(),
+        Some(&Event::RemoveCustomSetting("picture/foo".into()))
+    );
+}
+
+/// With the switch off both own settings are left out and have nothing but their bins: removing
+/// one by the keyboard goes on to the bin of the other, before and after the new rows are there.
+#[test]
+fn removing_a_dimmed_own_setting_keeps_the_keyboard() {
+    let mut settings = two_own_settings(false);
+    let before = graphics_screen(&settings);
+    settings.profile_switches.remove("picture/foo");
+    let after = graphics_screen(&settings);
+    let opened = Opened::new(&before, SIZES[0]);
+    opened.clear_focus();
+    opened.tab_to("Remove foo");
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::RemoveCustomSetting("picture/foo".into())]
+    );
+    opened.settle();
+    assert_eq!(opened.focused().as_deref(), Some("Remove goo"));
+    opened.display(&after);
+    assert_eq!(opened.focused().as_deref(), Some("Remove goo"));
 }
 
 /// A revealed row comes into view with the keyboard on it, after ADD set a row the page already

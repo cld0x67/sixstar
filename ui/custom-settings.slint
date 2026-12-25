@@ -2,7 +2,7 @@
 // place, and the glyph that says where a value comes from.
 
 import { Size, Theme } from "theme.slint";
-import { Field, Hairline, Motion, Press, TextBox, TextButton } from "controls.slint";
+import { BoxLeaving, Field, Hairline, Motion, Press, TextBox, TextButton } from "controls.slint";
 import { Glyphs } from "glyphs.slint";
 import { IconButton, StateGlyph } from "pieces.slint";
 import { TipAsk } from "tips.slint";
@@ -24,8 +24,9 @@ export component SourceGlyph inherits StateGlyph {
         : self.source == SourceView.person ? "Changed by you" : "From your preset";
 }
 
-/// One of the person's own settings: its name, its value in a box that saves on Enter, and what
-/// removes it at the right end. The tip has the file it goes into.
+/// One of the person's own settings: its name, its value in a box, and what removes it at the right
+/// end. The tip has the file it goes into. A value is taken with Enter and however else its box is
+/// left; Escape gives back what stood there.
 export component CustomSettingRow inherits Rectangle {
     in property <string> label;
     in property <string> tip;
@@ -40,6 +41,8 @@ export component CustomSettingRow inherits Rectangle {
     in property <string> refusal;
     in property <bool> wanted;
     in property <bool> secondary-wanted;
+    /// Counts the times the list was moved, which can take the row away with what was typed.
+    in property <int> moves;
 
     callback submit(value: string);
     callback remove();
@@ -56,6 +59,37 @@ export component CustomSettingRow inherits Rectangle {
     private property <length> controls-width: root.box-width + 32 * Size.px;
     private property <length> base-height: max(root.row-height, words.preferred-height + 2 * root.pad);
     private property <bool> field-focus: field.has-focus;
+    /// The value last handed on, or the one the row came with.
+    private property <string> given;
+    /// The keyboard was in the box and has not been seen to leave it.
+    private property <bool> typing;
+    private property <int> arrivals: BoxLeaving.arrivals;
+    private property <int> asks: BoxLeaving.asks;
+
+    function take() {
+        if (field.text != root.given) {
+            root.given = field.text;
+            root.submit(field.text);
+        }
+    }
+
+    // Another window in front moves neither count: what is half typed waits for the person.
+    changed arrivals => {
+        if (self.typing && !field.has-focus) {
+            self.typing = false;
+            self.take();
+        }
+    }
+    changed asks => {
+        if (self.typing) {
+            self.take();
+        }
+    }
+    changed moves => {
+        if (self.typing) {
+            self.take();
+        }
+    }
 
     height: root.base-height
         + (root.refusal == "" ? 0px : 2 * Size.px + refusal-text.preferred-height);
@@ -122,21 +156,34 @@ export component CustomSettingRow inherits Rectangle {
             enabled: !root.locked && !root.dimmed;
             opacity: root.locked || root.dimmed ? 0.55 : 1;
             accepted => {
+                root.given = self.text;
                 root.submit(self.text);
             }
             edited => {
                 root.edited();
+            }
+            escaped => {
+                if (self.text == root.value) {
+                    return reject;
+                }
+                self.text = root.value;
+                root.given = root.value;
+                root.edited();
+                accept
             }
         }
     }
 
     init => {
         field.text = root.value;
+        root.given = root.value;
         if (root.wanted) {
             field.take-typing();
         }
+        self.typing = field.has-focus;
     }
     changed value => {
+        root.given = root.value;
         if (!field.has-focus) {
             field.text = root.value;
         }
@@ -148,6 +195,7 @@ export component CustomSettingRow inherits Rectangle {
     }
     changed field-focus => {
         if (self.field-focus) {
+            self.typing = true;
             root.focus-in();
         } else {
             root.focus-left();
@@ -164,6 +212,8 @@ export component CustomSettingRow inherits Rectangle {
         enabled: !root.locked;
         wanted: root.secondary-wanted;
         activated => {
+            // What stands in the box goes with the row.
+            root.given = field.text;
             root.remove();
         }
         came => {
