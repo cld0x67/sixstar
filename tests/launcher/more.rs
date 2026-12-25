@@ -928,7 +928,10 @@ fn installed_ge_protons_are_listed_and_an_older_one_cannot_be_picked() {
                     "GE-Proton 9-27 needs an unsupported older runtime. Pick GE-Proton 11 or newer."
                 )
             ),
-            ("GE-Proton11-9", Some("GE-Proton11-9 not found.")),
+            (
+                "GE-Proton11-9",
+                Some("GE-Proton11-9 not found. Pick another version.")
+            ),
         ]
     );
     assert_eq!(shown.more.proton.builds[0].refused, None);

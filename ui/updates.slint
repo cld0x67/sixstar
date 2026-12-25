@@ -302,7 +302,8 @@ component UpdateRow inherits Rectangle {
 
     under := VerticalLayout {
         x: root.version-x;
-        y: root.line-height - 4 * Size.px;
+        // Clear of the cross, which reaches lower than the versions.
+        y: (root.line-height + 32 * Size.px) / 2;
         width: parent.width - self.x;
         height: self.preferred-height;
         spacing: 2 * Size.px;
