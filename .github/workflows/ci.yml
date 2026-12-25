@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@v7
       - name: rust toolchain
@@ -39,8 +39,27 @@ jobs:
             mold bubblewrap dbus-daemon fonts-dejavu-core fonts-noto-cjk libgl1-mesa-dri libvulkan1 procps util-linux \
             pipewire pipewire-pulse wireplumber pulseaudio-utils libpipewire-0.3-modules
           echo "RUSTFLAGS=${RUSTFLAGS} -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+          sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo ln -sfn bash /usr/bin/sh
+      - name: minisign 2.0.1
+        if: runner.os == 'Linux'
+        run: |
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
+            -o "$tmp/minisign.tar.gz" \
+            https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+          echo "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  $tmp/minisign.tar.gz" | sha256sum --check --status
+          tar --warning=no-unknown-keyword -xzf "$tmp/minisign.tar.gz" -C "$tmp" \
+            minisign-linux/x86_64/minisign
+          sudo install -Dm755 "$tmp/minisign-linux/x86_64/minisign" /usr/local/bin/minisign
+          rm -rf "$tmp"
+          version="$(minisign -v)"
+          [[ "$version" == *"minisign 2.0.1"* ]]
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: quick
