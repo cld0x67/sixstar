@@ -241,12 +241,56 @@ fn a_window_asked_about_no_file_that_came_after_it_opened() {
     write(&dest, b"a file");
     assert_eq!(FileSeen::since_before(&dest, now), None);
     assert_eq!(FileSeen::since_before(&dest, later), seen(&dest));
+    // Of a file system that is not known to tell when a file came to its name, as FAT and network
+    // drives are not, no window can have asked.
+    #[cfg(target_os = "linux")]
+    {
+        let elsewhere = Path::new("/proc/version");
+        assert_ne!(seen(elsewhere), None);
+        assert_eq!(FileSeen::since_before(elsewhere, later), None);
+    }
+}
+
+/// A copy to the chosen name that fails, as on a full drive, takes away what it began there, and
+/// not the file another program put in its place meanwhile.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_copy_takes_away_its_own_file_alone() {
+    for theirs in [None, Some(b"another program's".to_vec())] {
+        let drive = Drive::new();
+        seed(&drive.shared(), b"one");
+        let scratch = dest_parent(&drive);
+        let dest = scratch.join("export.zip");
+        let mut state = drive.open();
+        let store = drive.saves(&mut state);
+        let other = theirs.clone();
+        let result = during(
+            move |step, path| {
+                if step == Step::Copying {
+                    if let Some(bytes) = &other {
+                        let new = path.with_extension("new");
+                        fs::write(&new, bytes)?;
+                        fs::rename(new, path)?;
+                    }
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                offered(&[Step::RenameNew, Step::LinkNew], step)
+            },
+            || store.export(Source::Shared, &dest, None),
+        );
+        assert!(
+            matches!(&result, Err(SetError::Saves(_))),
+            "{theirs:?}: {result:?}"
+        );
+        assert_eq!(fs::read(&dest).ok(), theirs);
+    }
 }
 
 /// An export killed at any step, on every kind of file system: at the next look nothing of it is
 /// left but the finished archive or, from the copy where the file system has no other way, an
-/// empty file. Another program's file under the chosen name stays whatever it holds. Takes over a
-/// second: the export is repeated once for each of its steps.
+/// empty file. An archive that was whole when it was killed stays, and so does another program's
+/// file under the chosen name, whatever it holds. Takes over a second: the export is repeated once
+/// for each of its steps.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_export_killed_at_any_step_leaves_no_cut_archive_and_takes_no_file() {
@@ -279,6 +323,9 @@ fn an_export_killed_at_any_step_leaves_no_cut_archive_and_takes_no_file() {
                 if replaced {
                     fs::write(&dest, b"PKanother program's").unwrap();
                 }
+                let kept = fs::read(&dest)
+                    .ok()
+                    .filter(|bytes| replaced || zip::ZipArchive::new(Cursor::new(bytes)).is_ok());
                 drop(store);
                 drop(state);
                 let mut state = drive.open();
@@ -286,9 +333,9 @@ fn an_export_killed_at_any_step_leaves_no_cut_archive_and_takes_no_file() {
                 assert!(work_gone(&drive), "{at}: work remains");
                 assert_eq!(temporaries(&scratch), Vec::<PathBuf>::new(), "{at}");
                 match fs::read(&dest) {
-                    found if replaced => {
-                        let theirs = found.unwrap_or_else(|error| panic!("{at}: {error}"));
-                        assert_eq!(theirs, b"PKanother program's", "{at}");
+                    found if kept.is_some() => {
+                        let found = found.unwrap_or_else(|error| panic!("{at}: {error}"));
+                        assert!(Some(found) == kept, "{at}: the file changed");
                     }
                     Ok(bytes) if bytes.is_empty() => {
                         assert!(!ended && lacking.len() == 2, "{at}: an empty file");

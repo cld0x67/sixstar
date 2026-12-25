@@ -908,6 +908,30 @@ fn an_import_takes_the_title_folder_from_among_other_things() {
     ));
     fs::remove_file(&recorded).unwrap();
 
+    // The title's own folder was chosen: a copy in it is taken only where it holds no saves and no
+    // storage of its own, whatever is wrong with those.
+    for (at, (name, own)) in [
+        (TITLE, None),
+        (TITLE, Some("saves/slot")),
+        (TITLE, Some("storage/extra")),
+        ("0000a1b2", Some("SAVES/slot")),
+        (TITLE, Some("saves")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let chosen = resolved(scratch.path()).join(format!("{at}/{name}"));
+        write(&chosen.join(TITLE).join("saves/slot"), b"one");
+        if let Some(own) = own {
+            write(&chosen.join(own), b"newer");
+        }
+        match (store.import(&chosen, None), own) {
+            (Ok(set), None) => assert_eq!(tree(&set.contents()), expected),
+            (Err(SetError::Archive(_)), Some(_)) => {}
+            (other, _) => panic!("{name} with {own:?}: {other:?}"),
+        }
+    }
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;

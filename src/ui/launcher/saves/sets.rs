@@ -3,10 +3,9 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::super::{Message, Worker, deliver};
+use super::super::Worker;
 use super::{Work, row};
 use crate::engine::builds;
 use crate::engine::saves::{
@@ -132,25 +131,18 @@ pub(super) struct Typing {
     folder: bool,
 }
 
+/// What a window of the desktop that was asked for a path and has not answered is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Pending {
     Export {
         target: SetTarget,
         card: String,
         name: String,
+        opened: SystemTime,
     },
     Import {
         folder: bool,
     },
-}
-
-/// A window of the desktop that was asked for a path and has not answered. The desktop can leave
-/// it so for good: an answer counts only under the number of the window that is waited for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Choosing {
-    number: u32,
-    opened: SystemTime,
-    pending: Pending,
 }
 
 /// Clears what the page said about its cards when the person leaves it.
@@ -512,49 +504,20 @@ impl Worker {
         }
     }
 
-    /// Opens the desktop's window for `pending`. No other chooser and no start of the game waits
-    /// for its answer.
+    /// Opens the desktop's window for `pending`.
     fn choose_for_saves(&mut self, pending: Pending) {
-        self.forget_kept_play();
-        self.saves.choices = self.saves.choices.wrapping_add(1);
-        let number = self.saves.choices;
         let choice = match &pending {
             Pending::Export { name, .. } => Choice::SaveSet { name: name.clone() },
             Pending::Import { folder: true } => Choice::SaveFolder,
             Pending::Import { folder: false } => Choice::SaveArchive,
         };
-        self.saves.choice = Some(Choosing {
-            number,
-            opened: SystemTime::now(),
-            pending,
-        });
-        let portal = self.parts.portal.clone();
-        let sender = self.sender.clone();
-        let opened = thread::Builder::new()
-            .name("save chooser".into())
-            .spawn(move || {
-                let answer = portal.choose(choice, None);
-                deliver(&sender, Message::SaveChosen(number, answer));
-            });
-        if let Err(error) = opened {
-            self.log("the save chooser's thread", &error);
-            self.saves.choice = None;
-            self.refuse_saves(words::FAULT.to_owned());
-        }
+        self.saves.choice = Some(pending);
+        self.choose(choice);
     }
 
-    pub(crate) fn save_chosen(
-        &mut self,
-        number: u32,
-        answer: Result<Option<PathBuf>, PortalError>,
-    ) {
-        let Some(Choosing {
-            opened, pending, ..
-        }) = self
-            .saves
-            .choice
-            .take_if(|choosing| choosing.number == number)
-        else {
+    /// Takes the answer of the desktop's window for a save set, unless the person gave the wait up.
+    pub(crate) fn save_chosen(&mut self, answer: Result<Option<PathBuf>, PortalError>) {
+        let Some(pending) = self.saves.choice.take() else {
             return;
         };
         if self.screen.page != Page::Saves {
@@ -567,7 +530,12 @@ impl Worker {
                     return;
                 }
                 match pending {
-                    Pending::Export { target, card, .. } => {
+                    Pending::Export {
+                        target,
+                        card,
+                        opened,
+                        ..
+                    } => {
                         self.start_set_export(target, card, path, Agreed::InWindow(opened));
                     }
                     Pending::Import { .. } => self.start_set_import(path),
@@ -577,7 +545,9 @@ impl Worker {
                 self.log("the desktop's window for a save set", &error);
                 let why = self.unopened_chooser(&error);
                 self.saves.typing = Some(match pending {
-                    Pending::Export { target, card, name } => Typing {
+                    Pending::Export {
+                        target, card, name, ..
+                    } => Typing {
                         export: true,
                         target: Some(target),
                         card: Some(card),
@@ -990,6 +960,7 @@ impl Worker {
             target: target.clone(),
             card,
             name,
+            opened: SystemTime::now(),
         });
     }
 
@@ -1026,7 +997,12 @@ impl Worker {
         ) else {
             return;
         };
-        self.choose_for_saves(Pending::Export { target, card, name });
+        self.choose_for_saves(Pending::Export {
+            target,
+            card,
+            name,
+            opened: SystemTime::now(),
+        });
     }
 
     fn set_export_typed(&mut self, text: &str) {

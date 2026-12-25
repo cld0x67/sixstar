@@ -661,10 +661,9 @@ fn each_press_on_saves_counts_one_answer_and_a_look_at_them_none() {
 #[test]
 fn a_window_that_waited_for_another_one_changes_only_its_own_switch() {
     use std::collections::BTreeSet;
-    use std::path::Path;
     use std::time::Duration;
 
-    use sixstar::ui::{Access, Page, Portal, Screen};
+    use sixstar::ui::{Access, FolderBox, Page, Portal, Screen};
 
     use crate::chooser::{Answer, Bus, portal};
 
@@ -676,28 +675,26 @@ fn a_window_that_waited_for_another_one_changes_only_its_own_switch() {
         fs::create_dir_all(folder).unwrap();
     }
     keep(&home, &picked(&home));
-    let window = |bus_folder: &Path, chosen: &Path| {
-        let bus = Bus::start(bus_folder);
-        let chosen = format!("file://{}", chosen.display());
-        let asked = portal(&bus, Answer::InTurn(vec![chosen]));
+    let bus = Bus::start(&home.root);
+    let _asked = portal(&bus, Answer::Chosen(format!("file://{}", two.display())));
+    let window = || {
         let setup = super::Parts {
             portal: Portal::at(bus.address.clone()),
             ..parts()
         };
-        let run = Run::start_with(&home, &FakeCheck::default(), setup);
-        (run, bus, asked)
+        Run::start_with(&home, &FakeCheck::default(), setup)
     };
     let is_settled =
         |screen: &Screen| screen.page == Page::Saves && screen.saves.state == SaveState::Ready;
     let is_on_two = |screen: &Screen| screen.more.folders.data_folder.as_ref() == Some(&two);
 
-    let (mut first, _first_bus, _first_asked) = window(&home.root, &two);
+    let mut first = window();
     first.handle(Event::OpenSaves);
     let page = first.until("the first window's saves", is_settled);
-    let (mut second, _second_bus, asked) = window(&home.games, &three);
+    let mut second = window();
     let already_open = Stage::Blocked(ALREADY_OPEN.to_owned());
     second.until("refused", |screen| screen.stage == already_open);
-    crate::more::choose_data_folder_and_wait(&second, &asked);
+    second.handle(Event::TypedFolder(FolderBox::Data, three));
     second.handle(Event::Allow(Access::Network, true));
     let waiting = second.until("its own switch", |screen| {
         screen.allowed.contains(&Access::Network)
@@ -2738,6 +2735,77 @@ fn a_file_window_that_never_answers_blocks_neither_saves_nor_play() {
     late(&out);
     run.during(Duration::from_millis(500));
     assert!(!out.exists(), "a window of a page that was left exported");
+}
+
+/// The window for the game's folder can stay unanswered as well. Play starts the game that is
+/// shown, the next chooser opens, and an answer that comes after all changes nothing. Takes over a
+/// second: it waits to see that a late answer brings no other folder.
+#[test]
+fn a_chooser_that_never_answers_blocks_neither_play_nor_the_next_one() {
+    use sixstar::ui::Portal;
+
+    let home = Home::new("silent-chooser");
+    let settings = picked(&home);
+    keep(&home, &settings);
+    let starts = home.root.join("starts");
+    say(
+        &home,
+        "stand-in.sh",
+        &format!(
+            "echo start >> '{}'\necho '[larp exited with code 0]'",
+            starts.display()
+        ),
+    );
+    let other = home.game_folder("other-game");
+    let other_exe = home.exe("other-game/game.exe");
+    let bus = crate::chooser::Bus::start(&home.root);
+    let portal = held_portal(&bus);
+    let opened = |what: &str| {
+        portal
+            .asked
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
+    };
+    let answer = |path: &std::path::Path| {
+        portal
+            .release
+            .send(Some(format!("file://{}", path.display())))
+            .expect("the portal still runs");
+    };
+    let mut setup = parts();
+    setup.portal = Portal::at(bus.address.clone());
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    let shown = ready(&mut run).folder;
+
+    run.handle(Event::ChooseFolder);
+    opened("the window for the folder");
+    run.handle(Event::Play);
+    run.until("the game ended", |s| s.stage == Stage::Closed);
+    assert!(starts.exists(), "the game never started");
+    answer(&other);
+    let after = run.during(Duration::from_millis(500));
+    assert!(
+        after.iter().all(|s| s.folder == shown),
+        "an answer after Play changed the folder: {after:?}"
+    );
+
+    run.handle(Event::ChooseFolder);
+    opened("the window for the folder again");
+    run.handle(Event::ChooseExe);
+    // This portal shows one window at a time: the late answer lets the next one open.
+    answer(&other);
+    opened("the window for the exe");
+    let waited = run.during(Duration::from_millis(500));
+    assert!(
+        waited.iter().all(|s| s.folder == shown),
+        "a window given up on changed the folder: {waited:?}"
+    );
+    assert_eq!(home.settings().game_folder, settings.game_folder);
+    answer(&other_exe);
+    run.until(
+        "the other exe",
+        |s| matches!(&s.exe, sixstar::ui::Slot::Filled { path, .. } if *path == other_exe),
+    );
 }
 
 /// The desktop's window asks about a file that lies there when it opens. Another program puts one

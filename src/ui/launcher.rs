@@ -515,7 +515,8 @@ enum Message {
     Front,
     /// A question opened over the page, or the window is about to go.
     QuestionOpened,
-    Chosen(Choice, Result<Option<PathBuf>, PortalError>),
+    /// What the desktop's window to choose in answered, by its number.
+    Chosen(u64, Result<Option<PathBuf>, PortalError>),
     Found(u64, Found),
     Slow(u64),
     /// The system check's answer, and the parts of the first Play where the signed list names
@@ -584,9 +585,6 @@ enum Message {
     ),
     #[cfg(any(target_os = "linux", windows))]
     Saves(u64, Box<saves::Answer>),
-    /// What the desktop's window answered Saves, by the number of the choice.
-    #[cfg(any(target_os = "linux", windows))]
-    SaveChosen(u32, Result<Option<PathBuf>, PortalError>),
     #[cfg(any(target_os = "linux", windows))]
     StorageProgress(u64, crate::engine::storage::Progress),
     #[cfg(any(target_os = "linux", windows))]
@@ -834,6 +832,13 @@ enum Unopened {
 #[cfg(any(target_os = "linux", windows))]
 type SetupKept = (PathBuf, Vec<(setup::Part, u64)>, u16);
 
+/// The desktop's window to choose in that was asked for last. The desktop can leave one unanswered
+/// for good, so nothing waits for it, and an answer counts only under its number.
+struct Choosing {
+    number: u64,
+    choice: Choice,
+}
+
 struct Worker {
     parts: Parts,
     show: Box<dyn Fn(Screen) + Send>,
@@ -863,7 +868,9 @@ struct Worker {
     halves: [Half; 2],
     search: u64,
     cancel: Option<Cancel>,
-    choosing: bool,
+    choosing: Option<Choosing>,
+    /// Counts the desktop's windows to choose in that were asked for.
+    choices: u64,
     #[cfg(any(target_os = "linux", windows))]
     check: CheckRun,
     #[cfg(any(target_os = "linux", windows))]
@@ -1616,7 +1623,8 @@ impl Worker {
             halves: <[Half; 2]>::default(),
             search: 0,
             cancel: None,
-            choosing: false,
+            choosing: None,
+            choices: 0,
             #[cfg(any(target_os = "linux", windows))]
             check: CheckRun::Idle,
             #[cfg(any(target_os = "linux", windows))]
@@ -1735,8 +1743,6 @@ impl Worker {
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Saves(number, answer) => self.saves_answered(number, *answer),
                 #[cfg(any(target_os = "linux", windows))]
-                Message::SaveChosen(number, answer) => self.save_chosen(number, answer),
-                #[cfg(any(target_os = "linux", windows))]
                 Message::StorageProgress(number, progress) => {
                     self.storage_progress(number, &progress);
                 }
@@ -1778,7 +1784,7 @@ impl Worker {
                     self.update_told(event);
                 }
                 Message::NewLauncher(number, told) => self.launcher_told(number, told),
-                Message::Chosen(choice, answer) => self.chosen(choice, answer),
+                Message::Chosen(number, answer) => self.chosen(number, answer),
                 Message::Found(search, found) => {
                     if search == self.search {
                         self.cancel = None;
@@ -2923,8 +2929,11 @@ impl Worker {
         if self.job.is_some() || self.ready_to_begin(kind).is_some() {
             return;
         }
-        if kind.is_game() && self.wait_for_look() {
-            return;
+        if kind.is_game() {
+            self.give_up_paths();
+            if self.wait_for_look() {
+                return;
+            }
         }
         let Some(updates) = self.updates.clone() else {
             return;
@@ -4533,13 +4542,15 @@ impl Worker {
     }
 
     /// Opens the desktop's window to choose in, beside the launcher's, in the folder the path it
-    /// chooses lies in now.
+    /// chooses lies in now. The one asked for before is given up.
     fn choose(&mut self, choice: Choice) {
-        if self.choosing {
-            return;
-        }
         self.forget_kept_play();
-        self.choosing = true;
+        self.choices = self.choices.wrapping_add(1);
+        let number = self.choices;
+        self.choosing = Some(Choosing {
+            number,
+            choice: choice.clone(),
+        });
         let now = match &choice {
             Choice::Slot(which) => self.slot(*which).beneath().path().map(Path::to_path_buf),
             Choice::DataFolder => self.shown_data_folder(),
@@ -4565,23 +4576,34 @@ impl Worker {
             .map(Path::to_path_buf);
         let portal = self.parts.portal.clone();
         let sender = self.sender.clone();
-        self.spawn("chooser", move || {
-            let answer = portal.choose(choice.clone(), start_in.as_deref());
-            deliver(&sender, Message::Chosen(choice, answer));
-        });
+        let opened = thread::Builder::new()
+            .name("chooser".to_owned())
+            .spawn(move || {
+                let answer = portal.choose(choice, start_in.as_deref());
+                deliver(&sender, Message::Chosen(number, answer));
+            });
+        if let Err(error) = opened {
+            self.log("the chooser thread", &error);
+            self.chosen(number, Err(PortalError::NotOpened(error.to_string())));
+        }
     }
 
-    fn chosen(&mut self, choice: Choice, answer: Result<Option<PathBuf>, PortalError>) {
-        self.choosing = false;
+    /// Takes the answer of the window with this number, unless that one was given up.
+    fn chosen(&mut self, number: u64, answer: Result<Option<PathBuf>, PortalError>) {
+        let Some(Choosing { choice, .. }) =
+            self.choosing.take_if(|choosing| choosing.number == number)
+        else {
+            return;
+        };
         match (choice, answer) {
-            (
-                Choice::ModFile
-                | Choice::ModFolder
-                | Choice::SaveSet { .. }
-                | Choice::SaveArchive
-                | Choice::SaveFolder,
-                _,
-            ) => unreachable!("mod and save choices carry a request"),
+            #[cfg(target_os = "linux")]
+            (choice @ (Choice::ModFile | Choice::ModFolder), answer) => {
+                self.mod_chosen(choice, answer);
+            }
+            #[cfg(any(target_os = "linux", windows))]
+            (Choice::SaveSet { .. } | Choice::SaveArchive | Choice::SaveFolder, answer) => {
+                self.save_chosen(answer);
+            }
             (Choice::ReportSave, answer) => self.report_place_chosen(answer),
             (_, Ok(None)) => {}
             (Choice::Slot(which), Ok(Some(path))) => self.pick(which, path),
@@ -4616,8 +4638,18 @@ impl Worker {
                     why: self.unopened_chooser(&error),
                 });
             }
+            // Only Linux shows the page of mods.
+            #[cfg(not(target_os = "linux"))]
+            (Choice::ModFile | Choice::ModFolder, Ok(Some(_)) | Err(_)) => {}
             #[cfg(not(any(target_os = "linux", windows)))]
-            (Choice::ExportSave | Choice::SettingsFile, Ok(Some(_)) | Err(_)) => {}
+            (
+                Choice::ExportSave
+                | Choice::SettingsFile
+                | Choice::SaveSet { .. }
+                | Choice::SaveArchive
+                | Choice::SaveFolder,
+                Ok(Some(_)) | Err(_),
+            ) => {}
         }
     }
 

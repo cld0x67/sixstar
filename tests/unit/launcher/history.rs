@@ -13,7 +13,7 @@ use super::{Message, Page, Worker, mpsc};
 use crate::engine::list::Lists;
 use crate::engine::state::Folders;
 use crate::engine::update::{Checked, Unanswered, Updates};
-use crate::ui::screen::{Choice, LogLines, ReportState, ReportView};
+use crate::ui::screen::{LogLines, ReportState, ReportView};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -119,7 +119,7 @@ fn a_save_replaces_the_file_the_person_agreed_to_lose_alone() {
 
     put_report(&mut worker, "the next report");
     worker.ask_save_report();
-    worker.chosen(Choice::ReportSave, Ok(Some(target.clone())));
+    worker.chosen(worker.choices, Ok(Some(target.clone())));
     assert_eq!(settle(&mut worker, &messages), None);
     assert_eq!(&*holds(), "the next report");
 
@@ -146,7 +146,7 @@ fn a_report_stays_with_the_game_it_was_opened_for() {
     put_report(&mut worker, "the first game");
     worker.ask_save_report();
     put_report(&mut worker, "the second game");
-    worker.chosen(Choice::ReportSave, Ok(Some(target.clone())));
+    worker.chosen(worker.choices, Ok(Some(target.clone())));
     let Message::ReportSaved(number, saved) = next_saved(&messages) else {
         unreachable!("the save's answer");
     };
@@ -167,7 +167,7 @@ fn a_report_stays_with_the_game_it_was_opened_for() {
     worker.ask_save_report();
     let number = worker.report_open;
     worker.open(Page::Main);
-    worker.chosen(Choice::ReportSave, Ok(Some(target.clone())));
+    worker.chosen(worker.choices, Ok(Some(target.clone())));
     drop(next_saved(&messages));
     assert_eq!(
         fs::read_to_string(&target).expect("the report"),

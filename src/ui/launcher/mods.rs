@@ -38,7 +38,7 @@ struct Request {
 }
 
 enum Step {
-    Choosing(Choice),
+    Choosing,
     Inspecting(Cancel),
     Warning(Selection),
     Failed(String),
@@ -74,7 +74,6 @@ fn problem_key(listed: Option<&ListedKey>, key: &str) -> Option<ProblemKey> {
 }
 
 pub(super) enum Reply {
-    Chosen(i32, Result<Option<PathBuf>, PortalError>),
     /// The inspected selection, or the sentence a person sees when the path cannot be used.
     Inspected(i32, Result<Selection, String>),
     Progress(fetch::Progress),
@@ -326,7 +325,7 @@ impl Worker {
         // A local mod has no card yet.
         if let Some(request) = &library.selection {
             match &request.step {
-                Step::Choosing(_) => shown.status = Some("Choosing a mod…".to_owned()),
+                Step::Choosing => shown.status = Some("Choosing a mod…".to_owned()),
                 Step::Inspecting(_) => shown.status = Some("Checking mod files…".to_owned()),
                 Step::Failed(problem) => shown.problem = Some(problem.clone()),
                 Step::Warning(chosen) => {
@@ -479,21 +478,47 @@ impl Worker {
     }
 
     fn choose_mod(&mut self, number: i32, choice: Choice) {
-        if self.choosing || number <= self.library.last_request {
+        if number <= self.library.last_request {
             return;
         }
-        self.forget_kept_play();
         self.library.last_request = number;
         self.library.problem = None;
         self.library.selection = Some(Request {
             number,
-            step: Step::Choosing(choice.clone()),
+            step: Step::Choosing,
         });
-        let portal = self.parts.portal.clone();
-        self.mod_thread(move |sender| {
-            let answer = portal.choose(choice, None);
-            deliver(&sender, Message::Mod(Reply::Chosen(number, answer)));
-        });
+        self.choose(choice);
+    }
+
+    /// Takes the answer of the desktop's window for a mod, unless the request it was for was
+    /// discarded.
+    pub(super) fn mod_chosen(
+        &mut self,
+        choice: Choice,
+        answer: Result<Option<PathBuf>, PortalError>,
+    ) {
+        let Some(Request {
+            number,
+            step: Step::Choosing,
+        }) = self.library.selection
+        else {
+            return;
+        };
+        match answer {
+            Ok(None) => self.discard_mod(),
+            Err(error) => {
+                if !matches!(error, PortalError::NotAFile(_)) {
+                    self.log("the mod chooser", &error);
+                }
+                // No chooser opened: the box takes the path to type, as Play and Folders do.
+                let why = self.unopened_chooser(&error);
+                self.library.selection = Some(Request {
+                    number,
+                    step: Step::Typing { choice, why },
+                });
+            }
+            Ok(Some(path)) => self.inspect_mod(number, choice == Choice::ModFolder, path),
+        }
     }
 
     fn mod_thread(&mut self, run: impl FnOnce(Sender<Message>) + Send + 'static) {
@@ -511,35 +536,6 @@ impl Worker {
 
     pub(super) fn mod_reply(&mut self, reply: Reply) {
         match reply {
-            Reply::Chosen(number, result) => {
-                let Some(Request {
-                    number: current,
-                    step: Step::Choosing(choice),
-                }) = &self.library.selection
-                else {
-                    return;
-                };
-                if number != *current {
-                    return;
-                }
-                let choice = choice.clone();
-                let folder = choice == Choice::ModFolder;
-                match result {
-                    Ok(None) => self.discard_mod(),
-                    Err(error) => {
-                        if !matches!(error, PortalError::NotAFile(_)) {
-                            self.log("the mod chooser", &error);
-                        }
-                        // No chooser opened: the box takes the path to type, as Play and Folders do.
-                        let why = self.unopened_chooser(&error);
-                        self.library.selection = Some(Request {
-                            number,
-                            step: Step::Typing { choice, why },
-                        });
-                    }
-                    Ok(Some(path)) => self.inspect_mod(number, folder, path),
-                }
-            }
             Reply::Inspected(number, result) => {
                 let Some(Request {
                     number: current,
