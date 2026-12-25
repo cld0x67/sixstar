@@ -993,10 +993,10 @@ fn keyboard_that_opens_a_page_or_picks_a_row_keeps_its_ring() {
         "larp v1.3.0 - Balanced - 22 min",
     );
     let older = Screen {
-        logs: sixstar::ui::Logs {
+        logs: Box::new(sixstar::ui::Logs {
             chosen: 1,
-            ..logs.logs.clone()
-        },
+            ..(*logs.logs).clone()
+        }),
         ..logs.clone()
     };
     // The control pressed, what it reports, the screen that follows and where the keyboard is.

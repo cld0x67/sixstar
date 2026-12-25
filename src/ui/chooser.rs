@@ -97,11 +97,14 @@ fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, Po
         Choice::ModFile => ("Choose a mod file", false, false, None),
         Choice::ModFolder => ("Choose a mod folder", true, false, None),
         // PLACEHOLDER(copy): the export and import file chooser titles.
-        Choice::ExportSave => ("Export settings", false, true),
-        // PLACEHOLDER(copy): the save dialog's title for a run's report ZIP.
-        Choice::ReportSave => ("Save report", false, true),
-        Choice::SettingsFile => ("Import settings", false, false),
         Choice::ExportSave => ("Export settings", false, true, None),
+        // PLACEHOLDER(copy): the save dialog's title for a run's report ZIP.
+        Choice::ReportSave => (
+            "Save report",
+            false,
+            true,
+            Some(crate::engine::watch::ZIP_NAME),
+        ),
         Choice::SettingsFile => ("Import settings", false, false, None),
         // PLACEHOLDER(copy): save-set chooser titles.
         Choice::SaveSet { name } => ("Export save set", false, true, Some(name.as_str())),
@@ -110,11 +113,6 @@ fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, Po
     };
     let mut dialog = rfd::FileDialog::new().set_title(title);
     if save {
-        let name = match choice {
-            Choice::ReportSave => crate::engine::watch::ZIP_NAME,
-            _ => crate::engine::list::export::FILE_NAME,
-        };
-        dialog = dialog.set_file_name(name);
         dialog = dialog.set_file_name(suggested.unwrap_or(crate::engine::list::export::FILE_NAME));
     }
     if let Some(start_in) = start_in {

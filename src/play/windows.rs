@@ -37,7 +37,6 @@ struct Planned {
     automatic: bool,
     /// Whether a build from its maker's release starts in larp's official place.
     build: bool,
-    _log: RunLog,
     log: RunLog,
     _state: State,
 }
@@ -262,7 +261,6 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
         preset_info,
         automatic: settings.automatic_backups,
         build: files.build.is_some(),
-        _log: log,
         log,
         _state: state,
     })

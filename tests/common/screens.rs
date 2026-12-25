@@ -719,7 +719,7 @@ pub(crate) fn logs(now: SystemTime) -> Screen {
         .collect::<String>();
     Screen {
         page: Page::Logs,
-        logs: Logs {
+        logs: Box::new(Logs {
             games: vec![
                 game(
                     now,
@@ -764,7 +764,7 @@ pub(crate) fn logs(now: SystemTime) -> Screen {
             chosen: 0,
             text: LogText::Read(LogLines::new(text)),
             ..Logs::default()
-        },
+        }),
         ..found()
     }
 }
@@ -773,7 +773,7 @@ pub(crate) fn logs(now: SystemTime) -> Screen {
 pub(crate) fn logs_none() -> Screen {
     Screen {
         page: Page::Logs,
-        logs: Logs::default(),
+        logs: Box::default(),
         ..found()
     }
 }

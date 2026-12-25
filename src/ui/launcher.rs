@@ -22,8 +22,8 @@ mod builds;
 mod changes;
 #[cfg(any(target_os = "linux", windows))]
 mod crash;
-pub(super) mod lists;
 mod history;
+pub(super) mod lists;
 #[cfg(target_os = "linux")]
 mod mods;
 #[cfg(any(target_os = "linux", windows))]
@@ -872,8 +872,6 @@ struct Worker {
     lists: Option<Lists>,
     /// What the Graphics page's own settings ask it to bring into view.
     lists_window: lists::Window,
-    /// The run logs on the Logs page, in its order.
-    runs: Vec<PathBuf>,
     /// The Logs page's rows, in its order, with where each one's log and record lie.
     rows: Vec<crate::ui::history::Row>,
     /// Counts the reads of a log; only the last one's text is shown.
@@ -1385,7 +1383,6 @@ impl Worker {
             held: Vec::new(),
             lists: None,
             lists_window: lists::Window::default(),
-            runs: Vec::new(),
             rows: Vec::new(),
             log_read: 0,
             history: None,
@@ -4179,7 +4176,6 @@ impl Worker {
             | Choice::ModFolder
             | Choice::ExportSave
             | Choice::ReportSave
-            | Choice::SettingsFile => None,
             | Choice::SettingsFile
             | Choice::SaveSet { .. }
             | Choice::SaveArchive
@@ -4859,14 +4855,13 @@ impl Worker {
             }
             words::start_error(&error, self.parts.home.as_deref())
         });
-        #[cfg(windows)]
-        let passed = verdict.is_ok();
         let judged_ok = verdict.is_ok();
         self.judged = Some((judgement, verdict));
         // What judging claimed may be what a killed build act left: look at the builds again.
         #[cfg(windows)]
-        if passed {
+        if judged_ok {
             self.look_at_builds();
+        }
         if judged_ok {
             self.refresh_history();
         } else {

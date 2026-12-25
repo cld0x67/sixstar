@@ -13,17 +13,13 @@ use crate::engine::update::LauncherOffer;
 use crate::markup::{
     AppWindow, BuildCardView, BuildsView, ChangedRowView, FolderBoxView, FolderView,
     GraphicsControlKind, GraphicsRowKind, GraphicsRowView, LauncherOfferView, PageView, PartView,
-    PresetFormKind, RunView, SectionView, SettingsView, SourcesView, SpotView, VariableView,
-    PresetFormKind, SectionView, SettingsView, SourcesView, SpotView,
+    PresetFormKind, SectionView, SettingsView, SourcesView, SpotView, VariableView,
 };
 use crate::ui::launcher::lists::{self, RefusalField};
 use crate::ui::screen::{
     BuildCard, BuildRef, BuildSource, BuildWork, Builds, ChangesQuestion, Event, FolderBox,
-    GraphicsControl, GraphicsForm, GraphicsKind, LauncherAction, LogLines, LogText, Logs, More,
-    NewLauncher, Page, Platform, Progress, ProtonSwitch, Screen, Section, SettingFile, Spot,
-    Variable,
     GraphicsControl, GraphicsForm, GraphicsKind, LauncherAction, More, NewLauncher, Page, Platform,
-    Progress, ProtonSwitch, Screen, Section, Spot, Variable,
+    Progress, ProtonSwitch, Screen, Section, SettingFile, Spot, Variable,
 };
 use crate::ui::view::{printable, printable_lines, replace};
 use crate::ui::words;

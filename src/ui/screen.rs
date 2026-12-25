@@ -11,9 +11,7 @@ use crate::engine::list::{
     Control as SettingControl, DefaultValue, Destination, F10, Heading, split_custom,
 };
 use crate::engine::preset::{PresetOrigin, PresetSource};
-use crate::engine::state::{Settings, SourcePart};
-use crate::engine::state::SourcePart;
-use crate::engine::state::history;
+use crate::engine::state::{Settings, SourcePart, history};
 use crate::engine::update::LauncherOffer;
 
 /// Everything the window shows.
@@ -37,7 +35,7 @@ pub struct Screen {
     /// The place in front; the others keep what they show.
     pub page: Page,
     pub more: More,
-    pub logs: Logs,
+    pub logs: Box<Logs>,
     /// The window closes: the person asked for it while the game ran, and the game has ended.
     pub close: bool,
     /// The window takes the whole screen: the person asked for that at each start, and this is
@@ -83,7 +81,7 @@ impl Default for Screen {
             ready: Readiness::default(),
             page: Page::default(),
             more: More::default(),
-            logs: Logs::default(),
+            logs: Box::default(),
             close: false,
             maximize: false,
             platform: Platform::THIS,

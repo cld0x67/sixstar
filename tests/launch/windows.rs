@@ -1132,6 +1132,8 @@ fn a_build_starts_from_its_named_program_with_the_folders_beside_it() {
     assert_eq!(outcome.ending.verdict, Verdict::Stopped);
     let copied = outcome.larp_log.expect("the copy of the log");
     assert!(copied.starts_with(&ready.larp), "{}", copied.display());
+}
+
 /// graphics.md: a single change removed on the page writes the preset's value, or larp's default
 /// where nobody sets one, over the line it left and records it; the Windows start writes and
 /// records the same.

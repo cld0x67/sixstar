@@ -1028,12 +1028,12 @@ fn a_report_copies_once_saves_and_the_keyboard_walks_the_bar() {
             failed: false,
         });
         Screen {
-            logs: Logs {
+            logs: Box::new(Logs {
                 report: Report {
                     state: ReportState::Ready(Box::new(view)),
                 },
-                ..screen.logs.clone()
-            },
+                ..(*screen.logs).clone()
+            }),
             ..screen.clone()
         }
     };
