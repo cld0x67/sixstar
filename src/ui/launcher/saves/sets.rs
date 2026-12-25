@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::super::Worker;
 use super::{Work, row};
@@ -123,6 +123,10 @@ pub(super) fn leave_page(work: &mut Work) {
 
 fn named_key(named: &NamedSet) -> String {
     format!("named:{}", named.number())
+}
+
+fn made_at(backup: &Backup) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(backup.seconds)
 }
 
 fn backup_set_label(backup: &Backup) -> String {
@@ -273,9 +277,7 @@ fn archive_refusal(error: &ArchiveError) -> String {
         ArchiveError::ExtraMember => "The archive holds a file its record doesn't name.".into(),
         ArchiveError::SizeMismatch => "A file's size doesn't match the archive's record.".into(),
         ArchiveError::HashMismatch => "A file's contents don't match the archive's record.".into(),
-        ArchiveError::WrongTitle { archive, ours } => {
-            format!("This save set belongs to another game ({archive}), not this one ({ours}).")
-        }
+        ArchiveError::WrongTitle { .. } => "This save set belongs to another game.".into(),
         ArchiveError::Shape => "The folder or archive isn't a save set for this game.".into(),
         ArchiveError::NoSaves => "The save set has no saves in it.".into(),
         ArchiveError::Unexpected => "The save set holds an unexpected file at its top.".into(),
@@ -1153,7 +1155,7 @@ impl Worker {
         }
     }
 
-    fn origin_phrase(&self, named: &NamedSet, now: std::time::SystemTime) -> String {
+    fn origin_phrase(&self, named: &NamedSet, now: SystemTime) -> String {
         let when = words::ago(UNIX_EPOCH + Duration::from_secs(named.seconds), now);
         let when = lower_first(&when);
         match named.source {
@@ -1165,7 +1167,8 @@ impl Worker {
         }
     }
 
-    fn last_play(&self, build: &str) -> String {
+    fn last_play(&self, build: &str, now: SystemTime) -> String {
+        let ago = |backup: &Backup| lower_first(&words::ago(made_at(backup), now));
         let id = (!build.is_empty()).then_some(build);
         let newest = self
             .saves
@@ -1174,9 +1177,9 @@ impl Worker {
             .find(|backup| backup.private && backup.build.id.as_deref() == id);
         match newest {
             Some(backup) if backup.kind == Kind::AfterGame => {
-                format!("last played {}", backup.date())
+                format!("last played {}", ago(backup))
             }
-            Some(backup) => format!("last backed up {}", backup.date()),
+            Some(backup) => format!("last backed up {}", ago(backup)),
             None => "no play recorded".to_owned(),
         }
     }
@@ -1210,7 +1213,9 @@ impl Worker {
                 let set = backup_set_label(backup);
                 let size = crate::ui::saves::size(backup.bytes);
                 let text = format!(
-                    "Delete the backup of {set} from {}? It holds {size}. This can't be undone.",
+                    "Delete this backup of {set}? Made {}, on {}. It holds {size}. This can't be \
+                     undone.",
+                    lower_first(&words::ago(made_at(backup), now)),
                     backup.date()
                 );
                 Some((key, text))
@@ -1229,7 +1234,7 @@ impl Worker {
                 };
                 let title = format!("{label} saves");
                 let size = crate::ui::saves::size(own.bytes);
-                let last = self.last_play(build);
+                let last = self.last_play(build, now);
                 let text = format!(
                     "Delete {title}? It holds {size}, {last}. {label} will play the shared saves \
                      again."
@@ -1240,14 +1245,21 @@ impl Worker {
         }
     }
 
-    pub(super) fn rebuild_saves_page(&mut self) {
+    /// The backups as their rows show them now.
+    pub(super) fn backup_rows(&self) -> Vec<BackupRow> {
         let now = (self.parts.clock)();
-        let rows: Vec<BackupRow> = self
+        let made: Vec<_> = self
             .saves
             .backups
             .iter()
-            .map(|backup| {
-                let mut row = row(backup);
+            .map(|backup| (made_at(backup), backup.date()))
+            .collect();
+        self.saves
+            .backups
+            .iter()
+            .zip(words::told_apart(&made, now))
+            .map(|(backup, ago)| {
+                let mut row = row(backup, ago);
                 let key = format!("backup:{}", row.id);
                 if let Some(running) = &self.saves.work
                     && running.card.as_deref() == Some(key.as_str())
@@ -1262,7 +1274,12 @@ impl Worker {
                 }
                 row
             })
-            .collect();
+            .collect()
+    }
+
+    pub(super) fn rebuild_saves_page(&mut self) {
+        let now = (self.parts.clock)();
+        let rows = self.backup_rows();
         let current_own = self
             .data_folder()
             .and_then(|data| builds::saves_build_id(&self.more, &data))

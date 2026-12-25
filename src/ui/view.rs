@@ -606,15 +606,14 @@ fn slot_view(slot: &Slot, which: Which, shown: &ModelRc<MatchView>) -> SlotView 
         path,
         note: slot_note(slot, which).into(),
         state: match slot {
-            Slot::Empty | Slot::Typing { .. } => SlotState::Quiet,
+            Slot::Empty | Slot::Typing { .. } | Slot::Several { .. } => SlotState::Quiet,
             Slot::Filled {
                 origin: Origin::Chosen,
                 ..
-            } => SlotState::Good,
+            }
+            | Slot::Told { .. } => SlotState::Good,
             Slot::Filled { .. } => SlotState::Found,
-            Slot::Told { .. } => SlotState::Good,
             Slot::Searching { .. } => SlotState::Searching,
-            Slot::Several { .. } => SlotState::Quiet,
             Slot::NotFound | Slot::Refused { .. } => SlotState::Problem,
         },
         is_problem: matches!(slot.beneath(), Slot::NotFound | Slot::Refused { .. }),
@@ -820,9 +819,10 @@ struct Bar {
 fn show_bar(view: &MainView<'_>, stage: &Stage) {
     let bar = bar(stage);
     view.set_play_text(bar.text.into());
-    let (share, percent) = bar.share.map_or((-1.0, SharedString::new()), |(share, of)| {
-        (share, slint::format!("{of}%"))
-    });
+    let (share, percent) = bar.share.map_or_else(
+        || (-1.0, SharedString::new()),
+        |(share, of)| (share, slint::format!("{of}%")),
+    );
     view.set_bar_share(share);
     view.set_bar_moves(bar.moves);
     view.set_bar_percent(percent);
@@ -838,7 +838,7 @@ fn show_bar(view: &MainView<'_>, stage: &Stage) {
             ..
         }) => since
             .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or_else(|_| SharedString::new(), |since| slint::format!("{}", since.as_secs())),
+            .map_or_default(|since| slint::format!("{}", since.as_secs())),
         _ => SharedString::new(),
     };
     view.set_running_since(since);
@@ -928,8 +928,9 @@ fn work(step: &Step) -> (String, String) {
 fn status(stage: &Stage, missing: Option<&str>) -> Vec<String> {
     match (stage, missing) {
         (Stage::Running(running), _) => running.lines.iter().map(|line| printable(line)).collect(),
-        // The line of the work says it all.
-        (Stage::Getting(_), _) => Vec::new(),
+        // While the game is got ready, the line of the work says it all.
+        (Stage::Getting(_), _)
+        | (Stage::Ready | Stage::Stopped | Stage::Closed | Stage::Crashed(_), None) => Vec::new(),
         (Stage::Blocked(sentence) | Stage::Failed(sentence), _)
         | (Stage::Advised(sentence), None) => vec![sentence.clone()],
         (
@@ -944,7 +945,6 @@ fn status(stage: &Stage, missing: Option<&str>) -> Vec<String> {
         ) => vec![missing.to_owned()],
         (Stage::Checking, None) => vec!["Checking your system.".to_owned()],
         (Stage::CheckingSaves, None) => vec!["Checking your saves.".to_owned()],
-        (Stage::Ready | Stage::Stopped | Stage::Closed | Stage::Crashed(_), None) => Vec::new(),
     }
 }
 

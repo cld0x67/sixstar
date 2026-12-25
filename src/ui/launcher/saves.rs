@@ -982,7 +982,7 @@ impl Worker {
         self.saves.blocked = inventory.missing.then(|| MISSING.to_owned());
         self.screen.saves.progress = inventory.progress;
         self.saves.backups = inventory.backups;
-        self.screen.saves.rows = self.saves.backups.iter().map(row).collect();
+        self.screen.saves.rows = self.backup_rows();
         self.screen.saves.stored = inventory
             .stored
             .iter()
@@ -1132,7 +1132,8 @@ impl Worker {
     }
 }
 
-fn row(backup: &Backup) -> BackupRow {
+/// `ago`: how long ago it was made.
+fn row(backup: &Backup, ago: String) -> BackupRow {
     let build = &backup.build;
     let kind = match backup.kind {
         Kind::Manual => "Manual",
@@ -1143,6 +1144,7 @@ fn row(backup: &Backup) -> BackupRow {
     BackupRow {
         id: backup.identity(),
         date: backup.date(),
+        ago,
         bytes: backup.bytes,
         detail: format!("{kind} {}", build.label()),
         set: if backup.private {

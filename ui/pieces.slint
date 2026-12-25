@@ -261,6 +261,8 @@ export component WorkLine inherits HorizontalLayout {
 export component NameLine inherits TipSpot {
     in property <string> text;
     in property <length> font-size: Size.at(14, 15);
+    /// What it takes to stand there whole.
+    out property <length> full-width: whole.preferred-width;
     private property <bool> cut: whole.preferred-width > self.width + 0.5px;
 
     height: Size.at(19, 20);

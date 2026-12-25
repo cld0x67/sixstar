@@ -97,7 +97,10 @@ pub enum SaveState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupRow {
     pub id: String,
+    /// When it was made, to the second.
     pub date: String,
+    /// How long ago that was, told apart from every other row's.
+    pub ago: String,
     pub bytes: u64,
     pub detail: String,
     pub set: String,
@@ -238,6 +241,7 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
     view.set_automatic(page.automatic);
     view.set_private_set(page.private);
     view.set_ready(page.state == SaveState::Ready);
+    view.set_can_back_up(page.state == SaveState::Ready && page.progress);
     view.set_missing(page.state == SaveState::Missing);
     view.set_retry(page.state == SaveState::Failed);
     view.set_available(matches!(
@@ -302,6 +306,7 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
         .map(|row| BackupView {
             id: row.id.as_str().into(),
             date: row.date.as_str().into(),
+            ago: row.ago.as_str().into(),
             size: size(row.bytes).into(),
             detail: printable(&row.detail).into(),
             set: printable(&row.set).into(),

@@ -3509,6 +3509,59 @@ pub(crate) fn ago(then: SystemTime, now: SystemTime) -> String {
     }
 }
 
+/// How long ago `then` was, to the next smaller unit: "3 hours 12 minutes ago".
+#[cfg(any(target_os = "linux", windows))]
+fn ago_closer(then: SystemTime, now: SystemTime) -> String {
+    let seconds = now.duration_since(then).map_or(0, |since| since.as_secs());
+    let units = [
+        (86_400, "day"),
+        (3600, "hour"),
+        (60, "minute"),
+        (1, "second"),
+    ];
+    let first = units
+        .iter()
+        .position(|&(unit, _)| seconds >= unit)
+        .unwrap_or(units.len() - 1);
+    let mut left = seconds;
+    let mut parts = Vec::new();
+    for &(unit, name) in units.iter().skip(first).take(2) {
+        let count = left / unit;
+        left %= unit;
+        if count > 0 || parts.is_empty() {
+            let plural = if count == 1 { "" } else { "s" };
+            parts.push(format!("{count} {name}{plural}"));
+        }
+    }
+    format!("{} ago", parts.join(" "))
+}
+
+/// How long ago each of `times` was, in as few words as tell them all apart. Those that not even
+/// the closer words tell apart go by the exact time beside them.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn told_apart(times: &[(SystemTime, String)], now: SystemTime) -> Vec<String> {
+    let short: Vec<String> = times.iter().map(|&(then, _)| ago(then, now)).collect();
+    let closer: Vec<String> = times
+        .iter()
+        .map(|&(then, _)| ago_closer(then, now))
+        .collect();
+    let alone =
+        |all: &[String], word: &String| all.iter().filter(|other| *other == word).count() == 1;
+    times
+        .iter()
+        .zip(short.iter().zip(&closer))
+        .map(|((_, exact), (short_word, closer_word))| {
+            if alone(&short, short_word) {
+                short_word.clone()
+            } else if alone(&closer, closer_word) {
+                closer_word.clone()
+            } else {
+                exact.clone()
+            }
+        })
+        .collect()
+}
+
 /// A size on the Storage page: "0 B", "512 B", "34 MB", "2.4 GB", never more than there is.
 pub(crate) fn storage_size(bytes: u64) -> String {
     storage_size_of(storage_shown(bytes))
@@ -4626,6 +4679,30 @@ mod tests {
         );
         // A start after now, from a clock that was set back.
         assert_eq!(super::ago(now + Duration::from_secs(5), now), "Just now");
+    }
+
+    /// Whoever restores a backup picks it by these words.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn times_of_one_hour_or_one_minute_are_told_apart() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+        let times = [30, 11_520, 13_500, 190_000, 262_800, 262_830].map(|seconds| {
+            let then = now
+                .checked_sub(Duration::from_secs(seconds))
+                .expect("a time after 1970");
+            (then, format!("exactly {seconds}"))
+        });
+        assert_eq!(
+            told_apart(&times, now),
+            [
+                "Just now",
+                "3 hours 12 minutes ago",
+                "3 hours 45 minutes ago",
+                "2 days ago",
+                "exactly 262800",
+                "exactly 262830",
+            ]
+        );
     }
 
     /// Every value of the check against its row of the window's sentences, written out by hand.

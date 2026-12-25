@@ -7,7 +7,7 @@ import {
 } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
 import {
-    GlyphTextButton, IconButton, MarkTile, NameLine, ProblemLine, SectionTitle, WorkLine
+    GlyphTextButton, IconButton, MarkTile, NameLine, ProblemLine, SectionTitle, TipSpot, WorkLine
 } from "pieces.slint";
 import { Scroller } from "builds.slint";
 import { Row, Switch } from "rows.slint";
@@ -15,7 +15,9 @@ import { QuestionBox } from "question-box.slint";
 
 export struct BackupView {
     id: string,
+    /// When it was made, to the second, and how long ago that was.
     date: string,
+    ago: string,
     size: string,
     detail: string,
     set: string,
@@ -48,6 +50,8 @@ export global SavesView {
     in property <bool> automatic;
     in property <bool> private-set;
     in property <bool> ready;
+    /// The set in use holds progress that can be backed up now.
+    in property <bool> can-back-up;
     in property <bool> missing;
     in property <bool> retry;
     in property <bool> available;
@@ -221,7 +225,7 @@ component BackupRow inherits Rectangle {
     private property <bool> can: SavesView.can-change;
     private property <string> what: self.receipt.set + " from " + self.receipt.date;
     private property <length> pad: 10 * Size.px;
-    private property <length> band: 32 * Size.px;
+    private property <length> band: 34 * Size.px;
 
     height: max(2 * self.pad + self.band, body.y + body.height + self.pad);
     background: Theme.card.with-alpha(62%);
@@ -239,12 +243,11 @@ component BackupRow inherits Rectangle {
         HorizontalLayout {
             spacing: 14 * Size.px;
 
-            Text {
-                text: root.receipt.date;
-                color: Theme.white;
-                font-size: Size.at(13, 14);
-                font-weight: 600;
-                vertical-alignment: center;
+            NameLine {
+                width: self.full-width;
+                text: root.receipt.ago;
+                tip: root.receipt.date;
+                name: root.receipt.ago + ", " + root.receipt.date;
             }
 
             Text {
@@ -278,17 +281,19 @@ component BackupRow inherits Rectangle {
     }
 
     acts := HorizontalLayout {
-        x: parent.width - self.width - root.pad;
-        y: root.pad;
+        x: parent.width - self.width - 12 * Size.px;
+        y: root.pad + (root.band - self.height) / 2;
         width: self.preferred-width;
-        height: root.band;
+        height: 32 * Size.px;
         spacing: 2 * Size.px;
 
-        IconButton {
+        GlyphTextButton {
             property <bool> asking: SavesView.asking && SavesView.chosen.id == root.receipt.id;
             glyph: Glyphs.restore;
+            text: "RESTORE";
             name: "Restore " + root.what;
-            tip: "Restore";
+            // The keyboard reaches the exact time here.
+            tip: root.receipt.date;
             enabled: SavesView.ready || SavesView.missing;
             activated => {
                 SavesView.chosen = root.receipt;
@@ -303,6 +308,10 @@ component BackupRow inherits Rectangle {
                     self.take-focus();
                 }
             }
+        }
+
+        Rectangle {
+            width: 6 * Size.px;
         }
 
         IconButton {
@@ -323,6 +332,11 @@ component BackupRow inherits Rectangle {
             activated => {
                 SavesView.card-action(SavesView.request, "export", root.key);
             }
+        }
+
+        // What cannot be taken back stands apart.
+        Rectangle {
+            width: 12 * Size.px;
         }
 
         AskingGlyph {
@@ -531,6 +545,10 @@ component SetCard inherits Rectangle {
             }
         }
 
+        if root.card.delete && !root.naming: Rectangle {
+            width: 12 * Size.px;
+        }
+
         if root.card.delete && !root.naming: AskingGlyph {
             asking: SavesView.question != "" && SavesView.question-card == root.card.key;
             page-shown: root.page-shown;
@@ -638,8 +656,18 @@ export component SavesPage inherits Rectangle {
                 in-use: true;
                 page-shown: root.visible;
 
-                GlyphTextButton {
+                back-up := GlyphTextButton {
                     property <bool> asking: SavesView.asking;
+
+                    // A control that is off takes no pointer, and so has no tip of its own.
+                    if SavesView.ready && !SavesView.can-back-up: TipSpot {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        tip: "Save in the game first.";
+                    }
+
                     changed asking => {
                         if (!self.asking && root.visible
                             && !(SavesView.listed && (SavesView.ready || SavesView.missing))) {
@@ -653,7 +681,7 @@ export component SavesPage inherits Rectangle {
                     glyph: SavesView.retry ? Glyphs.refresh : Glyphs.save;
                     text: SavesView.retry ? "TRY AGAIN" : "BACK UP";
                     name: SavesView.retry ? "Try again" : "Back up now";
-                    enabled: SavesView.retry || SavesView.ready;
+                    enabled: SavesView.retry || SavesView.can-back-up;
                     activated => {
                         if (SavesView.retry) {
                             SavesView.refresh(SavesView.request);
@@ -839,8 +867,10 @@ export component SavesPage inherits Rectangle {
 
     if SavesView.asking: QuestionBox {
         glyph: Glyphs.restore;
-        title: "Restore " + SavesView.chosen.set + " from " + SavesView.chosen.date + "?";
-        text: "Your current saves are backed up first, then replaced.";
+        title: "Restore this backup of " + SavesView.chosen.set + "?";
+        text: SavesView.chosen.ago + (SavesView.chosen.ago == SavesView.chosen.date ? ""
+                : " (" + SavesView.chosen.date + ")")
+            + ". Your current saves are backed up first, then replaced.";
         safe-text: "KEEP AS IS";
         safe-name: "Keep as is";
         risky-text: "RESTORE";

@@ -160,10 +160,11 @@ fn places() -> Vec<(&'static str, Screen)> {
 
 /// The Saves page with the shared saves in use, two backups, a build's own set and a named one.
 fn saves_page() -> Screen {
-    let backup = |id: &str, date: &str, bytes, detail: &str, set: &str| BackupRow {
+    let backup = |id: &str, (date, ago): (&str, &str), detail: &str, set: &str| BackupRow {
         id: id.into(),
         date: date.into(),
-        bytes,
+        ago: ago.into(),
+        bytes: 13_500_000,
         detail: detail.into(),
         set: set.into(),
         work: String::new(),
@@ -190,15 +191,13 @@ fn saves_page() -> Screen {
         rows: vec![
             backup(
                 "later",
-                "2024-02-29 12:34:56 UTC",
-                13_500_000,
+                ("2024-02-29 12:34:56 UTC", "3 hours 12 minutes ago"),
                 "After playing Alpine v5",
                 "Shared saves",
             ),
             backup(
                 "earlier",
-                "2024-02-28 11:23:45 UTC",
-                12_900_000,
+                ("2024-02-28 11:23:45 UTC", "1 day ago"),
                 "Before Alpine v4",
                 "Alpine saves",
             ),
@@ -264,8 +263,7 @@ fn saves() -> Vec<(&'static str, Screen)> {
         "Couldn't remove the save files. Close any program using them or check the folder \
          permissions, then try again."
             .into();
-    answered.saves.set_problem =
-        "This save set belongs to another game (00000000), not this one (11111111).".into();
+    answered.saves.set_problem = "This save set belongs to another game.".into();
     let mut typing = saves_page();
     typing.saves.typing = Some(Box::new(PathTyping {
         export: false,
