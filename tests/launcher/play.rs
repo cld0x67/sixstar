@@ -803,12 +803,7 @@ fn the_bar_fills_once_and_names_the_part_that_is_worked_on() {
     }
     assert_eq!(
         worked_on,
-        [
-            "larp 1",
-            "Proton 1",
-            "Controller support",
-            "Windows folder"
-        ]
+        ["larp 1", "Proton 1", "Controller support", "Windows folder"]
     );
     assert_eq!(last, Getting::ALL_DONE);
     // Proton is nearly all of it: its download alone moves the bar most of the way.
@@ -824,6 +819,76 @@ fn the_bar_fills_once_and_names_the_part_that_is_worked_on() {
             .expect("the part was worked on")
     };
     assert!(share_at("Proton 1") < 600 && share_at("Controller support") > 850);
+}
+
+/// The setup after a cancel: larp is there from the first try, Proton's download goes on.
+fn prepared_from_an_earlier_try(
+    data: &DataFolder,
+    _files: &Files,
+    host: &Host,
+    _cancel: &Cancel,
+    report: &mut dyn FnMut(Setup),
+) -> Result<Ready, SetupError> {
+    let planned = |part, download| Planned {
+        part,
+        version: "1".to_owned(),
+        download,
+    };
+    report(Setup::Plan(vec![
+        planned(Part::Larp, 0),
+        planned(Part::Proton, 90_000_000),
+        planned(Part::WindowsFolder, 0),
+    ]));
+    thread::sleep(Duration::from_millis(60));
+    report(Setup::Fetching {
+        part: Part::Proton,
+        progress: Fetched {
+            step: FetchStep::Downloading,
+            done: 55_000_000,
+            total: 90_000_000,
+        },
+    });
+    thread::sleep(Duration::from_millis(60));
+    for part in [Part::Larp, Part::Proton, Part::WindowsFolder] {
+        report(Setup::Done { part });
+    }
+    Ok(lay_out(data.path(), host))
+}
+
+/// A part an earlier, cancelled setup installed counts as done from the first moment; what is made
+/// at the end, and never downloaded, does not.
+#[test]
+fn a_part_that_is_installed_shows_as_done_from_the_start() {
+    let home = Home::new("play-after-cancel");
+    keep(&home, &picked(&home));
+    let setup = Parts {
+        prepare: prepared_from_an_earlier_try,
+        ..parts()
+    };
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    ready(&mut run);
+    run.handle(Event::Play);
+    let shown = run.until(
+        "the parts are listed",
+        |screen| matches!(&screen.stage, Stage::Getting(getting) if !getting.steps.is_empty()),
+    );
+    let Stage::Getting(getting) = &shown.stage else {
+        panic!("{:?}", shown.stage);
+    };
+    let progress: Vec<Progress> = getting.steps.iter().map(|step| step.progress).collect();
+    let [larp, proton, folder] = progress.as_slice() else {
+        panic!("{progress:?}");
+    };
+    assert_eq!(*larp, Progress::Done);
+    // The window may see the plan alone, or Proton's download with it.
+    assert!(
+        matches!(proton, Progress::Waiting | Progress::Active { .. }),
+        "{proton:?}"
+    );
+    assert_eq!(*folder, Progress::Waiting);
+    run.until("the game's processes run", |screen| {
+        matches!(screen.stage, Stage::Running(_))
+    });
 }
 
 /// C3-b: Cancel ends the downloads within a second and Play goes on; each failure says its

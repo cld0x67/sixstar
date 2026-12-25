@@ -255,9 +255,9 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
         // A Graphics row's sentence is put beside it with its row, and the Sources page puts its
         // own beside its controls.
         None
-        | Some(
-            Spot::Graphics(_) | Spot::LarpSource | Spot::SourcePart(_) | Spot::SourceHosts,
-        ) => (SpotView::None, 0),
+        | Some(Spot::Graphics(_) | Spot::LarpSource | Spot::SourcePart(_) | Spot::SourceHosts) => {
+            (SpotView::None, 0)
+        }
     };
     view.set_unsaved(words::NOT_SAVED.into());
     view.set_unsaved_at(spot);
@@ -417,94 +417,94 @@ fn show_more(view: &SettingsView<'_>, screen: &Screen) {
     };
     // Every row belongs to the group of the last heading over it.
     let mut group = "";
-    let rows: Vec<GraphicsRowView> = more
-        .graphics
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| {
-            if row.kind == GraphicsKind::Heading {
-                group = &row.group;
-            }
-            let mut problem = row.problem.clone().unwrap_or_default();
-            if unsaved_row == Some(index) {
-                problem = if problem.is_empty() {
-                    words::NOT_SAVED.to_owned()
-                } else {
-                    format!("{problem}\n{}", words::NOT_SAVED)
-                };
-            }
-            let last = row.kind == GraphicsKind::CustomAdd
-                || more.graphics.rows.get(index + 1).is_none_or(|next| {
-                    !matches!(
-                        next.kind,
-                        GraphicsKind::Option | GraphicsKind::Custom | GraphicsKind::CustomAdd
-                    )
-                });
-            GraphicsRowView {
-                kind: match row.kind {
-                    GraphicsKind::Heading => GraphicsRowKind::Heading,
-                    GraphicsKind::Option => GraphicsRowKind::Option,
-                    GraphicsKind::Custom => GraphicsRowKind::Custom,
-                    GraphicsKind::CustomAdd => GraphicsRowKind::CustomAdd,
-                },
-                label: printable(&row.label).into(),
-                group: printable(group).into(),
-                tip: printable(&row.tip).into(),
-                source: match row.source {
-                    Some(Source::Larp) => SourceView::Larp,
-                    Some(Source::Measured) => SourceView::Measured,
-                    Some(Source::Person) => SourceView::Person,
-                    Some(Source::Own) => SourceView::Own,
-                    None
-                    | Some(
-                        Source::Sixstar | Source::Default | Source::Proton | Source::LarpMenu,
-                    ) => SourceView::None,
-                },
-                next_start: row.next_start && runs,
-                problem: printable_lines(&problem).into(),
-                name: printable(&row.name).into(),
-                control: match row.control {
-                    GraphicsControl::None => GraphicsControlKind::None,
-                    GraphicsControl::Switch => GraphicsControlKind::Switch,
-                    GraphicsControl::Picker => GraphicsControlKind::Picker,
-                    GraphicsControl::Slider => GraphicsControlKind::Slider,
-                    GraphicsControl::Button => GraphicsControlKind::Button,
-                },
-                value: printable(&row.value).into(),
-                choices: ModelRc::new(VecModel::from(
-                    row.choices
-                        .iter()
-                        .map(|choice| printable(choice).into())
-                        .collect::<Vec<SharedString>>(),
-                )),
-                chosen: i32::try_from(row.chosen).unwrap_or(0),
-                pick_table: ModelRc::new(VecModel::from(
-                    row.pick_table
-                        .iter()
-                        .map(|stop| printable(stop).into())
-                        .collect::<Vec<SharedString>>(),
-                )),
-                handle: if row.handle_position < 0 {
-                    -1.0
-                } else {
-                    row.handle_position as f32 / 1000.0
-                },
-                on: row.on,
-                on_value: printable(&row.on_value).into(),
-                off_value: printable(&row.off_value).into(),
-                changed: row.changed,
-                undo: row.undo,
-                proton: row.proton,
-                dimmed: row.dimmed,
-                left_out: printable(&row.left_out.clone().unwrap_or_default()).into(),
-                remove: row.remove,
-                last,
-                next_focus: row.next_focus,
-                prev_focus: row.prev_focus,
-            }
-        })
-        .collect();
+    let rows: Vec<GraphicsRowView> =
+        more.graphics
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                if row.kind == GraphicsKind::Heading {
+                    group = &row.group;
+                }
+                let mut problem = row.problem.clone().unwrap_or_default();
+                if unsaved_row == Some(index) {
+                    problem = if problem.is_empty() {
+                        words::NOT_SAVED.to_owned()
+                    } else {
+                        format!("{problem}\n{}", words::NOT_SAVED)
+                    };
+                }
+                let last = row.kind == GraphicsKind::CustomAdd
+                    || more.graphics.rows.get(index + 1).is_none_or(|next| {
+                        !matches!(
+                            next.kind,
+                            GraphicsKind::Option | GraphicsKind::Custom | GraphicsKind::CustomAdd
+                        )
+                    });
+                GraphicsRowView {
+                    kind: match row.kind {
+                        GraphicsKind::Heading => GraphicsRowKind::Heading,
+                        GraphicsKind::Option => GraphicsRowKind::Option,
+                        GraphicsKind::Custom => GraphicsRowKind::Custom,
+                        GraphicsKind::CustomAdd => GraphicsRowKind::CustomAdd,
+                    },
+                    label: printable(&row.label).into(),
+                    group: printable(group).into(),
+                    tip: printable(&row.tip).into(),
+                    source: match row.source {
+                        Some(Source::Larp) => SourceView::Larp,
+                        Some(Source::Measured) => SourceView::Measured,
+                        Some(Source::Person) => SourceView::Person,
+                        Some(Source::Own) => SourceView::Own,
+                        None
+                        | Some(
+                            Source::Sixstar | Source::Default | Source::Proton | Source::LarpMenu,
+                        ) => SourceView::None,
+                    },
+                    next_start: row.next_start && runs,
+                    problem: printable_lines(&problem).into(),
+                    name: printable(&row.name).into(),
+                    control: match row.control {
+                        GraphicsControl::None => GraphicsControlKind::None,
+                        GraphicsControl::Switch => GraphicsControlKind::Switch,
+                        GraphicsControl::Picker => GraphicsControlKind::Picker,
+                        GraphicsControl::Slider => GraphicsControlKind::Slider,
+                        GraphicsControl::Button => GraphicsControlKind::Button,
+                    },
+                    value: printable(&row.value).into(),
+                    choices: ModelRc::new(VecModel::from(
+                        row.choices
+                            .iter()
+                            .map(|choice| printable(choice).into())
+                            .collect::<Vec<SharedString>>(),
+                    )),
+                    chosen: i32::try_from(row.chosen).unwrap_or(0),
+                    pick_table: ModelRc::new(VecModel::from(
+                        row.pick_table
+                            .iter()
+                            .map(|stop| printable(stop).into())
+                            .collect::<Vec<SharedString>>(),
+                    )),
+                    handle: if row.handle_position < 0 {
+                        -1.0
+                    } else {
+                        row.handle_position as f32 / 1000.0
+                    },
+                    on: row.on,
+                    on_value: printable(&row.on_value).into(),
+                    off_value: printable(&row.off_value).into(),
+                    changed: row.changed,
+                    undo: row.undo,
+                    proton: row.proton,
+                    dimmed: row.dimmed,
+                    left_out: printable(&row.left_out.clone().unwrap_or_default()).into(),
+                    remove: row.remove,
+                    last,
+                    next_focus: row.next_focus,
+                    prev_focus: row.prev_focus,
+                }
+            })
+            .collect();
     replace(&view.get_graphics_rows(), rows, |model| {
         view.set_graphics_rows(model);
     });

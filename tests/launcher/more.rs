@@ -15,11 +15,11 @@ use crate::{FakeCheck, Home, Run, Setup};
 
 const D1: &str = "The data folder needs a full path, starting with /. Change it in Settings.";
 const D2: &str = "The data folder is a file. Choose a different one in Settings.";
-const D3: &str = "The data folder can't be in or around the game folder. Choose a different one in Settings.";
+const D3: &str =
+    "The data folder can't be in or around the game folder. Choose a different one in Settings.";
 const D4: &str = "The data folder can't overlap SixStar's settings folder. Choose a different one \
                   in Settings.";
-const D5: &str =
-    "No permission to write to the data folder. Choose a different one in Settings.";
+const D5: &str = "No permission to write to the data folder. Choose a different one in Settings.";
 const D6: &str = "Can't open the data folder. Choose a different one in Settings.";
 const D11: &str = "Couldn't save changes.";
 const EXTRA_FOLDER_TO_FIX: &str = "An extra folder needs fixing in Settings.";

@@ -308,22 +308,29 @@ export component ToggleTile inherits Control {
 
     VerticalLayout {
         alignment: center;
-        spacing: Size.at(3, 5);
+        spacing: Size.at3(3, 6, 10);
 
         Rectangle {
-            height: Size.at(17, 19);
+            height: Size.at3(17, 22, 40);
 
+            // Off, the glyph steps back so that the stroke across it reads.
             Glyph {
                 size: parent.height;
-                path: root.on ? root.glyph : root.glyph + " " + Glyphs.slash;
-                tint: root.ink;
+                path: root.glyph;
+                tint: root.on ? root.ink : root.ink.with-alpha(55%);
+            }
+
+            if !root.on: Glyph {
+                size: parent.height;
+                path: Glyphs.slash;
+                tint: Theme.white;
             }
         }
 
         Text {
             text: root.name;
             color: root.ink;
-            font-size: Size.at(11, 13);
+            font-size: Size.at3(11, 13, 20);
             font-weight: 600;
             letter-spacing: Theme.dashes(self.text);
             horizontal-alignment: center;

@@ -446,7 +446,8 @@ component NavRow inherits Control {
     in property <int> asked;
     private property <bool> greets: self.shown && self.chosen;
     /// How much of the chosen row's white it shows.
-    private property <float> strength: self.chosen ? 1 : self.has-hover || self.pressed ? 0.18 : 0;
+    private property <float> strength: self.chosen ? 1 : self.pressed ? 0.36
+        : self.has-hover ? 0.18 : 0;
     private property <color> ink: self.chosen ? Theme.ink : Theme.white;
 
     height: Size.at(32, 38);
@@ -1018,6 +1019,7 @@ component SafetySection inherits VerticalLayout {
 /// How the window itself is drawn and opened, and the way to it from Steam.
 component LauncherSection inherits VerticalLayout {
     Row {
+        glyph: Glyphs.interface-size;
         label: "Interface size";
         problem: SettingsView.under("", SpotView.interface-size);
         controls-width: size.width + 16 * Size.px;
@@ -1038,6 +1040,7 @@ component LauncherSection inherits VerticalLayout {
     }
 
     Row {
+        glyph: Glyphs.maximize;
         label: "Start maximized";
         problem: SettingsView.under("", SpotView.start-maximized);
         controls-width: 56 * Size.px;
@@ -1325,10 +1328,16 @@ export component SettingsPage inherits Rectangle {
         x: root.part-x - self.pad;
         y: root.top + Size.at(0, 4);
         width: root.part-width + 2 * self.pad;
-        height: root.height - root.bottom-edge - self.y + Size.at(6, 10);
+        // As high as its rows, where they need less than the page has.
+        height: body.visible
+            ? min(self.room, heading.y - self.y + heading.height + section.height + self.pad)
+            : self.room;
         border-radius: 2 * Size.px;
         background: Theme.rail.with-alpha(36%);
         property <length> pad: Size.at(10, 14);
+        property <length> room: root.height - root.bottom-edge - self.y + Size.at(6, 10);
+
+        animate height { duration: Motion.duration; easing: Motion.easing; }
     }
 
     // Graphics has the preset in its place.

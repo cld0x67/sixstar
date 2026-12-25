@@ -1227,17 +1227,27 @@ impl Gotten {
                     .iter()
                     .map(|planned| (planned.part, planned.download))
                     .collect();
+                // Here from an earlier start, such as one that was cancelled later on.
+                let is_here =
+                    |planned: &setup::Planned| planned.download == 0 && !part_is_made(planned.part);
+                self.done = plan
+                    .iter()
+                    .filter(|planned| is_here(planned))
+                    .map(|planned| (planned.part, PART_DONE - 1))
+                    .collect();
                 self.steps = plan
                     .into_iter()
                     .map(|planned| {
+                        let progress = if is_here(&planned) {
+                            Progress::Done
+                        } else {
+                            Progress::Waiting
+                        };
                         let name = match planned.part {
                             setup::Part::Build => words::build_step(&self.build, &planned.version),
                             part => words::part_name(part, &planned.version),
                         };
-                        let step = Step {
-                            name,
-                            progress: Progress::Waiting,
-                        };
+                        let step = Step { name, progress };
                         (planned.part, step)
                     })
                     .collect();
@@ -7371,7 +7381,7 @@ mod tests {
                 running_since: None,
                 stopping: false,
                 status: Status::default(),
-                    lost: BTreeSet::new(),
+                lost: BTreeSet::new(),
                 open: false,
                 close_after: false,
             });

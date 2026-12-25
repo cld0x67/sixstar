@@ -174,7 +174,7 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
             .graphics
             .rows
             .iter()
-            .all(|row| row.label != "YOUR OWN SETTINGS"),
+            .all(|row| row.label != "YOURS"),
         "the own settings group stands with the switch off and no entry"
     );
 
@@ -190,7 +190,7 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
             .graphics
             .rows
             .iter()
-            .any(|row| row.kind == GraphicsKind::Heading && row.label == "YOUR OWN SETTINGS")
+            .any(|row| row.kind == GraphicsKind::Heading && row.label == "YOURS")
     );
 
     // Pick the older Proton; the picker and the Updates page name it without the mark.
@@ -285,11 +285,7 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     });
     let custom = desktop_graphics_row(&shown, "picture/my_key");
     assert_eq!(
-        (
-            custom.label.as_str(),
-            custom.value.as_str(),
-            custom.source
-        ),
+        (custom.label.as_str(), custom.value.as_str(), custom.source),
         ("my_key", "7", Some(Source::Person))
     );
     assert!(!custom.dimmed && custom.left_out.is_none() && custom.remove);
@@ -424,9 +420,7 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     assert!(custom.dimmed);
     assert_eq!(
         custom.left_out.as_deref(),
-        Some(
-            "Left out: SixStar doesn't know this setting. Turn on Unlisted settings to use it."
-        )
+        Some("Left out: SixStar doesn't know this setting. Turn on Unlisted settings to use it.")
     );
     let frame = desktop_graphics_row(&shown, "LARP_FRAME_RATE");
     assert_eq!(
@@ -538,10 +532,7 @@ fn an_import_counts_the_settings_the_page_does_not_know_apart() {
         "[larp-settings]\nformat = larp-settings\nversion = 1\n[settings]\ngamma = 9\n\
          my_foo = 1\nmy_bar = 2\nmy_baz = 3\n",
     );
-    assert_eq!(
-        line,
-        "Imported 4 settings! 3 of them aren't on this page and stand under YOUR OWN SETTINGS."
-    );
+    assert_eq!(line, "Imported 4 settings. 3 under Yours, at the end.");
     let shown = run.until("the imported rows", |screen| {
         ["picture/my_foo", "picture/my_bar", "picture/my_baz"]
             .iter()
@@ -572,10 +563,7 @@ fn an_import_counts_the_settings_the_page_does_not_know_apart() {
         "one.ini",
         "[larp-settings]\nformat = larp-settings\nversion = 1\n[settings]\nonly_one = 1\n",
     );
-    assert_eq!(
-        one,
-        "Imported 1 setting! 1 of them isn't on this page and stands under YOUR OWN SETTINGS."
-    );
+    assert_eq!(one, "Imported 1 setting. 1 under Yours, at the end.");
     drop(run);
 
     // Switch off: the same file leaves the unknown names out and counts them as left out.
@@ -612,7 +600,7 @@ fn an_import_counts_the_settings_the_page_does_not_know_apart() {
             .graphics
             .rows
             .iter()
-            .all(|row| row.label != "YOUR OWN SETTINGS")
+            .all(|row| row.label != "YOURS")
     );
 }
 
