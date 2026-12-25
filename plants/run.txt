@@ -1,0 +1,1 @@
+-E 'binary(launcher) & test(/^play::saves::/) | binary(main_screen) & test(/^(opened|logs|mods|real_run)::/) | test(/^ui::launcher::changes::/)'
