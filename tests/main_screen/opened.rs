@@ -127,6 +127,11 @@ impl Opened {
         tree::focused(&self.window)
     }
 
+    /// The box of the tip while one shows.
+    pub(crate) fn tip(&self) -> Option<Edges> {
+        tree::tip(&self.window)
+    }
+
     /// The six stars, as a screen reader finds them: one progress indicator.
     pub(crate) fn stars(&self) -> Node {
         let mut stars = self.nodes();
@@ -218,6 +223,21 @@ impl Opened {
         only(self.texts(), text, |drawn| &drawn.text)
     }
 
+    /// The one text on the screen that holds these words: a test names the few that carry the fact.
+    pub(crate) fn saying(&self, words: &str) -> DrawnText {
+        let mut texts = self.texts();
+        texts.retain(|drawn| drawn.text.contains(words));
+        assert_eq!(texts.len(), 1, "not exactly one with {words}: {texts:?}");
+        texts.remove(0)
+    }
+
+    /// Whether a screen reader finds a picture or a glyph of this name.
+    pub(crate) fn has_glyph(&self, name: &str) -> bool {
+        self.nodes()
+            .iter()
+            .any(|node| node.role == AccessibleRole::Image && node.name == name)
+    }
+
     /// Panics where a text is cut, or where a text or a control leaves the window or runs into
     /// another one.
     pub(crate) fn assert_tidy(&self, what: &str) {
@@ -249,9 +269,23 @@ impl Opened {
 
     fn untidy_in_view(&self, what: &str, may_be_cut: &dyn Fn(&DrawnText) -> bool) -> Vec<String> {
         let boxes = tree::scroll_boxes(&self.window);
+        let sideways = tree::sideways_boxes(&self.window);
         self.tidy(
             what,
             |edges| {
+                // A row that scrolls sideways cuts off what stands past its ends.
+                let edges = sideways
+                    .iter()
+                    .filter(|row| {
+                        row.overlaps(edges)
+                            && row.top - 0.1 <= edges.top
+                            && edges.bottom <= row.bottom + 0.1
+                    })
+                    .fold(edges, |edges, row| Edges {
+                        left: edges.left.max(row.left),
+                        right: edges.right.min(row.right),
+                        ..edges
+                    });
                 boxes
                     .iter()
                     .filter(|scroll_box| {
@@ -285,6 +319,14 @@ impl Opened {
         for text in &texts {
             if text.is_cut && !may_be_cut(text) {
                 faults.push(format!("{what}: cut: {text:?}"));
+            }
+        }
+        // A tip lies over the page for as long as it shows: it only has to stay in the window.
+        if let Some(tip) = self.tip() {
+            texts.pop();
+            if tip.left < 0.0 || tip.top < 0.0 || tip.right > size.width || tip.bottom > size.height
+            {
+                faults.push(format!("{what}: the tip leaves the window: {tip:?}"));
             }
         }
         for text in &mut texts {

@@ -491,7 +491,7 @@ export component BuildSheet inherits Rectangle {
             y: heading.y + heading.height + 6 * Size.px - self.ring-room;
             width: parent.width - 24 * Size.px;
             height: min(self.content-height,
-                root.most-height - self.y - manage.height - 12 * Size.px);
+                root.most-height - self.y - self.ring-room - manage.height - 8 * Size.px);
             active: true;
             ring-room: 5 * Size.px;
             content-height: self.ring-room + rows.preferred-height;
@@ -529,7 +529,8 @@ export component BuildSheet inherits Rectangle {
 
         manage := AllBuilds {
             x: 12 * Size.px;
-            y: list.y + list.height + 4 * Size.px;
+            // The list shows a card's ring that far past its own bottom.
+            y: list.y + list.height + list.ring-room;
             width: parent.width - 24 * Size.px;
             activated => {
                 BuildsView.manage();

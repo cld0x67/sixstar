@@ -261,6 +261,40 @@ pub(crate) fn scroll_boxes(window: &impl ComponentHandle) -> Vec<Edges> {
         .collect()
 }
 
+/// The box of every visible scrolling area whose content is wider than it: what lies left or right
+/// of it is cut off.
+pub(crate) fn sideways_boxes(window: &impl ComponentHandle) -> Vec<Edges> {
+    visible_items(window)
+        .iter()
+        .filter_map(|item| {
+            let content = item
+                .downcast::<Flickable>()?
+                .as_pin_ref()
+                .content_width()
+                .get();
+            let edges = Edges::of(item);
+            (content > edges.right - edges.left + 0.5).then_some(edges)
+        })
+        .collect()
+}
+
+/// The box of the tip while one shows. The window draws it over everything else, its words last.
+pub(crate) fn tip(window: &impl ComponentHandle) -> Option<Edges> {
+    let items = visible_items(window);
+    let words = items.last()?;
+    if words.downcast::<ComplexText>().is_none() && words.downcast::<SimpleText>().is_none() {
+        return None;
+    }
+    let mut ancestor = words.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(parent) = ancestor {
+        if paints(&parent) {
+            return Some(Edges::of(&parent));
+        }
+        ancestor = parent.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    None
+}
+
 /// Every visible rectangle that paints a background or a border.
 pub(crate) fn painted(window: &impl ComponentHandle) -> Vec<Edges> {
     visible_items(window)

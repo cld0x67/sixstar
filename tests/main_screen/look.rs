@@ -2,7 +2,6 @@
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::path::Path;
-use std::rc::Rc;
 use std::thread;
 
 #[cfg(target_os = "linux")]
@@ -278,19 +277,14 @@ fn read_on_grounds(
     })
 }
 
-fn open_grounds() -> (Rc<HeadlessWindow>, grounds::Grounds) {
-    let headless = HeadlessWindow::install();
-    let window = grounds::Grounds::new().expect("create the window");
-    window.show().expect("show the window");
-    (headless, window)
-}
-
 /// The contrast of a text that nobody can read shows as what it is, wherever it stands: on the
 /// page, in a button as high as the text's own box whose bright border is no part of its ground,
 /// and on either side of the end of a bar's filled part. The texts beside it keep theirs.
 #[test]
 fn an_unreadable_text_is_found_on_the_page_in_a_button_and_across_a_bars_end() {
-    let (headless, window) = open_grounds();
+    let headless = HeadlessWindow::install();
+    let window = grounds::Grounds::new().expect("create the window");
+    window.show().expect("show the window");
     for unreadable in [None, Some(0), Some(1), Some(2), Some(3)] {
         let read = read_on_grounds(&headless, &window, unreadable);
         for (at, (measured, real)) in read.into_iter().enumerate() {
@@ -305,29 +299,6 @@ fn an_unreadable_text_is_found_on_the_page_in_a_button_and_across_a_bars_end() {
             );
         }
     }
-}
-
-// PLANTED for one run, to show the helper red on what nobody can read. Delete after it.
-fn planted(unreadable: usize) {
-    let (headless, window) = open_grounds();
-    let (measured, _) = read_on_grounds(&headless, &window, Some(unreadable))[unreadable];
-    assert!(measured >= 4.5, "planted {unreadable}: {measured:.2}");
-}
-#[test]
-fn planted_red_1_on_the_page() {
-    planted(0);
-}
-#[test]
-fn planted_red_2_in_a_button() {
-    planted(1);
-}
-#[test]
-fn planted_red_3a_on_the_rest_of_a_bar() {
-    planted(2);
-}
-#[test]
-fn planted_red_3b_on_the_filled_part_of_a_bar() {
-    planted(3);
 }
 
 #[test]
