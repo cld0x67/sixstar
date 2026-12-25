@@ -54,7 +54,7 @@ jobs:
         shell: bash
         env:
           TMPDIR: ${{ runner.temp }}
-        run: cargo nextest run --locked --release --all-features --no-fail-fast --test main_screen --test launcher --test launch --test saves --test builds --test find --test state
+        run: cargo nextest run --locked --release --all-features --no-fail-fast --test main_screen --test launcher --test launch --test saves --test find --test state --test window
       - uses: actions/upload-artifact@v7
         if: ${{ always() && runner.os == 'Linux' }}
         with:
