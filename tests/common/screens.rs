@@ -151,7 +151,7 @@ pub(crate) fn known_crash() -> Screen {
         crash: CrashNews {
             meaning: Some("larp says: Engine breakpoint / assertion (int3)".into()),
             cause: Some("The Series S profile has no room for native 1080p upscaling.".into()),
-            fix: Some("LARP_UPSCALER_SCALE".into()),
+            fix: Some("Upscaler mode: quality".into()),
             report: None,
         },
         ..crash()
@@ -219,8 +219,7 @@ pub(crate) fn offered() -> Screen {
     screen.more.updates.offers = vec![Offer {
         what: Offered::Larp,
         version: "v1.4.0".into(),
-        sentence: "A new version of larp (official) is available (v1.4.0)! Install update?".into(),
-        notes: "All shaders compile again on next launch (10-30min).".into(),
+        notes: "All shaders compile again, for 10 to 30 minutes.".into(),
         size: 2_900_000_000,
         waits: false,
         cancels: false,
@@ -308,7 +307,7 @@ pub(crate) fn sources_sample() -> SourceSettings {
     );
     let hosts = row(
         SourceKind::Hosts,
-        "List hosts",
+        "Update hosts",
         &["https://list.example/sixstar/list/"],
     );
     let rows = if Platform::THIS == Platform::Linux {
@@ -365,7 +364,7 @@ pub(crate) fn graphics() -> GraphicsSettings {
     settings
 }
 
-/// More settings on `section`, over the found main screen, with every part filled as a person may
+/// Settings on `section`, over the found main screen, with every part filled as a person may
 /// have it.
 pub(crate) fn settings(section: Section) -> Screen {
     let build = |name: &str| ProtonBuild {
@@ -406,15 +405,17 @@ pub(crate) fn settings(section: Section) -> Screen {
                 changed: true,
                 typing: None,
             },
-            updates: UpdateSettings {
+            updates: Box::new(UpdateSettings {
                 launcher: "0.1.0".into(),
                 larp: Some("1.3.0".into()),
+                larp_current: true,
                 proton: Some("9.0".into()),
-                news: Some("You're all up to date. Last checked today at 14:02.".into()),
+                checked: Some("Checked 2 hours ago".into()),
+                current: true,
                 daily: false,
                 changed: true,
                 ..UpdateSettings::default()
-            },
+            }),
             advanced: AdvancedSettings {
                 sandbox_off: false,
                 lists_off: false,
@@ -637,7 +638,7 @@ pub(crate) fn steam_none() -> SteamPage {
         working: false,
         added: false,
         lines: vec![SteamLine {
-            text: "SixStar found no Steam installation.".into(),
+            text: "No Steam installation found.".into(),
             error: false,
         }],
         command: String::new(),
@@ -651,12 +652,12 @@ pub(crate) fn steam_flatpak() -> SteamPage {
         added: false,
         lines: vec![
             SteamLine {
-                text: "Added to your Steam library! Steam shows it after its next start.".into(),
+                text: "Steam shows it after its next start.".into(),
                 error: false,
             },
             SteamLine {
-                text: "Flatpak Steam needs permission to start SixStar on your computer. Run this \
-                       command, then restart Steam:"
+                text: "Flatpak Steam needs permission to start SixStar. Run this, then restart \
+                       Steam:"
                     .into(),
                 error: true,
             },
@@ -951,14 +952,13 @@ pub(crate) fn logs_no_log(now: SystemTime) -> Screen {
 /// The comparison groups of a sample: two presets of one build with `counts` sessions each.
 pub(crate) fn compare_screen(now: SystemTime, low: usize, high: usize, spread: bool) -> Screen {
     let mut screen = logs(now);
-    let line = |one: &str, other: &str| match (low, high, spread) {
+    let line = |other: &str| match (low, high, spread) {
         (low, high, _) if low < 3 || high < 3 => {
-            format!("Too few runs to tell between {one} and {other}.")
+            format!("Too few sessions to compare with {other}")
         }
-        (_, _, true) => format!("The runs spread too much to tell between {one} and {other}."),
-        _ => format!("{one} is 12 FPS faster than {other} (60 against 48 FPS average)."),
+        (_, _, true) => format!("No clear difference from {other}"),
+        _ => format!("12 FPS faster than {other} (60 against 48)"),
     };
-    let high_title = "larp v1.3.0 - High";
     let low_title = "larp v1.3.0 - Balanced";
     screen.logs.groups = vec![
         Group {
@@ -968,7 +968,7 @@ pub(crate) fn compare_screen(now: SystemTime, low: usize, high: usize, spread: b
             count: high,
             lowest: if spread { "53".into() } else { "55".into() },
             highest: "68".into(),
-            lines: vec![line(high_title, low_title)],
+            lines: vec![line(low_title)],
         },
         Group {
             build: "larp".into(),

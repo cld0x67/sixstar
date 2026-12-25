@@ -1,4 +1,4 @@
-//! More settings do what they say: the data folder and the extra folders come from the desktop's
+//! Settings do what they say: the data folder and the extra folders come from the desktop's
 //! window to choose in and are judged as the start judges them, the Proton picker lists the
 //! GE-Protons installed for Steam, and a change that cannot be saved says so beside its control.
 
@@ -84,7 +84,7 @@ fn change_judges_the_new_data_folder_and_the_next_start_uses_it() {
         asked.recv().expect("the portal was asked"),
         Asked {
             method: "OpenFile".to_owned(),
-            title: "Data folder".to_owned(),
+            title: "Data folder (existing files stay in the old one)".to_owned(),
             directory: true,
             current_folder: Some([home.root.as_os_str().as_encoded_bytes(), b"\0"].concat()),
             current_name: None,
@@ -166,7 +166,7 @@ fn a_data_folder_refused_at_the_start_says_why_on_its_page_and_can_be_changed_th
     // A path that is not a full one gives the desktop no folder to start in.
     assert_eq!(
         asked.recv().expect("the portal was asked"),
-        folder_asked("Data folder", None)
+        folder_asked("Data folder (existing files stay in the old one)", None)
     );
     assert_eq!(shown.stage, Stage::Ready);
     assert_eq!(shown.more.folders.data_folder_problem, None);
@@ -928,7 +928,10 @@ fn installed_ge_protons_are_listed_and_an_older_one_cannot_be_picked() {
                     "GE-Proton 9-27 needs an unsupported older runtime. Pick GE-Proton 11 or newer."
                 )
             ),
-            ("GE-Proton11-9", Some("GE-Proton11-9 not found.")),
+            (
+                "GE-Proton11-9",
+                Some("GE-Proton11-9 not found. Pick another version.")
+            ),
         ]
     );
     assert_eq!(shown.more.proton.builds[0].refused, None);

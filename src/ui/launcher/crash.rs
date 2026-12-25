@@ -90,9 +90,7 @@ impl Worker {
                 Remedy::Setting(_) => fix.cause.clone(),
                 Remedy::Step(step) => format!("{} {step}", fix.cause),
             }),
-            fix: self
-                .wanted_change(crashed)
-                .map(|setting| setting.name().to_owned()),
+            fix: self.wanted_change(crashed).map(words::fix_changes),
             report: crashed.copied.clone(),
         }
     }

@@ -2,7 +2,7 @@
 // place, and the glyph that says where a value comes from.
 
 import { Size, Theme } from "theme.slint";
-import { FocusSpot, Hairline, Motion, Press, TextBox, TextButton } from "controls.slint";
+import { Field, Hairline, Motion, Press, TextBox, TextButton } from "controls.slint";
 import { Glyphs } from "glyphs.slint";
 import { IconButton, StateGlyph } from "pieces.slint";
 import { TipAsk } from "tips.slint";
@@ -195,51 +195,6 @@ export component CustomSettingRow inherits Rectangle {
     }
 }
 
-/// A box to type one line into, with the app's field look and its focus ring in view.
-component FieldRow inherits Rectangle {
-    in property <string> name;
-    out property <string> text: input.text;
-
-    callback accepted();
-    callback edited();
-
-    height: 26 * Size.px;
-    border-width: Size.edge;
-    border-radius: 2 * Size.px;
-    border-color: input.has-focus ? Theme.white
-        : hover.has-hover ? Theme.white.with-alpha(56%) : Theme.white.with-alpha(30%);
-    background: Theme.field;
-
-    animate border-color { duration: Motion.duration; easing: Motion.easing; }
-
-    hover := TouchArea {
-        mouse-cursor: MouseCursor.text;
-
-        input := TextBox {
-            x: 8 * Size.px;
-            width: parent.width - 2 * self.x;
-            height: parent.height;
-            name: root.name;
-            accepted => {
-                root.accepted();
-            }
-            edited => {
-                root.edited();
-            }
-            changed has-focus => {
-                if (self.has-focus) {
-                    FocusSpot.reveal(
-                        self.absolute-position.x, self.absolute-position.y, self.height);
-                }
-            }
-        }
-    }
-
-    public function focus-it() {
-        input.focus();
-    }
-}
-
 /// The form that adds a setting of larp's: a picker for the file, boxes for the name and the value,
 /// ADD and CANCEL, and why larp's reader refuses it under the boxes. Escape closes it.
 export component AddSettingForm inherits FocusScope {
@@ -249,7 +204,7 @@ export component AddSettingForm inherits FocusScope {
     callback closed();
     callback edited();
 
-    // PLACEHOLDER(copy): the four files of larp's the form's picker offers.
+    /// The files of larp's it can go into.
     private property <[string]> files: ["Picture", "Untested", "Menu", "Controls"];
     private property <int> file: 0;
 
@@ -287,9 +242,9 @@ export component AddSettingForm inherits FocusScope {
                 value: root.files[root.file];
                 chosen: root.file;
                 count: root.files.length;
-                // PLACEHOLDER(copy): the names a screen reader says for the file picker's arrows.
                 previous-name: "Previous setting file";
                 next-name: "Next setting file";
+                tip: "The file of larp's the setting goes into.";
                 pick(index) => {
                     root.file = index;
                     root.edited();
@@ -297,10 +252,10 @@ export component AddSettingForm inherits FocusScope {
             }
         }
 
-        name := FieldRow {
+        name := Field {
             horizontal-stretch: 1;
-            // PLACEHOLDER(copy): what a screen reader calls the name box of the setting form.
             name: "Setting name";
+            hint: "Name";
             accepted => {
                 value.focus-it();
             }
@@ -317,10 +272,10 @@ export component AddSettingForm inherits FocusScope {
         height: 26 * Size.px;
         spacing: 10 * Size.px;
 
-        value := FieldRow {
+        value := Field {
             horizontal-stretch: 1;
-            // PLACEHOLDER(copy): what a screen reader calls the value box of the setting form.
             name: "Setting value";
+            hint: "Value";
             accepted => {
                 Press.by-pointer = false;
                 root.add();
@@ -331,9 +286,7 @@ export component AddSettingForm inherits FocusScope {
         }
 
         TextButton {
-            // PLACEHOLDER(copy): the button that adds the setting of larp's from the form.
             text: "ADD";
-            // PLACEHOLDER(copy): what a screen reader calls the button that adds the setting.
             name: "Add setting to the page";
             activated => {
                 root.add();

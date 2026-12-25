@@ -5,25 +5,16 @@ use std::rc::Rc;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::screen::{Event, Screen, StorageClear, StorageKind, StoragePage, StoragePart};
-use super::view::{path_view, printable, replace};
+use super::view::{printable, replace};
 use super::words;
 use crate::markup::{
-    PathView, StorageBuildView, StorageKindView, StorageNote, StorageRowView, StorageSegment,
-    StorageView,
+    StorageBuildView, StorageKindView, StorageNote, StorageRowView, StorageSegment, StorageView,
 };
 
 /// Shows the Storage page of `screen`.
 pub(super) fn display(window: &super::AppWindow, screen: &Screen) {
     let view = window.global::<StorageView<'_>>();
     let page = &screen.storage;
-    view.set_folder(
-        screen
-            .more
-            .folders
-            .data_folder
-            .as_deref()
-            .map_or_else(PathView::default, path_view),
-    );
     let known = page.parts.iter().any(|part| part.bytes.is_some());
     view.set_total(
         if known {
@@ -89,11 +80,17 @@ fn row_view(part: &StoragePart, page: &StoragePage) -> StorageRowView {
         }
         _ => (String::new(), String::new(), String::new()),
     };
-    let (name, line) = words::storage_part(kind);
+    let (name, tip) = words::storage_part(kind);
+    // One build that is all there is says nothing its part has not said.
+    let several = part.builds.len() > 1
+        || part.builds.iter().any(|build| {
+            Some(words::storage_size(build.bytes)) != part.bytes.map(words::storage_size)
+        });
     StorageRowView {
         kind: kind_view(kind),
         name: name.into(),
-        line: line.into(),
+        tip: tip.into(),
+        clear_tip: clear.map_or("", words::storage_clear_tip).into(),
         size: size.into(),
         clearable,
         clear_enabled,
@@ -102,6 +99,7 @@ fn row_view(part: &StoragePart, page: &StoragePage) -> StorageRowView {
         builds: ModelRc::new(VecModel::from(
             part.builds
                 .iter()
+                .filter(|_| several)
                 .map(|build| StorageBuildView {
                     name: printable(&build.name).into(),
                     size: words::storage_size(build.bytes).into(),

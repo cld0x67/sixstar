@@ -1,4 +1,4 @@
-//! More settings and Logs: the pages open and close without changing the rest, and each value
+//! Settings and Logs: the pages open and close without changing the rest, and each value
 //! comes from the settings file and goes back to it.
 
 use std::collections::BTreeMap;
@@ -42,7 +42,7 @@ fn pages_open_and_close_and_leave_the_rest_as_it_was() {
             Page::Settings(Section::Updates),
         ),
         (Event::Back, Page::Main),
-        // More settings opens where the person left it.
+        // Settings opens where the person left it.
         (Event::OpenSettings, Page::Settings(Section::Updates)),
         (Event::Back, Page::Main),
     ] {

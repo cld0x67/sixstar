@@ -638,7 +638,7 @@ fn export_and_import_go_through_the_portal() {
             .graphics
             .notice
             .as_ref()
-            .is_some_and(|notice| notice.text == "Imported 1 setting!" && !notice.failed)
+            .is_some_and(|notice| notice.text == "Imported 1 setting." && !notice.failed)
     });
     assert!(shown.more.graphics.form.is_none());
     assert_eq!(
@@ -2413,7 +2413,7 @@ fn an_import_looks_at_larps_files_again() {
             .graphics
             .notice
             .as_ref()
-            .is_some_and(|notice| notice.text == "Imported 1 setting!" && !notice.failed)
+            .is_some_and(|notice| notice.text == "Imported 1 setting." && !notice.failed)
     });
     let shown = run.until("the question after the import", |screen| {
         screen.changes.showing
@@ -2430,7 +2430,7 @@ fn an_import_looks_at_larps_files_again() {
             .notice
             .as_ref()
             .map(|notice| notice.text.as_str()),
-        Some("Imported 1 setting!")
+        Some("Imported 1 setting.")
     );
     assert_eq!(
         home.settings()

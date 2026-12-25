@@ -91,7 +91,12 @@ fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, Po
     let (title, folder, save, suggested) = match &choice {
         Choice::Slot(Which::Folder) => ("Game folder", true, false, None),
         Choice::Slot(Which::Exe) => ("Game exe", false, false, None),
-        Choice::DataFolder => ("Data folder", true, false, None),
+        Choice::DataFolder => (
+            "Data folder (existing files stay in the old one)",
+            true,
+            false,
+            None,
+        ),
         Choice::ExtraFolder => ("Extra folders", true, false, None),
         // PLACEHOLDER(copy): local mod chooser titles. Only Linux shows the page that asks.
         Choice::ModFile => ("Choose a mod file", false, false, None),

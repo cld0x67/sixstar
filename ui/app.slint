@@ -6,9 +6,9 @@ import { TipLayer, Tips } from "tips.slint";
 import { MainPage, WholePath } from "main-page.slint";
 import { MainView, Panel } from "main-view.slint";
 import {
-    ChangedQuestion, FolderBoxView, PageView, Questions, SectionView, SettingsPage, SettingsView,
-    UpdatePill
+    FolderBoxView, PageView, SectionView, SettingsPage, SettingsView, UpdatePill
 } from "settings.slint";
+import { ChangedQuestion, Questions } from "questions.slint";
 import { SavesPage, SavesView } from "saves.slint";
 import { ModsPage, ModQuestions, ModsView } from "mods.slint";
 import { BuildsPage } from "builds.slint";
@@ -17,19 +17,19 @@ import { Opening, StarRow } from "stars.slint";
 export { Opening } from "stars.slint";
 
 export {
-    AccessView, Elevation, MainView, MatchView, OfferView, Panel, PathView, SlotState, SlotView,
+    AccessView, Elevation, MainView, MatchView, Panel, PathView, SlotState, SlotView,
     StepState, StepView, SwitchView
 } from "main-view.slint";
 export { Tips } from "tips.slint";
 export { Asking, BoxLeaving, Question } from "controls.slint";
 export { BuildCardView, BuildsView } from "builds.slint";
 export { BackupView, SavesView, SetCardView } from "saves.slint";
-export { ModCardView, ModsView } from "mods.slint";
+export { ModCardView, ModOrigin, ModsView } from "mods.slint";
 export {
     ChangedRowView, FolderBoxView, FolderView, PageView, PartView, SectionView, SettingsView,
     SpotView
 } from "settings.slint";
-export { GameView, GroupView, LogsView } from "logs.slint";
+export { EndingView, GameView, GroupView, LogsView } from "logs.slint";
 export {
     GraphicsControlKind, GraphicsRowKind, GraphicsRowView, PresetFormKind, SettingGroupView
 } from "graphics.slint";
@@ -39,6 +39,9 @@ export {
 } from "storage.slint";
 export { SteamLineView, SteamView } from "steam.slint";
 export { SourcePartView, SourceRowView, SourcesView } from "sources.slint";
+export {
+    LauncherOfferView, UpdateActView, UpdateKindView, UpdateRowView, UpdateStateView, UpdatesView
+} from "updates.slint";
 export { Size } from "theme.slint";
 
 export component AppWindow inherits Window {
@@ -473,9 +476,9 @@ export component AppWindow inherits Window {
                 visible: root.page == PageView.main && !root.asking;
                 top: root.top;
                 left-x: root.left-x;
-                left-width: root.left-width;
+                left-width: Size.wide(330, 438, 1300);
                 gap: root.gap;
-                right-width: root.right-width;
+                right-width: Size.wide(224, 292, 760);
                 bottom-edge: root.bottom-edge;
             }
 

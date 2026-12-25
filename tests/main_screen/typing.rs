@@ -317,10 +317,6 @@ fn typing_folder(folder: FolderBox) -> Screen {
 /// The arrow beside a box asks for the chooser once more. When that one answers, the launcher takes
 /// the box away, and a path half typed in it does not come after the chosen one.
 #[test]
-#[expect(
-    clippy::large_stack_arrays,
-    reason = "the table of screens is built once in this test"
-)]
 fn a_chosen_path_outlives_one_half_typed() {
     let found = screens::found();
     let folders = screens::settings(Section::Folders);

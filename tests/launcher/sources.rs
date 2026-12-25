@@ -88,7 +88,7 @@ fn a_link_saves_after_the_warning_shows_the_mark_and_clears_again() {
     assert!(shown.more.sources.changed);
     assert_eq!(
         shown.more.updates.larp_source.as_deref(),
-        Some("From forge.invalid/maker/larp")
+        Some("forge.invalid/maker/larp")
     );
     let saved = home.settings();
     assert_eq!(saved.sources.valid_larp_repository(), Some(LINK));
@@ -99,7 +99,6 @@ fn a_link_saves_after_the_warning_shows_the_mark_and_clears_again() {
     assert_eq!(card.id, BuildRef::Official);
     assert_eq!(card.source, BuildSource::Link);
     assert_eq!(card.name, "larp (forge.invalid/maker)");
-    assert_eq!(card.line, "Not checked against SixStar's signed list.");
     assert!(!card.ask_first, "the warning's yes is kept");
     assert!(!card.installed);
 

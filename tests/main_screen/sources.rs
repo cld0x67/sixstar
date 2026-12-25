@@ -268,7 +268,6 @@ fn custom_offer() -> sixstar::ui::Offer {
     sixstar::ui::Offer {
         what: Offered::Larp,
         version: "v1.3.2".to_owned(),
-        sentence: OFFER_SENTENCE.to_owned(),
         notes: OFFER_NOTES.to_owned(),
         size: 96 << 20,
         waits: false,
@@ -1297,7 +1296,6 @@ fn play_link_not_installed(cancelled: bool) -> Screen {
     screen.more.updates.offers = vec![sixstar::ui::Offer {
         what: Offered::Larp,
         version: "v1.3.1".to_owned(),
-        sentence: FIRST_OFFER.to_owned(),
         notes: String::new(),
         size: 96 << 20,
         waits: false,
@@ -1344,7 +1342,6 @@ fn saves_link_not_installed() -> Screen {
 fn updates_link_state(downloading: bool) -> Screen {
     let mut offer = custom_offer();
     offer.version = "v1.3.1".to_owned();
-    offer.sentence = FIRST_OFFER.to_owned();
     offer.notes = if downloading {
         "Downloading: 59%".to_owned()
     } else {

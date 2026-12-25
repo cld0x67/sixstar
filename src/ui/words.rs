@@ -31,7 +31,7 @@ use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SO
 use crate::engine::launch;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::list::CardMaker;
-use crate::engine::list::{Date, Destination, Fault, Recompile, Refused};
+use crate::engine::list::{Date, Destination, Fault, Recompile, Refused, Setting};
 use crate::engine::preset::{self, Short};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::OtherCards;
@@ -783,7 +783,7 @@ pub(crate) fn refused_proton(error: &SetupError, name: &str) -> Option<String> {
             "GE-Proton {} needs an unsupported older runtime. Pick GE-Proton 11 or newer.",
             name.strip_prefix("GE-Proton").unwrap_or(name)
         )),
-        SetupError::ProtonGone { .. } => Some(format!("{name} not found.")),
+        SetupError::ProtonGone { .. } => Some(format!("{name} not found. Pick another version.")),
         SetupError::Mods(_)
         | SetupError::Cancelled
         | SetupError::NoPython { .. }
@@ -893,16 +893,12 @@ pub(crate) fn build_step(name: &str, version: &str) -> String {
 }
 
 /// The name of larp's official release on its card, beside the builds the signed list names.
-// PLACEHOLDER(copy): the name of larp's own release on its card.
 pub(crate) const OFFICIAL_BUILD: &str = "larp (official)";
-// PLACEHOLDER(copy): the line under the name of larp's own release on the Builds page.
-pub(crate) const OFFICIAL_LINE: &str = "Checked against SixStar's signed list.";
-// PLACEHOLDER(copy): a build's state on its card, without a version.
+/// A build's state without a version.
 pub(crate) const NOT_INSTALLED: &str = "Not installed";
 
-/// A build's version and whether it is on the computer, as its card says them.
+/// A build's version and whether it is on the computer.
 pub(crate) fn build_state(version: Option<&str>, installed: bool) -> String {
-    // PLACEHOLDER(copy): a build's state on its card.
     let state = if installed {
         "Installed"
     } else {
@@ -915,46 +911,51 @@ pub(crate) fn build_state(version: Option<&str>, installed: bool) -> String {
     }
 }
 
-/// The same with the newer release its maker offers, with the file the maker changed under the
-/// installed version, or with its files missing or changed when a fresh install repairs it, on the
-/// Builds page.
-pub(crate) fn build_state_with_offer(state: &str, offer: &BuildOffer) -> String {
-    // PLACEHOLDER(copy): a build's state with the newer release on offer, with the file its maker
-    // changed under the installed version, and with its files missing or changed so that a fresh
-    // install repairs it.
+/// What there is to know about the offer for an installed build, and whether it is calm: nothing
+/// is wrong with the build.
+pub(crate) fn build_offer_note(offer: &BuildOffer) -> (&'static str, bool) {
     if offer.repair {
-        format!("{state} · files missing or changed")
+        (FILES_DAMAGED, false)
     } else if offer.changed {
-        format!("{state} · the maker changed the file")
+        (FILE_CHANGED, false)
     } else {
-        format!("{state} · {} available", offer.version)
+        ("Shaders compile again (10-30 min).", true)
     }
 }
 
-/// INSTALL or UPDATE of a build's release with the size it downloads, when its size is known.
-pub(crate) fn build_install(update: bool, size: Option<u64>) -> String {
-    // PLACEHOLDER(copy): the button that installs or updates a build.
-    let action = if update { "UPDATE" } else { "INSTALL" };
+/// What the main act of a build's card does. Each of them downloads the build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuildAct {
+    Install,
+    Update,
+    /// The version it has, once more, because its files are missing or changed.
+    Repair,
+}
+
+/// The word of a build's main act with the size it downloads, when its size is known.
+pub(crate) fn build_install(act: BuildAct, size: Option<u64>) -> String {
+    let word = match act {
+        BuildAct::Install => "INSTALL",
+        BuildAct::Update => "UPDATE",
+        BuildAct::Repair => "REPAIR",
+    };
     match size {
-        Some(size) => format!("{action} {}", size_of_download(size)),
-        None => action.to_owned(),
+        Some(size) => format!("{word} {}", size_of_download(size)),
+        None => word.to_owned(),
     }
 }
 
-/// What a screen reader calls INSTALL or UPDATE of the build `name`.
-pub(crate) fn build_install_name(update: bool, name: &str) -> String {
-    // PLACEHOLDER(copy): what a screen reader calls the button that installs or updates a build.
-    if update {
-        format!("Update {name}")
-    } else {
-        format!("Install {name}")
+/// What a screen reader calls the main act of the build `name`.
+pub(crate) fn build_install_name(act: BuildAct, name: &str) -> String {
+    match act {
+        BuildAct::Install => format!("Install {name}"),
+        BuildAct::Update => format!("Update {name}"),
+        BuildAct::Repair => format!("Repair {name}"),
     }
 }
 
 /// The name of a Sources page row: a download part or the list hosts.
 pub(crate) fn source_part_name(kind: SourceKind) -> &'static str {
-    // PLACEHOLDER(copy): the names of the download parts and of the list hosts on the Sources
-    // page.
     match kind {
         SourceKind::Larp => "larp (official)",
         SourceKind::Proton => "Proton",
@@ -962,7 +963,7 @@ pub(crate) fn source_part_name(kind: SourceKind) -> &'static str {
         SourceKind::Runtime => "umu's runtime",
         SourceKind::Sdl3 => "SDL3.dll",
         SourceKind::D3dCompiler => "d3dcompiler_47.dll",
-        SourceKind::Hosts => "List hosts",
+        SourceKind::Hosts => "Update hosts",
     }
 }
 
@@ -991,18 +992,18 @@ pub(crate) fn larp_build_label(repository: &str) -> String {
     format!("larp ({})", larp_source_name(repository))
 }
 
-// PLACEHOLDER(copy): how larp's official releases stand on the Sources page.
+/// The tip on how larp's official releases stand among the sources.
 pub(crate) const LARP_SOURCE_OFFICIAL: &str = "Checked against SixStar's signed list.";
-// PLACEHOLDER(copy): how the larp from a link stands while its repository is looked at.
+/// The larp from a link while its repository is looked at.
 #[cfg(target_os = "linux")]
 pub(crate) const LARP_SOURCE_CHECKING: &str = "Checking the repository…";
-// PLACEHOLDER(copy): how the larp from a link stands before it is downloaded.
+/// The larp from a link before it is downloaded.
 #[cfg(target_os = "linux")]
 pub(crate) const LARP_SOURCE_NOT_DOWNLOADED: &str = "Not downloaded yet";
-// PLACEHOLDER(copy): how the larp from a link stands before the warning was answered.
+/// The larp from a link before the warning was answered.
 #[cfg(target_os = "linux")]
 pub(crate) const LARP_SOURCE_NOT_CONFIRMED: &str = "Not confirmed yet";
-// PLACEHOLDER(copy): why a larp from a repository cannot start on this system yet.
+/// Why a larp from a repository cannot start on this system yet.
 pub(crate) const LARP_SOURCE_UNSUPPORTED: &str =
     "A larp from a repository can't start on this system yet. The official larp starts instead.";
 /// A larp from a repository whose host and owner are not known any more, on the saves page and in
@@ -1013,15 +1014,12 @@ pub(crate) const LARP_YOUR_REPOSITORY: &str = "larp (your repository)";
 /// How the Sources page says the larp of a repository link is installed.
 #[cfg(target_os = "linux")]
 pub(crate) fn larp_source_installed(version: &str) -> String {
-    // PLACEHOLDER(copy): the Sources page's larp source once its larp is installed.
     format!("{version} installed")
 }
 
-/// How the Sources and Updates pages say the larp of a repository link has files missing or
-/// changed.
+/// How the Sources page says the larp of a repository link has files missing or changed.
+#[cfg(target_os = "linux")]
 pub(crate) fn larp_source_damaged(version: &str) -> String {
-    // PLACEHOLDER(copy): the Sources and Updates pages' larp source once its files are missing or
-    // changed.
     format!("{version} · files missing or changed")
 }
 
@@ -1038,7 +1036,9 @@ pub(crate) fn source_refused(error: &SourceError) -> String {
         SourceError::Address(_) => {
             "That isn't a web address. Use one that starts with https://.".to_owned()
         }
-        SourceError::Host(_) => "A list host must be an https address ending in /.".to_owned(),
+        SourceError::Host(_) => {
+            "That isn't an update host. Use an https:// address that ends in /.".to_owned()
+        }
         SourceError::Repository(_) => larp_link_refused(),
     }
 }
@@ -1049,35 +1049,25 @@ pub(crate) fn larp_source_warning(repository: &str, sandbox_off: bool) -> String
     let name = larp_source_name(repository);
     #[cfg(target_os = "linux")]
     {
-        // PLACEHOLDER(copy): the warning before a larp repository is used, with the sandbox on or
-        // off.
         let runs = if sandbox_off {
             "Its files run on your computer without the sandbox."
         } else {
             "Its files run on your computer inside the sandbox."
         };
-        format!(
-            "The larp from {name} isn't the official release and isn't checked against SixStar's \
-             signed list. {runs}"
-        )
+        format!("{name} isn't the official larp, and SixStar doesn't check it. {runs}")
     }
     #[cfg(windows)]
     {
         let _ = sandbox_off;
-        // PLACEHOLDER(copy): the warning before a larp repository is used on Windows.
         format!(
-            "The larp from {name} isn't the official release and isn't checked against SixStar's \
-             signed list. A larp from a repository can't start on Windows yet."
+            "{name} isn't the official larp, and SixStar doesn't check it. It can't start on \
+             Windows yet."
         )
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = sandbox_off;
-        // PLACEHOLDER(copy): the warning before a larp repository is used where it cannot start.
-        format!(
-            "The larp from {name} isn't the official release and isn't checked against SixStar's \
-             signed list."
-        )
+        format!("{name} isn't the official larp, and SixStar doesn't check it.")
     }
 }
 
@@ -1143,74 +1133,18 @@ pub(crate) fn larp_lookup_error(error: &LookupError, name: &str) -> Option<Strin
     })
 }
 
-/// The line under the name of the larp from a repository on its card.
-// PLACEHOLDER(copy): the line under the name of the larp from a repository on its card.
+/// The tip of the shield beside a larp from a repository, on the Updates tab under Sources.
 pub(crate) const LINK_BUILD_LINE: &str = "Not checked against SixStar's signed list.";
 
-/// Beside the larp's version on the Updates page while a repository link is set.
-pub(crate) fn updates_larp_source(repository: &str) -> String {
-    // PLACEHOLDER(copy): where the larp comes from on the Updates page.
-    format!("From {}", larp_source_name(repository))
-}
-
-/// The sentence of a larp from a repository that Play and Updates offer: a first download, a
-/// newer release, or a changed file under the same version.
+/// Under an offer of a larp from a repository: that its file changed under the version in use, or
+/// what a newer one costs. A first download has nothing to add.
 #[cfg(target_os = "linux")]
-pub(crate) fn larp_source_offer(
-    name: &str,
-    version: &str,
-    from: Option<&str>,
-    changed: bool,
-) -> String {
-    // PLACEHOLDER(copy): the sentence of an offer of a larp from the person's repository.
+pub(crate) fn larp_source_offer_notes(from: Option<&str>, changed: bool) -> &'static str {
     match (from, changed) {
-        (Some(_), true) => {
-            format!("The larp file for {version} from {name} changed! Get the new copy?")
-        }
-        (Some(_), false) => {
-            format!("A new version of larp from {name} is available ({version})! Install update?")
-        }
-        (None, _) => format!("larp from {name} is available ({version})!"),
+        (Some(_), true) => FILE_CHANGED,
+        (Some(_), false) => "Shaders may compile again.",
+        (None, _) => "",
     }
-}
-
-/// Under an offer of a larp from a repository: the larp in use keeps working until the new one is
-/// whole.
-#[cfg(target_os = "linux")]
-pub(crate) fn larp_source_offer_notes(from: Option<&str>, changed: bool) -> String {
-    // PLACEHOLDER(copy): under an offer of a larp from the person's repository.
-    match (from, changed) {
-        (Some(_), true) => {
-            "The larp you have keeps working until you install the changed file.".to_owned()
-        }
-        (Some(_), false) => {
-            "The larp you have keeps working until the new one is installed.".to_owned()
-        }
-        (None, _) => String::new(),
-    }
-}
-
-/// The button of an offer of a larp from a repository, naming its size.
-pub(crate) fn larp_source_get(size: u64) -> String {
-    // PLACEHOLDER(copy): the button of an offer of a larp from the person's repository.
-    format!("GET IT {}", size_of_download(size))
-}
-
-/// What a screen reader calls that button.
-pub(crate) fn larp_source_get_name(version: &str) -> String {
-    // PLACEHOLDER(copy): what a screen reader calls the button of an offer of a larp from the
-    // person's repository.
-    format!("Get larp {version} from your repository")
-}
-
-/// The button that stops a download of a larp from a repository.
-// PLACEHOLDER(copy): the button that stops a larp's download.
-pub(crate) const LARP_CANCEL: &str = "CANCEL";
-
-/// What a screen reader calls the button that stops a download of a larp from a repository.
-pub(crate) fn larp_cancel_name(version: &str) -> String {
-    // PLACEHOLDER(copy): what a screen reader calls the button that stops a larp's download.
-    format!("Cancel the download of larp {version}")
 }
 
 /// The larp from a repository that was on disk before a download that did not finish.
@@ -1265,9 +1199,8 @@ pub(crate) fn start_files_error(error: &BuildsStartError, maker: Option<Maker>) 
             )
         }
         BuildsStartError::LarpNotConfirmed { repository } => {
-            // PLACEHOLDER(copy): Play refused because the link's larp wasn't confirmed.
             format!(
-                "Confirm the larp from {} in Settings > Sources first.",
+                "Confirm the larp from {} in Settings > Updates, under Sources.",
                 larp_source_name(repository)
             )
         }
@@ -1276,9 +1209,8 @@ pub(crate) fn start_files_error(error: &BuildsStartError, maker: Option<Maker>) 
 
 /// What a build's install or removal is doing, under its card.
 pub(crate) fn build_work(work: BuildWork) -> String {
-    // PLACEHOLDER(copy): what an install or a removal of a build is doing.
     match work {
-        BuildWork::LookingUp | BuildWork::Starting => "Checking for updates…".to_owned(),
+        BuildWork::LookingUp => "Checking for updates…".to_owned(),
         BuildWork::Installing(Progress::Active { done, total }) if total > 0 => {
             format!("Downloading: {}%", share_percent(done, total))
         }
@@ -1289,7 +1221,9 @@ pub(crate) fn build_work(work: BuildWork) -> String {
         BuildWork::Installing(Progress::Unpacking | Progress::Preparing | Progress::Done) => {
             "Unpacking…".to_owned()
         }
-        BuildWork::Installing(Progress::Waiting) => "Starting the download…".to_owned(),
+        BuildWork::Starting | BuildWork::Installing(Progress::Waiting) => {
+            "Starting the download…".to_owned()
+        }
         BuildWork::Removing => "Removing…".to_owned(),
     }
 }
@@ -1299,18 +1233,17 @@ fn size_of_download(bytes: u64) -> String {
     size(bytes, Round::Up)
 }
 
-// PLACEHOLDER(copy): why builds can't be installed, updated, removed or checked while the game
-// runs.
+/// Why builds can't be installed, updated, removed or checked while the game runs.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILDS_WHILE_PLAYING: &str = "Builds can't change while the game is running.";
-// PLACEHOLDER(copy): the same while Play gets the game ready, or a reset or winecfg runs.
+/// The same while Play gets the game ready, or a reset or winecfg runs.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILDS_WHILE_SETTING_UP: &str =
     "Builds can't change while the game is getting ready.";
-// PLACEHOLDER(copy): beside Play while a build is installed or removed.
+/// Beside Play while a build is installed or removed.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_WORK_UNDERWAY: &str = "A build is being installed or removed.";
-// PLACEHOLDER(copy): on the card of the chosen build that the signed list no longer names.
+/// On the card of the chosen build that the signed list no longer names.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_NOT_LISTED: &str = "This build is no longer offered. Pick another one.";
 
@@ -1322,7 +1255,6 @@ pub(crate) fn build_for_other_cards(cards: &OtherCards) -> String {
             "This build needs {}. Pick another one.",
             card_of_any(makers)
         ),
-        // PLACEHOLDER(copy): on the card of the chosen build that isn't for this card's maker.
         OtherCards::NotOf(maker) => format!(
             "This build isn't for {} cards. Pick another one.",
             listed_maker(*maker)
@@ -1352,7 +1284,7 @@ fn listed_maker(maker: CardMaker) -> &'static str {
     }
 }
 
-// PLACEHOLDER(copy): a build's look-up, install or removal failed.
+/// A build's look-up, install or removal failed for a reason the person can do nothing about.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_FAULT: &str =
     "A build step failed. Open Logs, and send the report from there.";
@@ -1360,7 +1292,6 @@ pub(crate) const BUILD_FAULT: &str =
 /// Play refused: the chosen build is not installed, or its files are gone.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn build_not_installed(name: &str) -> String {
-    // PLACEHOLDER(copy): Play refused because the chosen build isn't installed.
     format!("{name} isn't installed. Install it on the Builds page, or pick another build.")
 }
 
@@ -1374,7 +1305,6 @@ fn host_of(address: &str) -> Option<String> {
 /// for its downloads names itself and its build as the engine read them.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn lookup_error(error: &LookupError, name: &str) -> String {
-    // PLACEHOLDER(copy): a build's look-up failed.
     let from = |address: &str, sentence: fn(&str) -> String| {
         host_of(address).map_or_else(|| BUILD_FAULT.to_owned(), |host| sentence(&host))
     };
@@ -1405,7 +1335,6 @@ pub(crate) fn lookup_error(error: &LookupError, name: &str) -> String {
 /// Why the install of the build `name` failed, under its card; the version before stays.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
-    // PLACEHOLDER(copy): a build's install or update failed.
     let full =
         || format!("The drive filled up while getting {name}. Free some space, then try again.");
     match error {
@@ -1416,8 +1345,6 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
             FetchError::NoConnection { detail, .. }
                 if detail.contains(crate::engine::fetch::PRIVATE_NETWORK) =>
             {
-                // PLACEHOLDER(copy): a build's download address names this computer or a private
-                // network.
                 format!("The download address of {name} names this computer or a private network.")
             }
             FetchError::NoConnection { address, .. } => host_of(address).map_or_else(
@@ -1487,7 +1414,6 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
 /// Why the removal of the build `name` failed, under its card.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn remove_error(error: &InstallError, name: &str) -> String {
-    // PLACEHOLDER(copy): a build's removal failed.
     match error {
         InstallError::Busy => BUILD_BUSY.to_owned(),
         InstallError::InUse { .. } => build_in_use(name),
@@ -1508,18 +1434,16 @@ pub(crate) fn remove_error(error: &InstallError, name: &str) -> String {
 /// A file of the build `name` stayed open in another program past the wait.
 #[cfg(any(target_os = "linux", windows))]
 fn build_in_use(name: &str) -> String {
-    // PLACEHOLDER(copy): a build's install, update or removal stopped because a file is in use.
     format!(
         "{name} couldn't be changed because a file is still in use. Close what's using it, then try again."
     )
 }
 
-// PLACEHOLDER(copy): another install or removal of a build holds the data folder.
+/// Another install or removal of a build holds the data folder.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_BUSY: &str =
     "Another build is being installed or removed. Try again once it's done.";
-// PLACEHOLDER(copy): why a build cannot be installed, removed or looked at while Storage clears
-// the data folder.
+/// Why a build cannot be installed, removed or looked at while Storage clears the data folder.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILDS_WHILE_CLEARING: &str = "Builds wait while files are cleared.";
 
@@ -1704,24 +1628,35 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
     }
 }
 
+/// The save set every build plays that has none of its own.
+pub(crate) const SHARED_SAVES: &str = "Shared saves";
+/// A backup worked.
+pub(crate) const SAVES_BACKED_UP: &str = "Saves backed up.";
+/// A restore worked.
+pub(crate) const SAVES_RESTORED: &str = "Saves restored.";
+
+/// Where a mod comes from, on its badge: a mod SixStar's list names.
+pub(crate) const MOD_CURATED: &str = "Curated";
+/// One the person added.
+#[cfg(target_os = "linux")]
+pub(crate) const MOD_LOCAL: &str = "Local";
+/// One the list named when it was installed, and names no longer.
+pub(crate) const MOD_DELISTED: &str = "Previously listed";
+
 /// The sentence for a mod path typed without the full path it needs.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): the typed mod path needs to start with a full path.
 pub(crate) const MOD_FULL_PATH: &str = "The mod path needs a full path, starting with /.";
 
 /// The sentence for a typed mod file that is not there.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): the typed mod file does not exist.
 pub(crate) const MOD_FILE_MISSING: &str = "File not found.";
 
 /// The sentence for a typed mod folder that is not there.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): the typed mod folder does not exist.
 pub(crate) const MOD_FOLDER_MISSING: &str = "Folder not found.";
 
 /// The sentence for a mod path of the other kind than the choice asked for.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): FILE got a folder, or FOLDER got a file.
 pub(crate) fn mod_wrong_kind(folder: bool) -> String {
     if folder {
         "Choose a folder with a .dll or .asi file inside, not a file.".to_owned()
@@ -1730,7 +1665,7 @@ pub(crate) fn mod_wrong_kind(folder: bool) -> String {
     }
 }
 
-// PLACEHOLDER(copy): each refusal belongs to the mod that caused it.
+/// Why a mod was refused, on the card of the mod that caused it.
 #[cfg(target_os = "linux")]
 pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
     use crate::engine::mods::Error;
@@ -1751,7 +1686,7 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
         }
         Error::Limit => "This mod exceeds the size or file limit. Choose a smaller package.",
         Error::Package | Error::Download(FetchError::Archive { .. }) => {
-            "The mod package is incomplete or unsafe."
+            "The mod package is incomplete or unsafe. Try another copy."
         }
         Error::Store => {
             "Your list of mods is damaged. Delete the folder tools/.mods in your data folder to \
@@ -2285,10 +2220,18 @@ pub(crate) fn meaning(known: watch::Known) -> String {
     format!("larp says: {}", known.larp_words())
 }
 
-/// Beside the button that changes the one setting of this name, as Settings names it, and starts
-/// again.
-pub(crate) fn fix_changes(setting: &str) -> String {
-    format!("Changes {setting}.")
+/// Beside the button that gives one setting this value and starts again, both as the Graphics tab
+/// shows them.
+pub(crate) fn fix_changes(setting: &Setting) -> String {
+    let label = setting
+        .allowed()
+        .and_then(|allowed| allowed.f10.as_ref())
+        .map_or_else(|| setting.name(), |option| option.label);
+    let value = match setting.value() {
+        "default" => graphics_default_value(),
+        value => value,
+    };
+    format!("{label}: {value}")
 }
 
 /// R14, once the report of a crash is on the clipboard.
@@ -2427,24 +2370,22 @@ pub(crate) fn unusable_change(setting: &str) -> String {
     format!("Your change to {setting} isn't supported in this version.")
 }
 
-/// U1.
-pub(crate) const CHECKING_UPDATES: &str = "Checking for updates.";
 /// U6.
 pub(crate) const NEWER_SIXSTAR_NEEDED: &str =
     "Latest updates require a newer SixStar. Download it from the SixStar page.";
 /// U8.
 pub(crate) const UPDATES_DAMAGED: &str =
-    "Saved updates are damaged. Using the built-in ones. Press Check now to get fresh ones.";
+    "Saved updates are damaged. SixStar uses the built-in ones until you check again.";
 /// U10.
 pub(crate) const UNKNOWN_SETTINGS: &str = "Some new presets or fixes require a newer SixStar.";
 /// U23.
 pub(crate) const ANSWER_NOT_SAVED: &str = "Couldn't save your answer.";
 /// U14.
-const ALL_SHADERS_AGAIN: &str = "All shaders compile again on next launch (10-30min).";
+const ALL_SHADERS_AGAIN: &str = "All shaders compile again, for 10 to 30 minutes.";
 /// U14, for a part of them.
-const SOME_SHADERS_AGAIN: &str = "Some shaders compile again on next launch.";
+const SOME_SHADERS_AGAIN: &str = "Some shaders compile again.";
 /// U13, for a version larp calls a test build.
-const TEST_BUILD: &str = "larp marks it as a test build.";
+const TEST_BUILD: &str = "larp calls it a test build.";
 
 /// U9.
 pub(crate) fn no_updates_since(date: Date) -> String {
@@ -2470,18 +2411,12 @@ pub(crate) fn no_updates_since(date: Date) -> String {
             || format!("{year}-{month:02}-{day:02}"),
             |month| format!("{day} {month} {year}"),
         );
-    format!("No updates received since {date}. Check your network, then press Check now.")
+    format!("No updates received since {date}. Check your network, then check again.")
 }
 
-/// How a check for updates ended, U2 to U7, U11 and U12. `waiting`: versions the person can take
-/// stand beside it, so not everything is up to date. `daily`: the next check comes by itself.
-/// `None` where those versions alone are the news.
-pub(crate) fn checked(
-    checked: &Checked,
-    waiting: bool,
-    daily: bool,
-    now: SystemTime,
-) -> Option<String> {
+/// What a check for updates brought beside the versions to take, or why it failed, U2 to U7, U11 and
+/// U12. `daily`: the next check comes by itself. `None` where there is nothing to say.
+pub(crate) fn checked(checked: &Checked, daily: bool) -> Option<String> {
     let retrying = |sentence: &str| {
         if daily {
             format!("{sentence} Retrying tomorrow.")
@@ -2491,30 +2426,17 @@ pub(crate) fn checked(
     };
     Some(match checked {
         Checked::New(news) => {
-            let presets = news.presets.then(|| "new presets".to_owned());
-            let fixes = match news.fixes {
-                0 => None,
-                1 => Some("1 crash fix".to_owned()),
-                count => Some(format!("{count} crash fixes")),
+            let what = match (news.presets, news.fixes) {
+                (false, 0) => return None,
+                (true, 0) => "new presets".to_owned(),
+                (false, 1) => "1 new crash fix".to_owned(),
+                (false, count) => format!("{count} new crash fixes"),
+                (true, 1) => "new presets and 1 crash fix".to_owned(),
+                (true, count) => format!("new presets and {count} crash fixes"),
             };
-            // PLACEHOLDER(copy): what a newer list brought, in U2.
-            let what: Vec<String> = presets.into_iter().chain(fixes).collect();
-            let what = match (what.as_slice(), waiting) {
-                ([], true) => return None,
-                ([], false) => "the update list".to_owned(),
-                (what, _) => what.join(", "),
-            };
-            format!("Updated today: {what}! Applies from the next launch.")
+            format!("From the next start: {what}.")
         }
-        Checked::UpToDate { at } => {
-            let when = ago(*at, now).to_lowercase();
-            if waiting {
-                // PLACEHOLDER(copy): nothing newer was found while a version waits to be taken.
-                format!("Last checked {when}.")
-            } else {
-                format!("You're all up to date. Last checked {when}.")
-            }
-        }
+        Checked::UpToDate { .. } => return None,
         Checked::Refused(refusals) => {
             let one = |is: fn(&Refused) -> bool| refusals.iter().any(|refusal| is(&refusal.why));
             if one(|why| matches!(why, Refused::NewerFormat { .. })) {
@@ -2537,7 +2459,6 @@ pub(crate) fn checked(
             }) {
                 "The update list has an invalid signature and was ignored.".to_owned()
             } else {
-                // PLACEHOLDER(copy): U5 with the daily check off, as U11 has it.
                 retrying("Can't read the update list.")
             }
         }
@@ -2554,15 +2475,7 @@ pub(crate) fn offered(what: Offered) -> &'static str {
     }
 }
 
-/// U13.
-pub(crate) fn offer(what: Offered, version: &str) -> String {
-    format!(
-        "A new version of {} is available ({version})! Install update?",
-        offered(what)
-    )
-}
-
-/// U14 and what larp calls a test build, under U13.
+/// U14 and what larp calls a test build, under the row of the offer.
 pub(crate) fn offer_notes(shaders: Recompile, test_build: bool) -> String {
     let shaders = match shaders {
         Recompile::Full => Some(ALL_SHADERS_AGAIN),
@@ -2585,40 +2498,46 @@ pub(crate) fn offer_taken(what: Offered, version: &str) -> String {
     format!("Press Play to install {} {version}.", offered(what))
 }
 
-/// What a screen reader calls the button of an offer.
-pub(crate) fn install_name(what: Offered, version: &str) -> String {
-    // PLACEHOLDER(copy): the name of an offer's button.
-    format!("Install {} {version}", offered(what))
+/// What a screen reader calls the button that brings `name` up to `version`.
+pub(crate) fn update_name(name: &str, version: &str) -> String {
+    format!("Update {name} to {version}")
 }
 
-/// U15.
-pub(crate) fn new_launcher(version: &str, news: &str) -> String {
-    if news.is_empty() {
-        format!("A new version of SixStar is available ({version})!")
-    } else {
-        format!("A new version of SixStar is available ({version})! {news}")
-    }
+/// What a screen reader calls the button that stops the download of `name`.
+pub(crate) fn cancel_name(name: &str) -> String {
+    format!("Cancel the download of {name}")
 }
 
-/// U15-download with its size.
-pub(crate) fn download(bytes: u64) -> String {
-    // PLACEHOLDER(copy): the button that downloads the newer launcher, naming the download.
-    format!("DOWNLOAD {}", size_of_download(bytes))
+/// How long ago the hosts last answered a check, beside the button that asks them.
+pub(crate) fn checked_ago(at: SystemTime, now: SystemTime) -> String {
+    format!("Checked {}", ago(at, now).to_lowercase())
 }
 
-// PLACEHOLDER(copy): what a screen reader calls the two buttons of the newer launcher.
-pub(crate) const DOWNLOAD_NAME: &str = "Download the new SixStar";
-pub(crate) const CANCEL_DOWNLOAD_NAME: &str = "Cancel the download";
+/// Under a version whose files are not as they were installed: the button beside it brings them
+/// again.
+pub(crate) const FILES_DAMAGED: &str = "Files are missing or changed.";
 
-/// U21: a file replaced the running launcher.
-pub(crate) fn updated(version: &str) -> String {
-    format!("SixStar updated to {version} successfully! Relaunch to use the new version.")
+/// The same of the larp of a repository link, which only its card can bring again.
+pub(crate) const LARP_DAMAGED: &str = "Files are missing or changed. Install it again on Builds.";
+
+/// Under a version whose maker put another file in its place.
+pub(crate) const FILE_CHANGED: &str = "Its maker changed the file of this version.";
+
+/// Under a version the person took: its files are not here yet.
+pub(crate) const COMES_WITH_PLAY: &str = "Installs with the next Play.";
+
+/// Beside a Proton of the person's own: the newer one that SixStar tested.
+pub(crate) fn other_proton(version: &str) -> String {
+    format!("SixStar tested {version}.")
 }
+
+/// U21, under the version: a file replaced the running launcher's.
+pub(crate) const REPLACED: &str = "Installed.";
 
 /// U21: the button of the updated notice; buttons stand in capitals.
 pub(crate) const RELAUNCH: &str = "RELAUNCH";
 
-// PLACEHOLDER(copy): what a screen reader calls the Relaunch button.
+/// What a screen reader calls it.
 pub(crate) const RELAUNCH_NAME: &str = "Relaunch SixStar";
 
 // PLACEHOLDER(copy): the line of a package install's newer version notice, naming the package
@@ -3030,28 +2949,23 @@ pub(crate) fn section(section: Section) -> &'static str {
 }
 
 /// U16.
-pub(crate) fn getting_launcher(version: &str, percent: u8) -> String {
-    format!("Getting SixStar {version}: {percent}%.")
+pub(crate) fn getting_launcher(percent: u8) -> String {
+    format!("Downloading: {percent}%")
 }
 
 /// In place of the download's button while a clear holds the data folder.
-// PLACEHOLDER(copy): why the newer launcher cannot be downloaded during a clear.
-pub(crate) const LAUNCHER_WAITS: &str = "Clearing files. The download waits until it finishes.";
+pub(crate) const LAUNCHER_WAITS: &str = "The download waits until the files are cleared.";
 
 /// U17, as it stands while the new launcher is a file beside this one.
-pub(crate) fn launcher_saved(version: &str, folder: &Path, home: Option<&Path>) -> String {
-    // PLACEHOLDER(copy): the approved sentence for a launcher that replaces its own file does not
-    // hold for one that is only downloaded.
+pub(crate) fn launcher_saved(folder: &Path, home: Option<&Path>) -> String {
     format!(
-        "SixStar {version} saved to {}. Close this window and start the shiny new file.",
+        "Saved to {}. Close this window and start the new file.",
         shown_path(folder, home)
     )
 }
 
-/// U21.
-pub(crate) fn no_launcher_file(version: &str) -> String {
-    format!("No SixStar {version} download for this system yet.")
-}
+/// U21, under the version.
+pub(crate) const NO_LAUNCHER_FILE: &str = "No download for this system yet.";
 
 /// U18, U21 and U22, or why the download did not come. `None` for one the person cancelled.
 pub(crate) fn launcher_error(error: &LauncherError, home: Option<&Path>) -> Option<String> {
@@ -3189,9 +3103,8 @@ const IMPORT_PROTON_SWITCHES: &str = "The Proton page sets HDR, ntsync and its o
 // it knew and left out.
 const NOTHING_IMPORTED: &str = "Nothing was imported.";
 
-/// The line under the preset card after an import. `proton_switches` says a skipped name is one
-/// the Proton page's switches own.
-// PLACEHOLDER(copy): the line under the preset card after an import.
+/// The line under the preset after an import. `proton_switches` says a skipped name is one the
+/// Proton page's switches own.
 pub(crate) fn import_done(
     imported: usize,
     skipped: usize,
@@ -3207,12 +3120,8 @@ pub(crate) fn import_done(
     };
     let custom = if custom == 0 {
         String::new()
-    } else if custom == 1 {
-        // PLACEHOLDER(copy): the line after an import, for the one setting the page doesn't know.
-        " 1 of them isn't on this page and stands under YOUR OWN SETTINGS.".to_owned()
     } else {
-        // PLACEHOLDER(copy): the line after an import, for the settings the page doesn't know.
-        format!(" {custom} of them aren't on this page and stand under YOUR OWN SETTINGS.")
+        format!(" {custom} under {OWN_SETTINGS}, at the end.")
     };
     let reason = if proton_switches {
         format!(" {IMPORT_PROTON_SWITCHES}")
@@ -3227,7 +3136,7 @@ pub(crate) fn import_done(
         };
     }
     if skipped == 0 {
-        format!("Imported {}!{custom}", setting(imported))
+        format!("Imported {}.{custom}", setting(imported))
     } else if proton_switches {
         format!(
             "Imported {}. {} left out. {IMPORT_PROTON_SWITCHES}{custom}",
@@ -3479,7 +3388,7 @@ pub(crate) const LEFT_OUT: &str = "Left out: ";
 #[cfg(target_os = "linux")]
 pub(crate) fn variable_left_out(fault: &Fault) -> String {
     match fault {
-        Fault::UnknownSetting(name) => refused_variable(&printable(name)),
+        Fault::UnknownSetting(_) => "not an allowed variable.".to_owned(),
         other => left_out_fault(other),
     }
 }
@@ -3517,6 +3426,59 @@ pub(crate) fn ago(then: SystemTime, now: SystemTime) -> String {
     } else {
         format!("{count} {many} ago")
     }
+}
+
+/// How long ago `then` was, to the next smaller unit: "3 hours 12 minutes ago".
+#[cfg(any(target_os = "linux", windows))]
+fn ago_closer(then: SystemTime, now: SystemTime) -> String {
+    let seconds = now.duration_since(then).map_or(0, |since| since.as_secs());
+    let units = [
+        (86_400, "day"),
+        (3600, "hour"),
+        (60, "minute"),
+        (1, "second"),
+    ];
+    let first = units
+        .iter()
+        .position(|&(unit, _)| seconds >= unit)
+        .unwrap_or(units.len() - 1);
+    let mut left = seconds;
+    let mut parts = Vec::new();
+    for &(unit, name) in units.iter().skip(first).take(2) {
+        let count = left / unit;
+        left %= unit;
+        if count > 0 || parts.is_empty() {
+            let plural = if count == 1 { "" } else { "s" };
+            parts.push(format!("{count} {name}{plural}"));
+        }
+    }
+    format!("{} ago", parts.join(" "))
+}
+
+/// How long ago each of `times` was, in as few words as tell them all apart. Those that not even
+/// the closer words tell apart go by the exact time beside them.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn told_apart(times: &[(SystemTime, String)], now: SystemTime) -> Vec<String> {
+    let short: Vec<String> = times.iter().map(|&(then, _)| ago(then, now)).collect();
+    let closer: Vec<String> = times
+        .iter()
+        .map(|&(then, _)| ago_closer(then, now))
+        .collect();
+    let alone =
+        |all: &[String], word: &String| all.iter().filter(|other| *other == word).count() == 1;
+    times
+        .iter()
+        .zip(short.iter().zip(&closer))
+        .map(|((_, exact), (short_word, closer_word))| {
+            if alone(&short, short_word) {
+                short_word.clone()
+            } else if alone(&closer, closer_word) {
+                closer_word.clone()
+            } else {
+                exact.clone()
+            }
+        })
+        .collect()
 }
 
 /// A size on the Storage page: "0 B", "512 B", "34 MB", "2.4 GB", never more than there is.
@@ -3564,53 +3526,63 @@ fn storage_size_of(tenths_of_byte: u128) -> String {
     }
 }
 
-/// The large total under the Storage page's line: "8.4 GB used". It is the sum of the sizes its
-/// rows show, so that the rows always add up to it.
-// PLACEHOLDER(copy): the Storage page's total line.
+/// The total beside the Storage tab's bar: "8.4 GB". It is the sum of the sizes its rows show, so
+/// that the rows always add up to it.
 pub(crate) fn storage_total(sizes: impl IntoIterator<Item = u64>) -> String {
-    let tenths: u128 = sizes.into_iter().map(storage_shown).sum();
-    format!("{} used", storage_size_of(tenths))
+    storage_size_of(sizes.into_iter().map(storage_shown).sum())
 }
 
-/// The name and quiet line of one part of the data folder, as the Storage page lists them.
-// PLACEHOLDER(copy): the six part names and their quiet lines.
+/// The name of one part of the data folder on the Storage tab, and the tip that says what it holds.
 pub(crate) fn storage_part(part: StorageKind) -> (&'static str, &'static str) {
     match part {
-        StorageKind::GameData => ("Game data (larp)", "larp and its files"),
-        StorageKind::Proton => ("Proton", "downloaded Proton builds"),
-        StorageKind::WindowsFolder => ("Windows folder", "the Windows folder for the game"),
-        StorageKind::ShaderCache => ("Shader cache", "rebuilt as you play"),
-        StorageKind::DownloadedUpdates => ("Downloaded updates", "kept for the next Play"),
-        StorageKind::Logs => ("Logs", "run logs and crash reports"),
+        StorageKind::GameData => ("larp", "larp and its builds."),
+        StorageKind::Proton => ("Proton", "The Proton versions SixStar downloaded."),
+        StorageKind::WindowsFolder => (
+            "Windows folder",
+            "The Windows that Proton made for the game.",
+        ),
+        StorageKind::ShaderCache => ("Shader cache", "The shaders the game compiled."),
+        StorageKind::DownloadedUpdates => ("Downloads", "Files the next start installs."),
+        StorageKind::Logs => ("Logs", "What the game and the setup wrote down."),
     }
 }
 
-/// The question CLEAR asks: its title, what goes and what stays with the bytes it frees, and the
-/// name a screen reader calls its confirming answer.
-// PLACEHOLDER(copy): the clear questions and their answers.
+/// The tip of the button that clears a part: what comes back by itself.
+pub(crate) fn storage_clear_tip(part: StorageClear) -> &'static str {
+    match part {
+        StorageClear::ShaderCache => {
+            "Clear shader cache. The game compiles it again, for 10 to 30 minutes."
+        }
+        StorageClear::DownloadedUpdates => "Clear downloads. What the next start needs stays.",
+        StorageClear::Logs => "Clear logs. They don't come back.",
+    }
+}
+
+/// The question before a part is cleared: its title, what goes and what stays with the bytes it
+/// frees, and the name a screen reader calls its confirming answer.
 pub(crate) fn storage_ask(part: StorageClear, bytes: u64) -> (String, String, String) {
     let size = storage_size(bytes);
     match part {
         StorageClear::ShaderCache => (
-            "Clear shader cache?".to_owned(),
+            "Clear the shader cache?".to_owned(),
             format!(
-                "Frees {size}. The shader cache is deleted and the game rebuilds it on the next \
-                 Play.\nYour saves, settings and every other part stay."
+                "Frees {size}. The game compiles its shaders again on the next start, for 10 to \
+                 30 minutes. Your saves stay."
             ),
             "Clear shader cache".to_owned(),
         ),
         StorageClear::DownloadedUpdates => (
-            "Clear downloaded updates?".to_owned(),
+            "Clear the downloads?".to_owned(),
             format!(
-                "Frees {size}. Older downloads and unfinished ones are deleted.\nVersions the \
-                 next Play uses, your saves and settings stay."
+                "Frees {size}. Old and unfinished downloads are deleted. What the next start uses \
+                 stays."
             ),
-            "Clear downloaded updates".to_owned(),
+            "Clear downloads".to_owned(),
         ),
         StorageClear::Logs => (
-            "Clear logs?".to_owned(),
-            "Run logs and the setup log are deleted.\nYour play time, the last game's stats, \
-             your saves and settings stay."
+            "Clear the logs?".to_owned(),
+            "The logs of your games and of the setup are deleted for good. Your play time and \
+             saves stay."
                 .to_owned(),
             "Clear logs".to_owned(),
         ),
@@ -3618,7 +3590,6 @@ pub(crate) fn storage_ask(part: StorageClear, bytes: u64) -> (String, String, St
 }
 
 /// The line after a clear: how much space it freed.
-// PLACEHOLDER(copy): the line after a clear.
 pub(crate) fn storage_freed(freed: u64) -> String {
     if freed == 0 {
         "Nothing was freed.".to_owned()
@@ -3628,14 +3599,13 @@ pub(crate) fn storage_freed(freed: u64) -> String {
 }
 
 /// What the Storage page shows in a row whose part is being cleared.
-// PLACEHOLDER(copy): the Storage row while its part is cleared.
 pub(crate) const STORAGE_CLEARING: &str = "Clearing…";
-// PLACEHOLDER(copy): when no file manager answers the Storage row's click.
+/// When no file manager answers the Storage row's click.
 pub(crate) const STORAGE_OPEN_FAILED: &str = "Couldn't open the folder in the file manager.";
-// PLACEHOLDER(copy): why CLEAR is dimmed while the game runs.
-pub(crate) const STORAGE_WHILE_PLAYING: &str = "CLEAR waits while the game runs.";
-// PLACEHOLDER(copy): why CLEAR is dimmed while SixStar gets things ready or downloads.
-pub(crate) const STORAGE_BUSY: &str = "CLEAR waits while SixStar gets things ready or downloads.";
+/// Why nothing can be cleared while the game runs.
+pub(crate) const STORAGE_WHILE_PLAYING: &str = "Clearing waits until the game ends.";
+/// Why nothing can be cleared while SixStar gets things ready or downloads.
+pub(crate) const STORAGE_BUSY: &str = "Clearing waits until the downloads end.";
 // PLACEHOLDER(copy): beside Play while a clear holds the data folder.
 pub(crate) const STORAGE_CLEARING_PLAY: &str = "Clearing files. Play waits until it finishes.";
 
@@ -3718,13 +3688,12 @@ pub(crate) fn storage_measure_problem(error: &storage::Error) -> String {
     }
 }
 
-// PLACEHOLDER(copy): the Flatpak Steam permission sentence and its command.
-pub(crate) const STEAM_FLATPAK: &str = "Flatpak Steam needs permission to start SixStar on your computer. Run this command, then \
-     restart Steam:";
-// PLACEHOLDER(copy): the command that grants Flatpak Steam the permission its shortcut needs.
+pub(crate) const STEAM_FLATPAK: &str =
+    "Flatpak Steam needs permission to start SixStar. Run this, then restart Steam:";
+/// Grants Flatpak Steam the permission its shortcut needs.
 pub(crate) const STEAM_FLATPAK_COMMAND: &str =
     "flatpak override --user --talk-name=org.freedesktop.Flatpak com.valvesoftware.Steam";
-// PLACEHOLDER(copy): when Add to Steam cannot name SixStar's own program file.
+/// Add to Steam cannot name SixStar's own program file.
 pub(crate) const STEAM_NO_FILE: &str =
     "Couldn't add SixStar: it couldn't find its own program file. Start SixStar again.";
 
@@ -3737,7 +3706,7 @@ pub(crate) fn steam_report(report: &steam::Report) -> (Vec<SteamLine>, String, b
     let mut lines = Vec::new();
     if !report.found {
         lines.push(SteamLine {
-            text: "SixStar found no Steam installation.".to_owned(),
+            text: "No Steam installation found.".to_owned(),
             error: false,
         });
         return (lines, String::new(), false);
@@ -3762,7 +3731,7 @@ pub(crate) fn steam_report(report: &steam::Report) -> (Vec<SteamLine>, String, b
     if users.is_empty() {
         if report.folder_failures.is_empty() {
             lines.push(SteamLine {
-                text: "SixStar found Steam, but no Steam accounts in it.".to_owned(),
+                text: "No Steam account found. Sign in to Steam once.".to_owned(),
                 error: false,
             });
         }
@@ -3782,13 +3751,9 @@ pub(crate) fn steam_report(report: &steam::Report) -> (Vec<SteamLine>, String, b
         let outcome = &users[0].outcome;
         lines.push(SteamLine {
             text: match outcome {
-                Outcome::Added => {
-                    "Added to your Steam library! Steam shows it after its next start.".to_owned()
-                }
-                Outcome::Corrected => {
-                    "Updated in your Steam library. Steam shows it after its next start.".to_owned()
-                }
-                Outcome::AlreadyThere => "SixStar is already in your Steam library.".to_owned(),
+                Outcome::Added => "Steam shows it after its next start.".to_owned(),
+                Outcome::Corrected => "Updated. Steam shows it after its next start.".to_owned(),
+                Outcome::AlreadyThere => "Already in your Steam library.".to_owned(),
                 Outcome::Failed(failure) => steam_failure(failure),
             },
             error: matches!(outcome, Outcome::Failed(_)),
@@ -4023,28 +3988,21 @@ pub(crate) fn group_count(count: usize) -> String {
     format!("{count} {sessions}")
 }
 
-/// The difference between two groups whose average ranges do not overlap.
-// PLACEHOLDER(copy): the difference between two groups in the comparison on the Logs page.
-pub(crate) fn group_apart(
-    faster: &str,
-    slower: &str,
-    gap: &str,
-    higher: &str,
-    lower: &str,
-) -> String {
-    format!("{faster} is {gap} FPS faster than {slower} ({higher} against {lower} FPS average).")
+/// How far a group's average stands from that of `other`, under the group's own title: their ranges
+/// do not overlap.
+pub(crate) fn group_apart(faster: bool, other: &str, gap: &str, own: &str, theirs: &str) -> String {
+    let faster = if faster { "faster" } else { "slower" };
+    format!("{gap} FPS {faster} than {other} ({own} against {theirs})")
 }
 
-/// Two groups whose runs spread too much to tell them apart.
-// PLACEHOLDER(copy): two groups whose average ranges overlap in the comparison on the Logs page.
-pub(crate) fn group_spread(one: &str, other: &str) -> String {
-    format!("The runs spread too much to tell between {one} and {other}.")
+/// The same where the runs spread too much to tell the two groups apart.
+pub(crate) fn group_spread(other: &str) -> String {
+    format!("No clear difference from {other}")
 }
 
-/// A group with fewer than three sessions, set against another.
-// PLACEHOLDER(copy): a group with too few sessions to compare in the comparison on the Logs page.
-pub(crate) fn group_too_few(one: &str, other: &str) -> String {
-    format!("Too few runs to tell between {one} and {other}.")
+/// The same where one of the two has fewer than three sessions.
+pub(crate) fn group_too_few(other: &str) -> String {
+    format!("Too few sessions to compare with {other}")
 }
 
 /// Where a saved report lies, with the home part of its path shown as `~`.
@@ -4228,7 +4186,7 @@ mod tests {
                         "/home/person/.steam/root/compatibilitytools.d/GE-Proton11-3",
                     ),
                 },
-                "GE-Proton11-3 not found.",
+                "GE-Proton11-3 not found. Pick another version.",
             ),
             (
                 SetupError::Sandbox(sandbox::Error::Setup {
@@ -4636,6 +4594,30 @@ mod tests {
         );
         // A start after now, from a clock that was set back.
         assert_eq!(super::ago(now + Duration::from_secs(5), now), "Just now");
+    }
+
+    /// Whoever restores a backup picks it by these words.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn times_of_one_hour_or_one_minute_are_told_apart() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+        let times = [30, 11_520, 13_500, 190_000, 262_800, 262_830].map(|seconds| {
+            let then = now
+                .checked_sub(Duration::from_secs(seconds))
+                .expect("a time after 1970");
+            (then, format!("exactly {seconds}"))
+        });
+        assert_eq!(
+            told_apart(&times, now),
+            [
+                "Just now",
+                "3 hours 12 minutes ago",
+                "3 hours 45 minutes ago",
+                "2 days ago",
+                "exactly 262800",
+                "exactly 262830",
+            ]
+        );
     }
 
     /// Every value of the check against its row of the window's sentences, written out by hand.
@@ -5079,8 +5061,8 @@ mod tests {
     fn every_end_of_the_new_launchers_download_has_its_sentence() {
         let home = Path::new("/home/someone");
         assert_eq!(
-            launcher_saved("0.2.0", &home.join("Downloads"), Some(home)),
-            "SixStar 0.2.0 saved to ~/Downloads. Close this window and start the shiny new file."
+            launcher_saved(&home.join("Downloads"), Some(home)),
+            "Saved to ~/Downloads. Close this window and start the new file."
         );
         let version = || "0.2.0".to_owned();
         let address = || "https://one.example/sixstar".to_owned();
@@ -5246,7 +5228,7 @@ mod tests {
         assert_eq!(storage_size(1024), "1\u{a0}KB");
         assert_eq!(storage_size(620 * (1 << 20)), "620\u{a0}MB");
         assert_eq!(storage_size(9_027_400_501), "8.4\u{a0}GB");
-        assert_eq!(storage_total([9_027_400_501]), "8.4\u{a0}GB used");
+        assert_eq!(storage_total([9_027_400_501]), "8.4\u{a0}GB");
         assert_eq!(storage_freed(0), "Nothing was freed.");
         assert_eq!(storage_freed(5), "Freed 5\u{a0}B.");
     }
@@ -5258,13 +5240,10 @@ mod tests {
         // Rows show 3, 4, 3, 2, 7 and 8 KB: 27 KB, though the exact sum is 29670 bytes.
         assert_eq!(
             storage_total([3474, 4174, 3852, 2248, 7239, 8683]),
-            "27\u{a0}KB used"
+            "27\u{a0}KB"
         );
         // Rows show 1 KB, 362 B, 195 B, 1 KB, 0 B and 1001 B: 3606 B, shown as 3 KB.
-        assert_eq!(
-            storage_total([1500, 362, 195, 1700, 0, 1001]),
-            "3\u{a0}KB used"
-        );
+        assert_eq!(storage_total([1500, 362, 195, 1700, 0, 1001]), "3\u{a0}KB");
         // Rows show 2.4, 1.8 and 3.1 GB, then 620, 480 and 34 MB: 8.4 GB together.
         assert_eq!(
             storage_total([
@@ -5275,7 +5254,7 @@ mod tests {
                 480 * (1 << 20),
                 34 * (1 << 20),
             ]),
-            "8.4\u{a0}GB used"
+            "8.4\u{a0}GB"
         );
     }
 
@@ -5286,7 +5265,7 @@ mod tests {
                 StorageClear::ShaderCache,
                 620 * (1 << 20),
                 Some("Frees 620\u{a0}MB."),
-                "shader cache",
+                "shaders",
                 "saves",
             ),
             (
@@ -5294,13 +5273,13 @@ mod tests {
                 480 * (1 << 20),
                 Some("Frees 480\u{a0}MB."),
                 "downloads",
-                "next Play uses",
+                "next start uses",
             ),
             (
                 StorageClear::Logs,
                 34 * (1 << 20),
                 None,
-                "Run logs",
+                "logs of your games",
                 "play time",
             ),
         ] {

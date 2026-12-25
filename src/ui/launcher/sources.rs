@@ -68,6 +68,8 @@ enum LookState {
     Running(Cancel),
     /// Why the look found no release to offer.
     Failed(String),
+    /// It ended before the repository answered.
+    Stopped,
     Done,
 }
 
@@ -388,7 +390,7 @@ impl Worker {
                         }
                         LookState::Failed(sentence)
                     }
-                    None => LookState::Done,
+                    None => LookState::Stopped,
                 }
             }
         };
@@ -477,8 +479,23 @@ impl Worker {
         }
         match &look.state {
             LookState::Failed(sentence) => Some(sentence.clone()),
-            LookState::Running(_) | LookState::Done => None,
+            LookState::Running(_) | LookState::Stopped | LookState::Done => None,
         }
+    }
+
+    /// Whether the link's repository answered that the installed larp is its newest.
+    pub(super) fn source_larp_current(&self) -> bool {
+        let Some(repository) = self.link_for_start() else {
+            return false;
+        };
+        self.larp_source.look.as_ref().is_some_and(|look| {
+            matches!(look.state, LookState::Done)
+                && look.repository == repository
+                && Some(&look.target) == self.data_folder().as_ref()
+        }) && self.source_offer_update().is_none()
+            && self
+                .source_installed_version(&repository)
+                .is_some_and(|(_, damaged)| !damaged)
     }
 
     /// Whether the page holds a usable link, address or host of the person's: an unusable one
@@ -568,21 +585,16 @@ impl Worker {
         self.source_look_problem(&repository)
     }
 
-    /// The larp's version on the Updates page while the next start uses the link's larp: the
-    /// installed one, that its files are missing or changed, or that it is not installed.
-    pub(super) fn source_larp_version(&self) -> Option<String> {
-        let repository = self.link_for_start()?;
-        Some(match self.source_installed_version(&repository) {
-            Some((version, true)) => words::larp_source_damaged(&version),
-            Some((version, false)) => version,
-            None => words::NOT_INSTALLED.to_owned(),
-        })
+    /// The installed larp of the link while the next start uses it, and whether its files are
+    /// missing or changed; `None` while none is installed.
+    pub(super) fn source_larp_version(&self) -> Option<(String, bool)> {
+        self.source_installed_version(&self.link_for_start()?)
     }
 
     /// Where the larp comes from on the Updates page while the next start uses the link's larp.
     pub(super) fn source_larp_note(&self) -> Option<String> {
         let repository = self.link_for_start()?;
-        Some(words::updates_larp_source(&repository))
+        Some(words::larp_source_name(&repository))
     }
 
     fn source_rows(&self) -> Vec<SourceRow> {
@@ -665,17 +677,11 @@ impl Worker {
             } else if waits {
                 String::new()
             } else {
-                words::larp_source_offer_notes(update.from.as_deref(), update.changed)
+                words::larp_source_offer_notes(update.from.as_deref(), update.changed).to_owned()
             };
             Some(screen::Offer {
                 what: Offered::Larp,
                 version: update.to.clone(),
-                sentence: words::larp_source_offer(
-                    &words::larp_source_name(&repository),
-                    &update.to,
-                    update.from.as_deref(),
-                    update.changed,
-                ),
                 notes,
                 size: update.size,
                 waits,

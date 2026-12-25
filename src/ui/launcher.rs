@@ -1230,14 +1230,16 @@ impl Gotten {
                 self.steps = plan
                     .into_iter()
                     .map(|planned| {
+                        let progress = if part_is_here(planned.part, planned.download) {
+                            Progress::Done
+                        } else {
+                            Progress::Waiting
+                        };
                         let name = match planned.part {
                             setup::Part::Build => words::build_step(&self.build, &planned.version),
                             part => words::part_name(part, &planned.version),
                         };
-                        let step = Step {
-                            name,
-                            progress: Progress::Waiting,
-                        };
+                        let step = Step { name, progress };
                         (planned.part, step)
                     })
                     .collect();
@@ -1277,25 +1279,36 @@ impl Gotten {
 
     /// How much of the whole work is done, in thousandths and rounded down. A part weighs what it
     /// downloads, and every part a hundredth of all downloads beside that; the Windows folder,
-    /// which is made and not downloaded, four of them. The whole is over only with its last part.
+    /// which is made and not downloaded, four of them. A part that was here before weighs nothing,
+    /// but the whole is over only with the word that every part is there.
     fn share(&self) -> u16 {
         let hundredth = u128::from(self.total.max(1));
         let (mut done, mut whole) = (0_u128, 0_u128);
+        let mut over = !self.planned.is_empty();
         for &(part, bytes) in &self.planned {
-            let beside = if part_is_made(part) { 4 } else { 1 };
-            let weight = 100 * u128::from(bytes) + beside * hundredth;
             let part_done = self
                 .done
                 .iter()
                 .find_map(|(other, done)| (*other == part).then_some(*done))
                 .unwrap_or(0);
+            over &= part_done >= PART_DONE;
+            if part_is_here(part, bytes) {
+                continue;
+            }
+            let beside = if part_is_made(part) { 4 } else { 1 };
+            let weight = 100 * u128::from(bytes) + beside * hundredth;
             whole += weight * u128::from(PART_DONE);
             done += weight * u128::from(part_done.min(PART_DONE));
+        }
+        if over {
+            return Getting::ALL_DONE;
         }
         let share = (done * u128::from(Getting::ALL_DONE))
             .checked_div(whole)
             .unwrap_or(0);
-        u16::try_from(share).unwrap_or(Getting::ALL_DONE)
+        u16::try_from(share).map_or(Getting::ALL_DONE - 1, |share| {
+            share.min(Getting::ALL_DONE - 1)
+        })
     }
 
     fn planned_of(&self, part: setup::Part) -> u64 {
@@ -1354,6 +1367,13 @@ fn part_done(progress: fetch::Progress) -> u64 {
             DOWNLOADED + CHECKED + of(PART_DONE - DOWNLOADED - CHECKED).saturating_sub(1)
         }
     }
+}
+
+/// Whether a part with `download` bytes still to come is here from an earlier start, such as one
+/// that was cancelled later on.
+#[cfg(any(target_os = "linux", windows))]
+fn part_is_here(part: setup::Part, download: u64) -> bool {
+    download == 0 && !part_is_made(part)
 }
 
 /// Whether the part is made on this computer instead of downloaded.
@@ -3848,10 +3868,11 @@ impl Worker {
             recommended == *settings
         };
         let (larp_version, tested_proton) = self.next_versions();
-        let larp_version = if self.link_for_start().is_some() {
+        let (larp_version, larp_damaged) = if self.link_for_start().is_some() {
             self.source_larp_version()
+                .map_or((None, false), |(version, damaged)| (Some(version), damaged))
         } else {
-            larp_version
+            (larp_version, false)
         };
         let news = [self.source_lookup_news(), self.update_news()]
             .into_iter()
@@ -3898,17 +3919,32 @@ impl Worker {
                 changed: !recommended(Part::Folders),
                 typing: self.typing_folder.clone(),
             },
-            updates: shown::UpdateSettings {
+            updates: Box::new(shown::UpdateSettings {
                 larp: larp_version,
                 larp_source: self.source_larp_note(),
+                larp_damaged,
+                larp_current: if self.link_for_start().is_some() {
+                    self.source_larp_current()
+                } else {
+                    self.offers_count()
+                },
                 proton: proton_version,
                 news,
+                checking: self.checking_updates(),
+                checked: self
+                    .answered_at()
+                    .map(|at| words::checked_ago(at, (self.parts.clock)())),
+                current: self.offers_count(),
+                #[cfg(any(target_os = "linux", windows))]
+                current_builds: self.current_builds(),
                 daily: settings.daily_update_check,
                 changed: !recommended(Part::Updates),
                 offers: self.source_offers(self.offers_shown()),
+                #[cfg(any(target_os = "linux", windows))]
+                taken: self.taken().into_iter().map(|(what, _)| what).collect(),
                 new_launcher: self.own.notice.clone(),
                 ..shown::UpdateSettings::default()
-            },
+            }),
             sources: self.sources_shown(),
             advanced: shown::AdvancedSettings {
                 // Only Linux has a sandbox to turn off.

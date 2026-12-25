@@ -939,10 +939,6 @@ fn removed_row_gives_the_keyboard_to_the_button_that_adds_one() {
 }
 
 #[test]
-#[expect(
-    clippy::large_stack_arrays,
-    reason = "the table of screens is built once in this test"
-)]
 fn keyboard_that_opens_a_page_or_picks_a_row_keeps_its_ring() {
     let (width, height) = SIZES[0];
     let opened = Opened::new(&screens::found(), SIZES[0]);

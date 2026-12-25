@@ -11,8 +11,9 @@ use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedSt
 use super::screen::{Event, Game, Group, LogLines, LogText, Logs, PlayTime, ReportState, Screen};
 use super::view::{TITLE_END, printable, replace};
 use super::words;
+use crate::engine::state::history::Ending;
 use crate::engine::state::{self, history};
-use crate::markup::{GameView, GroupView, LogsView};
+use crate::markup::{EndingView, GameView, GroupView, LogsView};
 
 /// How far an older record's run, which carries no log file name, may be from the log's start.
 const JOIN_SECONDS: u64 = 120;
@@ -149,19 +150,17 @@ pub(super) fn groups(record: &history::Record) -> Vec<Group> {
                     || (difference.faster == two && difference.slower == one)
             });
             let line = if let Some(difference) = difference {
-                let faster = &comparison.groups[difference.faster];
-                let slower = &comparison.groups[difference.slower];
                 words::group_apart(
-                    &titles[difference.faster],
-                    &titles[difference.slower],
+                    difference.faster == one,
+                    &titles[two],
                     &format!("{:.0}", difference.gap),
-                    &format!("{:.0}", faster.middle),
-                    &format!("{:.0}", slower.middle),
+                    &format!("{:.0}", first.middle),
+                    &format!("{:.0}", second.middle),
                 )
             } else if first.count < 3 || second.count < 3 {
-                words::group_too_few(&titles[one], &titles[two])
+                words::group_too_few(&titles[two])
             } else {
-                words::group_spread(&titles[one], &titles[two])
+                words::group_spread(&titles[two])
             };
             lines[one].push(line);
         }
@@ -270,7 +269,9 @@ fn same_lines(model: &ModelRc<SharedString>, lines: Option<&LogLines>) -> bool {
 }
 
 fn game_view(game: &Game, now: SystemTime) -> GameView {
-    let first = printable(&words::game_when(game.started, game.ending, now));
+    // How it ended is a glyph beside this, and words to a screen reader.
+    let first = printable(&words::ago(game.started, now));
+    let when = printable(&words::game_when(game.started, game.ending, now));
     let second = printable(&words::game_details(
         &game.build,
         &game.version,
@@ -281,13 +282,25 @@ fn game_view(game: &Game, now: SystemTime) -> GameView {
     let lowest = game.lowest.as_deref().map_or_default(printable);
     let memory = game.video_memory.as_deref().map_or_default(printable);
     let name = printable(&words::game_name(
-        &first,
+        &when,
         &second,
         game.average.as_deref(),
         game.lowest.as_deref(),
         game.video_memory.as_deref(),
     ));
+    let ending = match game.ending {
+        None | Some(Ending::ByItself) => EndingView::Closed,
+        Some(Ending::Running) => EndingView::Running,
+        Some(Ending::Stopped) => EndingView::Stopped,
+        Some(Ending::Crashed) => EndingView::Crashed,
+        Some(Ending::CutOff) => EndingView::CutOff,
+    };
     GameView {
+        ending,
+        ending_name: match ending {
+            EndingView::Closed => SharedString::new(),
+            _ => game.ending.map_or("", words::history_ending).into(),
+        },
         first: first.into(),
         second: second.into(),
         name: name.into(),

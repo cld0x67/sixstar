@@ -357,7 +357,8 @@ impl Worker {
         });
         let version = named.or_else(|| updates.launcher_without_file())?;
         Some(NewLauncher {
-            sentence: words::new_launcher(&version, &news_of(updates, &version)),
+            news: news_of(updates, &version),
+            version: Some(version),
             line: Some(words::package_update(manager)),
             failed: false,
             action: LauncherAction::None,
@@ -374,7 +375,8 @@ impl Worker {
             .as_ref()
             .filter(|_| waits.is_none());
         NewLauncher {
-            sentence: words::updated(version),
+            version: Some(version.to_owned()),
+            news: words::REPLACED.to_owned(),
             line: waits
                 .map(words::relaunch_waits)
                 .or_else(|| failure.map(|failure| failure.sentence.clone())),
@@ -395,11 +397,9 @@ impl Worker {
         let updates = self.updates.clone()?;
         if let Some(download) = &self.news.launcher {
             return Some(NewLauncher {
-                sentence: words::new_launcher(
-                    &download.version,
-                    &news_of(&updates, &download.version),
-                ),
-                line: Some(words::getting_launcher(&download.version, download.percent)),
+                version: Some(download.version.clone()),
+                news: news_of(&updates, &download.version),
+                line: Some(words::getting_launcher(download.percent)),
                 failed: false,
                 action: if download.swapping {
                     LauncherAction::None
@@ -416,15 +416,17 @@ impl Worker {
         let Some(offer) = offer else {
             return match updates.launcher_without_file() {
                 Some(version) => Some(NewLauncher {
-                    sentence: words::no_launcher_file(&version),
+                    version: Some(version),
+                    news: words::NO_LAUNCHER_FILE.to_owned(),
                     line,
                     failed,
                     action: LauncherAction::None,
                     enabled: true,
                 }),
-                None => line.map(|sentence| NewLauncher {
-                    sentence,
-                    line: None,
+                None => line.map(|line| NewLauncher {
+                    version: None,
+                    news: String::new(),
+                    line: Some(line),
                     failed,
                     action: LauncherAction::None,
                     enabled: true,
@@ -437,7 +439,8 @@ impl Worker {
         });
         if waits.is_some() {
             return Some(NewLauncher {
-                sentence: words::new_launcher(&offer.version, &news_of(&updates, &offer.version)),
+                news: news_of(&updates, &offer.version),
+                version: Some(offer.version),
                 line: waits,
                 failed: false,
                 action: LauncherAction::None,
@@ -445,7 +448,8 @@ impl Worker {
             });
         }
         Some(NewLauncher {
-            sentence: words::new_launcher(&offer.version, &news_of(&updates, &offer.version)),
+            version: Some(offer.version.clone()),
+            news: news_of(&updates, &offer.version),
             line,
             failed,
             action: if can_try {
