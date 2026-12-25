@@ -251,7 +251,7 @@ fn steam_running_none_found_and_an_unknown_state_say_so() {
     // Steam runs, close it first; the sentence holds the error colour and the button is ready.
     let unknown = SteamPage {
         lines: vec![SteamLine {
-            text: "SixStar couldn't tell whether Steam is running. Nothing was changed.".into(),
+            text: "Couldn't tell whether Steam is running, so nothing was added.".into(),
             error: true,
         }],
         ..SteamPage::default()
@@ -259,7 +259,7 @@ fn steam_running_none_found_and_an_unknown_state_say_so() {
     opened.display(&with_steam(unknown));
     assert_eq!(
         opened
-            .text("SixStar couldn't tell whether Steam is running. Nothing was changed.")
+            .text("Couldn't tell whether Steam is running, so nothing was added.")
             .color,
         ERROR
     );
@@ -274,7 +274,7 @@ fn steam_running_none_found_and_an_unknown_state_say_so() {
         opened.settle();
         let picture = opened.headless.picture(width, height);
         save(&picture, "steam-none", (width, height));
-        let line = opened.text("SixStar found no Steam installation.");
+        let line = opened.saying("No Steam installation");
         assert_eq!(line.color, BODY, "{what}");
         assert!(opened.control("Add to Steam").enabled, "{what}");
         assert_clean(&opened, &picture, &what);
@@ -317,10 +317,7 @@ fn flatpak_without_its_permission_shows_the_command_to_copy() {
         opened.settle();
         let picture = opened.headless.picture(width, height);
         save(&picture, "steam-flatpak", (width, height));
-        opened.text(
-            "Flatpak Steam needs permission to start SixStar on your computer. Run this command, \
-             then restart Steam:",
-        );
+        opened.saying("Flatpak Steam needs permission");
         let command = opened.text(COMMAND);
         assert!(
             command.letter_spacing > 0.0,

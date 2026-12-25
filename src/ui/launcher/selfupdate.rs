@@ -425,7 +425,7 @@ impl Worker {
                 }),
                 None => line.map(|line| NewLauncher {
                     version: None,
-                    news: String::new(),
+                    news: words::NOT_REPLACED.to_owned(),
                     line: Some(line),
                     failed,
                     action: LauncherAction::None,
@@ -449,7 +449,11 @@ impl Worker {
         }
         Some(NewLauncher {
             version: Some(offer.version.clone()),
-            news: news_of(&updates, &offer.version),
+            news: if failed {
+                words::NOT_REPLACED.to_owned()
+            } else {
+                news_of(&updates, &offer.version)
+            },
             line,
             failed,
             action: if can_try {

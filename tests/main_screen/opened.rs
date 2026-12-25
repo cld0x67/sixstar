@@ -127,6 +127,11 @@ impl Opened {
         tree::focused(&self.window)
     }
 
+    /// The box of the tip while one shows.
+    pub(crate) fn tip(&self) -> Option<Edges> {
+        tree::tip(&self.window)
+    }
+
     /// The six stars, as a screen reader finds them: one progress indicator.
     pub(crate) fn stars(&self) -> Node {
         let mut stars = self.nodes();
@@ -218,6 +223,21 @@ impl Opened {
         only(self.texts(), text, |drawn| &drawn.text)
     }
 
+    /// The one text on the screen that holds these words: a test names the few that carry the fact.
+    pub(crate) fn saying(&self, words: &str) -> DrawnText {
+        let mut texts = self.texts();
+        texts.retain(|drawn| drawn.text.contains(words));
+        assert_eq!(texts.len(), 1, "not exactly one with {words}: {texts:?}");
+        texts.remove(0)
+    }
+
+    /// Whether a screen reader finds a picture or a glyph of this name.
+    pub(crate) fn has_glyph(&self, name: &str) -> bool {
+        self.nodes()
+            .iter()
+            .any(|node| node.role == AccessibleRole::Image && node.name == name)
+    }
+
     /// Panics where a text is cut, or where a text or a control leaves the window or runs into
     /// another one.
     pub(crate) fn assert_tidy(&self, what: &str) {
@@ -249,9 +269,23 @@ impl Opened {
 
     fn untidy_in_view(&self, what: &str, may_be_cut: &dyn Fn(&DrawnText) -> bool) -> Vec<String> {
         let boxes = tree::scroll_boxes(&self.window);
+        let sideways = tree::sideways_boxes(&self.window);
         self.tidy(
             what,
             |edges| {
+                // A row that scrolls sideways cuts off what stands past its ends.
+                let edges = sideways
+                    .iter()
+                    .filter(|row| {
+                        row.overlaps(edges)
+                            && row.top - 0.1 <= edges.top
+                            && edges.bottom <= row.bottom + 0.1
+                    })
+                    .fold(edges, |edges, row| Edges {
+                        left: edges.left.max(row.left),
+                        right: edges.right.min(row.right),
+                        ..edges
+                    });
                 boxes
                     .iter()
                     .filter(|scroll_box| {
@@ -287,6 +321,14 @@ impl Opened {
                 faults.push(format!("{what}: cut: {text:?}"));
             }
         }
+        // A tip lies over the page for as long as it shows: it only has to stay in the window.
+        if let Some(tip) = self.tip() {
+            texts.pop();
+            if tip.left < 0.0 || tip.top < 0.0 || tip.right > size.width || tip.bottom > size.height
+            {
+                faults.push(format!("{what}: the tip leaves the window: {tip:?}"));
+            }
+        }
         for text in &mut texts {
             text.edges = shown(text.edges);
         }
@@ -294,13 +336,13 @@ impl Opened {
             control.edges = shown(control.edges);
         }
 
-        let text_places = texts.iter().map(|text| (&text.text, text.edges));
-        let control_places = controls.iter().map(|node| (&node.name, node.edges));
-        for places in [
-            text_places.collect::<Vec<(&String, Edges)>>(),
-            control_places.collect(),
-        ] {
-            for (index, (name, edges)) in places.iter().enumerate() {
+        let text_places = text_places(&texts);
+        let control_places: Vec<(&String, Edges)> = controls
+            .iter()
+            .map(|node| (&node.name, node.edges))
+            .collect();
+        for places in [text_places, control_places] {
+            for (name, edges) in &places {
                 if edges.left < 0.0
                     || edges.top < 0.0
                     || edges.right > size.width
@@ -308,14 +350,8 @@ impl Opened {
                 {
                     faults.push(format!("{what}: outside the window: {name} at {edges:?}"));
                 }
-                for (other_name, other) in &places[index + 1..] {
-                    if edges.overlaps(*other) {
-                        faults.push(format!(
-                            "{what}: {name} at {edges:?} runs into {other_name} at {other:?}"
-                        ));
-                    }
-                }
             }
+            faults.extend(running_into(what, &places));
         }
         let paths = tree::stroked_paths(&self.window);
         for (text, control) in texts
@@ -346,4 +382,62 @@ fn only<T: std::fmt::Debug>(mut all: Vec<T>, wanted: &str, key: impl Fn(&T) -> &
     all.retain(|one| key(one) == wanted);
     assert_eq!(all.len(), 1, "not exactly one {wanted}: {all:?}");
     all.remove(0)
+}
+
+fn text_places(texts: &[DrawnText]) -> Vec<(&String, Edges)> {
+    texts.iter().map(|text| (&text.text, text.edges)).collect()
+}
+
+/// Where two places overlap, named: two texts that run into each other, or two controls.
+fn running_into(what: &str, places: &[(&String, Edges)]) -> Vec<String> {
+    let mut faults = Vec::new();
+    for (index, (name, edges)) in places.iter().enumerate() {
+        for (other_name, other) in &places[index + 1..] {
+            if edges.overlaps(*other) {
+                faults.push(format!(
+                    "{what}: {name} at {edges:?} runs into {other_name} at {other:?}"
+                ));
+            }
+        }
+    }
+    faults
+}
+
+/// Two texts that run into each other are named.
+#[test]
+fn two_overlapping_texts_fail() {
+    let drawn = |text: &str, edges: Edges| DrawnText {
+        text: text.to_owned(),
+        color: [249, 249, 249],
+        size: 13.0,
+        letter_spacing: 0.0,
+        edges,
+        ink: edges,
+        line: edges,
+        is_cut: false,
+        is_clipped: false,
+    };
+    let one = drawn(
+        "one",
+        Edges {
+            left: 10.0,
+            top: 10.0,
+            right: 100.0,
+            bottom: 30.0,
+        },
+    );
+    let two = drawn(
+        "two",
+        Edges {
+            left: 50.0,
+            top: 20.0,
+            right: 150.0,
+            bottom: 40.0,
+        },
+    );
+    let faults = running_into("probe", &text_places(&[one, two]));
+    assert!(
+        faults.iter().any(|fault| fault.contains("runs into")),
+        "{faults:?}"
+    );
 }

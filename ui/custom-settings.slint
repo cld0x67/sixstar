@@ -24,8 +24,10 @@ export component SourceGlyph inherits StateGlyph {
         : self.source == SourceView.person ? "Changed by you" : "From your preset";
 }
 
-/// One of the person's own settings: its name, its value in a box that saves on Enter, and what
-/// removes it at the right end. The tip has the file it goes into.
+/// One of the person's own settings: its name, its value in a box, and what removes it at the right
+/// end. The tip has the file it goes into. Enter takes the value and Escape gives back what stood
+/// there. A value that was only typed is told to the list, which takes it however the box is left:
+/// the row itself can be gone by then, as after a turn of the wheel.
 export component CustomSettingRow inherits Rectangle {
     in property <string> label;
     in property <string> tip;
@@ -33,6 +35,9 @@ export component CustomSettingRow inherits Rectangle {
     /// Why the entry is left out of the start; empty while it is used.
     in property <string> left-out;
     in property <string> value;
+    /// The box holds a value nobody has taken yet, and that value: a refreshed row shows it.
+    in property <bool> holding-typed: false;
+    in property <string> typed-value;
     in property <bool> dimmed;
     in property <bool> locked;
     in property <bool> last;
@@ -42,6 +47,9 @@ export component CustomSettingRow inherits Rectangle {
     in property <bool> secondary-wanted;
 
     callback submit(value: string);
+    /// The box holds this value, which is not taken yet; and it holds none like that any more.
+    callback typed(value: string);
+    callback untyped();
     callback remove();
     callback focus-in();
     callback focus-left();
@@ -126,23 +134,40 @@ export component CustomSettingRow inherits Rectangle {
             }
             edited => {
                 root.edited();
+                if (self.text == root.value) {
+                    root.untyped();
+                } else {
+                    root.typed(self.text);
+                }
+            }
+            escaped => {
+                if (self.text == root.value) {
+                    return reject;
+                }
+                self.text = root.value;
+                root.untyped();
+                root.edited();
+                accept
             }
         }
     }
 
     init => {
-        field.text = root.value;
+        field.text = root.holding-typed ? root.typed-value : root.value;
         if (root.wanted) {
+            field.arrives-quietly = root.holding-typed;
             field.take-typing();
         }
     }
     changed value => {
         if (!field.has-focus) {
-            field.text = root.value;
+            field.text = root.holding-typed ? root.typed-value : root.value;
         }
     }
     changed wanted => {
         if (root.wanted) {
+            field.text = root.holding-typed ? root.typed-value : root.value;
+            field.arrives-quietly = root.holding-typed;
             field.take-typing();
         }
     }
@@ -164,6 +189,8 @@ export component CustomSettingRow inherits Rectangle {
         enabled: !root.locked;
         wanted: root.secondary-wanted;
         activated => {
+            // What stands in the box goes with the row.
+            root.untyped();
             root.remove();
         }
         came => {

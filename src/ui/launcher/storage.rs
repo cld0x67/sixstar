@@ -24,6 +24,7 @@ struct Measure {
 /// A clear under way.
 struct Clear {
     number: u64,
+    part: StorageClear,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -62,6 +63,11 @@ impl Worker {
     pub(super) fn storage_blocked(&self) -> Option<String> {
         if self.storage.clearing.is_some() {
             return None;
+        }
+        // It holds the folder as every setup does, and only the person ends it.
+        #[cfg(target_os = "linux")]
+        if self.job.as_ref().is_some_and(|job| job.open) {
+            return Some(words::STORAGE_WHILE_WINECFG.to_owned());
         }
         if let Some(folder) = self.storage_folder()
             && let Ok(holder) = launch::holder(&folder)
@@ -286,8 +292,6 @@ impl Worker {
                                     build.name.clone()
                                 };
                                 let name = if let Some(repository) = &build.repository {
-                                    // PLACEHOLDER(copy): a larp from a person's repository on its
-                                    // row in Storage, named with its host, owner and repository.
                                     format!(
                                         "{name} ({})",
                                         crate::engine::builds::repository_name(repository)
@@ -365,6 +369,7 @@ impl Worker {
         let number = self.storage.clears;
         self.storage.clearing = Some(Clear {
             number,
+            part,
             thread: None,
         });
         // A look at the link's repository ends without a trace while files are cleared; the
@@ -445,6 +450,11 @@ impl Worker {
                 // Count the sizes again beside the lines.
                 self.storage.counted = None;
                 self.storage.refresh = true;
+                // Cleared downloads are no longer on the disk the first-start line and the stars
+                // count.
+                if clear.part == StorageClear::DownloadedUpdates {
+                    self.start_check();
+                }
             }
             Err(error) => {
                 self.log("clearing the data folder", &error);

@@ -455,15 +455,17 @@ fn the_buttons_of_folders_open_a_box_where_no_chooser_does() {
             };
 
             open();
-            let why = opened.text(NO_CHOOSER);
+            // Under the data folder's box it also says what happens to the files.
+            let why = opened.saying(NO_CHOOSER);
             assert!(!why.is_cut && !why.is_clipped, "{what}: {why:?}");
             opened.assert_tidy_in_view(&what);
-            // The data folder's field is as wide as the section. In a field the text stands 8 from
-            // its left edge, and ends 28 from its right one, where the caret takes up to 2 more.
+            // The data folder's field is as wide as the section. In a field the text stands 36 from
+            // its left edge, after the glyph, and ends 28 from its right one, where the caret takes
+            // up to 2 more.
             let row = opened.control("Change data folder").edges;
             let room = opened.field(name).edges;
             assert!(
-                (room.left - row.left - 8.0).abs() <= 0.1
+                (room.left - row.left - 36.0).abs() <= 0.1
                     && (27.9..=30.1).contains(&(row.right - room.right)),
                 "{what}: {room:?} in {row:?}"
             );

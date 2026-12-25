@@ -6,14 +6,13 @@ use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use super::spelling;
+
 /// What one read takes at a time.
 const CHUNK: usize = 64 * 1024;
 /// What is kept of a line; the rest of a longer one is passed over unread.
 const LONGEST: usize = 8 * 1024;
 const CUT: &str = "...";
-
-const ESCAPE: u8 = 0x1b;
-const BELL: u8 = 0x07;
 
 /// What the file is, so that another file in its place is noticed: on Unix the device and inode,
 /// on Windows the volume serial number and the file index.
@@ -168,54 +167,17 @@ fn identity(file: &File) -> io::Result<Identity> {
 }
 
 /// The text of a line without terminal colours, other control codes and the line end, and with
-/// bytes that are no UTF-8 shown as such.
-pub(super) fn readable(line: &[u8], cut: bool) -> String {
-    let mut kept = Vec::with_capacity(line.len());
-    // Without the zeros of UTF-16, which stand inside its terminal colours too.
-    let mut bytes = line.iter().copied().filter(|&byte| byte != 0);
-    while let Some(byte) = bytes.next() {
-        match byte {
-            ESCAPE => skip_escape(&mut bytes),
-            b'\t' => kept.push(byte),
-            0..0x20 | 0x7f => {}
-            _ => kept.push(byte),
-        }
+/// bytes that are no UTF-8 shown as such. A `cut` line loses its last word too: a piece of a name
+/// is found by nobody who looks for the name.
+fn readable(line: &[u8], cut: bool) -> String {
+    let mut text = spelling::shown(&String::from_utf8_lossy(line));
+    let parts_words = |is: char| is.is_whitespace() || "/\"'=,;()[]{}<>|".contains(is);
+    if cut && let Some(last) = text.rfind(parts_words) {
+        text.truncate(text.ceil_char_boundary(last + 1));
     }
-    let mut text = String::from_utf8_lossy(&kept).into_owned();
     text.truncate(text.trim_end().len());
     if cut {
         text.push_str(CUT);
     }
     text
-}
-
-/// Passes over what follows an escape: a control sequence up to its final byte, an operating
-/// system command up to its end, or one escape of its intermediates and final byte.
-fn skip_escape(bytes: &mut impl Iterator<Item = u8>) {
-    match bytes.next() {
-        Some(b'[') => {
-            for byte in bytes {
-                if (0x40..=0x7e).contains(&byte) {
-                    break;
-                }
-            }
-        }
-        Some(b']') => {
-            let mut escaped = false;
-            for byte in bytes {
-                if byte == BELL || (escaped && byte == b'\\') {
-                    break;
-                }
-                escaped = byte == ESCAPE;
-            }
-        }
-        Some(0x20..=0x2f) => {
-            for byte in bytes {
-                if !(0x20..=0x2f).contains(&byte) {
-                    break;
-                }
-            }
-        }
-        _ => {}
-    }
 }

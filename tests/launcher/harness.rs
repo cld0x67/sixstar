@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use sixstar::engine::builds::{InstallError, LookupError, Release};
-use sixstar::engine::fetch::{self, Progress};
+use sixstar::engine::fetch::{self, Package, Progress};
 use sixstar::engine::find;
 #[cfg(windows)]
 use sixstar::engine::hardware::HeapError;
@@ -129,6 +129,33 @@ impl Drop for Home {
     fn drop(&mut self) {
         drop(fs::remove_dir_all(&self.root));
     }
+}
+
+/// Leaves `bytes` of `package`'s download in the data folder, as a running fetch does: the file
+/// and the source it came from.
+pub(crate) fn leave_download(data: &DataFolder, package: &Package, bytes: u64) {
+    let work = data
+        .path()
+        .join("tools")
+        .join(&package.name)
+        .join(format!(".{}.work", package.version));
+    fs::create_dir_all(&work).expect("make the work folder");
+    fs::write(
+        work.join("download"),
+        vec![0_u8; usize::try_from(bytes).expect("a small file")],
+    )
+    .expect("write the kept bytes");
+    let source = serde_json::json!({
+        "sha256": package.sha256,
+        "size": package.size,
+        "address": package.addresses[0],
+        "version": serde_json::Value::Null,
+    });
+    fs::write(
+        work.join("source.json"),
+        serde_json::to_vec(&source).expect("the source"),
+    )
+    .expect("write the source");
 }
 
 /// macOS has no system check yet: the launcher there asks none.
@@ -463,6 +490,7 @@ impl Run {
                 user: "zebra".to_owned(),
                 host: "stripes".to_owned(),
                 home: home.root.clone(),
+                folders: Vec::new(),
             },
             look_up: setup.look_up,
             install_build: setup.install_build,

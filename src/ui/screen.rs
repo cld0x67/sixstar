@@ -22,6 +22,10 @@ pub struct Screen {
     pub stage: Stage,
     /// What the sandbox lets the game use.
     pub allowed: BTreeSet<Access>,
+    /// What the game under way was started with; `None` while none is.
+    pub given: Option<Given>,
+    /// Which places cannot be used because something is wrong, not because they wait.
+    pub faults: Faults,
     pub picture: Picture,
     /// The builds Play can start, on Play's cards, its build sheet and the Builds page.
     pub builds: Builds,
@@ -32,6 +36,9 @@ pub struct Screen {
     pub steam: Box<SteamPage>,
     /// How far the computer is from the first game, which the six stars show.
     pub ready: Readiness,
+    /// The share of the shaders compiled now shown so far, in thousandths: a growing total never
+    /// makes it go back until the real share passes it, and a new batch starts anew.
+    pub shaders_share: Option<u16>,
     /// The place in front; the others keep what they show.
     pub page: Page,
     pub more: More,
@@ -64,6 +71,17 @@ pub struct Screen {
     pub no_backup: Option<String>,
     /// The question about larp settings changed in the game or another program.
     pub changes: Box<ChangesQuestion>,
+    /// The question whether a save replaces the file that lies at its place.
+    pub replacing: Option<ReplaceQuestion>,
+}
+
+/// Whether a save replaces the file that lies at its place, a question over every page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplaceQuestion {
+    /// Counts the questions, so that each is asked and answered once.
+    pub number: i32,
+    pub title: String,
+    pub text: String,
 }
 
 impl Default for Screen {
@@ -74,6 +92,8 @@ impl Default for Screen {
             exe: Slot::default(),
             stage: Stage::default(),
             allowed: BTreeSet::from([Access::Sound, Access::Controller]),
+            given: None,
+            faults: Faults::default(),
             picture: Picture::default(),
             builds: Builds::default(),
             saves: SavesPage::default(),
@@ -81,6 +101,7 @@ impl Default for Screen {
             storage: Box::default(),
             steam: Box::default(),
             ready: Readiness::default(),
+            shaders_share: None,
             page: Page::default(),
             more: More::default(),
             logs: Box::default(),
@@ -96,8 +117,66 @@ impl Default for Screen {
             play_time: None,
             no_backup: None,
             changes: Box::default(),
+            replacing: None,
         }
     }
+}
+
+impl Screen {
+    /// Whether the sandbox holds the game, by the switch and by the game under way.
+    pub(crate) fn fence(&self) -> Fence {
+        let off = self.more.advanced.sandbox_off;
+        match self.given.as_ref().map(|given| given.sandbox_off) {
+            Some(true) if !off => Fence::OnNext,
+            Some(false) if off => Fence::OffNext,
+            _ if off => Fence::Off,
+            _ => Fence::On,
+        }
+    }
+}
+
+/// Whether the sandbox holds the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fence {
+    On,
+    Off,
+    /// The switch is on, and the game under way was started without the sandbox.
+    OnNext,
+    /// The switch is off, and the game under way was started inside the sandbox.
+    OffNext,
+}
+
+/// What a game was started with of the switches that protect the person. A change made since does
+/// not reach that game.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Given {
+    pub sandbox_off: bool,
+    pub allowed: BTreeSet<Access>,
+    /// The extra folders, and whether the game may write to each.
+    pub extra: BTreeMap<PathBuf, bool>,
+}
+
+impl Given {
+    /// Whether the game can use `access`: without the sandbox nothing keeps it from it.
+    pub(crate) fn uses(&self, access: Access) -> bool {
+        self.sandbox_off || self.allowed.contains(&access)
+    }
+
+    /// Whether the game can write to the extra folder `path`; `None` for one it does not see.
+    pub(crate) fn writes(&self, path: &Path) -> Option<bool> {
+        if self.sandbox_off {
+            return Some(true);
+        }
+        self.extra.get(path).copied()
+    }
+}
+
+/// The places whose sentence tells of a fault: the settings or the data folder cannot be opened, or
+/// what the place keeps there cannot be read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Faults {
+    pub builds: bool,
+    pub mods: bool,
 }
 
 /// The question about settings changed in the game: each changed option and whether it can be
@@ -188,6 +267,8 @@ pub struct Mods {
     /// A queued chooser status or failure belongs only to the request that produced it.
     pub request: Option<i32>,
     pub status: Option<String>,
+    /// The status tells of a window to choose a mod in that has not answered.
+    pub choosing: bool,
     pub problem: Option<String>,
     pub warning: Option<ModWarning>,
     /// A box to type a local mod's path in, where no chooser opened, and why it is there.
@@ -444,7 +525,7 @@ pub struct BuildCard {
     pub version: Option<String>,
     /// That version is on the computer.
     pub installed: bool,
-    /// What INSTALL, UPDATE or GET IT downloads: the newest release its maker's repository or the
+    /// What INSTALL, UPDATE or REPAIR downloads: the newest release its maker's repository or the
     /// person's link offers, where it differs from the installed one or has not been installed yet.
     pub offer: Option<BuildOffer>,
     /// Installing or updating it asks first whether to take a build SixStar does not check.
@@ -913,7 +994,8 @@ pub struct Offer {
 pub struct NewLauncher {
     /// `None` once the list names no newer one and only the last failure is left to say.
     pub version: Option<String>,
-    /// What the list says is new in it, or why this system cannot have it; empty for neither.
+    /// What the list says is new in it, why this system cannot have it, or whether it was
+    /// installed; empty for none of them.
     pub news: String,
     /// How far its download is, or how it ended.
     pub line: Option<String>,
@@ -1642,14 +1724,15 @@ impl LastGame {
 pub struct PlayTime {
     /// All play time in seconds.
     pub total: u64,
-    /// The newest run's start.
+    /// The newest run's end; its start where an older record says nothing of its end.
     pub last: SystemTime,
 }
 
 /// One game played, as the Logs page lists it: its log, its record, or both.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Game {
-    /// When the game started.
+    /// When it was played: the run's end, or its log's time for a game known by its log alone;
+    /// an older record without an end counts from its start.
     pub started: SystemTime,
     /// How it ended, as its record kept it; `None` for a game known by its log alone.
     pub ending: Option<history::Ending>,
@@ -1742,6 +1825,8 @@ pub struct Logs {
     pub comparing: bool,
     /// The chosen game's report, and its last copy or save.
     pub report: Report,
+    /// No desktop dialog opened to save the report in, so the path is typed for this reason.
+    pub typing_report: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2222,6 +2307,12 @@ pub enum Event {
     ToggleCompare,
     /// SAVE of the report: the desktop's save dialog chooses where its ZIP goes.
     SaveReport,
+    /// A path typed for the report where no desktop dialog opened.
+    ReportPath(String),
+    /// The box for that path closes without one.
+    StopReportPath,
+    /// The answer to the [`ReplaceQuestion`] of this number: `true` replaces the file.
+    AnswerReplace(i32, bool),
     /// The person pressed CLEAR on the Storage page and confirmed the question.
     ClearStorage(StorageClear),
     /// Opens the folder of this part of the data folder.

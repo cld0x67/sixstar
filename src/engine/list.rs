@@ -527,3 +527,8 @@ pub(crate) fn write_whole(
     // are on the disk by now.
     Ok(())
 }
+
+/// Why the allowed list refuses a variable, for the window's form and a start in a terminal.
+pub fn refused_variable(name: &str) -> String {
+    format!("{name} isn't on the allowed list. Unlisted settings in Settings, Proton lifts that.")
+}

@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::super::harness::{Drive, seed, tree, work_gone};
+use super::super::harness::{Drive, seed, seen, tree, work_gone};
 use super::super::switch::tests::safety::{killed, stopped};
 use super::super::{
     Backup, Destination, Error, Interrupted, Kind, NamedSet, NamedSource, Saves, SetError,
@@ -1164,10 +1164,25 @@ fn names_are_text_for_people_and_never_duplicate_ignoring_case() {
         store.copy(Source::Shared, Some("shared SAVES COPY 2")),
         Err(SetError::NameTaken)
     ));
-    for bad in ["", "a\nb", "a\rb", "a\tb"] {
+    for bad in [
+        "",
+        "a\nb",
+        "a\rb",
+        "a\tb",
+        "   ",
+        "\u{200b}",
+        "\u{200c}\u{200d}",
+    ] {
         assert!(
             matches!(store.rename(&first, bad), Err(SetError::BadName)),
             "{bad:?}"
+        );
+        assert!(
+            matches!(
+                store.copy(Source::Shared, Some(bad)),
+                Err(SetError::BadName)
+            ),
+            "copy {bad:?}"
         );
     }
     let eighty = "x".repeat(80);
@@ -1576,7 +1591,9 @@ fn scene() -> Scene {
     let named = store.copy(Source::Shared, Some("Named")).unwrap();
     let zip = drive.scratch().join("set.zip");
     super::super::harness::write(&zip, b"older");
-    store.export(Source::Shared, &zip).unwrap();
+    store
+        .export(Source::Shared, &zip, seen(&zip).as_ref())
+        .unwrap();
     super::super::harness::write(&slot, b"backed up");
     let backup = store.backup(&drive.official(), Kind::Manual).unwrap();
     super::super::harness::write(&slot, b"in play");
@@ -1650,7 +1667,10 @@ const ACTS: [(&str, Option<&[u8]>, Act); 8] = [
         scene.store.delete_backup(&scene.backup)
     }),
     ("export", None, |scene| {
-        scene.store.export(Source::Shared, &scene.zip)
+        let agreed = seen(&scene.zip);
+        scene
+            .store
+            .export(Source::Shared, &scene.zip, agreed.as_ref())
     }),
     ("import", None, |scene| {
         scene.store.import(&scene.zip, None).map(drop)
@@ -1860,16 +1880,22 @@ fn a_move_asks_for_what_it_removes_before_it_changes_anything() {
     // On Windows a file held in the live saves refuses the move of their folder itself.
     let live = cfg!(target_os = "linux").then(|| drive.shared());
     let before = tree(&drive.folders.data);
-    for contents in [Some(named.contents()), live].into_iter().flatten() {
+    for contents in [Some(named.contents()), live.clone()].into_iter().flatten() {
         let blocked = make_unremovable(&contents);
         let error = store
             .move_named(&named, Destination::Shared, &drive.official())
             .unwrap_err();
         make_removable(&blocked);
-        assert!(
-            matches!(error, SetError::Saves(Error::Removal(_))),
-            "{contents:?}: {error:?}"
-        );
+        // The set in play is not the one whose card was pressed, so its refusal names it.
+        let place = match &error {
+            SetError::Saves(Error::Removal(_)) => None,
+            SetError::InSet {
+                folder,
+                error: Error::Removal(_),
+            } => Some(folder),
+            other => panic!("{contents:?}: {other:?}"),
+        };
+        assert_eq!(place, live.as_ref().filter(|live| **live == contents));
         assert_eq!(tree(&drive.folders.data), before, "{contents:?}");
     }
 }
@@ -1992,7 +2018,7 @@ fn an_export_that_fails_before_its_temporary_exists_clears_its_record_at_once() 
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| name.starts_with(".sixstar-export-"))
         }),
-        || store.export(Source::Shared, &dest),
+        || store.export(Source::Shared, &dest, seen(&dest).as_ref()),
     );
     assert!(reached, "the create hook did not fire");
     assert!(result.is_err());
@@ -2044,7 +2070,7 @@ fn an_unusable_or_unreachable_export_temporary_never_fails_an_opening() {
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| name.starts_with(".sixstar-export-"))
         }),
-        || store.export(Source::Shared, &dest),
+        || store.export(Source::Shared, &dest, seen(&dest).as_ref()),
     );
     assert!(reached, "the read-back hook did not fire");
     assert!(result.is_err());
@@ -2092,7 +2118,7 @@ fn an_unusable_or_unreachable_export_temporary_never_fails_an_opening() {
                         .and_then(|name| name.to_str())
                         .is_some_and(|name| name.starts_with(".sixstar-export-"))
             }),
-            || store.export(Source::Shared, &dest),
+            || store.export(Source::Shared, &dest, seen(&dest).as_ref()),
         );
         assert!(reached);
         assert!(result.is_err());

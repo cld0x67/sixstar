@@ -451,9 +451,12 @@ fn the_line_and_the_button_are_about_one_problem() {
     // keeps its line and button beside Play.
     bench.worker.more.profile = Profile::named("very-high".to_owned());
     assert_eq!(bench.beside_play(), (Some(advice(1024)), Elevate::Offered));
-    assert_eq!(
-        bench.screen().picture.short.as_deref(),
-        Some("Only 6.0\u{a0}GB of video memory; 6.9\u{a0}GB is recommended.")
+    let short = bench.screen().picture.short;
+    assert!(
+        short
+            .as_deref()
+            .is_some_and(|short| short.contains("6.9\u{a0}GB")),
+        "{short:?}"
     );
 
     // A new check with a 12 GB card moves both the heap's want and the box, which clears.

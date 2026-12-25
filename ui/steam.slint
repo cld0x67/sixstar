@@ -73,6 +73,7 @@ export component SteamSection inherits VerticalLayout {
         Line {
             text: line.text;
             color: line.error ? Theme.error : Theme.body;
+            accessible-live-region: AccessibleLiveness.polite;
         }
     }
 

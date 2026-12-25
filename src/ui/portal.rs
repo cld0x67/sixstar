@@ -7,15 +7,16 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use zbus::blocking::connection::Builder;
 use zbus::blocking::{Connection, MessageIterator};
-use zbus::message::Type;
+use zbus::message::{Flags, Type};
 use zbus::names::{InterfaceName, MemberName};
-use zbus::zvariant::{Fd, ObjectPath, OwnedValue, Value};
-use zbus::{MatchRule, OwnedMatchRule};
+use zbus::zvariant::{Fd, ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zbus::{MatchRule, Message, OwnedMatchRule};
 
 use crate::ui::screen::{Choice, Which};
 
@@ -84,6 +85,16 @@ impl Portal {
         choice: Choice,
         start_in: Option<&Path>,
     ) -> Result<Option<PathBuf>, PortalError> {
+        self.choose_in(&Window::default(), &choice, start_in)
+    }
+
+    /// As [`Self::choose`], in `window`, which another thread can close: that ends the wait too.
+    pub(crate) fn choose_in(
+        &self,
+        window: &Window,
+        choice: &Choice,
+        start_in: Option<&Path>,
+    ) -> Result<Option<PathBuf>, PortalError> {
         let builder = match &self.address {
             None => Builder::session()?,
             Some(address) => Builder::address(address.as_str())?,
@@ -106,7 +117,7 @@ impl Portal {
         let mut rules = vec![listen(&connection, &expected)?, owner_changes(&connection)?];
 
         // The names of the rows the choice is for.
-        let (title, directory, save, suggested) = match &choice {
+        let (title, directory, save, suggested) = match choice {
             Choice::Slot(Which::Folder) => ("Game folder", true, false, None),
             Choice::Slot(Which::Exe) => ("Game exe", false, false, None),
             Choice::DataFolder => (
@@ -116,12 +127,9 @@ impl Portal {
                 None,
             ),
             Choice::ExtraFolder => ("Extra folders", true, false, None),
-            // PLACEHOLDER(copy): local mod chooser titles.
             Choice::ModFile => ("Choose a mod file", false, false, None),
             Choice::ModFolder => ("Choose a mod folder", true, false, None),
-            // PLACEHOLDER(copy): the export and import file chooser titles.
             Choice::ExportSave => ("Export settings", false, true, None),
-            // PLACEHOLDER(copy): the save dialog's title for a run's report ZIP.
             Choice::ReportSave => (
                 "Save report",
                 false,
@@ -129,7 +137,6 @@ impl Portal {
                 Some(crate::engine::watch::ZIP_NAME),
             ),
             Choice::SettingsFile => ("Import settings", false, false, None),
-            // PLACEHOLDER(copy): save-set chooser titles.
             Choice::SaveSet { name } => ("Export save set", false, true, Some(name.as_str())),
             Choice::SaveArchive => ("Import save set", false, false, None),
             Choice::SaveFolder => ("Import save set folder", true, false, None),
@@ -158,11 +165,12 @@ impl Portal {
             if save { "SaveFile" } else { "OpenFile" },
             &("", title, options),
         )?;
-        let handle: zbus::zvariant::OwnedObjectPath = reply.body().deserialize()?;
+        let handle: OwnedObjectPath = reply.body().deserialize()?;
         if handle.as_str() != expected {
             // A portal older than the handle token names its own object.
             rules.push(listen(&connection, handle.as_str())?);
         }
+        window.opened(&connection, &handle)?;
         for message in all {
             let message = message?;
             let header = message.header();
@@ -245,7 +253,7 @@ impl Portal {
             "OpenDirectory",
             &("", Fd::from(&file), options),
         )?;
-        let handle: zbus::zvariant::OwnedObjectPath = reply.body().deserialize()?;
+        let handle: OwnedObjectPath = reply.body().deserialize()?;
         if handle.as_str() != expected {
             rules.push(listen(&connection, handle.as_str())?);
         }
@@ -280,6 +288,55 @@ impl Portal {
         }
         drop(rules);
         Err(PortalError::Gone)
+    }
+}
+
+/// A window of the desktop to choose in, held to close it while another thread waits for its
+/// answer.
+#[derive(Debug, Default)]
+pub(crate) struct Window(Mutex<Shown>);
+
+#[derive(Debug, Default)]
+enum Shown {
+    #[default]
+    NotYet,
+    /// The portal closes it on a call to its request.
+    Open(Connection, OwnedObjectPath),
+    GivenUp,
+}
+
+impl Window {
+    /// Closes the window, one that has yet to open once it does.
+    pub(crate) fn close(&self) -> Result<(), zbus::Error> {
+        let Shown::Open(connection, request) = self.put(Shown::GivenUp) else {
+            return Ok(());
+        };
+        // The launcher's own thread calls this, and a portal that hangs would keep it waiting for
+        // a reply.
+        let close = Message::method_call(request.as_str(), "Close")?
+            .destination(DESTINATION)?
+            .interface(REQUEST)?
+            .with_flags(Flags::NoReplyExpected)?
+            .build(&())?;
+        connection.send(&close)?;
+        // No answer comes from a closed window: this ends the wait for one.
+        connection.close()
+    }
+
+    fn opened(
+        &self,
+        connection: &Connection,
+        request: &OwnedObjectPath,
+    ) -> Result<(), zbus::Error> {
+        match self.put(Shown::Open(connection.clone(), request.clone())) {
+            Shown::GivenUp => self.close(),
+            Shown::NotYet | Shown::Open(..) => Ok(()),
+        }
+    }
+
+    fn put(&self, shown: Shown) -> Shown {
+        let mut now = self.0.lock().expect("a window's state poisoned");
+        std::mem::replace(&mut *now, shown)
     }
 }
 

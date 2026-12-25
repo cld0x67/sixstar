@@ -75,18 +75,8 @@ fn own_choice_marks_the_preset() {
     screen.picture.reason = Reason::ChosenByPerson;
     let opened = Opened::new(&screen, SIZES[0]);
     opened.text("Sharp");
-    let nodes = opened.nodes();
-    assert!(
-        nodes.iter().any(
-            |node| node.role == i_slint_core::items::AccessibleRole::Image
-                && node.name == "Your preset"
-        ),
-        "{nodes:?}"
-    );
-    assert!(
-        !nodes.iter().any(|node| node.name == "Recommended"),
-        "{nodes:?}"
-    );
+    assert!(opened.has_glyph("Your preset"), "{:?}", opened.nodes());
+    assert!(!opened.has_glyph("Recommended"), "{:?}", opened.nodes());
     assert!(
         !opened
             .words()
@@ -104,14 +94,7 @@ fn own_choice_marks_the_preset_on_the_graphics_page() {
     screen.picture.reason = Reason::ChosenByPerson;
     let opened = Opened::new(&screen, SIZES[0]);
     opened.text("Very High");
-    let nodes = opened.nodes();
-    assert!(
-        nodes.iter().any(
-            |node| node.role == i_slint_core::items::AccessibleRole::Image
-                && node.name == "Your preset"
-        ),
-        "{nodes:?}"
-    );
+    assert!(opened.has_glyph("Your preset"), "{:?}", opened.nodes());
     assert!(
         !opened
             .words()
@@ -123,10 +106,10 @@ fn own_choice_marks_the_preset_on_the_graphics_page() {
 }
 
 /// F5, W8-a, W1-e: a long preset name is shortened in its middle so its end stays readable, and
-/// the whole name shows in the tip while the pointer is on it and while the keyboard is on an
-/// arrow.
+/// the whole name shows in the tip while the pointer is on it. The arrows keep their names and
+/// carry no tip of the preset's.
 #[test]
-fn long_names_shorten_in_the_middle_and_read_whole_on_hover_and_focus() {
+fn long_names_shorten_in_the_middle_and_read_whole_on_hover() {
     let name = "Low memory, lower picture quality";
     let split = name.len() - 12;
     let (head, tail) = name.split_at(split);
@@ -188,14 +171,19 @@ fn long_names_shorten_in_the_middle_and_read_whole_on_hover_and_focus() {
             "{what}: the whole name stayed after the pointer left"
         );
 
-        // The keyboard on the picker's arrow shows the whole name too.
+        // The arrows keep their accessible names and have no tip of the preset's.
+        for arrow in CONTROLS {
+            let arrow = opened.control(arrow);
+            assert_eq!(arrow.description, "", "{what}: {arrow:?}");
+        }
         opened.clear_focus();
         opened.tab_to("Next preset");
         opened.settle();
-        let whole = opened.text(name);
+        assert_eq!(opened.focused().as_deref(), Some("Next preset"), "{what}");
+        assert_eq!(opened.tip(), None, "{what}: the arrow shows a tip");
         assert!(
-            !whole.is_cut && !whole.is_clipped,
-            "{what}: focus: {whole:?}"
+            !opened.words().iter().any(|word| word == name),
+            "{what}: the whole name shows on the arrow"
         );
         opened.clear_focus();
         opened.settle();
@@ -222,6 +210,16 @@ fn the_whole_preset_name_box_stands_under_the_picker_row() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
     fs::create_dir_all(&dir).expect("create the picture directory");
     let opened = Opened::new(&screen, SIZES[0]);
+    // Escape closes it for a person who has not used the keyboard yet as well.
+    opened.headless.point_at(opened.text(head).edges.centre());
+    opened.settle();
+    opened.text(LONG);
+    opened.headless.press(Key::Escape);
+    opened.settle();
+    assert!(
+        !opened.words().iter().any(|word| word == LONG),
+        "the whole name stayed under the pointer after Escape"
+    );
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
@@ -272,37 +270,27 @@ fn the_whole_preset_name_box_stands_under_the_picker_row() {
                 "{what}: the tip {whole:?} stands over the scroller {scroller:?}"
             );
         };
-        // The keyboard on either arrow shows the whole name.
+        // The arrows keep their names and show no tip of the preset's.
         for arrow in ["Previous preset", "Next preset"] {
             opened.clear_focus();
             opened.tab_to(arrow);
             opened.settle();
             assert_eq!(opened.focused().as_deref(), Some(arrow), "{what}");
-            check_tip();
-            if arrow == "Previous preset" {
-                opened
-                    .headless
-                    .picture(width, height)
-                    .write(&dir.join(format!("play-picker-long-name-{width}x{height}.ppm")));
-            }
-            opened.headless.press(Key::Escape);
-            opened.settle();
+            assert_eq!(opened.tip(), None, "{what}: {arrow}");
+            assert!(
+                !opened.words().iter().any(|word| word == LONG),
+                "{what}: the whole name shows on {arrow}"
+            );
         }
-        // The pointer on the shortened name shows it under the row too.
+        // The pointer on the shortened name shows it under the row, and leaving closes it.
         opened.clear_focus();
         opened.headless.point_at(first.edges.centre());
         opened.settle();
         check_tip();
-        opened.headless.press(Key::Escape);
-        opened.settle();
-        assert!(
-            !opened.words().iter().any(|word| word == LONG),
-            "{what}: the whole name stayed after Escape"
-        );
-        // The pointer leaving closes it too.
-        opened.headless.point_at(first.edges.centre());
-        opened.settle();
-        opened.text(LONG);
+        opened
+            .headless
+            .picture(width, height)
+            .write(&dir.join(format!("play-picker-long-name-{width}x{height}.ppm")));
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
         assert!(

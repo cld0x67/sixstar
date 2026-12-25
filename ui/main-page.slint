@@ -7,7 +7,7 @@ import {
     TextButton
 } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
-import { Badge, IconButton, StateGlyph, TipSpot, ToggleTile } from "pieces.slint";
+import { Badge, IconButton, ShareNotice, StateGlyph, TipSpot, ToggleTile } from "pieces.slint";
 import { Stars } from "stars.slint";
 import { BuildSheet, BuildsView, PlayedBuild, Scroller } from "builds.slint";
 import {
@@ -443,8 +443,10 @@ component WorkLine inherits HorizontalLayout {
         overflow: elide;
     }
 
+    // Whole beside a long name, which gives way.
     Text {
         horizontal-stretch: 1;
+        min-width: self.preferred-width;
         text: MainView.work-amount;
         color: Theme.body;
         font-size: root.letters;
@@ -520,8 +522,9 @@ component CrashPanel inherits Rectangle {
     private property <length> line: 17 * Size.px;
     private property <bool> fixable: MainView.fix-changes != "";
     private property <length> left: self.pad + 6 * Size.px;
-    /// What the panel takes around the part that scrolls: its title, and the room under it.
-    private property <length> head: max(32 * Size.px, title.preferred-height + 10 * Size.px);
+    /// What the panel takes around the part that scrolls: its title with what to know before the
+    /// report is handed on, and the room under it.
+    private property <length> head: notice.y + notice.height + 4 * Size.px - self.pad / 2;
     private property <length> around: self.pad / 2 + self.head + self.pad;
     private property <length> content: copied.y + copied.height;
 
@@ -596,6 +599,13 @@ component CrashPanel inherits Rectangle {
         activated => {
             MainView.open-full-log();
         }
+    }
+
+    notice := ShareNotice {
+        x: root.left;
+        y: root.pad / 2 + max(32 * Size.px, title.preferred-height + 10 * Size.px);
+        // Clear of the tips that open under the two buttons.
+        width: copy.x - self.x - 30 * Size.px;
     }
 
     body := Scroller {
@@ -771,6 +781,16 @@ component PresetPicker inherits Rectangle {
 
     height: parts.preferred-height;
 
+    // The line under the name as the layout draws it: its height says how far the star's tip
+    // stands below the stepper.
+    measure-line := BalancedLine {
+        visible: false;
+        room: root.width;
+        text: MainView.profile-line;
+        font-size: Size.at3(12, 13.5, 21);
+        horizontal-alignment: center;
+    }
+
     parts := VerticalLayout {
         x: 0;
         y: 0;
@@ -782,6 +802,8 @@ component PresetPicker inherits Rectangle {
             arrow-size: root.arrow-size;
             full-size: Size.at3(19, 24, 40);
             least-size: Size.at3(14, 16, 24);
+            line-room: MainView.profile-line != ""
+                ? 6 * Size.px + measure-line.height : 0px;
         }
 
         if MainView.profile-line != "": Rectangle {
@@ -1107,11 +1129,12 @@ export component MainPage inherits Rectangle {
                 width: tiles.tile;
                 height: tiles.height;
                 glyph: switch.access == AccessView.sound ? Glyphs.sound
-                    : switch.access == AccessView.controller ? Glyphs.controller
-                    : switch.access == AccessView.microphone ? Glyphs.microphone : Glyphs.export;
+                    : switch.access == AccessView.controller ? Glyphs.controller : Glyphs.microphone;
                 name: switch.name;
                 tip: switch.tip;
                 on: switch.on;
+                enabled: !switch.fixed;
+                next-start: switch.next-start;
                 activated => {
                     MainView.switch-access(index, !switch.on);
                 }
@@ -1136,7 +1159,7 @@ export component MainPage inherits Rectangle {
             glyph: Glyphs.alert;
             tint: Theme.error;
             text: MainView.untested-card;
-            tip: "Nobody has played the game on this card through SixStar yet.";
+            tip: "SixStar wasn't tested with this card.";
         }
 
         IconButton {

@@ -16,7 +16,7 @@ use crate::markup::{
 };
 use crate::ui::launcher::lists::{self, RefusalField};
 use crate::ui::screen::{
-    BuildCard, BuildRef, BuildSource, BuildWork, Builds, ChangesQuestion, Event, FolderBox,
+    BuildCard, BuildRef, BuildSource, BuildWork, ChangesQuestion, Event, FolderBox,
     GraphicsControl, GraphicsForm, GraphicsKind, Page, Platform, Progress, ProtonSwitch, Screen,
     Section, SettingFile, Source, Spot, Stage, Variable,
 };
@@ -43,11 +43,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
     super::steam::display(window, screen);
     super::sources::display(window, screen);
     super::updates::display(window, screen);
-    show_builds(
-        &window.global::<BuildsView<'_>>(),
-        &screen.builds,
-        screen.platform,
-    );
+    show_builds(&window.global::<BuildsView<'_>>(), screen);
     let previous_folder = view.get_data_folder();
     show_more(&view, screen);
     mods::display(window, screen, view.get_data_folder() != previous_folder);
@@ -90,10 +86,12 @@ fn show_places(view: &SettingsView<'_>, screen: &Screen) {
     // Proton is Linux's alone.
     let tabs = Section::ALL
         .into_iter()
-        .filter(|&section| section.tab() == section && (linux || section != Section::Proton))
-        .map(|section| PartView {
-            name: words::section(section).into(),
-            section: section_view(section),
+        .filter(|&section| linux || section != Section::Proton)
+        .filter_map(|section| {
+            Some(PartView {
+                name: words::tab(section)?.into(),
+                section: section_view(section),
+            })
         })
         .collect();
     replace(&view.get_tabs(), tabs, |model| view.set_tabs(model));
@@ -101,7 +99,8 @@ fn show_places(view: &SettingsView<'_>, screen: &Screen) {
 
 /// The builds on Play's cards, in the build sheet and on the Builds page. One install or removal
 /// at a time: while one is under way, no other can be asked for.
-fn show_builds(view: &BuildsView<'_>, builds: &Builds, platform: Platform) {
+fn show_builds(view: &BuildsView<'_>, screen: &Screen) {
+    let builds = &screen.builds;
     let card_work = builds.cards.iter().any(|card| {
         matches!(
             card.work,
@@ -118,7 +117,7 @@ fn show_builds(view: &BuildsView<'_>, builds: &Builds, platform: Platform) {
             .enumerate()
             .map(|(index, card)| {
                 let consent = builds.consents.get(index).map_or("", String::as_str);
-                let selectable = match platform {
+                let selectable = match screen.platform {
                     Platform::Linux | Platform::Windows => true,
                     Platform::MacOs => false,
                 };
@@ -131,6 +130,7 @@ fn show_builds(view: &BuildsView<'_>, builds: &Builds, platform: Platform) {
     view.set_chosen(i32::try_from(chosen).unwrap_or(0));
     view.set_sheet(builds.sheet);
     view.set_unavailable(text(builds.unavailable.as_deref()));
+    view.set_unavailable_is_fault(screen.faults.builds);
     view.set_checking(builds.checking);
     view.set_checkable(builds.cards.iter().any(|card| {
         card.source == BuildSource::Maker || (card.source == BuildSource::Link && !card.ask_first)
@@ -229,10 +229,9 @@ fn build_card(
             && !installing,
         changeable: changeable && card.work.is_none_or(|work| work == BuildWork::LookingUp),
         looking: card.work == Some(BuildWork::LookingUp),
-        work: card
-            .work
-            .filter(|&work| work != BuildWork::LookingUp)
-            .map_or_else(SharedString::new, |work| words::build_work(work).into()),
+        work: card.work.map_or_else(SharedString::new, |work| {
+            words::build_work_of(work, card.offer.as_ref().map(|offer| offer.size)).into()
+        }),
         progress,
         can_cancel: matches!(
             card.work,
@@ -335,16 +334,27 @@ fn show_more(view: &SettingsView<'_>, screen: &Screen) {
             }),
     );
     view.set_data_folder_problem(text(folders.data_folder_problem.as_deref()));
+    // Without the sandbox the game writes everywhere, whatever a folder's switch says.
+    let sandbox_off = more.advanced.sandbox_off;
+    let given = screen.given.as_ref();
     replace(
         &view.get_extra(),
         folders
             .extra
             .iter()
             .filter(|_| sandboxed)
-            .map(|folder| FolderView {
-                path: printable(&folder.path.to_string_lossy()).into(),
-                writable: folder.writable,
-                problem: text(folder.problem.as_deref()),
+            .map(|folder| {
+                let writable = folder.writable || sandbox_off;
+                FolderView {
+                    path: printable(&folder.path.to_string_lossy()).into(),
+                    writable,
+                    tip: words::folder_tip(&folder.path, folder.writable, sandbox_off, given)
+                        .into(),
+                    fixed: sandbox_off,
+                    next_start: given
+                        .is_some_and(|given| given.writes(&folder.path) != Some(writable)),
+                    problem: text(folder.problem.as_deref()),
+                }
             })
             .collect(),
         |model| view.set_extra(model),
@@ -537,6 +547,7 @@ fn show_more(view: &SettingsView<'_>, screen: &Screen) {
 
     let advanced = &more.advanced;
     view.set_sandbox_off(advanced.sandbox_off);
+    view.set_sandbox_tip(words::sandbox_tip(screen.fence()).into());
     view.set_lists_off(advanced.lists_off);
     view.set_safety_changed(advanced.changed);
 

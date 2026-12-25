@@ -175,7 +175,7 @@ mod every {
 #[cfg(not(target_os = "linux"))]
 mod chooser {
     use std::path::PathBuf;
-    use std::sync::Mutex;
+    use std::sync::{Condvar, Mutex};
 
     use sixstar::ui::{Choice, Event, Origin, Portal, PortalError, Slot, Which};
 
@@ -223,6 +223,78 @@ mod chooser {
         let screen = run.until("the exe found", |screen| screen.exe.path().is_some());
         assert_found(&screen.folder, &game, Origin::Chosen);
         assert_found(&screen.exe, &exe, Origin::FoundInside);
+    }
+
+    /// How many of the windows below opened, and the exe the test lets them answer with.
+    static STANDING: (Mutex<(usize, Option<PathBuf>)>, Condvar) =
+        (Mutex::new((0, None)), Condvar::new());
+
+    /// A window that stands until the test has an answer. Only the one for the exe gives it.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "it has the type of the system's window, which can fail"
+    )]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "it has the type of the system's window, which takes the choice by value"
+    )]
+    fn stands(
+        choice: Choice,
+        _start_in: Option<&std::path::Path>,
+    ) -> Result<Option<PathBuf>, PortalError> {
+        let (standing, changed) = &STANDING;
+        let mut now = standing.lock().expect("the windows");
+        now.0 += 1;
+        changed.notify_all();
+        let now = changed
+            .wait_while(now, |now| now.1.is_none())
+            .expect("the windows");
+        let is_for_the_exe = choice == Choice::Slot(Which::Exe);
+        Ok(now.1.clone().filter(|_| is_for_the_exe))
+    }
+
+    /// The system's window cannot be closed from outside. A press for a choice whose window still
+    /// stands opens no second one, also after another choice came between, and the answer of the
+    /// one that stands counts.
+    #[test]
+    fn a_choice_whose_window_stands_opens_no_second_one() {
+        let home = Home::new("systems-stands");
+        let exe = home.exe("my-game/game.exe");
+        let mut run = Run::start_with(
+            &home,
+            &FakeCheck::default(),
+            Setup {
+                portal: Portal::with(stands),
+                ..Setup::default()
+            },
+        );
+        run.until("the first screen", |_| true);
+        let (standing, changed) = &STANDING;
+        let opened = |count: usize| {
+            let now = standing.lock().expect("the windows");
+            let patience = std::time::Duration::from_secs(20);
+            let (now, _) = changed
+                .wait_timeout_while(now, patience, |now| now.0 < count)
+                .expect("the windows");
+            assert_eq!(now.0, count);
+        };
+
+        run.handle(Event::ChooseExe);
+        opened(1);
+        run.handle(Event::ChooseExe);
+        run.handle(Event::ChooseFolder);
+        opened(2);
+        run.handle(Event::ChooseExe);
+        // The launcher has taken that press once it shows the next place.
+        run.handle(Event::OpenSettings);
+        run.until("Settings", |screen| {
+            matches!(screen.page, sixstar::ui::Page::Settings(_))
+        });
+        standing.lock().expect("the windows").1 = Some(exe.clone());
+        changed.notify_all();
+        let screen = run.until("the chosen exe", |screen| screen.exe.path().is_some());
+        assert_found(&screen.exe, &exe, Origin::Chosen);
+        opened(2);
     }
 
     /// On macOS a window to choose in that does not open leaves the path box in the slot
@@ -764,11 +836,13 @@ mod windows {
                     .version
                     .clone(),
                 download: 100 * MIB,
+                size: 100 * MIB,
             },
             Planned {
                 part: Part::ControllerSupport,
                 version: files.sdl3.version.clone(),
                 download: 10 * MIB,
+                size: 10 * MIB,
             },
         ]));
         told(setup::Event::Fetching {

@@ -14,7 +14,8 @@ use slint::{
 use crate::engine::watch;
 use crate::markup::{
     AccessView, AppWindow, Asking, BoxLeaving, Elevation, MainView, MatchView, Panel, PathView,
-    Question, SettingsView, Size, SlotState, SlotView, StepState, StepView, SwitchView,
+    Question, ReplaceView, SettingsView, Size, SlotState, SlotView, StepState, StepView,
+    SwitchView,
 };
 use crate::ui::screen::{
     Access, CrashNews, Elevate, Event, Getting, INTERFACE_SIZES, Origin, Phase, Picture, Platform,
@@ -31,8 +32,7 @@ const PRESET_NAME_END: usize = 12;
 /// Letters of a session's first line that stay readable when the line is cut in its middle.
 pub(super) const TITLE_END: usize = 14;
 
-/// What the window offers a switch for. The game gets no network in this version, so that one has
-/// none.
+/// The tiles, in the order they stand.
 const SWITCHES: [Access; 3] = [Access::Sound, Access::Controller, Access::Microphone];
 /// A star that is full, in the thousandths the stars are counted in.
 const FULL_STAR: u16 = 1000;
@@ -64,6 +64,11 @@ impl AppWindow {
         let sandboxed = screen.platform == Platform::Linux;
         view.set_sandboxed(sandboxed);
         let line = |line: Option<String>| line.map_or_else(SharedString::new, SharedString::from);
+        view.set_sandbox_line(if sandboxed {
+            words::sandbox_line(screen.fence()).into()
+        } else {
+            SharedString::new()
+        });
         view.set_no_sandbox_line(line(words::no_sandbox(screen.platform)));
         view.set_untested_line(line(words::untested_system(screen.platform)));
         view.set_untested_card(line(
@@ -92,7 +97,7 @@ impl AppWindow {
         let slots = [&screen.folder, &screen.exe];
         view.set_game_stands(slots.iter().all(|slot| slot.beneath().path().is_some()));
 
-        show_bar(&view, &screen.stage);
+        show_bar(&view, &screen.stage, screen.shaders_share);
         view.set_running(matches!(screen.stage, Stage::Running(_)));
         view.set_play_enabled(
             match &screen.stage {
@@ -134,15 +139,24 @@ impl AppWindow {
                 said.push(why.to_owned());
             }
         }
+        if let Some(line) = first_start(screen, missing.is_none() && typing.is_none() && !searching)
+        {
+            said.push(line);
+        }
         view.set_status(said.join("\n").into());
         view.set_crash_no_backup(pages::text(no_backup.filter(|_| crashed)));
-        view.set_status_is_problem(matches!(screen.stage, Stage::Blocked(_) | Stage::Failed(_)));
+        view.set_status_is_problem(match &screen.stage {
+            Stage::Blocked(_) => true,
+            Stage::Failed(sentence) => sentence != words::STOPPED,
+            _ => false,
+        });
 
         // The sandbox's switches, which a system without the sandbox leaves out.
         let switches = if sandboxed {
             SWITCHES
-                .map(|access| switch_view(access, &screen.allowed))
-                .to_vec()
+                .into_iter()
+                .filter_map(|access| switch_view(access, screen))
+                .collect()
         } else {
             Vec::new()
         };
@@ -242,6 +256,12 @@ impl AppWindow {
         view.set_stars_value(stars_value(stars));
         self.show_interface_size(screen.more.window.interface_size);
         pages::display(self, screen);
+        let replace = self.global::<ReplaceView<'_>>();
+        if let Some(question) = &screen.replacing {
+            replace.set_title(printable(&question.title).into());
+            replace.set_text(printable(&question.text).into());
+        }
+        replace.set_number(screen.replacing.as_ref().map_or(0, |asked| asked.number));
         super::loom::display(self);
         if screen.maximize {
             self.window().set_maximized(true);
@@ -367,6 +387,10 @@ impl AppWindow {
         view.on_copy_report(always(Event::CopyReport));
         view.on_open_full_log(always(Event::OpenFullLog));
         view.on_elevate(always(Event::Elevate));
+        self.global::<ReplaceView<'_>>().on_answer({
+            let report = Rc::clone(&report);
+            move |number, is_agreed| report(Event::AnswerReplace(number, is_agreed))
+        });
         view.on_switch_access({
             let report = Rc::clone(&report);
             move |index, on| {
@@ -741,11 +765,13 @@ fn stars_value(stars: [u16; 6]) -> SharedString {
 #[derive(Default)]
 struct Bar {
     text: &'static str,
-    /// How full the bar is, from 0 to 1, and in percent; `None` for a bar that is a button alone.
-    share: Option<(f32, u8)>,
+    /// How full the bar is, from 0 to 1; `None` for a bar that is a button alone.
+    share: Option<f32>,
+    /// How full the bar is in percent; empty where no percentage stands in it.
+    percent: String,
     /// The bar shows work whose end nobody knows: it moves, and says no percentage.
     moves: bool,
-    /// Something is under way beside the button.
+    /// Something is under way beside the button: its spinner and what a screen reader hears.
     busy: &'static str,
     /// The part the work is at, how far it is there, and how long it takes until the game shows.
     part: String,
@@ -755,16 +781,12 @@ struct Bar {
 
 /// Puts the bar of `stage` into the window: its word, how full it is, how long the game runs, and
 /// the line of the work under way.
-fn show_bar(view: &MainView<'_>, stage: &Stage) {
-    let bar = bar(stage);
+fn show_bar(view: &MainView<'_>, stage: &Stage, shaders_share: Option<u16>) {
+    let bar = bar(stage, shaders_share);
     view.set_play_text(bar.text.into());
-    let (share, percent) = bar.share.map_or_else(
-        || (-1.0, SharedString::new()),
-        |(share, of)| (share, slint::format!("{of}%")),
-    );
-    view.set_bar_share(share);
+    view.set_bar_share(bar.share.unwrap_or(-1.0));
     view.set_bar_moves(bar.moves);
-    view.set_bar_percent(percent);
+    view.set_bar_percent(bar.percent.into());
     view.set_bar_busy(bar.busy.into());
     view.set_work_part(printable(&bar.part).into());
     view.set_work_amount(bar.amount.into());
@@ -783,7 +805,7 @@ fn show_bar(view: &MainView<'_>, stage: &Stage) {
     view.set_running_since(since);
 }
 
-fn bar(stage: &Stage) -> Bar {
+fn bar(stage: &Stage, shaders_share: Option<u16>) -> Bar {
     match stage {
         Stage::Ready
         | Stage::Advised(_)
@@ -815,10 +837,11 @@ fn bar(stage: &Stage) -> Bar {
             let (part, amount) = step_at_work(&getting.steps).map_or_else(Default::default, work);
             Bar {
                 text: "Getting ready",
-                share: Some((
-                    f32::from(getting.share) / f32::from(Getting::ALL_DONE),
-                    words::share_percent(getting.share.into(), Getting::ALL_DONE.into()),
-                )),
+                share: Some(f32::from(getting.share) / f32::from(Getting::ALL_DONE)),
+                percent: format!(
+                    "{}%",
+                    words::share_percent(getting.share.into(), Getting::ALL_DONE.into())
+                ),
                 part,
                 amount,
                 left: getting.left.clone().unwrap_or_default(),
@@ -831,9 +854,17 @@ fn bar(stage: &Stage) -> Bar {
                 all: Some(all),
             } => {
                 let done = all.saturating_sub(left);
+                let (share, percent) = match shaders_share {
+                    Some(held) => (
+                        f32::from(held) / f32::from(Getting::ALL_DONE),
+                        words::share_percent(u64::from(held), Getting::ALL_DONE.into()),
+                    ),
+                    None => (share(done, all), words::share_percent(done, all)),
+                };
                 Bar {
                     text: "Compiling shaders",
-                    share: Some((share(done, all), words::share_percent(done, all))),
+                    share: Some(share),
+                    percent: format!("{percent}%"),
                     amount: format!("{} of {} shaders", words::count(done), words::count(all)),
                     ..Bar::default()
                 }
@@ -845,7 +876,8 @@ fn bar(stage: &Stage) -> Bar {
                 ..Bar::default()
             },
             Phase::Starting => Bar {
-                text: "Stop",
+                text: "Starting",
+                share: Some(0.0),
                 busy: "Starting the game",
                 ..Bar::default()
             },
@@ -860,6 +892,17 @@ fn bar(stage: &Stage) -> Bar {
             },
         },
     }
+}
+
+/// Before the first Play, with both paths good: what the click starts, the bytes still to download
+/// by the signed list and the shaders after them. It is gone once a game has started.
+fn first_start(screen: &Screen, paths_good: bool) -> Option<String> {
+    let ready = matches!(
+        screen.stage,
+        Stage::Ready | Stage::Advised(_) | Stage::Failed(_)
+    );
+    (paths_good && ready && screen.play_time.is_none() && screen.ready.total > 0)
+        .then(|| words::first_start(screen.ready.total.saturating_sub(screen.ready.have)))
 }
 
 /// The step under way: its name, and how far it is.
@@ -942,32 +985,28 @@ fn has_update(screen: &Screen) -> bool {
         || played.is_some_and(|build| build.installed && build.offer.is_some())
 }
 
-fn switch_view(access: Access, allowed: &std::collections::BTreeSet<Access>) -> SwitchView {
-    let on = allowed.contains(&access);
-    let (name, tip) = match (access, on) {
-        (Access::Sound, true) => ("Sound", "The game plays sound."),
-        (Access::Sound, false) => ("Sound", "The game stays silent."),
-        (Access::Controller, true) => (
-            "Controller",
-            "The game sees controllers plugged in before Play, no later ones.",
-        ),
-        (Access::Controller, false) => ("Controller", "The game sees no controllers."),
-        (Access::Network, true) => ("Network", "The game can go online."),
-        (Access::Network, false) => ("Network", "The game can't go online."),
-        (Access::Microphone, true) => ("Microphone", "The game can hear your microphone."),
-        (Access::Microphone, false) => ("Microphone", "The game can't hear your microphone."),
+/// The tile of one switch; `None` for what the window offers no switch for. Without the sandbox the
+/// game uses it whatever the switch says: the tile shows it on, and cannot be pressed.
+fn switch_view(access: Access, screen: &Screen) -> Option<SwitchView> {
+    let on = screen.allowed.contains(&access);
+    let sandbox_off = screen.more.advanced.sandbox_off;
+    let given = screen.given.as_ref();
+    let (view, name) = match access {
+        // The game gets no network in this version.
+        Access::Network => return None,
+        Access::Sound => (AccessView::Sound, "Sound"),
+        Access::Controller => (AccessView::Controller, "Controller"),
+        Access::Microphone => (AccessView::Microphone, "Microphone"),
     };
-    SwitchView {
-        access: match access {
-            Access::Sound => AccessView::Sound,
-            Access::Controller => AccessView::Controller,
-            Access::Network => AccessView::Network,
-            Access::Microphone => AccessView::Microphone,
-        },
+    let on_now = on || sandbox_off;
+    Some(SwitchView {
+        access: view,
         name: name.into(),
-        tip: tip.into(),
-        on,
-    }
+        tip: words::access_tip(access, on, sandbox_off, given).into(),
+        on: on_now,
+        fixed: sandbox_off,
+        next_start: given.is_some_and(|given| given.uses(access) != on_now),
+    })
 }
 
 fn step_view(step: &Step) -> StepView {

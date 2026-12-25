@@ -37,8 +37,7 @@ use crate::trees::{Kind, Trees};
 use crate::{FakeCheck, Home, Run, Setup as Parts};
 
 const R15: &str = "The game is already running. Stop it first.";
-const D9: &str = "The game is running from another SixStar window, Steam or Lutris. Close it there \
-                  first.";
+const D9: &str = "The game was started outside this window. Close the game first.";
 const G7: &str = "Stopped. Press Play to resume.";
 const A5: &str = "Game sound can't reach your speakers.";
 const B12: &str = "Your desktop can't restrict the game's window, so the game can read the \
@@ -150,16 +149,19 @@ fn prepared(
             part: Part::Larp,
             version: "v1.3.1".to_owned(),
             download: 2_000_000,
+            size: 2_000_000,
         },
         Planned {
             part: Part::Proton,
             version: "GE-Proton11-17".to_owned(),
             download: 1_000_000,
+            size: 1_000_000,
         },
         Planned {
             part: Part::WindowsFolder,
             version: String::new(),
             download: 0,
+            size: 0,
         },
     ]));
     let larp = |done| Setup::Fetching {
@@ -714,6 +716,7 @@ fn prepared_part_by_part(
         part,
         version: "1".to_owned(),
         download,
+        size: download,
     };
     report(Setup::Plan(
         PARTS
@@ -836,15 +839,16 @@ fn prepared_from_an_earlier_try(
     _cancel: &Cancel,
     report: &mut dyn FnMut(Setup),
 ) -> Result<Ready, SetupError> {
-    let planned = |part, download| Planned {
+    let planned = |part, download, size| Planned {
         part,
         version: "1".to_owned(),
         download,
+        size,
     };
     report(Setup::Plan(vec![
-        planned(Part::Larp, 0),
-        planned(Part::Proton, 90_000_000),
-        planned(Part::WindowsFolder, 0),
+        planned(Part::Larp, 0, 2_000_000),
+        planned(Part::Proton, 90_000_000, 90_000_000),
+        planned(Part::WindowsFolder, 0, 0),
     ]));
     thread::sleep(Duration::from_millis(60));
     report(Setup::Fetching {
@@ -934,7 +938,7 @@ fn cancel_stops_the_downloads_within_a_second_and_play_goes_on() {
     for (setup, sentence) in [
         (
             "offline",
-            "You're offline. First launch needs a 3\u{a0}MB download.",
+            "You're offline. The game needs a 3\u{a0}MB download first.",
         ),
         (
             "unreachable",
@@ -1015,7 +1019,7 @@ fn play_starts_the_game_and_stop_ends_it() {
         all: Some(200),
     };
     let shown = running(&mut run, making);
-    // The setup downloaded something, so this start compiles everything and says how long.
+    // Nobody has played in this data folder, so this start compiles everything and says how long.
     assert_eq!(
         now(&shown),
         (
@@ -1054,9 +1058,19 @@ fn play_starts_the_game_and_stop_ends_it() {
         "{settings_ini}"
     );
 
+    // This game keeps what it was started with, whatever the switches say since: the window says so
+    // beside them.
+    run.handle(Event::Allow(Access::Controller, false));
+    let shown = run.until("the controller switch off", |screen| {
+        !screen.allowed.contains(&Access::Controller)
+    });
+    let given = shown.given.expect("what the game was started with");
+    assert!(given.allowed.contains(&Access::Controller), "{given:?}");
+
     run.handle(Event::Stop);
     running(&mut run, Phase::Stopping);
-    run.until("stopped", |screen| screen.stage == Stage::Stopped);
+    let ended = run.until("stopped", |screen| screen.stage == Stage::Stopped);
+    assert_eq!(ended.given, None);
 }
 
 #[path = "../list/bench.rs"]

@@ -463,12 +463,12 @@ pub(super) fn held(error: &io::Error) -> bool {
 }
 
 #[cfg(windows)]
-fn sharing_violation(error: &io::Error) -> bool {
+pub(super) fn sharing_violation(error: &io::Error) -> bool {
     super::tree::is_sharing_violation(error)
 }
 
 #[cfg(not(windows))]
-fn sharing_violation(_error: &io::Error) -> bool {
+pub(super) fn sharing_violation(_error: &io::Error) -> bool {
     false
 }
 

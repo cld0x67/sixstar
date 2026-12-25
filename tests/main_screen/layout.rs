@@ -2,11 +2,11 @@ use std::fs;
 use std::path::Path;
 
 use i_slint_core::items::AccessibleRole;
-use sixstar::ui::{Progress, Reason, Screen, Section, Stage, Step};
+use sixstar::ui::{Progress, Screen, Section, Stage, Step};
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::{Edges, scroll_boxes};
+use crate::common::tree::Edges;
 use crate::finished::switch_box;
 use crate::opened::Opened;
 
@@ -52,7 +52,7 @@ fn switch_tiles_have_room_around_their_words() {
         opened.settle();
         for name in ["Sound", "Controller", "Microphone"] {
             let tile = opened.control(name).edges;
-            let words = opened.text(name).edges;
+            let words = opened.text(name).ink;
             let what = format!("{name} at {width}x{height}");
             assert!(
                 tile.top + 4.0 <= words.top && words.bottom <= tile.bottom - 4.0,
@@ -140,88 +140,18 @@ fn the_ring_around_build_is_whole() {
     }
 }
 
-/// Where the column under a preset has no room for all it says, it ends between two lines.
+/// Everything Play can say of a preset at once is in view at the smallest size, from its line to
+/// the last warning, and nothing of it waits below the column's end.
 #[test]
-fn the_text_under_a_preset_ends_between_two_lines() {
-    let mut plain = screens::full_picture(screens::found());
-    plain.picture.short = None;
-    plain.picture.frames = None;
-    plain.picture.advice.clear();
-    let opened = Opened::new(&plain, SIZES[1]);
-    let mut ended = 0;
-    for (what, screen) in [
-        ("the preset", plain),
-        ("everything", screens::full_picture(screens::found())),
-    ] {
-        opened.display(&screen);
-        for height in (560..=680).step_by(4) {
-            opened.headless.resize(760, height);
-            opened.settle();
-            let name = opened.text("Very High").edges;
-            let page = scroll_boxes(&opened.window)
-                .into_iter()
-                .find(|page| page.contains(name))
-                .expect("the box the preset scrolls in");
-            for text in opened.texts() {
-                let Edges { top, bottom, .. } = text.edges;
-                let inside = page.left <= text.edges.left && text.edges.right <= page.right;
-                if !inside || page.bottom <= top || bottom <= page.bottom {
-                    continue;
-                }
-                ended += 1;
-                let line = 1.2 * text.size;
-                let over = (page.bottom - top) % line;
-                assert!(
-                    over.min(line - over) <= 0.6,
-                    "{what} at 760x{height}: {over} of a line of {:?}",
-                    text.text
-                );
-            }
-        }
-    }
-    assert!(ended > 0, "the column never ended inside a text");
-}
-
-/// The page under a preset never ends inside the dots: it shows them whole or not yet.
-#[test]
-fn the_dots_under_a_preset_are_whole_at_any_height() {
-    let mut screen = screens::full_picture(screens::found());
-    screen.picture.reason = Reason::ChosenByPerson;
-    screen.picture.frames = None;
-    screen.picture.advice.clear();
-    let opened = Opened::new(&screen, SIZES[1]);
-    let mut shown = 0;
-    for height in (560..=680).step_by(3) {
-        opened.headless.resize(760, height);
+fn everything_said_of_a_preset_fits_under_it() {
+    let opened = Opened::new(&screens::full_picture(screens::found()), SIZES[1]);
+    for (width, height) in [SIZES[1], SIZES[0]] {
+        opened.headless.resize(width, height);
         opened.settle();
-        let name = opened.text("Very High").edges;
-        let page = scroll_boxes(&opened.window)
-            .into_iter()
-            .find(|page| page.contains(name))
-            .expect("the box the preset scrolls in");
-        let Some(dot) = opened
-            .controls()
-            .into_iter()
-            .find(|node| node.role == AccessibleRole::RadioButton && node.name == "Very High")
-        else {
-            continue;
-        };
-        // The chosen dot is 13 high, at the middle of its control.
-        let (_, middle) = dot.edges.centre();
-        let (top, bottom) = (middle - 6.5, middle + 6.5);
-        assert!(
-            page.bottom <= top + 0.1 || bottom <= page.bottom + 0.1,
-            "760x{height}: the page ends at {}, inside the dot from {top} to {bottom}",
-            page.bottom
-        );
-        if bottom <= page.bottom + 0.1 {
-            shown += 1;
-        }
+        let last = opened.text("With 8 CPU threads, busy scenes can stutter.");
+        assert!(!last.is_clipped, "{width}x{height}: {last:?}");
+        opened.assert_tidy(&format!("{width}x{height}"));
     }
-    assert!(shown > 0, "no height showed the dots");
-    opened.headless.resize(SIZES[1].0, SIZES[1].1);
-    opened.settle();
-    write_picture(&opened, "preset-dots", SIZES[1]);
 }
 
 /// The keyboard goes from the end of a box that scrolls to the rail and on through what stands
@@ -278,15 +208,19 @@ fn nothing_is_cut_or_runs_into_another_at_any_size() {
     for (state, screen) in screens::all() {
         opened.display(&screen);
         opened.headless.resize(1000, 680);
-        let mut expected = opened.words();
-        expected.sort();
+        // A word on Play's bar stands there twice while the filled part ends inside it.
+        let sorted = || {
+            let mut words = opened.words();
+            words.sort();
+            words.dedup();
+            words
+        };
+        let expected = sorted();
         for width in [760, 880, 881, 1000, 1120, 1121, 2560] {
             for height in [560, 600, 601, 620, 640, 679, 680, 780, 781, 1440] {
                 opened.headless.resize(width, height);
                 let what = format!("{state} at {width}x{height}");
-                let mut words = opened.words();
-                words.sort();
-                assert_eq!(words, expected, "{what}");
+                assert_eq!(sorted(), expected, "{what}");
                 opened.assert_tidy(&what);
             }
         }

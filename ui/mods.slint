@@ -34,7 +34,12 @@ export global ModsView {
     /// No mod is there, installed or on offer.
     in property <bool> empty;
     in property <string> status;
+    /// That tells of a fault, and of nothing that ends by itself.
+    in property <bool> status-is-fault;
     in property <bool> enabled;
+    /// Holds while a file window is waited for too, which can stay unanswered for good: another
+    /// one takes its place.
+    in property <bool> can-add;
     in property <string> problem;
     in property <bool> typing;
     in property <string> typing-note;
@@ -81,6 +86,8 @@ component OriginBadge inherits Badge {
 /// on or off.
 component ModRow inherits Rectangle {
     in property <ModCardView> card;
+    /// Its page is the one in view: leaving the page puts the question about it away.
+    in property <bool> in-view;
     private property <length> pad: 12 * Size.px;
     private property <length> band: 32 * Size.px;
     private property <bool> pointed: (toggle.has-hover || badge.has-hover) && toggle.usable;
@@ -220,7 +227,6 @@ component ModRow inherits Rectangle {
             glyph: Glyphs.updates;
             text: "INSTALL";
             name: "Install " + root.card.name;
-            tip: root.card.credits;
             enabled: ModsView.enabled && self.visible;
             activated => {
                 ModsView.install(root.card.key);
@@ -237,7 +243,8 @@ component ModRow inherits Rectangle {
             tip: "Remove";
             enabled: ModsView.enabled;
             changed asking => {
-                if (!self.asking && Question.asking == Asking.nothing && self.enabled) {
+                if (!self.asking && root.in-view && Question.asking == Asking.nothing
+                    && self.enabled) {
                     self.take-focus();
                 }
             }
@@ -402,7 +409,7 @@ export component ModsPage inherits Rectangle {
             glyph: Glyphs.add;
             text: "ADD MOD";
             name: "Add mod";
-            enabled: ModsView.enabled;
+            enabled: ModsView.can-add;
             activated => {
                 root.pick();
             }
@@ -419,7 +426,7 @@ export component ModsPage inherits Rectangle {
             text: ".dll or .asi file";
             tall: ModsView.empty;
             name: "Choose a mod file";
-            enabled: ModsView.enabled && self.visible;
+            enabled: ModsView.can-add && self.visible;
             activated => {
                 root.choose(false);
             }
@@ -435,7 +442,7 @@ export component ModsPage inherits Rectangle {
             text: "Folder with one inside";
             tall: file.tall;
             name: "Choose a mod folder";
-            enabled: ModsView.enabled && self.visible;
+            enabled: ModsView.can-add && self.visible;
             activated => {
                 root.choose(true);
             }
@@ -497,8 +504,8 @@ export component ModsPage inherits Rectangle {
 
                 if ModsView.status != "": ProblemLine {
                     text: ModsView.status;
-                    calm: true;
-                    glyph: Glyphs.clock;
+                    calm: !ModsView.status-is-fault;
+                    glyph: self.calm ? Glyphs.clock : Glyphs.alert;
                 }
 
                 if ModsView.problem != "": ProblemLine {
@@ -511,7 +518,7 @@ export component ModsPage inherits Rectangle {
                     text: "Add a .dll, .asi or folder";
                     tall: true;
                     name: self.text;
-                    enabled: ModsView.enabled;
+                    enabled: ModsView.can-add;
                     activated => {
                         root.pick();
                     }
@@ -519,6 +526,7 @@ export component ModsPage inherits Rectangle {
 
                 for card in ModsView.cards: ModRow {
                     card: card;
+                    in-view: root.visible;
                 }
             }
         }

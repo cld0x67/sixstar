@@ -6,9 +6,10 @@ use std::process::{Command, Stdio};
 use rustix::fs::{Access, access};
 
 use super::SetupError;
+use crate::engine::sandbox::PROGRAM_FOLDERS;
 
 /// The folders of the sandbox's `PATH`, in its order, where umu's `/usr/bin/env python3` looks.
-pub(super) const FOLDERS: [&str; 3] = ["/usr/local/bin", "/usr/bin", "/bin"];
+pub(super) const FOLDERS: [&str; 5] = PROGRAM_FOLDERS;
 
 /// The oldest Python that umu 1.4.4 takes (`requires-python` in its `pyproject.toml`).
 const OLDEST: (u32, u32) = (3, 10);

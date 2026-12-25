@@ -79,6 +79,11 @@ fn the_next_call_goes_on_from_where_the_last_one_stopped() {
         ),
         "{result:?}"
     );
+    assert_eq!(
+        have(&data, &package),
+        3000,
+        "the bytes the next call goes on from"
+    );
     let mut first = None;
     let folder = fetch_with(
         &quick(server.door),
@@ -99,6 +104,62 @@ fn the_next_call_goes_on_from_where_the_last_one_stopped() {
         total: 10_000,
     };
     assert_eq!(first, Some(start));
+}
+
+/// How much of a package is here is what the fetch goes on from: an unfinished download of the
+/// file it names, and nothing where the fetch would start the file over.
+#[test]
+fn what_is_here_is_what_the_fetch_goes_on_from() {
+    let data = Scratch::new("have");
+    let file = noise(10_000);
+    let served = file.clone();
+    let server = Server::start(move |number, request, stream| {
+        send_file(
+            stream,
+            request,
+            &served,
+            "\"v1\"",
+            (number < 3).then_some(1000),
+        )
+    });
+    let package = plain("1.0", &file, &[server.address("file")]);
+    assert_eq!(have(&data, &package), 0, "nothing is here yet");
+    let result = fetch_quick(&data, &package, server.door);
+    assert!(
+        matches!(result, Err(FetchError::Cut { received: 3000, .. })),
+        "{result:?}"
+    );
+    assert_eq!(have(&data, &package), 3000, "the unfinished download");
+
+    let work = data.join("tools/tool/.1.0.work");
+    let source = work.join("source.json");
+    let kept = fs::read(&source).expect("the source");
+    let edited = |key: &str, value: serde_json::Value| {
+        let mut edited: serde_json::Value = serde_json::from_slice(&kept).expect("a source");
+        edited[key] = value;
+        fs::write(&source, serde_json::to_vec(&edited).expect("the source"))
+            .expect("write the source");
+    };
+    edited("sha256", serde_json::json!(sha256(&noise(10_001))));
+    assert_eq!(have(&data, &package), 0, "a source of another file");
+    edited("size", serde_json::json!(package.size + 1));
+    assert_eq!(have(&data, &package), 0, "a source of another size");
+    fs::write(&source, &kept).expect("put the source back");
+    fs::write(work.join("download"), noise(11_000)).expect("write beyond the size");
+    assert_eq!(have(&data, &package), 0, "a file longer than the package");
+    fs::remove_file(&source).expect("drop the source");
+    assert_eq!(have(&data, &package), 0, "no source recorded");
+
+    fs::write(work.join("download"), &file[..3000]).expect("write the kept bytes again");
+    fs::write(&source, &kept).expect("write the source again");
+    assert_eq!(have(&data, &package), 3000);
+    let folder = fetch_quick(&data, &package, server.door).expect("fetch the rest");
+    assert!(loaded(&folder) == file);
+    assert_eq!(
+        have(&data, &package),
+        package.size,
+        "a whole version counts all of it"
+    );
 }
 
 #[test]

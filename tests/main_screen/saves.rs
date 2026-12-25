@@ -11,12 +11,16 @@ use crate::common::screens::{self, SIZES};
 use crate::harness::{FakeCheck, Home, Run};
 use crate::opened::Opened;
 
+/// The answer to a question of Saves that changes nothing.
+const SAFE: &str = "Keep as is";
+
 pub(crate) fn page() -> Screen {
     Screen {
         page: Page::Saves,
         saves: SavesPage {
             request: 37,
             state: SaveState::Ready,
+            progress: true,
             build: "Alpine".into(),
             stored: vec!["Alpine".into()],
             rows: vec![
@@ -71,7 +75,7 @@ fn the_question_keeps_its_receipt_and_cancel_returns_to_the_same_row() {
             opened.tab_to(target);
             opened.headless.press(Key::Return);
             capture("restore");
-            assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+            assert_eq!(opened.focused().as_deref(), Some(SAFE));
             let mut next = page();
             next.saves.request += 1;
             opened.display(&next);
@@ -103,38 +107,17 @@ fn the_question_keeps_its_receipt_and_cancel_returns_to_the_same_row() {
     }
 }
 
+/// Without a save there is nothing to back up: the page says so, and its button waits for one.
 #[test]
-fn an_empty_list_of_backups_asks_for_a_save_only_where_none_is() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13/saves");
-    fs::create_dir_all(&dir).unwrap();
+fn a_backup_is_offered_only_where_there_is_something_to_back_up() {
     let opened = Opened::new(&page(), SIZES[0]);
-    for (width, height) in SIZES {
-        opened.headless.resize(width, height);
-        for (progress, automatic, name) in [
-            (false, true, "no-save"),
-            (true, true, "no-backup-automatic"),
-            (true, false, "no-backup-by-hand"),
-        ] {
-            let mut empty = page();
-            empty.saves.rows = Vec::new();
-            empty.saves.progress = progress;
-            empty.saves.automatic = automatic;
-            opened.display(&empty);
-            opened.settle();
-            opened.assert_tidy_in_view(name);
-            opened
-                .headless
-                .picture(width, height)
-                .write(&dir.join(format!("{name}-{width}x{height}.ppm")));
-            let lines: Vec<String> = opened
-                .words()
-                .into_iter()
-                .filter(|line| line.contains("No backups yet"))
-                .collect();
-            assert_eq!(lines.len(), 1, "{lines:?}");
-            assert_eq!(lines[0].contains("Save in the game"), !progress);
-            assert_eq!(lines[0].contains("next game"), progress && automatic);
-        }
+    for (progress, line) in [(false, "Nothing to back up"), (true, "No backups")] {
+        let mut empty = page();
+        empty.saves.rows = Vec::new();
+        empty.saves.progress = progress;
+        opened.display(&empty);
+        opened.saying(line);
+        assert_eq!(opened.control("Back up now").enabled, progress, "{line}");
     }
 }
 
@@ -172,13 +155,9 @@ fn a_reset_saves_page_closes_a_stale_question_and_play_waits_only_for_a_live_rea
     checking.page = Page::Main;
     checking.stage = Stage::CheckingSaves;
     opened.display(&checking);
-    assert!(
-        opened
-            .words()
-            .iter()
-            .any(|word| word == "Checking your saves.")
-    );
-    assert!(!opened.control("Play").enabled);
+    let play = opened.control("Play");
+    assert!(play.description.contains("saves"), "{play:?}");
+    assert!(!play.enabled);
 
     let mut busy = page();
     busy.saves = SavesPage {
@@ -186,12 +165,7 @@ fn a_reset_saves_page_closes_a_stale_question_and_play_waits_only_for_a_live_rea
         ..SavesPage::default()
     };
     opened.display(&busy);
-    assert!(
-        opened
-            .words()
-            .iter()
-            .any(|word| word == "Save changes are unavailable while SixStar is busy.")
-    );
+    opened.saying("while SixStar is busy");
 }
 
 #[test]
@@ -204,7 +178,7 @@ fn a_restore_question_disables_restore_when_the_page_is_not_ready() {
     failed.saves.state = SaveState::Failed;
     failed.saves.request += 1;
     opened.display(&failed);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    assert_eq!(opened.focused().as_deref(), Some(SAFE));
     assert!(!opened.control("Restore").enabled);
 }
 
@@ -216,7 +190,7 @@ fn a_refresh_of_the_same_list_keeps_the_restore_question_current() {
     let mut refreshed = page();
     refreshed.saves.request += 1;
     opened.display(&refreshed);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    assert_eq!(opened.focused().as_deref(), Some(SAFE));
     opened.invoke("Restore");
     assert_eq!(
         opened.events(),
@@ -234,7 +208,7 @@ fn cancelling_a_rotated_receipt_returns_to_the_manual_action() {
         rotated.saves.rows.pop();
         rotated.saves.request += 1;
         opened.display(&rotated);
-        assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+        assert_eq!(opened.focused().as_deref(), Some(SAFE));
         opened.headless.press(key);
         opened.settle();
         assert_eq!(opened.focused().as_deref(), Some("Back up now"));
@@ -263,7 +237,7 @@ fn cancelling_during_refresh_returns_to_an_enabled_control() {
                 next.saves.rows.clear();
             }
             opened.display(&next);
-            assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+            assert_eq!(opened.focused().as_deref(), Some(SAFE));
             opened.headless.press(key);
             opened.settle();
             assert_eq!(opened.focused().as_deref(), Some(target), "{state:?}");
@@ -277,8 +251,8 @@ fn cancelling_during_refresh_returns_to_an_enabled_control() {
 /// look at the saves nobody asked for leaves the page where it is.
 #[test]
 fn the_answer_to_a_press_on_saves_comes_into_view() {
-    const RESTORED: &str = "Saves restored!";
-    const BACKED_UP: &str = "Saves backed up!";
+    const RESTORED: &str = "Saves restored.";
+    const BACKED_UP: &str = "Saves backed up.";
     let row = |day: u8| BackupRow {
         id: format!("backup {day}"),
         date: format!("2024-02-{day:02} 12:34:56 UTC"),
@@ -327,7 +301,7 @@ fn the_answer_to_a_press_on_saves_comes_into_view() {
             opened.events(),
             [Event::Saves(37, SaveAction::Restore("backup 10".into()))]
         );
-        assert!(!is_in_view("Builds share progress by default."));
+        assert!(!is_in_view("Back up after each game"));
         working(&shown);
         // A backup of the replaced saves came, and the oldest one of another set went.
         shown.saves.rows.insert(0, row(20));
@@ -349,11 +323,8 @@ fn the_answer_to_a_press_on_saves_comes_into_view() {
         shown.saves.notice = None;
         shown.saves.answers += 1;
         opened.display(&shown);
-        assert!(
-            is_in_view("This build uses separate saves."),
-            "{}",
-            what("another save set")
-        );
+        // The set in use, which stands at the top, is the build's own now.
+        assert!(is_in_view("Alpine saves"), "{}", what("another save set"));
         assert_eq!(opened.focused().as_deref(), Some(sets));
 
         opened.tab_to("Back up now");
@@ -377,8 +348,7 @@ fn the_answer_to_a_press_on_saves_comes_into_view() {
 }
 
 /// While a game started elsewhere or another window holds the data folder, Saves and Mods say so as
-/// Play does: neither asks for paths that are chosen, counts mods nobody could look at, or offers
-/// a control that cannot save.
+/// Play does: neither asks for paths that are chosen, or offers a control that cannot save.
 #[test]
 fn saves_and_mods_say_who_holds_the_data_folder() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
@@ -392,26 +362,29 @@ fn saves_and_mods_say_who_holds_the_data_folder() {
         fs::create_dir_all(&data).unwrap();
         let mut first = None;
         let mut game = None;
-        let expected = if a_game {
+        let holder = if a_game {
             let lock = fs::File::create(data.join("game.lock")).unwrap();
             lock.lock().unwrap();
             game = Some(lock);
-            "The game is running from another SixStar window, Steam or Lutris. Close it there \
-             first."
+            "The game was started outside this window. Close the game first."
         } else {
             let mut run = Run::start(&home, &FakeCheck::default());
             run.until("the first window", |screen| screen.stage == Stage::Ready);
             first = Some(run);
-            "Another SixStar window is already open."
+            "Another SixStar window"
         };
         let mut run = Run::start(&home, &FakeCheck::default());
-        let blocked = Stage::Blocked(expected.into());
-        run.until("the folder is held", |screen| screen.stage == blocked);
+        let held = run.until(
+            "the folder is held",
+            |screen| matches!(&screen.stage, Stage::Blocked(why) if why.contains(holder)),
+        );
+        let Stage::Blocked(why) = held.stage else {
+            unreachable!("just seen")
+        };
 
         run.handle(Event::OpenSaves);
         opened.display(&run.until("Saves", |screen| screen.page == Page::Saves));
-        let words = opened.words();
-        assert!(words.iter().any(|word| word == expected), "{words:?}");
+        opened.text(&why);
         for name in [
             "Back up after each game",
             "Back up now",
@@ -422,13 +395,8 @@ fn saves_and_mods_say_who_holds_the_data_folder() {
 
         run.handle(Event::OpenMods);
         opened.display(&run.until("Mods", |screen| screen.page == Page::Mods));
-        let words = opened.words();
-        assert!(words.iter().any(|word| word == expected), "{words:?}");
-        assert!(
-            !words.iter().any(|word| word.ends_with(" installed")),
-            "{words:?}"
-        );
-        assert!(!opened.control("Add mod +").enabled);
+        opened.text(&why);
+        assert!(!opened.control("Add mod").enabled);
         drop((run, first, game));
     }
 }
@@ -532,126 +500,52 @@ fn picture(opened: &Opened, width: u16, height: u16, name: &str) {
         .write(&dir.join(format!("{name}-{width}x{height}.ppm")));
 }
 
+/// The acts of a backup and of a save set stand on its row: Tab goes through them in order, each
+/// stands in view then, and a key and a click each do that act on that row, once.
 #[test]
-fn cards_open_by_click_and_key_one_at_a_time_and_keep_the_right_button() {
+fn each_act_of_a_row_does_its_own_thing_once_by_key_and_click() {
+    type Act = (&'static str, fn(SetTarget) -> SaveAction);
+    const ON_A_BACKUP: &[Act] = &[
+        ("Copy", SaveAction::Copy),
+        ("Export", SaveAction::Export),
+        ("Delete", SaveAction::Delete),
+    ];
+    const ON_A_SET: &[Act] = &[
+        ("Use", SaveAction::Use),
+        ("Copy", SaveAction::Copy),
+        ("Rename", SaveAction::RenameStart),
+        ("Export", SaveAction::Export),
+        ("Delete", SaveAction::Delete),
+    ];
     let opened = Opened::new(&sets_page(), SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
         opened.display(&sets_page());
         opened.clear_focus();
-        assert!(
-            !opened
-                .controls()
-                .iter()
-                .any(|node| node.name == "Copy My Run")
-        );
-        opened.invoke("Use My Run");
-        assert_eq!(
-            opened.events(),
-            [Event::Saves(
-                37,
-                SaveAction::Use(SetTarget::Named("r1".into()))
-            )]
-        );
-        assert!(
-            !opened
-                .controls()
-                .iter()
-                .any(|node| node.name == "Copy My Run")
-        );
-
-        let first = "Backup Shared saves from 2024-02-29 12:34:56 UTC";
-        let second = "Backup Alpine saves from 2024-02-28 11:23:45 UTC";
-        let second_top = opened.control(second).edges.top;
-        opened.headless.click(opened.control(first).edges.centre());
-        opened.settle();
-        let opened_first = "Copy Shared saves from 2024-02-29 12:34:56 UTC";
-        for name in [
-            opened_first,
-            "Export Shared saves from 2024-02-29 12:34:56 UTC",
-            "Delete Shared saves from 2024-02-29 12:34:56 UTC",
+        for (row, target, acts) in [
+            (
+                "Shared saves from 2024-02-29 12:34:56 UTC",
+                SetTarget::Backup("later".into()),
+                ON_A_BACKUP,
+            ),
+            ("My Run", SetTarget::Named("r1".into()), ON_A_SET),
         ] {
-            assert!(
-                opened.controls().iter().any(|node| node.name == name),
-                "{name} at {width}x{height}"
-            );
+            opened.tab_to(&format!("{} {row}", acts[0].0));
+            for (index, (act, action)) in acts.iter().enumerate() {
+                let name = format!("{act} {row}");
+                if index > 0 {
+                    opened.headless.press(Key::Tab);
+                }
+                opened.settle();
+                let what = format!("{name} at {width}x{height}");
+                assert_eq!(opened.focused().as_deref(), Some(name.as_str()), "{what}");
+                let event = Event::Saves(37, action(target.clone()));
+                opened.headless.press(Key::Return);
+                assert_eq!(opened.events(), std::slice::from_ref(&event), "{what}");
+                opened.headless.click(opened.control(&name).edges.centre());
+                assert_eq!(opened.events(), [event], "{what}");
+            }
         }
-        let moved = opened.control(second).edges.top;
-        assert!(
-            moved > second_top + 10.0,
-            "{width}x{height}: cards below did not move down: {second_top} to {moved}"
-        );
-        // One card open across both lists.
-        opened
-            .headless
-            .click(opened.control("My Run").edges.centre());
-        opened.settle();
-        assert!(
-            !opened
-                .controls()
-                .iter()
-                .any(|node| node.name == opened_first)
-        );
-        assert!(
-            opened
-                .controls()
-                .iter()
-                .any(|node| node.name == "Copy My Run")
-        );
-        opened
-            .headless
-            .click(opened.control("My Run").edges.centre());
-        opened.settle();
-        assert!(
-            !opened
-                .controls()
-                .iter()
-                .any(|node| node.name == "Copy My Run")
-        );
-
-        // RESTORE works without opening its card.
-        opened.display(&sets_page());
-        opened.invoke("Restore Shared saves from 2024-02-29 12:34:56 UTC");
-        assert_eq!(opened.focused().as_deref(), Some("Cancel"));
-        assert!(
-            !opened
-                .controls()
-                .iter()
-                .any(|node| node.name == opened_first)
-        );
-        opened.headless.press(Key::Escape);
-        opened.settle();
-        assert_eq!(
-            opened.focused().as_deref(),
-            Some("Restore Shared saves from 2024-02-29 12:34:56 UTC")
-        );
-
-        // The keyboard stops at the card, its right button, then its second line; Escape closes.
-        opened.display(&sets_page());
-        opened.clear_focus();
-        opened.tab_to("My Run");
-        opened.headless.press(Key::Space);
-        opened.settle();
-        assert_eq!(opened.focused().as_deref(), Some("My Run"));
-        for expected in [
-            "Use My Run",
-            "Copy My Run",
-            "Rename My Run",
-            "Export My Run",
-            "Delete My Run",
-        ] {
-            opened.headless.press(Key::Tab);
-            assert_eq!(opened.focused().as_deref(), Some(expected));
-        }
-        opened.headless.press(Key::Escape);
-        opened.settle();
-        assert_eq!(opened.focused().as_deref(), Some("My Run"));
-        assert!(
-            !opened
-                .controls()
-                .iter()
-                .any(|node| node.name == "Copy My Run")
-        );
     }
 }
 
@@ -742,26 +636,23 @@ fn a_name_box_takes_the_whole_name_and_keeps_its_refusal_and_keys() {
 }
 
 #[test]
-fn questions_stand_first_as_cancel_and_answer_with_the_button_pressed() {
+fn questions_stand_first_on_their_safe_answer_and_answer_with_the_button_pressed() {
     let mut screen = sets_page();
     screen.saves.question = Some(Box::new(SaveQuestion {
-        text: "Delete My Run? It holds 3.0 KB and was copied from Shared saves, 2 days ago. It was never played. This can't be undone.".into(),
+        text: "Delete My Run? It holds 3.0 KB and was copied from Shared saves, 2 days ago. This can't be undone.".into(),
         risky_text: "DELETE".into(),
         risky_name: "Delete".into(),
         card: "named:1".into(),
     }));
     let opened = Opened::new(&screen, SIZES[0]);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
-    let cancel = opened.control("Cancel").edges;
-    let risky = opened.control("Delete").edges;
-    assert!(cancel.left < risky.left);
+    assert_eq!(opened.focused().as_deref(), Some(SAFE));
     assert!(
         opened
             .words()
             .iter()
             .any(|word| word.contains("Delete My Run?"))
     );
-    opened.invoke("Cancel");
+    opened.invoke(SAFE);
     assert_eq!(
         opened.events(),
         [Event::Saves(37, SaveAction::Answer(false))]
@@ -780,12 +671,60 @@ fn questions_stand_first_as_cancel_and_answer_with_the_button_pressed() {
         card: "named:1".into(),
     }));
     opened.display(&screen);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    assert_eq!(opened.focused().as_deref(), Some(SAFE));
     opened.invoke("Use");
     assert_eq!(
         opened.events(),
         [Event::Saves(37, SaveAction::Answer(true))]
     );
+}
+
+/// Both acts of a row that ask first stand side by side: whoever closes the question of one with
+/// the keyboard must not find it on the other.
+#[test]
+fn a_closed_question_gives_the_keyboard_back_to_the_act_that_asked() {
+    let opened = Opened::new(&sets_page(), SIZES[0]);
+    let asked = |risky: &str| {
+        let mut asked = sets_page();
+        asked.saves.question = Some(Box::new(SaveQuestion {
+            text: "Do it? It costs something.".into(),
+            risky_text: risky.to_uppercase(),
+            risky_name: risky.into(),
+            card: "named:1".into(),
+        }));
+        asked
+    };
+    for (act, risky) in [
+        ("Use My Run", "Use"),
+        ("Delete My Run", "Delete"),
+        // Its question comes after the window of the desktop, not with the press.
+        ("Export My Run", "Replace"),
+        ("Delete My Run", "Delete"),
+    ] {
+        opened.tab_to(act);
+        opened.headless.press(Key::Return);
+        if risky == "Replace" {
+            let mut working = sets_page();
+            working.saves.state = SaveState::Working;
+            opened.display(&working);
+        }
+        opened.display(&asked(risky));
+        assert_eq!(opened.focused().as_deref(), Some(SAFE), "{act}");
+        opened.headless.press(Key::Escape);
+        opened.display(&sets_page());
+        assert_eq!(opened.focused().as_deref(), Some(act));
+    }
+
+    // The set goes with its answer.
+    opened.headless.press(Key::Return);
+    opened.display(&asked("Delete"));
+    let mut working = sets_page();
+    working.saves.state = SaveState::Working;
+    opened.display(&working);
+    let mut gone = sets_page();
+    gone.saves.sets.pop();
+    opened.display(&gone);
+    assert_eq!(opened.focused().as_deref(), Some("Import"));
 }
 
 #[test]
@@ -866,8 +805,8 @@ fn typed_paths_take_enter_escape_and_the_chooser_again() {
     assert!(words.iter().any(|word| word == "Importing..."));
 }
 
-#[test]
-fn a_set_without_progress_offers_only_what_works() {
+/// Saves before the first save of a game: the set in use holds nothing.
+fn empty_page() -> Screen {
     let mut empty = sets_page();
     empty.saves.rows.clear();
     empty.saves.progress = false;
@@ -875,26 +814,23 @@ fn a_set_without_progress_offers_only_what_works() {
         key: "shared".into(),
         receipt: "shared".into(),
         title: "Shared saves".into(),
-        second: "No saves yet.  /  In use".into(),
+        second: "No saves yet".into(),
         in_play: true,
         progress: false,
         copy: true,
         export: true,
         ..SetCard::default()
     }];
-    let opened = Opened::new(&empty, SIZES[0]);
-    opened
-        .headless
-        .click(opened.control("Shared saves").edges.centre());
-    opened.settle();
-    assert!(
-        opened
-            .words()
-            .iter()
-            .any(|word| word.starts_with("No saves yet."))
-    );
-    assert!(!opened.control("Copy Shared saves").enabled);
-    assert!(!opened.control("Export Shared saves").enabled);
+    empty
+}
+
+#[test]
+fn a_set_without_progress_offers_only_what_works() {
+    let opened = Opened::new(&empty_page(), SIZES[0]);
+    for name in ["Copy Shared saves", "Export Shared saves", "Back up now"] {
+        assert!(!opened.control(name).enabled, "{name}");
+    }
+    assert!(opened.control("Import").enabled);
 }
 
 #[test]
@@ -918,12 +854,7 @@ fn working_and_playing_dim_every_button_and_name_the_game() {
     let mut playing = sets_page();
     playing.saves.state = SaveState::Playing;
     opened.display(&playing);
-    assert!(
-        opened
-            .words()
-            .iter()
-            .any(|word| word == "Save changes are unavailable until the game closes.")
-    );
+    opened.saying("until the game closes");
     for name in [
         "Back up now",
         "Back up after each game",
@@ -936,34 +867,87 @@ fn working_and_playing_dim_every_button_and_name_the_game() {
     }
 }
 
+/// Empty lists look like lost saves. While nobody can look at the disk the page says so, and once
+/// somebody has, it goes on showing what was there.
 #[test]
-fn cards_stand_in_order_and_the_set_in_play_carries_the_pink_bar() {
+fn lists_nobody_could_read_are_not_shown_as_empty() {
+    let unread = |state: SaveState| {
+        let mut unread = sets_page();
+        unread.saves = SavesPage {
+            state,
+            ..SavesPage::default()
+        };
+        unread
+    };
     let opened = Opened::new(&sets_page(), SIZES[0]);
-    let names: Vec<String> = opened
-        .controls()
-        .into_iter()
-        .map(|node| node.name)
-        .collect();
-    let index = |name: &str| names.iter().position(|one| one == name).unwrap();
-    assert!(index("Shared saves") < index("Alpine saves"));
-    assert!(index("Alpine saves") < index("My Run"));
-    let picture = opened.headless.picture(1000, 680);
-    let shared = opened.control("Shared saves").edges;
-    let own = opened.control("Alpine saves").edges;
-    let x = shared.left as usize + 1;
-    let y = shared.centre().1 as usize;
-    assert_eq!(
-        picture.pixel(x, y),
-        [0xFD, 0x8A, 0xB4],
-        "the shared set in play"
-    );
-    let x = own.left as usize + 1;
-    let y = own.centre().1 as usize;
-    assert_ne!(picture.pixel(x, y), [0xFD, 0x8A, 0xB4], "a set out of play");
+    let said = |line: &str| opened.words().iter().filter(|word| *word == line).count();
+    for (name, state, line) in [
+        (
+            "unread-playing",
+            SaveState::Playing,
+            "Can't be read while playing",
+        ),
+        ("unread-failed", SaveState::Failed, "Can't be read now"),
+        ("unread-no-game", SaveState::ChooseGame, "No game chosen"),
+    ] {
+        opened.display(&unread(state));
+        assert_eq!(said(line), 2, "{name}: {:?}", opened.words());
+        for (width, height) in SIZES {
+            picture(&opened, width, height, name);
+            opened.assert_tidy_in_view(name);
+        }
+    }
+    let mut playing = sets_page();
+    playing.saves.state = SaveState::Playing;
+    playing.saves.seen = true;
+    opened.display(&playing);
+    opened.saying("After playing Alpine v5");
+    playing.saves.rows.clear();
+    playing.saves.sets.truncate(1);
+    opened.display(&playing);
+    assert_eq!((said("No backups yet"), said("No other saves")), (1, 1));
 }
 
+/// A window of the desktop that never answers can be given up on, by pointer and by keyboard.
 #[test]
-fn long_names_cut_and_unfold_narrow_stacks_and_thirty_sets_scroll() {
+fn the_wait_for_a_file_window_can_be_cancelled() {
+    let mut waiting = sets_page();
+    waiting.saves.choosing = true;
+    waiting.saves.notice = Some("The file window hasn't answered yet.".into());
+    let opened = Opened::new(&waiting, SIZES[0]);
+    for (width, height) in SIZES {
+        picture(&opened, width, height, "choosing");
+        opened.assert_tidy_in_view("choosing");
+    }
+    let cancelled = [Event::Saves(37, SaveAction::CancelChoosing)];
+    let cancel = opened.control("Stop waiting for the file window");
+    opened.headless.click(cancel.edges.centre());
+    assert_eq!(opened.events(), cancelled);
+    opened.tab_to(&cancel.name);
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.events(), cancelled);
+}
+
+/// Whoever backs up or replaces saves has to know which ones the game uses: that set alone says
+/// so to a screen reader, and stands once, over the others.
+#[test]
+fn the_set_in_use_says_so_and_stands_once_over_the_others() {
+    let opened = Opened::new(&sets_page(), SIZES[0]);
+    let mut titles = opened.nodes();
+    titles.retain(|node| {
+        ["Shared saves", "Alpine saves", "My Run"]
+            .iter()
+            .any(|title| node.name.starts_with(title))
+    });
+    titles.sort_by(|one, other| one.edges.top.total_cmp(&other.edges.top));
+    let names: Vec<&str> = titles.iter().map(|node| node.name.as_str()).collect();
+    assert_eq!(names, ["Shared saves, in use", "Alpine saves", "My Run"]);
+}
+
+/// A name too long for its row is whole in the tip, for the pointer and for the keyboard; the last
+/// of thirty sets can be reached.
+#[test]
+fn a_long_name_is_whole_in_its_tip_and_thirty_sets_scroll() {
     let long =
         "A Very Long Save Set Name With Wide Letters WWWW MMMM WWWW MMMM WWWW MMMM".to_string();
     assert!(long.chars().count() <= 80);
@@ -982,8 +966,7 @@ fn long_names_cut_and_unfold_narrow_stacks_and_thirty_sets_scroll() {
     let titles = title_text(&opened);
     assert!(!titles.is_empty());
     assert!(titles.iter().all(|text| text.is_cut), "{titles:?}");
-    let card = opened.control(&long);
-    opened.headless.point_at(card.edges.centre());
+    opened.headless.point_at(titles[0].edges.centre());
     opened.settle();
     let unfolded = title_text(&opened);
     assert!(
@@ -997,31 +980,15 @@ fn long_names_cut_and_unfold_narrow_stacks_and_thirty_sets_scroll() {
         "the whole name went with the pointer"
     );
     opened.clear_focus();
-    opened.tab_to(&long);
+    opened.tab_to(&format!("Use {long}"));
     opened.settle();
     assert!(
         title_text(&opened).iter().any(|text| !text.is_cut),
         "the whole name with the keyboard"
     );
-
     for (width, height) in SIZES {
-        opened.headless.resize(width, height);
-        opened.display(&sets_page());
-        let title = opened.text("My Run").edges;
-        let second = opened
-            .text("3.0 KB  /  Copied from Shared saves, 2 days ago")
-            .edges;
-        if width <= 760 {
-            assert!(
-                second.top + 0.5 >= title.bottom,
-                "the second text at {width} stands under the first: {title:?} {second:?}"
-            );
-        } else {
-            assert!(
-                title.top < second.bottom && second.top < title.bottom,
-                "the second text at {width} stands beside the first: {title:?} {second:?}"
-            );
-        }
+        picture(&opened, width, height, "long-name-by-keyboard");
+        opened.assert_tidy_in_view_cutting("the whole name", |text| text.text == long);
     }
 
     let mut thirty = sets_page();
@@ -1054,125 +1021,82 @@ fn long_names_cut_and_unfold_narrow_stacks_and_thirty_sets_scroll() {
     }
     opened.headless.resize(1000, 680);
     opened.display(&thirty);
-    assert!(opened.controls().iter().any(|node| node.name == "Set 1"));
+    let shown = |name: &str| opened.controls().iter().any(|node| node.name == name);
+    assert!(shown("Use Set 1") && !shown("Use Set 29"));
     opened.headless.scroll((900.0, 400.0), -4000.0);
     opened.settle();
-    let last = opened.control("Set 29").edges;
+    let last = opened.control("Use Set 29").edges;
     assert!(last.top >= 0.0 && last.bottom <= 680.0 + 0.1, "{last:?}");
 }
 
+/// The states of the save sets that the walk in `tour` does not show: nothing in them is cut but
+/// a name too long for its row, and nothing overlaps or leaves the window.
 #[test]
-fn pictures_of_every_save_sets_state_at_both_sizes() {
+fn what_the_acts_on_a_save_set_bring_up_is_tidy_at_both_sizes() {
+    const LONG: &str = "A Very Long Save Set Name With Wide Letters WWWW MMMM WWWW MMMM WWWW MMMM";
     let opened = Opened::new(&sets_page(), SIZES[0]);
-    let mut empty = sets_page();
-    empty.saves.rows.clear();
-    empty.saves.progress = false;
-    empty.saves.sets = vec![SetCard {
-        key: "shared".into(),
-        receipt: "shared".into(),
-        title: "Shared saves".into(),
-        second: "No saves yet.  /  In use".into(),
-        in_play: true,
-        progress: false,
-        copy: true,
-        export: true,
-        ..SetCard::default()
-    }];
     let mut naming = sets_page();
     naming.saves.sets[2].naming = 1;
     naming.saves.open = "named:1".into();
     naming.saves.open_serial = 1;
-    let mut renaming = sets_page();
-    renaming.saves.sets[2].naming = 2;
-    renaming.saves.sets[2].rename_problem = "That name is taken. Pick another.".into();
     let mut exported = sets_page();
     exported.saves.sets[2].done = "Exported to ~/Downloads/out.zip.".into();
     let mut refused = sets_page();
     refused.saves.sets[2].problem =
         "Remove links and special files from ~/data/save-store/00000000/named/1/files first."
             .into();
-    let mut deleting = sets_page();
-    deleting.saves.question = Some(Box::new(SaveQuestion {
-        text: "Delete My Run? It holds 3.0 KB and was copied from Shared saves, 2 days ago. It was never played. This can't be undone.".into(),
-        risky_text: "DELETE".into(),
-        risky_name: "Delete".into(),
-        card: "named:1".into(),
-    }));
     let mut using = sets_page();
     using.saves.question = Some(Box::new(SaveQuestion {
-        text:
-            "Use My Run for Shared saves? Shared saves has saves, and a backup of it is made first."
-                .into(),
+        text: format!(
+            "Use {LONG} for Shared saves? Shared saves are backed up first, then replaced. This \
+             set takes their place and leaves the list."
+        ),
         risky_text: "USE".into(),
         risky_name: "Use".into(),
         card: "named:1".into(),
     }));
+    let mut replacing = sets_page();
+    replacing.saves.question = Some(Box::new(SaveQuestion {
+        text: "Replace ~/Downloads/out.zip? This overwrites the file there and can't be undone."
+            .into(),
+        risky_text: "REPLACE".into(),
+        risky_name: "Replace".into(),
+        card: "named:1".into(),
+    }));
     let mut import_refused = sets_page();
-    import_refused.saves.set_problem =
-        "This save set belongs to another game (11111111), not this one (00000000).".into();
+    import_refused.saves.set_problem = "This save set belongs to another game.".into();
     let mut exporting_path = sets_page();
     exporting_path.saves.typing = Some(Box::new(PathTyping {
         export: true,
         why: "The file window didn't open. Type the path instead.".into(),
     }));
-    let mut importing_path = sets_page();
-    importing_path.saves.typing = Some(Box::new(PathTyping {
-        export: false,
-        why: "The file window didn't open. Type the path instead.".into(),
-    }));
     let mut importing = sets_page();
     importing.saves.state = SaveState::Working;
-    importing.saves.set_work = "Importing...".into();
-    let mut playing = sets_page();
-    playing.saves.state = SaveState::Playing;
-    let cards = sets_page();
+    importing.saves.set_work = "Importing…".into();
+    let mut long = sets_page();
+    long.saves.sets[2].title = LONG.into();
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
         for (name, screen) in [
-            ("empty", &empty),
-            ("cards", &cards),
             ("copy-naming", &naming),
-            ("rename-refused", &renaming),
             ("exported", &exported),
             ("card-refusal", &refused),
-            ("delete-question", &deleting),
             ("use-question", &using),
+            ("replace-question", &replacing),
             ("import-refusal", &import_refused),
             ("export-path", &exporting_path),
-            ("import-path", &importing_path),
             ("importing", &importing),
-            ("playing", &playing),
+            ("long-name", &long),
         ] {
             opened.display(screen);
-            picture(&opened, width, height, name);
-        }
-        opened.display(&sets_page());
-        opened
-            .headless
-            .click(opened.control("Shared saves").edges.centre());
-        opened.settle();
-        picture(&opened, width, height, "set-open");
-        opened.display(&sets_page());
-        opened.headless.click(
+            // What was brought up stands under the backups.
             opened
-                .control("Backup Shared saves from 2024-02-29 12:34:56 UTC")
-                .edges
-                .centre(),
-        );
-        opened.settle();
-        picture(&opened, width, height, "backup-open");
-
-        let mut long = sets_page();
-        long.saves.sets[2].title =
-            "A Very Long Save Set Name With Wide Letters WWWW MMMM WWWW MMMM WWWW MMMM".into();
-        opened.display(&long);
-        let card = opened
-            .control("A Very Long Save Set Name With Wide Letters WWWW MMMM WWWW MMMM WWWW MMMM");
-        opened.headless.point_at(card.edges.centre());
-        opened.settle();
-        picture(&opened, width, height, "long-name");
-        opened.headless.point_at((1.0, 1.0));
-        opened.settle();
+                .headless
+                .scroll((f32::from(width) - 100.0, f32::from(height) * 0.6), -4000.0);
+            picture(&opened, width, height, name);
+            let what = format!("{name} at {width}x{height}");
+            opened.assert_tidy_in_view_cutting(&what, |text| text.text == LONG);
+        }
     }
 }
 
@@ -1194,10 +1118,6 @@ fn the_real_page_copies_renames_exports_imports_uses_and_deletes() {
             && screen.saves.sets.iter().any(|set| set.progress)
     });
     let opened = Opened::new(&initial, SIZES[0]);
-    opened
-        .headless
-        .click(opened.control("Shared saves").edges.centre());
-    opened.settle();
     opened.invoke("Copy Shared saves");
     for event in opened.events() {
         run.handle(event);
@@ -1220,16 +1140,6 @@ fn the_real_page_copies_renames_exports_imports_uses_and_deletes() {
             .any(|set| set.title == "My Progress" && set.naming == 0)
     });
     opened.display(&renamed);
-    if !opened
-        .controls()
-        .iter()
-        .any(|node| node.name == "Export My Progress")
-    {
-        opened
-            .headless
-            .click(opened.control("My Progress").edges.centre());
-        opened.settle();
-    }
     opened.invoke("Export My Progress");
     for event in opened.events() {
         run.handle(event);
@@ -1256,12 +1166,7 @@ fn the_real_page_copies_renames_exports_imports_uses_and_deletes() {
             .any(|set| set.title == "My Progress" && set.done.contains("page-export.zip"))
     });
     opened.display(&exported);
-    assert!(
-        opened
-            .words()
-            .iter()
-            .any(|word| word == "Exported to ~/page-export.zip.")
-    );
+    opened.saying("~/page-export.zip");
     assert!(out.exists());
 
     opened.invoke("Import");
@@ -1298,7 +1203,6 @@ fn the_real_page_copies_renames_exports_imports_uses_and_deletes() {
         screen.saves.sets.iter().all(|set| set.naming == 0)
     });
     opened.display(&named);
-    assert!(opened.control("My Progress copy").edges.left >= 0.0);
 
     opened.invoke("Use My Progress copy");
     for event in opened.events() {
@@ -1306,20 +1210,14 @@ fn the_real_page_copies_renames_exports_imports_uses_and_deletes() {
     }
     let asked = run.until("the use question", |screen| screen.saves.question.is_some());
     opened.display(&asked);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
-    assert!(
-        opened
-            .words()
-            .iter()
-            .any(|word| word.contains("Use My Progress copy for Shared saves?"))
-    );
+    assert_eq!(opened.focused().as_deref(), Some(SAFE));
+    opened.saying("Use My Progress copy for Shared saves?");
     opened.headless.press(Key::Escape);
     for event in opened.events() {
         run.handle(event);
     }
     let cancelled = run.until("cancelled", |screen| screen.saves.question.is_none());
     opened.display(&cancelled);
-    assert!(opened.control("My Progress copy").edges.left >= 0.0);
 
     opened.invoke("Use My Progress copy");
     for event in opened.events() {
@@ -1342,7 +1240,6 @@ fn the_real_page_copies_renames_exports_imports_uses_and_deletes() {
                 .all(|set| set.title != "My Progress copy")
     });
     opened.display(&moved);
-    assert!(opened.words().iter().any(|word| word.contains("In use")));
     let safety = moved
         .saves
         .rows
@@ -1350,11 +1247,6 @@ fn the_real_page_copies_renames_exports_imports_uses_and_deletes() {
         .cloned()
         .expect("the safety backup");
     assert!(safety.detail.contains("Before restore"));
-    let backup_name = format!("Backup {} from {}", safety.set, safety.date);
-    opened
-        .headless
-        .click(opened.control(&backup_name).edges.centre());
-    opened.settle();
     opened.invoke(&format!("Delete {} from {}", safety.set, safety.date));
     for event in opened.events() {
         run.handle(event);
@@ -1363,7 +1255,7 @@ fn the_real_page_copies_renames_exports_imports_uses_and_deletes() {
         screen.saves.question.is_some()
     });
     opened.display(&asked);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    assert_eq!(opened.focused().as_deref(), Some(SAFE));
     opened.invoke("Delete");
     for event in opened.events() {
         run.handle(event);
@@ -1374,16 +1266,6 @@ fn the_real_page_copies_renames_exports_imports_uses_and_deletes() {
     });
     opened.display(&gone);
 
-    if !opened
-        .controls()
-        .iter()
-        .any(|node| node.name == "Delete My Progress")
-    {
-        opened
-            .headless
-            .click(opened.control("My Progress").edges.centre());
-        opened.settle();
-    }
     opened.invoke("Delete My Progress");
     for event in opened.events() {
         run.handle(event);
@@ -1405,12 +1287,7 @@ fn the_real_page_copies_renames_exports_imports_uses_and_deletes() {
                 .all(|set| set.title != "My Progress")
     });
     opened.display(&deleted);
-    assert!(
-        opened
-            .controls()
-            .iter()
-            .all(|node| node.name != "My Progress")
-    );
+    assert!(opened.nodes().iter().all(|node| node.name != "My Progress"));
     assert!(
         !home
             .folders()

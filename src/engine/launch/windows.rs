@@ -370,7 +370,6 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
         io::Write::write_all(&mut log, text.as_bytes()).map_err(file(&start.log))?;
     }
     if !start.set_aside.is_empty() {
-        // PLACEHOLDER(copy)
         let text = format!(
             "sixstar: the build's program or its SDL3.dll had been changed: the installed file is \
              back, the changed one is in {}\n",
@@ -379,7 +378,6 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
         io::Write::write_all(&mut log, text.as_bytes()).map_err(file(&start.log))?;
     }
     if !start.put_back.is_empty() {
-        // PLACEHOLDER(copy)
         let text = format!(
             "sixstar: files of the build were missing and are back: {}\n",
             listed(&start.put_back)
@@ -767,11 +765,9 @@ impl fmt::Display for Start {
             writeln!(f, "lists: off, let through: {}", self.let_through)?;
         }
         for left_out in &self.left_out {
-            // PLACEHOLDER(copy)
             writeln!(f, "left out: {left_out}")?;
         }
         if !self.set_aside.is_empty() {
-            // PLACEHOLDER(copy)
             writeln!(
                 f,
                 "changed program or SDL3.dll of the build, moved to: {}",
@@ -779,7 +775,6 @@ impl fmt::Display for Start {
             )?;
         }
         if !self.put_back.is_empty() {
-            // PLACEHOLDER(copy)
             writeln!(
                 f,
                 "missing files of the build, put back: {}",

@@ -256,6 +256,24 @@ pub(crate) fn is_complete_in(tools: &Path, package: &Package) -> bool {
     job.check().is_ok() && record::made_from(&version, &job).is_some()
 }
 
+/// How much of `package` is in the data folder: all of it when the version is complete, else the
+/// bytes of an unfinished download that [`fetch`] would go on from. Reads, and changes nothing.
+pub fn have(data_folder: &Path, package: &Package) -> u64 {
+    have_in(&data_folder.join(TOOLS_FOLDER), package)
+}
+
+/// As [`have`], in this tools folder.
+pub(crate) fn have_in(tools: &Path, package: &Package) -> u64 {
+    let job = package.job();
+    if job.check().is_err() {
+        return 0;
+    }
+    if is_complete_in(tools, package) {
+        return package.size;
+    }
+    download::kept(&job, &Places::in_folder(tools.join(job.name), job.version))
+}
+
 /// A maker can replace the package without changing its tag. Only the installed record
 /// selects which of the two folders is live, including after an interrupted replacement.
 pub(crate) fn build_slot(version: &str, alternate: bool) -> String {

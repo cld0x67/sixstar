@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::engine::find;
 use crate::engine::state::Settings;
 #[cfg(any(target_os = "linux", windows))]
-use crate::ui::screen::Stage;
+use crate::ui::screen::{Choice, Stage};
 use crate::ui::screen::{Origin, Slot, Which};
 
 use super::Worker;
@@ -198,9 +198,6 @@ impl Worker {
     /// and starts the game once every wait has answered.
     #[cfg(any(target_os = "linux", windows))]
     pub(super) fn press_play(&mut self) {
-        if self.choosing {
-            return;
-        }
         if self.question_stands() {
             self.forget_kept_play();
             return;
@@ -211,9 +208,22 @@ impl Worker {
             && let Some(choice) = self.play_choice()
         {
             self.play_kept = Some(choice);
+            self.give_up_paths();
             return;
         }
         self.begin(play::Kind::Game);
+    }
+
+    /// Play starts with what the window shows: a window of the desktop that was still to change it
+    /// is given up. One that saves a file goes on.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) fn give_up_paths(&mut self) {
+        self.give_up_window(|choice| {
+            matches!(
+                choice,
+                Choice::Slot(_) | Choice::DataFolder | Choice::ExtraFolder | Choice::SettingsFile
+            )
+        });
     }
 
     /// Whether Play now waits for something still under way, rather than starting or finding a
@@ -229,9 +239,9 @@ impl Worker {
     }
 
     /// Starts the game for a click kept over the waits Play would have waited for, once every one
-    /// of them answered, unless what it was for changed, a question or chooser opened, or the
-    /// window is closing. A wait that ended in a refusal drops the click, and the line beside Play
-    /// says why.
+    /// of them answered, unless what it was for changed, a question opened, or the window is
+    /// closing. A chooser that opens drops the click by itself. A wait that ended in a refusal
+    /// drops it too, and the line beside Play says why.
     #[cfg(any(target_os = "linux", windows))]
     pub(super) fn go_on_with_play(&mut self) {
         let Some(choice) = self.play_kept.as_ref() else {
@@ -239,7 +249,6 @@ impl Worker {
         };
         if self.screen.close
             || self.job.is_some()
-            || self.choosing
             || self.question_stands()
             || self.play_choice().as_ref() != Some(choice)
         {

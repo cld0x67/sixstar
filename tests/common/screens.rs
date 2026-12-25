@@ -887,7 +887,8 @@ pub(crate) fn logs_sixty(now: SystemTime) -> Screen {
 /// Logs with the chosen game's report shown in the box.
 pub(crate) fn logs_report(now: SystemTime) -> Screen {
     let mut screen = logs_one(now);
-    let text = "SixStar's report of a run.\nRead it before you share it.\n\
+    let text = "SixStar's report of a run.\n\
+                Logs can still name you. Check and clean them before sharing.\n\
                 run: 2026-12-24 14:22 UTC, 14 min, ended by itself\n\
                 build: larp v1.3.0\n\
                 average: 60 FPS\n\
@@ -930,7 +931,8 @@ pub(crate) fn row_name(game: &Game, first: &str, second: &str) -> String {
 pub(crate) fn logs_no_log(now: SystemTime) -> Screen {
     let mut screen = logs_one(now);
     screen.logs.games[0].has_log = false;
-    let text = "SixStar's report of a run.\nRead it before you share it.\n\
+    let text = "SixStar's report of a run.\n\
+                Logs can still name you. Check and clean them before sharing.\n\
                 run: 2026-12-24 14:22 UTC, 14 min, ended by itself\n\
                 build: larp v1.3.0\n\
                 average: 60 FPS\n\

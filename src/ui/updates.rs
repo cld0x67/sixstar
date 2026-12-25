@@ -152,7 +152,12 @@ fn larp_row(updates: &UpdateSettings, offer: Option<&Offer>) -> UpdateRowView {
     };
     if updates.larp_damaged {
         row.state = UpdateStateView::None;
-        row.problem = words::LARP_DAMAGED.into();
+        row.problem = if offer.is_some() {
+            words::FILES_DAMAGED
+        } else {
+            words::LARP_DAMAGED
+        }
+        .into();
     }
     if let Some(offer) = offer {
         // A first download has no version to come from, and a changed file comes under its own.
@@ -161,7 +166,12 @@ fn larp_row(updates: &UpdateSettings, offer: Option<&Offer>) -> UpdateRowView {
         } else if updates.larp.as_deref() != Some(offer.version.as_str()) {
             row.to = shown_version(&offer.version);
         }
-        offered(&mut row, offer, act(updates.larp.is_some()));
+        let act = if updates.larp_damaged {
+            BuildAct::Repair
+        } else {
+            act(updates.larp.is_some())
+        };
+        offered(&mut row, offer, act);
     }
     row
 }
@@ -205,11 +215,19 @@ fn offered(row: &mut UpdateRowView, offer: &Offer, act: BuildAct) {
     row.enabled = true;
     row.version = offer.version.as_str().into();
     if let Some(problem) = &offer.problem {
-        row.problem = printable(problem).into();
+        // Behind what is wrong with the installed version, which it does not change.
+        let both = format!("{} {}", row.problem, printable(problem));
+        row.problem = both.trim_start().into();
     }
     if offer.waits {
         row.state = UpdateStateView::Waiting;
-        row.line = words::OFFER_WAITS.into();
+        // SixStar installs only the larp of a link by itself; everything else comes with Play.
+        row.line = if offer.source_larp {
+            words::OFFER_WAITS
+        } else {
+            words::COMES_WITH_PLAY
+        }
+        .into();
     } else {
         row.state = UpdateStateView::None;
         row.line = printable(&offer.notes).into();
@@ -219,7 +237,15 @@ fn offered(row: &mut UpdateRowView, offer: &Offer, act: BuildAct) {
         } else {
             row.act = UpdateActView::Get;
             row.action = words::build_install(act, Some(offer.size)).into();
-            row.action_name = printable(&words::update_name(name, &offer.version)).into();
+            // A screen reader hears the word the button shows.
+            row.action_name = printable(&match act {
+                BuildAct::Repair => words::build_install_name(act, name),
+                BuildAct::Update => words::update_name(name, &offer.version),
+                BuildAct::Install => {
+                    words::build_install_name(act, &format!("{name} {}", offer.version))
+                }
+            })
+            .into();
         }
     }
 }
@@ -244,7 +270,8 @@ fn build_row(card: &BuildCard, consent: &str, current: bool, free: bool) -> Upda
     }
     match card.work {
         Some(work @ (BuildWork::Starting | BuildWork::Installing(_))) => {
-            row.line = words::build_work(work).into();
+            row.line =
+                words::build_work_of(work, card.offer.as_ref().map(|offer| offer.size)).into();
             row.act = UpdateActView::Cancel;
             row.action_name = printable(&words::cancel_name(&card.name)).into();
             row.enabled = true;
@@ -258,23 +285,29 @@ fn build_row(card: &BuildCard, consent: &str, current: bool, free: bool) -> Upda
     }
     if row.act == UpdateActView::None
         && card.work.is_none_or(|work| work == BuildWork::LookingUp)
-        && let Some(BuildOffer {
+        && let Some(offer) = &card.offer
+    {
+        let BuildOffer {
             version,
             size,
             repair,
             changed,
-        }) = &card.offer
-    {
+        } = offer;
         row.act = UpdateActView::Get;
-        let act = act(!repair);
+        let act = if *repair {
+            BuildAct::Repair
+        } else {
+            BuildAct::Update
+        };
         row.action = words::build_install(act, Some(*size)).into();
         row.action_name = printable(&words::build_install_name(act, &card.name)).into();
         if *repair {
             row.problem = words::FILES_DAMAGED.into();
-        } else if *changed {
-            row.line = words::FILE_CHANGED.into();
         } else {
-            row.to = shown_version(version);
+            row.line = words::build_offer_note(offer).0.into();
+            if !changed {
+                row.to = shown_version(version);
+            }
         }
     }
     row

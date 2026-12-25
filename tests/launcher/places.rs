@@ -13,6 +13,7 @@ use sixstar::engine::setup::{
 use sixstar::engine::state::{DataFolder, Proton, Settings};
 use sixstar::ui::{Event, Page, Progress, Readiness, Screen, Section, Stage, WindowSettings};
 
+use crate::harness::leave_download;
 use crate::{FakeCheck, Home, Run, Setup as Parts};
 
 const ALREADY_OPEN: &str = "Another SixStar window is already open.";
@@ -60,11 +61,13 @@ fn larp_and_the_windows_folder() -> Setup {
             part: Part::Larp,
             version: "v1.3.1".to_owned(),
             download: 2_000_000,
+            size: 2_000_000,
         },
         Planned {
             part: Part::WindowsFolder,
             version: String::new(),
             download: 0,
+            size: 0,
         },
     ])
 }
@@ -72,13 +75,14 @@ fn larp_and_the_windows_folder() -> Setup {
 /// A setup that plans larp and the Windows folder, holds 820 000 bytes of larp, and waits there
 /// until it is cancelled.
 fn waits(
-    _: &DataFolder,
-    _: &Files,
+    data: &DataFolder,
+    files: &Files,
     _: &Host,
     cancel: &Cancel,
     report: &mut dyn FnMut(Setup),
 ) -> Result<Ready, SetupError> {
     report(larp_and_the_windows_folder());
+    leave_download(data, &files.larp, LARP_SO_FAR);
     while !cancel.is_cancelled() {
         report(Setup::Fetching {
             part: Part::Larp,
@@ -104,13 +108,14 @@ fn waiting() -> Parts {
 /// that the list changes with each thing it tells. As the real setup does, it calls an installed
 /// Proton done.
 fn reconnects(
-    _: &DataFolder,
+    data: &DataFolder,
     files: &Files,
     _: &Host,
     cancel: &Cancel,
     report: &mut dyn FnMut(Setup),
 ) -> Result<Ready, SetupError> {
     report(larp_and_the_windows_folder());
+    leave_download(data, &files.larp, LARP_SO_FAR);
     let mut connected = true;
     while !cancel.is_cancelled() {
         report(Setup::Fetching {
@@ -344,6 +349,24 @@ fn another_proton_counts_its_parts_in_the_stars() {
         screen.more.proton.chosen == 1 && screen.ready.total == INSTALLED_PROTON_TOTAL
     });
     assert_eq!(shown.ready.have, 0);
+}
+
+/// Nothing is downloaded for a Proton that needs another runtime than the one the list brings, so
+/// the first start's size leaves the list's runtime out.
+#[test]
+fn a_proton_with_another_runtime_counts_no_runtime() {
+    let home = Home::new("other-runtime-stars");
+    let installed = home.root.join("GE-Proton10-34");
+    crate::more::proton(&installed, Some("1628350"));
+    let mut settings = Settings::default();
+    settings.lists_off = true;
+    settings.proton = Proton::installed(installed);
+    settings
+        .save(&home.folders().config)
+        .expect("save the settings");
+    let mut run = Run::start(&home, &FakeCheck::default());
+    // Less the 175 324 116 bytes of umu's runtime.
+    assert_eq!(checked(&mut run).ready.total, 145_636_269);
 }
 
 /// W5-d: a cancelled download's bytes belong to the data folder they were brought into.

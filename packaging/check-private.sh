@@ -97,8 +97,9 @@ archive_kind() {
         504b0304* | 504b0506* | 504b0708*) echo zip ;;
         1f8b08*) echo gzip ;;
         7f454c46????????414902*) echo appimage ;;
-        # xz, zstd, bzip2, 7z, lz4, rar, and a bare squashfs image
-        fd377a585a00* | 28b52ffd* | 425a683?314159265359* | 377abcaf271c* | 04224d18* | 526172211a07* | 68737173*)
+        # xz, zstd, bzip2, 7z, lz4, rar, a bare squashfs image, lzma, compress, lzip, ar and deb, cab, xar
+        fd377a585a00* | 28b52ffd* | 425a683?314159265359* | 377abcaf271c* | 04224d18* | 526172211a07* | 68737173* | \
+            5d0000????ffffffffffffffff* | 1f9d* | 4c5a4950* | 213c617263683e0a* | 4d534346* | 78617221*)
             echo unknown
             ;;
         *)
@@ -132,12 +133,17 @@ unpack() {
 }
 
 # Searches $1, named as $2, and all that lies in it. It calls itself for what it finds, so every
-# call keeps its lists and what it unpacks in a folder of its own.
+# call keeps its lists and what it unpacks in a folder of its own. A folder given as $3 is one
+# of the paths given, which must hold something to search.
 check() {
-    local path=$1 name=$2 own entry kind
+    local path=$1 name=$2 given=${3:-} own entry kind
     own=$(mktemp -d "$scratch/check.XXXXXX")
     if [[ -d $path ]]; then
         find "$path" -mindepth 1 -print0 >"$own/entries"
+        if [[ -n $given && ! -s $own/entries ]]; then
+            echo "$name is empty" >&2
+            exit 1
+        fi
         : >"$own/names"
         while IFS= read -r -d '' entry; do
             printf '%s\n' "${entry#"$path"/}" >>"$own/names"
@@ -145,7 +151,14 @@ check() {
         done <"$own/entries"
         search "$own/names" "a name in $name"
         while IFS= read -r -d '' entry <&3; do
-            [[ -L $entry || ! -f $entry ]] || check "$entry" "$name/${entry#"$path"/}"
+            if [[ -L $entry || -d $entry ]]; then
+                continue
+            elif [[ -f $entry ]]; then
+                check "$entry" "$name/${entry#"$path"/}"
+            else
+                echo "$name/${entry#"$path"/} is not a file that can be searched" >&2
+                exit 1
+            fi
         done 3<"$own/entries"
     else
         search "$path" "$name"
@@ -183,6 +196,6 @@ for path in "$@"; do
     path=${path%/}
     printf '%s\n' "${path##*/}" >"$scratch/name"
     search "$scratch/name" "the name of $path"
-    check "$real" "$path"
+    check "$real" "$path" given
 done
 exit "$status"

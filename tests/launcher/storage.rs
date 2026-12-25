@@ -78,7 +78,7 @@ fn storage_counts_as_the_engine_does_and_refreshes_on_open_and_after_a_clear() {
     let (home, data) = picked_home("storage-count", |data| {
         write(&data.join("game/data/save.bin"), &[1; 100]);
         write(&data.join("game/cache/nv/a.bin"), &[2; 200]);
-        // More than the 256 entries between progress reports, so counting shows partway.
+        // Many small files beside one larger one.
         for index in 0..300 {
             write(
                 &data.join("game/cache/progress").join(format!("f{index}")),

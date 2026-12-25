@@ -28,6 +28,7 @@ pub(super) mod lists;
 mod mods;
 #[cfg(any(target_os = "linux", windows))]
 mod picture;
+mod place;
 #[cfg(any(target_os = "linux", windows))]
 mod play;
 #[cfg(any(target_os = "linux", windows))]
@@ -44,7 +45,7 @@ mod undo;
 mod updates;
 mod window;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Display;
 #[cfg(target_os = "linux")]
 use std::fs;
@@ -74,7 +75,7 @@ use crate::engine::launch::Desktop;
 use crate::engine::launch::{self, Game, Holder, Start};
 use crate::engine::list::{ALLOWED, Build as ListBuild, Larp, Lists, Overrides, Setting, System};
 #[cfg(any(target_os = "linux", windows))]
-use crate::engine::list::{CardMaker, Size};
+use crate::engine::list::{CardMaker, Recompile, Size};
 use crate::engine::preset;
 #[cfg(target_os = "linux")]
 use crate::engine::sandbox;
@@ -92,6 +93,8 @@ use crate::engine::update::{self, Updates};
 use crate::engine::watch::Person;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::watch::{Status, Verdict};
+#[cfg(target_os = "linux")]
+use crate::ui::portal::Window;
 #[cfg(windows)]
 use crate::ui::screen::Elevate;
 use crate::ui::screen::{
@@ -514,7 +517,8 @@ enum Message {
     Front,
     /// A question opened over the page, or the window is about to go.
     QuestionOpened,
-    Chosen(Choice, Result<Option<PathBuf>, PortalError>),
+    /// What the desktop's window to choose in answered, by its number.
+    Chosen(u64, Result<Option<PathBuf>, PortalError>),
     Found(u64, Found),
     Slow(u64),
     /// The system check's answer, and the parts of the first Play where the signed list names
@@ -536,6 +540,8 @@ enum Message {
     ReportOpened(u64, Option<(String, Vec<u8>, bool)>),
     /// Where SAVE put the report, by the number of the save.
     ReportSaved(u64, Result<PathBuf, io::Error>),
+    /// Another file lies where a save was to go: the person is asked first.
+    Replace(Box<place::Replacing>),
     /// The installed Protons the picker lists after the tested one.
     #[cfg(target_os = "linux")]
     Protons(Vec<Build>),
@@ -612,59 +618,13 @@ enum Message {
     ),
 }
 
-/// A part the first Play downloads: its size in bytes, and whether the data folder holds it whole.
+/// A part the first Play downloads: its size in bytes, and the bytes of it on the disk.
 #[cfg(any(target_os = "linux", windows))]
 #[derive(Clone, Copy)]
 struct Download {
     part: setup::Part,
     size: u64,
-    complete: bool,
-}
-
-/// Every package the first Play downloads on Windows: larp's package and `SDL3.dll`, without larp's
-/// official release in the place of a chosen build.
-#[cfg(windows)]
-fn packages(files: &Files) -> Vec<(setup::Part, &fetch::Package)> {
-    let Files {
-        larp, build, sdl3, ..
-    } = files;
-    let mut packages = vec![(setup::Part::ControllerSupport, sdl3)];
-    if build.is_none()
-        && let Some(larp) = larp
-    {
-        packages.insert(0, (setup::Part::Larp, larp));
-    }
-    packages
-}
-
-/// Every package the first Play downloads for `files`, by the part of the setup it is. An
-/// installed Proton is not among them: it is used where it lies; nor is larp's official release in
-/// the place of a chosen build.
-#[cfg(target_os = "linux")]
-fn packages(files: &Files) -> Vec<(setup::Part, &fetch::Package)> {
-    let Files {
-        larp,
-        build,
-        proton,
-        umu,
-        sdl3,
-        shader_compiler,
-        runtime,
-        overrides: _,
-    } = files;
-    let mut packages = vec![
-        (setup::Part::Umu, umu),
-        (setup::Part::ControllerSupport, sdl3),
-        (setup::Part::ShaderCompiler, shader_compiler),
-        (setup::Part::ProtonRuntime, runtime),
-    ];
-    if build.is_none() {
-        packages.insert(0, (setup::Part::Larp, larp));
-    }
-    if let setup::Proton::Download(package) = proton {
-        packages.push((setup::Part::Proton, package));
-    }
-    packages
+    have: u64,
 }
 
 /// A download's progress as a step of the window shows it.
@@ -752,6 +712,9 @@ struct FolderInputs {
     /// Each extra folder and whether it is writable.
     extra: Vec<(PathBuf, bool)>,
     wayland: Option<PathBuf>,
+    /// With the sandbox off, only the colon rule still applies to the extra folders: Proton's
+    /// container takes its folders as one list split at `:` either way.
+    sandbox_off: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -821,6 +784,17 @@ enum Unopened {
     Other(String),
 }
 
+/// The desktop's window to choose in that was asked for last. The desktop can leave one unanswered
+/// for good, so nothing waits for it, and an answer counts only under its number.
+struct Choosing {
+    number: u64,
+    choice: Choice,
+    /// When it was asked for: it can have asked the person about no file that came later.
+    opened: SystemTime,
+    #[cfg(target_os = "linux")]
+    window: Arc<Window>,
+}
+
 struct Worker {
     parts: Parts,
     show: Box<dyn Fn(Screen) + Send>,
@@ -850,7 +824,12 @@ struct Worker {
     halves: [Half; 2],
     search: u64,
     cancel: Option<Cancel>,
-    choosing: bool,
+    choosing: Option<Choosing>,
+    /// The windows given up that the system still shows.
+    #[cfg(not(target_os = "linux"))]
+    still_open: Vec<Choosing>,
+    /// Counts the desktop's windows to choose in that were asked for.
+    choices: u64,
     #[cfg(any(target_os = "linux", windows))]
     check: CheckRun,
     #[cfg(any(target_os = "linux", windows))]
@@ -866,9 +845,6 @@ struct Worker {
     /// names none.
     #[cfg(any(target_os = "linux", windows))]
     downloads: Option<Vec<Download>>,
-    /// The bytes a part holds that a download brought in since the start without finishing it.
-    #[cfg(any(target_os = "linux", windows))]
-    held: Vec<(setup::Part, u64)>,
     /// The list in use where no update thread could start, which else holds it.
     lists: Option<Lists>,
     /// What the Graphics page's own settings ask it to bring into view.
@@ -885,6 +861,10 @@ struct Worker {
     report_open: u64,
     /// The report the open save dialog is for, as a ZIP under the number it was opened with.
     report_to_save: Option<(u64, Vec<u8>)>,
+    /// The saves that wait for an answer about the file that lies at their place, and how many were
+    /// asked about so far.
+    replacing: VecDeque<place::Replacing>,
+    replace_asks: i32,
     /// Counts the copies of an opened report put on the clipboard.
     report_copies: i32,
     /// The sandbox switch the last check that started was asked with.
@@ -1161,6 +1141,11 @@ struct Underway {
     proton: Proton,
     cancel: fetch::Cancel,
     getting: Gotten,
+    /// The largest share of a batch of shaders shown so far, in thousandths; it stands until the
+    /// real share passes it, and a new batch starts anew.
+    shaders_furthest: Option<u16>,
+    /// The switches the job began with, which a change made since does not reach.
+    given: shown::Given,
     /// What a game was started with; `None` for the tools.
     run: Option<crash::Run>,
     /// The game's processes, once they run, and since when.
@@ -1185,15 +1170,91 @@ enum Lost {
     Microphone,
 }
 
+/// Which shaders a start compiles, as far as anybody knows before larp says it.
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Compiles {
+    /// Nobody has played here yet: all of them.
+    First,
+    /// A version starts that has not run here.
+    Again(Recompile),
+    /// Nothing says more: what larp compiled before still counts, or no game starts.
+    #[default]
+    Untold,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+impl Compiles {
+    /// The longest a first start takes: whoever played for longer is past it.
+    const FIRST_START: u64 = 30 * 60;
+
+    /// What a start of the build `id` at `version` compiles, after what the record says was
+    /// played. `taken` is what the signed list says of a version of larp the person just took.
+    fn of(
+        record: &state::history::Record,
+        id: Option<&str>,
+        version: &str,
+        is_link: bool,
+        taken: Option<Recompile>,
+    ) -> Self {
+        use state::history::Ending;
+        let got_through = record.total() > Self::FIRST_START
+            || record
+                .runs()
+                .iter()
+                .any(|run| run.has_figures() || run.ending == Ending::ByItself);
+        if !got_through {
+            return Self::First;
+        }
+        if let Some(taken) = taken {
+            return Self::Again(taken);
+        }
+        let mut played = record
+            .runs()
+            .iter()
+            .filter(|run| run.build.id.as_deref() == id);
+        let is_new = match id {
+            // Only a version the person takes changes the official release.
+            None => played.next().is_none(),
+            Some(_) => played.all(|run| run.build.version != version),
+        };
+        match (is_new, is_link) {
+            (false, _) => Self::Untold,
+            (true, false) => Self::Again(Recompile::Full),
+            // Nobody says how much a larp from a repository compiles again.
+            (true, true) => Self::Again(Recompile::Partial),
+        }
+    }
+
+    /// Whether every shader compiles, for the time that takes.
+    fn all(self) -> bool {
+        matches!(self, Self::First | Self::Again(Recompile::Full))
+    }
+
+    /// The sentence while larp compiles them.
+    fn sentence(self) -> Option<&'static str> {
+        match self {
+            Self::First => Some(words::FIRST_START),
+            Self::Again(shaders) => words::shaders_again(shaders),
+            Self::Untold => None,
+        }
+    }
+}
+
 /// What the setup brings, step by step, and how fast it downloads.
 #[cfg(any(target_os = "linux", windows))]
 #[derive(Default)]
 struct Gotten {
+    compiles: Compiles,
     /// The name of the build that starts in larp's place, which its step shows.
     build: String,
     steps: Vec<(setup::Part, Step)>,
-    /// The bytes of the plan still to download, and of them how many each part has.
+    /// The bytes the downloads that are not here yet count up to in all: every part's size, the
+    /// bytes kept from earlier tries included.
     total: u64,
+    /// Every part of the plan and the bytes it downloads when none of it is here yet.
+    sizes: Vec<(setup::Part, u64)>,
+    /// Every part of the plan and the bytes it still has to download.
     planned: Vec<(setup::Part, u64)>,
     received: Vec<(setup::Part, u64)>,
     /// When the first byte came in, and the bytes that were there then, as from an earlier try.
@@ -1225,10 +1286,35 @@ impl Gotten {
         use setup::Event;
         match event {
             Event::Plan(plan) => {
-                self.total = plan.iter().map(|planned| planned.download).sum();
+                self.total = plan
+                    .iter()
+                    .filter(|planned| !part_is_here(planned.part, planned.download))
+                    .map(|planned| planned.size)
+                    .sum();
+                self.sizes = plan
+                    .iter()
+                    .map(|planned| (planned.part, planned.size))
+                    .collect();
                 self.planned = plan
                     .iter()
                     .map(|planned| (planned.part, planned.download))
+                    .collect();
+                // The bytes that are here already are the share the bar starts at.
+                self.done = plan
+                    .iter()
+                    .filter_map(|planned| {
+                        let have = planned.size.saturating_sub(planned.download);
+                        (have > 0).then(|| {
+                            (
+                                planned.part,
+                                part_done(fetch::Progress {
+                                    step: fetch::Step::Downloading,
+                                    done: have,
+                                    total: planned.size,
+                                }),
+                            )
+                        })
+                    })
                     .collect();
                 self.steps = plan
                     .into_iter()
@@ -1249,11 +1335,12 @@ impl Gotten {
             }
             Event::Fetching { part, progress } => {
                 let shown = progress_shown(progress);
+                let end = self.end_of(part);
                 let received = match progress.step {
                     fetch::Step::Downloading | fetch::Step::Waiting => progress.done,
-                    fetch::Step::Checking | fetch::Step::Unpacking => self.planned_of(part),
+                    fetch::Step::Checking | fetch::Step::Unpacking => end,
                 };
-                let received = received.min(self.planned_of(part));
+                let received = received.min(end);
                 put(&mut self.received, part, received);
                 if received > 0 && self.since.is_none() {
                     self.since = Some((Instant::now(), received));
@@ -1264,15 +1351,15 @@ impl Gotten {
             // What is left of it is a moment's work at the end, beside the parts still to come: the
             // window names the part it works on now.
             Event::Fetched { part } => {
-                let planned = self.planned_of(part);
-                put(&mut self.received, part, planned);
+                let end = self.end_of(part);
+                put(&mut self.received, part, end);
                 put(&mut self.done, part, PART_DONE - 1);
                 self.set(part, Progress::Done);
             }
             Event::Preparing { part } => self.set(part, Progress::Preparing),
             Event::Done { part } => {
-                let planned = self.planned_of(part);
-                put(&mut self.received, part, planned);
+                let end = self.end_of(part);
+                put(&mut self.received, part, end);
                 put(&mut self.done, part, PART_DONE);
                 self.set(part, Progress::Done);
             }
@@ -1282,24 +1369,26 @@ impl Gotten {
 
     /// How much of the whole work is done, in thousandths and rounded down. A part weighs what it
     /// downloads, and every part a hundredth of all downloads beside that; the Windows folder,
-    /// which is made and not downloaded, four of them. A part that was here before weighs nothing,
-    /// but the whole is over only with the word that every part is there.
+    /// which is made and not downloaded, four of them. A part that was here before counts as done
+    /// in the whole; the whole is over only with the word that every part is there.
     fn share(&self) -> u16 {
         let hundredth = u128::from(self.total.max(1));
         let (mut done, mut whole) = (0_u128, 0_u128);
-        let mut over = !self.planned.is_empty();
-        for &(part, bytes) in &self.planned {
-            let part_done = self
+        let mut over = !self.sizes.is_empty();
+        for &(part, size) in &self.sizes {
+            let from_events = self
                 .done
                 .iter()
                 .find_map(|(other, done)| (*other == part).then_some(*done))
                 .unwrap_or(0);
-            over &= part_done >= PART_DONE;
-            if part_is_here(part, bytes) {
-                continue;
-            }
+            over &= from_events >= PART_DONE;
+            let part_done = if part_is_here(part, self.planned_of(part)) {
+                PART_DONE
+            } else {
+                from_events
+            };
             let beside = if part_is_made(part) { 4 } else { 1 };
-            let weight = 100 * u128::from(bytes) + beside * hundredth;
+            let weight = 100 * u128::from(size) + beside * hundredth;
             whole += weight * u128::from(PART_DONE);
             done += weight * u128::from(part_done.min(PART_DONE));
         }
@@ -1321,6 +1410,18 @@ impl Gotten {
             .unwrap_or(0)
     }
 
+    /// The bytes of `part`'s download that its progress counts up to: its size, or nothing for a
+    /// part that was here before.
+    fn end_of(&self, part: setup::Part) -> u64 {
+        if part_is_here(part, self.planned_of(part)) {
+            return 0;
+        }
+        self.sizes
+            .iter()
+            .find_map(|(sized, bytes)| (*sized == part).then_some(*bytes))
+            .unwrap_or(0)
+    }
+
     fn set(&mut self, part: setup::Part, progress: Progress) {
         if let Some((_, step)) = self.steps.iter_mut().find(|(planned, _)| *planned == part) {
             step.progress = progress;
@@ -1331,16 +1432,27 @@ impl Gotten {
     /// the downloads' own minutes in it once the rate says them.
     fn shown(&self) -> Getting {
         let received: u64 = self.received.iter().map(|(_, bytes)| bytes).sum();
-        let left = self.since.and_then(|(since, before)| {
-            time_left(
-                self.total.saturating_sub(before),
-                received.saturating_sub(before),
-                since.elapsed(),
-            )
-        });
+        let left = if self.sizes.is_empty() {
+            None
+        } else if self.total.saturating_sub(received) == 0 {
+            self.compiles.all().then(|| words::SHADERS_TIME.to_owned())
+        } else {
+            let rate = self.since.and_then(|(since, before)| {
+                time_left(
+                    self.total.saturating_sub(before),
+                    received.saturating_sub(before),
+                    since.elapsed(),
+                )
+            });
+            if self.compiles.all() {
+                Some(words::time_to_game(rate))
+            } else {
+                words::time_to_files(rate)
+            }
+        };
         Getting {
             share: self.furthest,
-            left: (self.total > 0).then(|| words::time_to_game(left)),
+            left,
             steps: self.steps.iter().map(|(_, step)| step.clone()).collect(),
         }
     }
@@ -1403,6 +1515,15 @@ fn time_left(total: u64, received: u64, elapsed: Duration) -> Option<Duration> {
     Some(Duration::from_secs(
         u64::try_from(seconds).unwrap_or(u64::MAX),
     ))
+}
+
+/// The share of `total` that `done` is, in thousandths and rounded down; 0 of an unknown total.
+#[cfg(any(target_os = "linux", windows))]
+fn thousandths(done: u64, total: u64) -> u16 {
+    let share = (u128::from(done.min(total)) * 1000)
+        .checked_div(total.into())
+        .unwrap_or(0);
+    u16::try_from(share).unwrap_or(Getting::ALL_DONE)
 }
 
 /// One check runs at a time; a reason to check again while it runs starts the next one after it.
@@ -1478,7 +1599,10 @@ impl Worker {
             halves: <[Half; 2]>::default(),
             search: 0,
             cancel: None,
-            choosing: false,
+            choosing: None,
+            #[cfg(not(target_os = "linux"))]
+            still_open: Vec::new(),
+            choices: 0,
             #[cfg(any(target_os = "linux", windows))]
             check: CheckRun::Idle,
             #[cfg(any(target_os = "linux", windows))]
@@ -1488,8 +1612,6 @@ impl Worker {
             settings_part: Page::Settings(Section::Graphics),
             #[cfg(any(target_os = "linux", windows))]
             downloads: None,
-            #[cfg(any(target_os = "linux", windows))]
-            held: Vec::new(),
             lists: None,
             lists_window: lists::Window::default(),
             rows: Vec::new(),
@@ -1498,6 +1620,8 @@ impl Worker {
             report_zip: None,
             report_open: 0,
             report_to_save: None,
+            replacing: VecDeque::new(),
+            replace_asks: 0,
             report_copies: 0,
             #[cfg(target_os = "linux")]
             checked_sandbox_off: None,
@@ -1634,7 +1758,7 @@ impl Worker {
                     self.update_told(event);
                 }
                 Message::NewLauncher(number, told) => self.launcher_told(number, told),
-                Message::Chosen(choice, answer) => self.chosen(choice, answer),
+                Message::Chosen(number, answer) => self.chosen(number, answer),
                 Message::Found(search, found) => {
                     if search == self.search {
                         self.cancel = None;
@@ -1660,6 +1784,7 @@ impl Worker {
                 }
                 Message::ReportOpened(number, built) => self.report_opened(number, built),
                 Message::ReportSaved(number, result) => self.report_saved(number, result),
+                Message::Replace(replacing) => self.ask_to_replace(*replacing),
                 #[cfg(target_os = "linux")]
                 Message::Protons(builds) => {
                     self.protons = builds;
@@ -2261,12 +2386,12 @@ impl Worker {
             let card = report.card.as_ref().or(previous);
             let planned = files_for(card, &needs.data_folder);
             let downloads = planned.as_ref().map(|files| {
-                packages(files)
+                setup::downloads(files)
                     .into_iter()
                     .map(|(part, package)| Download {
                         part,
                         size: package.size,
-                        complete: fetch::is_complete(&needs.data_folder, package),
+                        have: fetch::have(&needs.data_folder, package),
                     })
                     .collect()
             });
@@ -2391,6 +2516,9 @@ impl Worker {
             Event::ShowReport => self.show_report(),
             Event::ToggleCompare => self.toggle_compare(),
             Event::SaveReport => self.ask_save_report(),
+            Event::ReportPath(text) => self.report_place_typed(&text),
+            Event::StopReportPath => self.screen.logs.typing_report = None,
+            Event::AnswerReplace(number, is_agreed) => self.answer_replacing(number, is_agreed),
             #[cfg(any(target_os = "linux", windows))]
             Event::ClearStorage(part) => self.storage_clear(part),
             #[cfg(any(target_os = "linux", windows))]
@@ -2496,6 +2624,12 @@ impl Worker {
                 self.changed(Spot::ListsOff);
             }
             Event::CheckUpdates => {
+                // The check asks the link's repository too, as it begins, and the same press
+                // checks the builds next: a second look would only repeat the first.
+                #[cfg(any(target_os = "linux", windows))]
+                {
+                    self.larp_source.asked_with_updates = !self.checking_updates();
+                }
                 self.check_updates();
                 if self.updates.is_none() {
                     self.source_check_begun();
@@ -2570,7 +2704,9 @@ impl Worker {
             #[cfg(any(target_os = "linux", windows))]
             Event::CheckBuilds => {
                 self.check_builds();
-                self.source_check_begun();
+                if !std::mem::take(&mut self.larp_source.asked_with_updates) {
+                    self.source_check_begun();
+                }
             }
             #[cfg(any(target_os = "linux", windows))]
             Event::CancelBuild => self.cancel_build(),
@@ -2668,7 +2804,7 @@ impl Worker {
     }
 
     /// What a setup tells about a part of the first Play: the bytes it holds so far, and that it
-    /// is there once it is done.
+    /// is all there once it is done.
     #[cfg(any(target_os = "linux", windows))]
     fn count(&mut self, event: &setup::Event) {
         let (part, bytes) = match event {
@@ -2677,19 +2813,15 @@ impl Worker {
                 // Every byte is in: only the check and the unpacking are left.
                 fetch::Step::Checking | fetch::Step::Unpacking => (*part, u64::MAX),
             },
-            setup::Event::Done { part } => {
-                let done = self.downloads.iter_mut().flatten();
-                for download in done.filter(|download| download.part == *part) {
-                    download.complete = true;
-                }
-                return;
-            }
+            setup::Event::Done { part } => (*part, u64::MAX),
             setup::Event::Plan(_)
             | setup::Event::Fetched { .. }
             | setup::Event::Preparing { .. } => return,
         };
-        self.held.retain(|(other, _)| *other != part);
-        self.held.push((part, bytes));
+        let downloads = self.downloads.iter_mut().flatten();
+        for download in downloads.filter(|download| download.part == part) {
+            download.have = bytes.min(download.size);
+        }
     }
 
     /// Whether what `job` tells about a part is about the part the stars count. The job fills the
@@ -2733,21 +2865,10 @@ impl Worker {
             .report
             .as_ref()
             .is_some_and(|report| !report.problems.iter().any(Problem::blocks));
-        let held = |part: setup::Part| {
-            self.held
-                .iter()
-                .find_map(|(other, bytes)| (*other == part).then_some(*bytes))
-                .unwrap_or(0)
-        };
         let downloads = self.downloads.iter().flatten();
         let (have, total) = downloads.fold((0_u64, 0_u64), |(have, total), download| {
-            let there = if download.complete {
-                download.size
-            } else {
-                held(download.part).min(download.size)
-            };
             (
-                have.saturating_add(there),
+                have.saturating_add(download.have),
                 total.saturating_add(download.size),
             )
         });
@@ -2767,8 +2888,11 @@ impl Worker {
         if self.job.is_some() || self.ready_to_begin(kind).is_some() {
             return;
         }
-        if kind.is_game() && self.wait_for_look() {
-            return;
+        if kind.is_game() {
+            self.give_up_paths();
+            if self.wait_for_look() {
+                return;
+            }
         }
         let Some(updates) = self.updates.clone() else {
             return;
@@ -2888,6 +3012,11 @@ impl Worker {
             }
         };
         let getting = Gotten {
+            compiles: if kind.is_game() {
+                self.compiles(&files, &updates)
+            } else {
+                Compiles::Untold
+            },
             build: files.build.as_ref().map_or_else(String::new, |build| {
                 self.larp_build_name(build, data.path())
             }),
@@ -2897,6 +3026,15 @@ impl Worker {
         let cancel = fetch::Cancel::default();
         #[cfg(target_os = "linux")]
         let proton = settings.proton.clone();
+        let given = shown::Given {
+            sandbox_off: settings.sandbox_off,
+            allowed: self.screen.allowed.clone(),
+            extra: settings
+                .extra_folders
+                .iter()
+                .map(|folder| (folder.path.clone(), folder.writable))
+                .collect(),
+        };
         let job = Job {
             number: self.jobs,
             kind,
@@ -2945,6 +3083,8 @@ impl Worker {
             proton,
             cancel,
             getting,
+            shaders_furthest: None,
+            given,
             run,
             started: None,
             running_since: None,
@@ -2976,6 +3116,27 @@ impl Worker {
             }
             self.refused(kind, words::FAULT.to_owned(), Cause::Start);
         }
+    }
+
+    /// Which shaders the start of `files` compiles, after what was played in this data folder.
+    #[cfg(any(target_os = "linux", windows))]
+    fn compiles(&self, files: &Files, updates: &Updates) -> Compiles {
+        // A record that cannot be read says nothing of a first start.
+        let Some(record) = &self.history else {
+            return Compiles::Untold;
+        };
+        if let Some(build) = &files.build {
+            let is_link = engine_builds::is_repository_larp(build);
+            return Compiles::of(record, Some(&build.id), &build.version, is_link, None);
+        }
+        let maker = self.known_card.as_ref().and_then(CardMaker::of);
+        let next = updates.with_start(maker, |_, next| next);
+        let taken = next
+            .before
+            .larp
+            .and(next.larp)
+            .map(|larp| larp.shaders_compile_again);
+        Compiles::of(record, None, "", false, taken)
     }
 
     /// What a game started now gets of the preset the window shows, with the person's changes, the
@@ -3015,8 +3176,6 @@ impl Worker {
                 // The copied report leaves the link out: a larp from a repository is named by its
                 // version and marked as not the official release there.
                 let report_larp = if engine_builds::is_repository_larp(build) {
-                    // PLACEHOLDER(copy): the larp's name in the copied crash report, for a larp
-                    // from a person's repository.
                     format!("{} (not the official release)", build.version)
                 } else {
                     larp.clone()
@@ -3296,7 +3455,20 @@ impl Worker {
                     job.lost.insert(lost);
                 }
             }
-            Told::Status(status) => job.status = status,
+            Told::Status(status) => {
+                job.shaders_furthest = match status.shaders {
+                    None => None,
+                    Some(shaders) => match shaders.all {
+                        None => job.shaders_furthest,
+                        Some(all) => {
+                            let done = all.saturating_sub(shaders.left);
+                            let share = thousandths(done, all);
+                            Some(job.shaders_furthest.unwrap_or(0).max(share))
+                        }
+                    },
+                };
+                job.status = status;
+            }
             Told::Ended(outcome, backup) => {
                 let run = job.run.take();
                 let (left_out, lists) = match job.started.as_mut() {
@@ -3400,6 +3572,7 @@ impl Worker {
         self.forget_kept_play();
         self.cancel_launcher();
         self.cancel_source_look();
+        self.give_up_window(|_| true);
         #[cfg(target_os = "linux")]
         self.end_mod_work();
         self.finish_saves();
@@ -3611,6 +3784,22 @@ impl Worker {
                     self.viewed_proton = Some(build.path.clone());
                     return;
                 }
+                Some(build) if find::colon(&build.path).is_err() => {
+                    // The listing says why already; a path not yet judged says it beside its row
+                    // now, and the pick is refused all the same.
+                    let path = build.path.clone();
+                    let refused = Some(words::proton_colon(&path));
+                    match self.protons.iter_mut().find(|proton| proton.path == path) {
+                        Some(known) => known.refused = refused,
+                        None => self.protons.push(Build {
+                            path: path.clone(),
+                            refused,
+                            other_runtime: false,
+                        }),
+                    }
+                    self.viewed_proton = Some(path);
+                    return;
+                }
                 Some(build) => Proton::installed(build.path.clone()),
                 None => return,
             },
@@ -3803,10 +3992,9 @@ impl Worker {
                 self.show_history();
                 self.sync_logs();
                 self.cancel_launcher();
-                // Bytes a download held and what the last check counted belong to the old folder.
+                // What the last check counted belongs to the old folder.
                 #[cfg(any(target_os = "linux", windows))]
                 {
-                    self.held.clear();
                     self.downloads = None;
                     self.build_target_changed();
                 }
@@ -3948,7 +4136,7 @@ impl Worker {
                 news,
                 checking: self.checking_updates(),
                 checked: self
-                    .answered_at()
+                    .checked_at()
                     .map(|at| words::checked_ago(at, (self.parts.clock)())),
                 current: self.offers_count(),
                 #[cfg(any(target_os = "linux", windows))]
@@ -4180,11 +4368,11 @@ impl Worker {
         }
     }
 
-    /// What the extra folders are judged on now; `None` where nothing would show them to a game.
+    /// What the extra folders are judged on now; `None` where there are none.
     #[cfg(target_os = "linux")]
     fn folder_inputs(&self) -> Option<FolderInputs> {
         let settings = &self.more;
-        if settings.sandbox_off || settings.extra_folders.is_empty() {
+        if settings.extra_folders.is_empty() {
             return None;
         }
         let installed_proton = match &settings.proton {
@@ -4213,11 +4401,13 @@ impl Worker {
                 .report
                 .as_ref()
                 .and_then(|report| report.wayland.clone()),
+            sandbox_off: settings.sandbox_off,
         })
     }
 
     /// Judges the extra folders beside the window, as the sandbox would at the start, whenever
-    /// what it would be given differs from what they were judged on.
+    /// what it would be given differs from what they were judged on. With the sandbox off only
+    /// the colon rule applies, which is judged at once.
     #[cfg(target_os = "linux")]
     fn judge_extra_folders(&mut self) {
         let inputs = self.folder_inputs();
@@ -4229,12 +4419,28 @@ impl Worker {
             return;
         };
         self.folders_judged = self.folders_judged.wrapping_add(1);
+        if inputs.sandbox_off {
+            let extra: Vec<sandbox::ExtraFolder> = inputs
+                .extra
+                .iter()
+                .map(|(path, writable)| sandbox::ExtraFolder {
+                    path: path.clone(),
+                    writable: *writable,
+                })
+                .collect();
+            let verdicts = sandbox::check_extra_colons(&extra)
+                .into_iter()
+                .map(|verdict| {
+                    let refused = verdict.err()?;
+                    Some(words::extra_folder(&refused, &inputs.home, &inputs.config))
+                })
+                .collect();
+            self.extra_judged = Some((inputs, Some(verdicts)));
+            return;
+        }
+        let judged = self.folders_judged;
         self.extra_judged = Some((inputs.clone(), None));
-        let (judged, sender, log) = (
-            self.folders_judged,
-            self.sender.clone(),
-            Arc::clone(&self.parts.log),
-        );
+        let (sender, log) = (self.sender.clone(), Arc::clone(&self.parts.log));
         self.spawn("extra folders", move || {
             // The person's folders; the launcher's own come after them.
             let verdicts = sandbox::check_extra(&inputs.sandbox())
@@ -4283,13 +4489,30 @@ impl Worker {
     }
 
     /// Opens the desktop's window to choose in, beside the launcher's, in the folder the path it
-    /// chooses lies in now.
+    /// chooses lies in now. The one asked for before is given up.
     fn choose(&mut self, choice: Choice) {
-        if self.choosing {
+        self.forget_kept_play();
+        self.give_up_window(|_| true);
+        #[cfg(not(target_os = "linux"))]
+        if let Some(at) = self
+            .still_open
+            .iter()
+            .position(|open| open.choice == choice)
+        {
+            self.choosing = Some(self.still_open.swap_remove(at));
             return;
         }
-        self.forget_kept_play();
-        self.choosing = true;
+        self.choices = self.choices.wrapping_add(1);
+        let number = self.choices;
+        #[cfg(target_os = "linux")]
+        let window = Arc::new(Window::default());
+        self.choosing = Some(Choosing {
+            number,
+            choice: choice.clone(),
+            opened: SystemTime::now(),
+            #[cfg(target_os = "linux")]
+            window: Arc::clone(&window),
+        });
         let now = match &choice {
             Choice::Slot(which) => self.slot(*which).beneath().path().map(Path::to_path_buf),
             Choice::DataFolder => self.shown_data_folder(),
@@ -4315,30 +4538,63 @@ impl Worker {
             .map(Path::to_path_buf);
         let portal = self.parts.portal.clone();
         let sender = self.sender.clone();
-        self.spawn("chooser", move || {
-            let answer = portal.choose(choice.clone(), start_in.as_deref());
-            deliver(&sender, Message::Chosen(choice, answer));
-        });
+        let opened = thread::Builder::new()
+            .name("chooser".to_owned())
+            .spawn(move || {
+                #[cfg(target_os = "linux")]
+                let answer = portal.choose_in(&window, &choice, start_in.as_deref());
+                #[cfg(not(target_os = "linux"))]
+                let answer = portal.choose(choice, start_in.as_deref());
+                deliver(&sender, Message::Chosen(number, answer));
+            });
+        if let Err(error) = opened {
+            self.log("the chooser thread", &error);
+            self.chosen(number, Err(PortalError::NotOpened(error.to_string())));
+        }
     }
 
-    fn chosen(&mut self, choice: Choice, answer: Result<Option<PathBuf>, PortalError>) {
-        self.choosing = false;
-        #[cfg(any(target_os = "linux", windows))]
-        if matches!(
-            &choice,
-            Choice::SaveSet { .. } | Choice::SaveArchive | Choice::SaveFolder
-        ) {
-            return self.save_set_chosen(choice, answer);
+    /// Gives up the wait for the desktop's window where `is_meant` says so of what it is for: its
+    /// answer counts no longer. On Linux the window closes. The other systems give no hold on
+    /// theirs, which stays open until the next press for the same choice waits for it again.
+    fn give_up_window(&mut self, is_meant: impl FnOnce(&Choice) -> bool) {
+        let Some(given_up) = self.choosing.take_if(|open| is_meant(&open.choice)) else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        if let Err(error) = given_up.window.close() {
+            self.log("closing the desktop's window", &error);
         }
+        #[cfg(not(target_os = "linux"))]
+        self.still_open.push(given_up);
+    }
+
+    /// Takes the answer of the window with this number, unless that one was given up.
+    fn chosen(&mut self, number: u64, answer: Result<Option<PathBuf>, PortalError>) {
+        let Some(Choosing { choice, opened, .. }) =
+            self.choosing.take_if(|choosing| choosing.number == number)
+        else {
+            #[cfg(not(target_os = "linux"))]
+            self.still_open.retain(|open| open.number != number);
+            return;
+        };
         match (choice, answer) {
-            (Choice::ModFile | Choice::ModFolder, _) => unreachable!("mod choices carry a request"),
-            (Choice::ReportSave, answer) => self.report_place_chosen(answer),
+            #[cfg(target_os = "linux")]
+            (choice @ (Choice::ModFile | Choice::ModFolder), answer) => {
+                self.mod_chosen(choice, answer);
+            }
+            #[cfg(any(target_os = "linux", windows))]
+            (Choice::SaveSet { .. } | Choice::SaveArchive | Choice::SaveFolder, answer) => {
+                self.save_chosen(opened, answer);
+            }
+            (Choice::ReportSave, answer) => self.report_place_chosen(opened, answer),
             (_, Ok(None)) => {}
             (Choice::Slot(which), Ok(Some(path))) => self.pick(which, path),
             (Choice::DataFolder, Ok(Some(path))) => self.take_folder(FolderBox::Data, path),
             (Choice::ExtraFolder, Ok(Some(path))) => self.take_folder(FolderBox::Extra, path),
             #[cfg(any(target_os = "linux", windows))]
-            (Choice::ExportSave, Ok(Some(path))) => self.start_export(path),
+            (Choice::ExportSave, Ok(Some(path))) => {
+                self.start_export(path, place::Agreed::InWindow(opened));
+            }
             #[cfg(any(target_os = "linux", windows))]
             (Choice::SettingsFile, Ok(Some(path))) => self.start_import(path),
             (Choice::Slot(which), Err(error)) => {
@@ -4364,9 +4620,18 @@ impl Worker {
                     why: self.unopened_chooser(&error),
                 });
             }
-            (Choice::SaveSet { .. } | Choice::SaveArchive | Choice::SaveFolder, _) => {}
+            // Only Linux shows the page of mods.
+            #[cfg(not(target_os = "linux"))]
+            (Choice::ModFile | Choice::ModFolder, Ok(Some(_)) | Err(_)) => {}
             #[cfg(not(any(target_os = "linux", windows)))]
-            (Choice::ExportSave | Choice::SettingsFile, Ok(Some(_)) | Err(_)) => {}
+            (
+                Choice::ExportSave
+                | Choice::SettingsFile
+                | Choice::SaveSet { .. }
+                | Choice::SaveArchive
+                | Choice::SaveFolder,
+                Ok(Some(_)) | Err(_),
+            ) => {}
         }
     }
 
@@ -5075,15 +5340,27 @@ impl Worker {
         self.clear_graphics_reveal();
         #[cfg(any(target_os = "linux", windows))]
         {
+            self.screen.given = self
+                .job
+                .as_ref()
+                .filter(|job| job.kind.is_game())
+                .map(|job| job.given.clone());
             self.screen.builds = self.builds_shown();
+            self.screen.faults.builds =
+                self.screen.builds.unavailable.is_some() && self.builds_fault();
             self.screen.picture = self.picture_shown();
             self.screen.crash = self.crash_shown();
         }
         #[cfg(target_os = "linux")]
         {
             self.screen.mods = self.mods_shown();
+            self.screen.faults.mods = self.mods_fault();
         }
         self.screen.ready = self.readiness();
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            self.screen.shaders_share = self.job.as_ref().and_then(|job| job.shaders_furthest);
+        }
         self.screen.check_answered = self.check_answered();
         self.check_usable();
         #[cfg(target_os = "linux")]
@@ -5111,9 +5388,8 @@ fn job_stage(job: &Underway) -> Stage {
             let phase = if job.stopping {
                 Phase::Stopping
             } else if let Some(shaders) = job.status.shaders {
-                // Something new was brought for this start, so every shader compiles.
-                if job.getting.total > 0 {
-                    lines.insert(0, words::FIRST_START.to_owned());
+                if let Some(sentence) = job.getting.compiles.sentence() {
+                    lines.insert(0, sentence.to_owned());
                 }
                 Phase::Shaders {
                     left: shaders.left,
@@ -5260,6 +5536,7 @@ pub(crate) fn test_person() -> Person {
         user: "zebra".to_owned(),
         host: "stripes".to_owned(),
         home: PathBuf::from("/home/zebra"),
+        folders: Vec::new(),
     }
 }
 
@@ -5519,12 +5796,16 @@ mod tests {
             Some(Duration::from_secs(590))
         );
 
-        let mut gotten = Gotten::default();
+        let mut gotten = Gotten {
+            compiles: Compiles::First,
+            ..Gotten::default()
+        };
         assert_eq!(gotten.shown().left, None);
         gotten.take(setup::Event::Plan(vec![setup::Planned {
             part: setup::Part::Larp,
             version: "v1.3.1".to_owned(),
             download: 1_000_000,
+            size: 1_000_000,
         }]));
         let in_minutes = |minutes| {
             let left = Duration::from_mins(minutes);
@@ -5553,6 +5834,7 @@ mod tests {
             part,
             version: String::new(),
             download,
+            size: download,
         };
         let fetching = |part, step, done, total| setup::Event::Fetching {
             part,
@@ -5651,6 +5933,19 @@ mod tests {
         );
     }
 
+    /// What the box under the preset says of a card with `found` MiB where `needed` MiB are needed.
+    fn low_memory(found: u64, needed: u32) -> String {
+        words::low_memory(&crate::engine::preset::Short {
+            card: "AMD Radeon RX 6600".to_owned(),
+            found: found << 20,
+            output: Size {
+                width: 1920,
+                height: 1080,
+            },
+            needed,
+        })
+    }
+
     fn amd(mebibytes: u64) -> Card {
         Card {
             name: "AMD Radeon RX 6600".to_owned(),
@@ -5704,10 +5999,7 @@ mod tests {
         worker.report = Some(report(4884));
         assert_eq!(worker.stage(), Stage::Ready, "no sentence beside Play");
         assert_eq!(worker.stage_before_play(), None, "Play stays enabled");
-        assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 4.7\u{a0}GB of video memory; 4.8\u{a0}GB is recommended.")
-        );
+        assert_eq!(worker.picture_shown().short, Some(low_memory(4884, 4885)));
         worker.report = Some(report(4885));
         assert_eq!(worker.picture_shown().short, None);
         assert_eq!(worker.stage(), Stage::Ready);
@@ -5716,10 +6008,7 @@ mod tests {
         worker.report = Some(report(4096));
         assert_eq!(worker.stage(), Stage::Ready, "no sentence beside Play");
         assert_eq!(worker.stage_before_play(), None, "Play stays enabled");
-        assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 4.0\u{a0}GB of video memory; 4.6\u{a0}GB is recommended.")
-        );
+        assert_eq!(worker.picture_shown().short, Some(low_memory(4096, 4701)));
         worker.report = Some(report(4700));
         assert!(worker.picture_shown().short.is_some());
         worker.report = Some(report(4701));
@@ -5733,10 +6022,7 @@ mod tests {
             ..report(0)
         });
         worker.known_card = Some(amd(4096));
-        assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 4.0\u{a0}GB of video memory; 4.6\u{a0}GB is recommended.")
-        );
+        assert_eq!(worker.picture_shown().short, Some(low_memory(4096, 4701)));
         assert_eq!(worker.stage(), Stage::Ready);
 
         // A card below the game's own floor keeps its sentence beside Play, which it stops.
@@ -5823,10 +6109,7 @@ mod tests {
         worker.more.profile = Profile::named("very-high".to_owned());
         worker.report = Some(report(vec![larp]));
         assert_eq!(worker.stage(), Stage::Ready);
-        assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 6.0\u{a0}GB of video memory; 6.9\u{a0}GB is recommended.")
-        );
+        assert_eq!(worker.picture_shown().short, Some(low_memory(6144, 7006)));
     }
 
     /// The check's largest display and online threads count wherever it reported them; the
@@ -5919,8 +6202,8 @@ mod tests {
         worker.report = Some(report(7518, Some(four_k)));
         assert_eq!(worker.stage(), Stage::Ready, "one MiB below the 1440p need");
         assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 7.3\u{a0}GB of video memory; 7.4\u{a0}GB is recommended."),
+            worker.picture_shown().short,
+            Some(low_memory(7518, 7519)),
             "one MiB below the 1440p need"
         );
         worker.more.profile_switches = std::collections::BTreeMap::from([(
@@ -5937,8 +6220,8 @@ mod tests {
             "one MiB below the explicit 4K need"
         );
         assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 8.3\u{a0}GB of video memory; 8.4\u{a0}GB is recommended."),
+            worker.picture_shown().short,
+            Some(low_memory(8593, 8594)),
             "one MiB below the explicit 4K need"
         );
         worker.more.profile_switches.clear();
@@ -5986,8 +6269,8 @@ mod tests {
             height: 1080,
         });
         worker.more.profile = Profile::named("very-high".to_owned());
-        let short_1440 = "Only 7.3\u{a0}GB of video memory; 7.4\u{a0}GB is recommended.";
-        let short_4k = "Only 8.3\u{a0}GB of video memory; 8.4\u{a0}GB is recommended.";
+        let short_1440: &str = &low_memory(7518, 7519);
+        let short_4k: &str = &low_memory(8593, 8594);
         let report = |shown: u64| Report {
             cards: vec![amd(shown)],
             card: Some(amd(shown)),
@@ -6343,9 +6626,9 @@ mod tests {
         let (report, Some(downloads)) = next_check(&receiver, "the check's answer") else {
             panic!("the check reported no downloads")
         };
-        let first_parts: Vec<(setup::Part, u64, bool)> = downloads
+        let first_parts: Vec<(setup::Part, u64, u64)> = downloads
             .iter()
-            .map(|download| (download.part, download.size, download.complete))
+            .map(|download| (download.part, download.size, download.have))
             .collect();
         worker.checked(report, Some(downloads));
         let first = super::probe::take(&data_folder);
@@ -6368,11 +6651,11 @@ mod tests {
             setup::space_needed(&data_folder, space_files)
         );
         assert!(
-            first_parts.contains(&(setup::Part::Larp, larp.size, false)),
+            first_parts.contains(&(setup::Part::Larp, larp.size, 0)),
             "{first_parts:?}"
         );
         assert!(
-            first_parts.contains(&(setup::Part::ControllerSupport, sdl3.size, false)),
+            first_parts.contains(&(setup::Part::ControllerSupport, sdl3.size, 0)),
             "{first_parts:?}"
         );
         assert!(!folders.data.exists() || fs::read_dir(&folders.data).unwrap().next().is_none());
@@ -6390,9 +6673,9 @@ mod tests {
         let (report, Some(downloads)) = next_check(&receiver, "the cleared check's answer") else {
             panic!("the cleared check reported no downloads")
         };
-        let cleared_parts: Vec<(setup::Part, u64, bool)> = downloads
+        let cleared_parts: Vec<(setup::Part, u64, u64)> = downloads
             .iter()
-            .map(|download| (download.part, download.size, download.complete))
+            .map(|download| (download.part, download.size, download.have))
             .collect();
         worker.checked(report, Some(downloads));
         let cleared = super::probe::take(&data_folder);
@@ -7422,13 +7705,15 @@ mod tests {
                 proton: Proton::tested(),
                 cancel: fetch::Cancel::default(),
                 getting: Gotten::default(),
+                shaders_furthest: None,
+                given: shown::Given::default(),
                 run: None,
                 started: None,
                 running_since: None,
                 stopping: false,
                 status: Status::default(),
                 lost: BTreeSet::new(),
-                open: false,
+                open: kind == Kind::Winecfg,
                 close_after: false,
             });
             worker.show();
@@ -7472,6 +7757,8 @@ mod tests {
             proton: Proton::tested(),
             cancel: fetch::Cancel::default(),
             getting: Gotten::default(),
+            shaders_furthest: None,
+            given: shown::Given::default(),
             run: None,
             started: None,
             running_since: None,
@@ -7500,6 +7787,8 @@ mod tests {
             proton: Proton::tested(),
             cancel: fetch::Cancel::default(),
             getting: Gotten::default(),
+            shaders_furthest: None,
+            given: shown::Given::default(),
             run: None,
             started: None,
             running_since: None,

@@ -500,11 +500,13 @@ fn from_nothing_everything_is_brought_reported_and_prepared_in_the_sandbox() {
         part,
         version: package.version.clone(),
         download: package.size,
+        size: package.size,
     };
     let windows_folder = Planned {
         part: Part::WindowsFolder,
         version: String::new(),
         download: 0,
+        size: 0,
     };
     assert_eq!(
         events.first(),
@@ -919,15 +921,114 @@ fn a_cancel_ends_a_download_within_a_second_and_the_next_call_goes_on_from_there
     assert!(matches!(result, Err(SetupError::Cancelled)), "{result:?}");
     assert!(took < Duration::from_secs(1), "{took:?}");
 
-    fixture.stalled.lock().expect("the stalled paths").clear();
-    fixture
-        .prepare(&files, &mut Vec::new())
-        .expect("the next setup");
     let Proton::Download(proton) = &files.proton else {
         unreachable!("the fixture downloads its Proton")
     };
+    let work = fixture.data.join("tools/proton/.GE-Proton1.work");
+    let kept = fs::metadata(work.join("download"))
+        .expect("the kept download")
+        .len();
     let half = usize::try_from(proton.size / 2).expect("a small file");
+    assert_eq!(kept, half as u64, "the stalled download's bytes");
+    assert_eq!(fetch::have(&fixture.data, proton), kept);
+    let rest = files.umu.size + files.sdl3.size + files.shader_compiler.size + files.runtime.size;
+    assert_eq!(
+        still_to_download(&fixture.data, &files),
+        proton.size - kept + rest
+    );
+    assert_eq!(
+        space_needed(&fixture.data, &files),
+        proton.size - kept
+            + rest
+            + proton.unpacked_size
+            + files.umu.unpacked_size
+            + files.sdl3.unpacked_size
+            + files.shader_compiler.unpacked_size
+            + files.runtime.unpacked_size
+    );
+
+    fixture.stalled.lock().expect("the stalled paths").clear();
+    let mut events = Vec::new();
+    fixture
+        .prepare(&files, &mut events)
+        .expect("the next setup");
+    let Some(Event::Plan(plan)) = events.first() else {
+        panic!("no plan: {events:?}")
+    };
+    let planned = plan
+        .iter()
+        .find(|planned| planned.part == Part::Proton)
+        .expect("Proton's part");
+    assert_eq!(planned.size, proton.size);
+    assert_eq!(
+        planned.download,
+        proton.size - kept,
+        "the plan counts the kept bytes"
+    );
+    let larp = plan
+        .iter()
+        .find(|planned| planned.part == Part::Larp)
+        .expect("larp's part");
+    assert_eq!(larp.download, 0, "larp was brought whole");
     assert_eq!(fixture.requests_for(&proton_path), [None, Some(half)]);
+}
+
+/// A kept download whose source is not the file the setup wants counts as nothing: the plan asks
+/// for the whole package, and the fetch starts the file over.
+#[test]
+fn a_kept_download_the_fetch_throws_away_counts_as_nothing() {
+    let fixture = Fixture::new("discarded-download");
+    let files = fixture.files();
+    let proton_path = "/proton-GE-Proton1".to_owned();
+    fixture
+        .stalled
+        .lock()
+        .expect("the stalled paths")
+        .push(proton_path.clone());
+    let (result, _) = cancel_when(
+        &fixture,
+        &files,
+        |event| matches!(event, Event::Fetching { part: Part::Proton, progress } if progress.done > 0),
+    );
+    assert!(matches!(result, Err(SetupError::Cancelled)), "{result:?}");
+    let Proton::Download(proton) = &files.proton else {
+        unreachable!("the fixture downloads its Proton")
+    };
+    let work = fixture.data.join("tools/proton/.GE-Proton1.work");
+    let kept = fs::metadata(work.join("download"))
+        .expect("the kept download")
+        .len();
+    assert!(kept > 0, "nothing was kept");
+    let source = work.join("source.json");
+    let mut other: serde_json::Value =
+        serde_json::from_slice(&fs::read(&source).expect("the source")).expect("a source");
+    other["size"] = serde_json::json!(proton.size + 1);
+    fs::write(&source, serde_json::to_vec(&other).expect("the source")).expect("write the source");
+    assert_eq!(
+        fetch::have(&fixture.data, proton),
+        0,
+        "the fetch throws the kept file away"
+    );
+
+    fixture.stalled.lock().expect("the stalled paths").clear();
+    let mut events = Vec::new();
+    fixture.prepare(&files, &mut events).expect("the setup");
+    let Some(Event::Plan(plan)) = events.first() else {
+        panic!("no plan: {events:?}")
+    };
+    let planned = plan
+        .iter()
+        .find(|planned| planned.part == Part::Proton)
+        .expect("Proton's part");
+    assert_eq!(
+        planned.download, proton.size,
+        "the thrown-away bytes counted in the plan"
+    );
+    assert_eq!(
+        fixture.requests_for(&proton_path),
+        [None, None],
+        "the fetch started the file over"
+    );
 }
 
 #[test]
@@ -1292,6 +1393,7 @@ fn an_installed_proton_is_used_read_only_where_it_lies() {
             part: Part::Proton,
             version: "GE-Proton9-1".to_owned(),
             download: 0,
+            size: 0,
         })
     );
 
@@ -1484,6 +1586,70 @@ fn a_proton_that_needs_another_runtime_is_refused_before_any_download() {
             "{result:?}"
         );
     }
+    assert_eq!(fixture.server.requests().len(), 0);
+}
+
+#[test]
+fn ge_protons_in_flatpak_steams_folders_are_listed_with_the_native_ones() {
+    let fixture = Fixture::new("flatpak-protons");
+    let folders = [
+        fixture
+            .home
+            .join(".local/share/Steam/compatibilitytools.d/GE-Proton11-17"),
+        fixture.home.join(
+            ".var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d/GE-Proton11-18",
+        ),
+        fixture.home.join(
+            ".var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d/GE-Proton11-19",
+        ),
+    ];
+    for folder in &folders {
+        fs::create_dir_all(folder).expect("make a Steam tools folder");
+        fs::write(folder.join("proton"), b"#!/usr/bin/env python3\n").expect("write proton");
+        fs::write(folder.join("toolmanifest.vdf"), MANIFEST).expect("write the manifest");
+    }
+
+    let found = installed_protons(&fixture.home);
+    let paths: Vec<PathBuf> = found.iter().map(|proton| proton.path.clone()).collect();
+    let expected: Vec<PathBuf> = folders
+        .iter()
+        .rev()
+        .map(|folder| fs::canonicalize(folder).expect("the folder"))
+        .collect();
+    assert_eq!(paths, expected);
+    assert!(found.iter().all(|proton| proton.refused.is_none()));
+}
+
+#[test]
+fn a_proton_whose_path_holds_a_colon_is_refused() {
+    let fixture = Fixture::new("colon-proton");
+    let steam = fixture.home.join(".local/share/Steam/compatibilitytools.d");
+    let folder = steam.join("GE-Proton11-17:bad");
+    fs::create_dir_all(&folder).expect("make a Proton folder");
+    fs::write(folder.join("proton"), b"#!/usr/bin/env python3\n").expect("write proton");
+    fs::write(folder.join("toolmanifest.vdf"), MANIFEST).expect("write the manifest");
+    let real = fs::canonicalize(&folder).expect("the folder");
+
+    let found = installed_protons(&fixture.home);
+    assert_eq!(found.len(), 1);
+    assert!(
+        matches!(&found[0].refused, Some(SetupError::Colon { path }) if *path == real),
+        "{:?}",
+        found[0].refused
+    );
+    assert!(matches!(
+        check_installed_proton(&real),
+        Err(SetupError::Colon { path }) if path == real
+    ));
+
+    // A start with the Proton saved refuses it before downloading anything.
+    let mut files = fixture.files();
+    files.proton = Proton::Installed(real.clone());
+    let result = fixture.prepare(&files, &mut Vec::new());
+    assert!(
+        matches!(&result, Err(SetupError::Colon { path }) if *path == real),
+        "{result:?}"
+    );
     assert_eq!(fixture.server.requests().len(), 0);
 }
 

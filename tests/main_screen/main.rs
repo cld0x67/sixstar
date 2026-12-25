@@ -49,6 +49,8 @@ mod polish;
 #[cfg(target_os = "linux")]
 mod presets;
 #[cfg(target_os = "linux")]
+mod real_run;
+#[cfg(target_os = "linux")]
 mod rest;
 #[cfg(target_os = "linux")]
 mod saves;

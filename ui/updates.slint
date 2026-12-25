@@ -123,6 +123,9 @@ component UpdateRow inherits Rectangle {
     in property <UpdateRowView> item;
     /// Where the versions of all rows begin.
     in property <length> version-x;
+    /// Its page is the one in view: the Builds page asks about the same build, and then takes the
+    /// keyboard back itself.
+    in property <bool> in-view;
     private property <UpdateActView> act: self.item.act;
     private property <bool> asking: Question.asking == Asking.install-build
         && !Question.build-official && Question.build-id == self.item.id;
@@ -151,7 +154,7 @@ component UpdateRow inherits Rectangle {
     }
     // The answer gives the keyboard back here.
     changed asking => {
-        if (!self.asking && Question.asking == Asking.nothing
+        if (!self.asking && self.in-view && Question.asking == Asking.nothing
             && self.item.kind == UpdateKindView.build && words.visible) {
             words.take-focus();
         }
@@ -293,11 +296,11 @@ component UpdateRow inherits Rectangle {
             : root.item.state == UpdateStateView.own ? Theme.pink
             : root.item.state == UpdateStateView.waiting ? Theme.white : Theme.muted;
         name: root.item.name + ": " + self.tip;
-        tip: root.item.state == UpdateStateView.current ? "Up to date"
+        tip: root.item.state == UpdateStateView.current ? "Newest version"
             : root.item.state == UpdateStateView.own
             ? "Yours. SixStar looks for newer versions of its tested Proton only."
             : root.item.state == UpdateStateView.waiting ? "Waiting"
-            : "Not checked yet, or the last check failed.";
+            : "Not known whether it is the newest.";
     }
 
     under := VerticalLayout {
@@ -321,6 +324,7 @@ component UpdateRow inherits Rectangle {
         if root.item.problem != "": Line {
             text: root.item.problem;
             color: Theme.error;
+            accessible-live-region: AccessibleLiveness.polite;
         }
     }
 
@@ -332,6 +336,9 @@ component UpdateRow inherits Rectangle {
 
 /// What the last check has to say, and the rows.
 export component UpdateRows inherits VerticalLayout {
+    /// The rows' page is the one in view.
+    in property <bool> in-view;
+
     /// The keyboard needs a place: the button it was on is gone.
     callback hand-back();
 
@@ -365,6 +372,7 @@ export component UpdateRows inherits VerticalLayout {
     for row in UpdatesView.rows: UpdateRow {
         item: row;
         version-x: Size.at(118, 150);
+        in-view: root.in-view;
         hand-back => {
             root.hand-back();
         }

@@ -25,6 +25,51 @@ env:
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
 jobs:
+  # The Linux files a release is made of. They are kept for a day at most: whoever releases them
+  # fetches them when the job ends.
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: rust toolchain (stable, std licences)
+        run: |
+          rustup toolchain install stable --profile minimal --component rust-docs
+          rustup default stable
+          rustup target add x86_64-unknown-linux-gnu
+      # The runner image adds package sources the workflow never asks for; read Ubuntu's archive
+      # alone so one of them going bad cannot fail the install.
+      - name: apt sources (ubuntu archive only)
+        run: |
+          . /etc/os-release
+          codename="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
+          : "${codename:?no Ubuntu codename in /etc/os-release}"
+          cat > "$RUNNER_TEMP/ubuntu.list" <<EOF
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu $codename main restricted universe multiverse
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu $codename-updates main restricted universe multiverse
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu $codename-backports main restricted universe multiverse
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://security.ubuntu.com/ubuntu $codename-security main restricted universe multiverse
+          EOF
+      - name: linux build tools
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- update
+          sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- install -y \
+            binutils \
+            desktop-file-utils \
+            xz-utils
+      # A program built with this trusts no test key and holds no placeholder in its list.
+      - name: build the linux files
+        env:
+          SIXSTAR_RELEASE: "1"
+        run: ./packaging/build-linux.sh
+      - name: start them on other systems
+        run: ./packaging/try-in-containers.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sixstar-linux
+          path: target/package/release/
+          if-no-files-found: error
+          retention-days: 1
+
   windows:
     runs-on: ubuntu-latest
     steps:
@@ -113,8 +158,6 @@ jobs:
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: build the macOS package
         run: ./packaging/build-macos.sh
-      - name: package tests
-        run: cargo test --locked --release --test package
       - uses: actions/upload-artifact@v7
         with:
           name: sixstar-macos

@@ -98,12 +98,10 @@ fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, Po
             None,
         ),
         Choice::ExtraFolder => ("Extra folders", true, false, None),
-        // PLACEHOLDER(copy): local mod chooser titles. Only Linux shows the page that asks.
+        // Only Linux shows the page that asks for a mod.
         Choice::ModFile => ("Choose a mod file", false, false, None),
         Choice::ModFolder => ("Choose a mod folder", true, false, None),
-        // PLACEHOLDER(copy): the export and import file chooser titles.
         Choice::ExportSave => ("Export settings", false, true, None),
-        // PLACEHOLDER(copy): the save dialog's title for a run's report ZIP.
         Choice::ReportSave => (
             "Save report",
             false,
@@ -111,7 +109,6 @@ fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, Po
             Some(crate::engine::watch::ZIP_NAME),
         ),
         Choice::SettingsFile => ("Import settings", false, false, None),
-        // PLACEHOLDER(copy): save-set chooser titles.
         Choice::SaveSet { name } => ("Export save set", false, true, Some(name.as_str())),
         Choice::SaveArchive => ("Import save set", false, false, None),
         Choice::SaveFolder => ("Import save set folder", true, false, None),

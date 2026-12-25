@@ -62,13 +62,12 @@ export component PresetStepper inherits Rectangle {
     in property <length> arrow-size: Size.at(30, 36);
     in property <length> full-size: Size.at(19, 21);
     in property <length> least-size: Size.at(14, 15);
+    /// How far the line under the preset's name reaches below the stepper: the star's tip stands
+    /// clear of it.
+    in property <length> line-room: 0px;
     private property <bool> several: MainView.profiles.length > 1;
     private property <bool> own: MainView.profile-own-at(MainView.profile);
     private property <string> whole: MainView.profile-start + MainView.profile-end;
-    /// What the name and its star explain, for the keyboard, which stops at the arrows alone.
-    private property <string> about: self.joined(
-        self.joined(self.split ? self.whole + "." : "", MainView.profile-frames),
-        MainView.recommended-for);
     private property <length> mark-room: 24 * Size.px;
     private property <length> name-x: self.arrow-size + self.mark-room;
     private property <length> name-width: max(0px, self.width - 2 * self.name-x);
@@ -81,10 +80,6 @@ export component PresetStepper inherits Rectangle {
         self.small ? at-least.preferred-width : at-full.preferred-width);
 
     height: self.arrow-size;
-
-    pure function joined(one: string, other: string) -> string {
-        one == "" ? other : other == "" ? one : one + " " + other
-    }
 
     at-full := NameText {
         visible: false;
@@ -106,7 +101,6 @@ export component PresetStepper inherits Rectangle {
         height: root.arrow-size;
         left: true;
         name: "Previous preset";
-        tip: root.about;
         activated => {
             MainView.step-profile(-1);
         }
@@ -157,6 +151,7 @@ export component PresetStepper inherits Rectangle {
         tint: root.own ? Theme.body : Theme.pink;
         name: root.own ? "Your preset" : "Recommended";
         tip: root.own ? self.name : MainView.recommended-for;
+        tip-below: max(0px, root.line-room + root.height - self.y - self.height);
     }
 
     if MainView.profile-edited: StateGlyph {
@@ -174,7 +169,6 @@ export component PresetStepper inherits Rectangle {
         width: root.arrow-size;
         height: root.arrow-size;
         name: "Next preset";
-        tip: root.about;
         activated => {
             MainView.step-profile(1);
         }

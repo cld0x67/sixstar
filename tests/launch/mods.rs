@@ -384,6 +384,7 @@ impl Window {
                 user: "zebra".to_owned(),
                 host: "stripes".to_owned(),
                 home: fixture.path("home"),
+                folders: Vec::new(),
             },
             look_up: Arc::new(|_, _| panic!("no lookups")),
             install_build: Arc::new(|_, _, _, _, _| panic!("no downloads")),

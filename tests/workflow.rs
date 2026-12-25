@@ -182,21 +182,27 @@ fn package_workflow_runs_apart_and_reads_only() {
     let text = fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/package.yml"),
     )
-    .expect("read the package workflow");
+    .expect("read the package workflow")
+    // A Windows checkout can give the file its own line ends.
+    .replace("\r\n", "\n");
     assert!(text.contains("branches: [\"dev-package-*\"]"), "{text}");
     assert!(text.contains("permissions:\n  contents: read\n"), "{text}");
     assert!(!text.contains("contents: write"), "{text}");
     assert!(!text.contains("packages: write"), "{text}");
-    for job in ["windows:", "windows-run:", "macos:"] {
+    for job in ["linux:", "windows:", "windows-run:", "macos:"] {
         assert!(text.contains(&format!("\n  {job}")), "{job}");
     }
-    for script in ["packaging/build-windows.sh", "packaging/build-macos.sh"] {
+    for script in [
+        "packaging/build-linux.sh",
+        "packaging/build-windows.sh",
+        "packaging/build-macos.sh",
+    ] {
         assert!(text.contains(&format!("run: ./{script}")), "{script}");
     }
     assert_eq!(
         text.matches("cargo test --locked --release --test package")
             .count(),
-        2
+        1
     );
-    assert_eq!(text.matches("actions/upload-artifact@v7").count(), 2);
+    assert_eq!(text.matches("actions/upload-artifact@v7").count(), 3);
 }

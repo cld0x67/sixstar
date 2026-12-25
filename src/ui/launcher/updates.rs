@@ -22,6 +22,8 @@ pub(super) struct News {
     checking: bool,
     /// How the last check ended.
     checked: Option<Checked>,
+    /// When the last check ended, whatever it found; `None` before one.
+    checked_at: Option<SystemTime>,
     /// A list was taken since the start: the kept one refused then counts no more.
     list_taken: bool,
     /// When the last of those lists came.
@@ -91,11 +93,19 @@ impl Worker {
             Event::Checking => self.news.checking = true,
             Event::Checked(checked) => {
                 self.news.checking = false;
+                // The builds were not checked with it: their next check asks on its own.
+                #[cfg(any(target_os = "linux", windows))]
+                {
+                    self.larp_source.asked_with_updates = false;
+                }
                 if matches!(checked, Checked::New(_)) {
                     self.news.list_taken = true;
                     self.news.list_taken_at = Some((self.parts.clock)());
                     self.launcher_offer_changed();
                     self.versions_changed();
+                }
+                if !matches!(checked, Checked::AfterTheGame) {
+                    self.news.checked_at = Some((self.parts.clock)());
                 }
                 self.news.checked = Some(checked);
             }
@@ -280,7 +290,11 @@ impl Worker {
                 LauncherAction::Cancel,
             ),
             (None, Some(Ended::Saved(folder))) => (
-                Some(words::launcher_saved(folder, self.parts.home.as_deref())),
+                Some(words::launcher_saved(
+                    &version,
+                    folder,
+                    self.parts.home.as_deref(),
+                )),
                 false,
                 LauncherAction::None,
             ),
@@ -319,6 +333,11 @@ impl Worker {
             list.is_stale(now)
                 .then(|| words::no_updates_since(list.date))
         })
+    }
+
+    /// When the last check ended, whatever it found: also when no server answered.
+    pub(super) fn checked_at(&self) -> Option<SystemTime> {
+        self.news.checked_at
     }
 
     /// When a host last answered a check, while no later check failed.

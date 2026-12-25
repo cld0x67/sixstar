@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the files for Linux into target/package/release: an AppImage, an archive with the same
-# program, and their SHA-256 sums. What another build script put there from the same commit stays.
+# program, and their SHA-256 sums. What another build script put there from the same commit and a
+# clean tree stays.
 # Needs Rust, a C compiler, binutils, curl, desktop-file-utils, git, tar and xz. Installs nothing.
 set -euo pipefail # a step that failed must never end in a release
 shopt -s inherit_errexit
@@ -47,6 +48,7 @@ for tool in awk cargo cc curl desktop-file-validate git readelf rustc sha256sum 
 done
 desktop-file-validate "${desktop_files[0]}" || die "${desktop_files[0]} is not a valid desktop file"
 
+lock_release
 clear_release 'sixstar-*.AppImage' 'sixstar-*.tar.gz'
 rm -rf -- "${stage:?}"
 mkdir -p "$stage/release"

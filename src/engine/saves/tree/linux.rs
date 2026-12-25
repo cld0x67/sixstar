@@ -6,12 +6,14 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use rustix::fs::{
-    Access as Rights, AtFlags, CWD, Dir, Mode, OFlags, RenameFlags, ResolveFlags, accessat,
-    mkdirat, openat2, renameat, renameat_with, unlinkat,
+    Access as Rights, AtFlags, CWD, Dir, FsWord, Mode, OFlags, RenameFlags, ResolveFlags, accessat,
+    fstatfs, linkat, mkdirat, openat2, renameat, renameat_with, unlinkat,
 };
 use rustix::io::Errno;
 
 use super::{Access, Identity, MAX_ENTRIES};
+#[cfg(test)]
+use super::{Step, at};
 
 const BELOW: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_SYMLINKS)
@@ -19,6 +21,17 @@ const BELOW: ResolveFlags = ResolveFlags::BENEATH
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC);
+/// The file systems of [`Folder::tells_arrivals`], by the numbers of `linux/magic.h` and, for
+/// NTFS, of `fs/ntfs3/super.c`.
+const TELLING_ARRIVALS: [FsWord; 7] = [
+    0xEF53,      // ext2, ext3, ext4
+    0x9123_683E, // Btrfs
+    0x5846_5342, // XFS
+    0xF2F5_2010, // F2FS
+    0x7366_746E, // NTFS by the kernel's own driver
+    0x0102_1994, // tmpfs
+    0x794C_7630, // overlayfs, which gives the times of the drive below it
+];
 
 #[derive(Debug)]
 pub(super) struct Folder(File);
@@ -154,6 +167,36 @@ impl Folder {
         }
     }
 
+    /// Gives the file `name` the free name `to` in this folder, in one step that refuses a name
+    /// another program took: by a rename, or by a second name that stays beside the first one
+    /// where the file system has no such rename (NTFS through FUSE, NFS). `false` says that it has
+    /// neither.
+    pub(super) fn publish(&self, name: &OsStr, to: &OsStr) -> io::Result<bool> {
+        match self.rename_new(name, to) {
+            Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {}
+            other => return other.map(|()| true).map_err(io::Error::from),
+        }
+        match self.link_new(name, to) {
+            Ok(()) => Ok(true),
+            Err(Errno::EXIST) => Err(io::ErrorKind::AlreadyExists.into()),
+            // Each file system refuses a second name with an error of its own. Whatever else is
+            // wrong stops the copy as well.
+            Err(_) => Ok(false),
+        }
+    }
+
+    fn rename_new(&self, name: &OsStr, to: &OsStr) -> rustix::io::Result<()> {
+        #[cfg(test)]
+        at(Step::RenameNew, Path::new(to)).map_err(|_| Errno::INVAL)?;
+        renameat_with(&self.0, name, &self.0, to, RenameFlags::NOREPLACE)
+    }
+
+    fn link_new(&self, name: &OsStr, to: &OsStr) -> rustix::io::Result<()> {
+        #[cfg(test)]
+        at(Step::LinkNew, Path::new(to)).map_err(|_| Errno::PERM)?;
+        linkat(&self.0, name, &self.0, to, AtFlags::empty())
+    }
+
     pub(super) fn unlink(&self, name: &OsStr, directory: bool) -> io::Result<()> {
         let flags = if directory {
             AtFlags::REMOVEDIR
@@ -161,6 +204,13 @@ impl Folder {
             AtFlags::empty()
         };
         Ok(unlinkat(&self.0, name, flags)?)
+    }
+
+    /// Whether this file system is one that sets a file's time of change at a rename, by this
+    /// computer's clock. FAT, exFAT and many FUSE drives give the last write in its place, which a
+    /// rename keeps; a network drive goes by a clock of its own.
+    pub(super) fn tells_arrivals(&self) -> bool {
+        fstatfs(&self.0).is_ok_and(|system| TELLING_ARRIVALS.contains(&system.f_type))
     }
 
     pub(super) fn sync(&self) -> io::Result<()> {

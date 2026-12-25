@@ -7,15 +7,20 @@ mod linux;
 mod windows;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
+#[cfg(unix)]
+use std::time::{Duration, UNIX_EPOCH};
 
 use aws_lc_rs::digest;
 #[cfg(target_os = "linux")]
@@ -110,6 +115,24 @@ impl Folder {
     /// As [`Self::entry`], for a lock file alone.
     fn lock_entry(&self, name: &OsStr) -> io::Result<Entry> {
         Entry::lock(&self.probe(name)?)
+    }
+}
+
+/// One file as it was at a look. Another one at its path differs, and so does the same one once
+/// something was written to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileSeen {
+    id: Identity,
+    bytes: u64,
+    changed: SystemTime,
+    /// Whether `changed` counts the file's arrival at its name too, by this computer's clock.
+    tells_arrival: bool,
+}
+
+impl FileSeen {
+    /// When the file last changed or came to its name, where its file system tells.
+    pub(super) fn arrived(&self) -> Option<SystemTime> {
+        self.tells_arrival.then_some(self.changed)
     }
 }
 
@@ -328,10 +351,13 @@ impl Disk {
         }
     }
 
+    /// Every name in the folder `path`, one that [`Self::children`] refuses included.
+    pub(super) fn names(&self, path: &Path) -> Result<Vec<OsString>> {
+        Ok(self.folder(path)?.names()?)
+    }
+
     pub(super) fn children(&self, path: &Path) -> Result<Vec<PathBuf>> {
-        let folder = self.folder(path)?;
-        folder
-            .names()?
+        self.names(path)?
             .into_iter()
             .map(|part| {
                 if Path::new(&part).file_name() != Some(part.as_os_str()) {
@@ -418,6 +444,123 @@ impl Disk {
     pub(super) fn replace_file(&self, from: &Path, to: &Path) -> Result<()> {
         self.file(to)?;
         self.move_entry(from, to, Move::ReplaceFile)
+    }
+
+    /// Gives the file `from` the free name `to` in its own folder, in one step that never replaces
+    /// what another program put there meanwhile: that is an `AlreadyExists`. `from` can keep its
+    /// name beside the new one, until [`Self::drop_name`]. `false` says that this file system has
+    /// no such step, and nothing changed.
+    pub(super) fn publish(&self, from: &Path, to: &Path) -> Result<bool> {
+        if !self.file(from)? {
+            return Err(Error::Changed);
+        }
+        if parent(from)? != parent(to)? {
+            return Err(Error::Unsafe);
+        }
+        let folder = self.move_folder(parent(to)?)?;
+        #[cfg(test)]
+        at(Step::BeforeRename, to)?;
+        if !folder.publish(name(from)?, name(to)?)? {
+            return Ok(false);
+        }
+        #[cfg(test)]
+        at(Step::Renamed, to)?;
+        // The file is whole and has its name by now. A folder that cannot be flushed, as on some
+        // network drives, is no reason to call that a failure. Nor is another file number under
+        // the new name: sshfs gives a second name one of its own.
+        drop(folder.sync());
+        Ok(true)
+    }
+
+    /// As [`Self::publish`], over the file that has the name `to`.
+    pub(super) fn publish_over(&self, from: &Path, to: &Path) -> Result<()> {
+        if !self.file(from)? || !self.file(to)? {
+            return Err(Error::Changed);
+        }
+        let folder = self.move_folder(parent(to)?)?;
+        #[cfg(test)]
+        at(Step::BeforeRename, to)?;
+        folder.rename(name(from)?, &folder, name(to)?, true)?;
+        #[cfg(test)]
+        at(Step::Renamed, to)?;
+        drop(folder.sync());
+        Ok(())
+    }
+
+    /// Copies the file `from` to the free name `to`. A name another program took is an
+    /// `AlreadyExists`, and a failure takes the copy it began away again.
+    pub(super) fn copy_new(&self, from: &Path, to: &Path) -> Result<()> {
+        let copy = self.new_file(to)?;
+        let ours = Entry::read(&copy)?.id;
+        let filled = self.fill(copy, from, to);
+        if filled.is_err() && matches!(self.entry(to), Ok(Some(now)) if now.id == ours) {
+            drop(self.unlink(to, false));
+        }
+        filled
+    }
+
+    /// Writes the bytes of the file `from` into the new file `copy` at `to` and reads them back.
+    fn fill(&self, mut copy: File, from: &Path, to: &Path) -> Result<()> {
+        #[cfg(test)]
+        at(Step::Copying, to)?;
+        io::copy(&mut self.open_read(from)?.0, &mut copy)?;
+        copy.sync_all()?;
+        // Windows refuses to open for reading what is still open for writing.
+        drop(copy);
+        if self.stamp(to)? != self.stamp(from)? {
+            return Err(Error::Integrity);
+        }
+        Ok(())
+    }
+
+    /// Takes the name `path` away from a file, which stays where it has a second one.
+    pub(super) fn drop_name(&self, path: &Path) -> Result<()> {
+        let folder = self.folder(parent(path)?)?;
+        match folder.lock_entry(name(path)?) {
+            Ok(entry) if entry.directory => return Err(Error::Unsafe),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(Error::Unsafe),
+            Err(error) => return Err(error.into()),
+        }
+        #[cfg(test)]
+        at(Step::Unlink, path)?;
+        folder.unlink(name(path)?, false)?;
+        #[cfg(test)]
+        at(Step::Removed, path)?;
+        folder.sync()?;
+        Ok(())
+    }
+
+    /// The file at `path` as it is now, or `None` where there is nothing.
+    pub(super) fn file_seen(&self, path: &Path) -> Result<Option<FileSeen>> {
+        if !self.file(path)? {
+            return Ok(None);
+        }
+        let folder = self.folder(parent(path)?)?;
+        let file = folder.probe(name(path)?)?;
+        let entry = Entry::read(&file)?;
+        let metadata = file.metadata()?;
+        // A rename keeps the time of the last write: only this one tells when a file came here.
+        #[cfg(unix)]
+        let changed = u64::try_from(metadata.ctime())
+            .ok()
+            .zip(u32::try_from(metadata.ctime_nsec()).ok())
+            .and_then(|(seconds, nanos)| UNIX_EPOCH.checked_add(Duration::new(seconds, nanos)))
+            .ok_or(Error::Integrity)?;
+        #[cfg(unix)]
+        let tells_arrival = folder.tells_arrivals();
+        #[cfg(windows)]
+        let (changed, tells_arrival) = match crate::windows::change_time(file.as_handle())? {
+            Some(changed) => (changed, true),
+            None => (metadata.modified()?.max(metadata.created()?), false),
+        };
+        Ok(Some(FileSeen {
+            id: entry.id,
+            bytes: entry.bytes,
+            changed,
+            tells_arrival,
+        }))
     }
 
     fn move_entry(&self, from: &Path, to: &Path, kind: Move) -> Result<()> {

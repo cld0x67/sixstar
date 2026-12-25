@@ -12,6 +12,8 @@ pub enum Error {
     NamespacesForbidden { message: String },
     #[error("{0} is not a full path")]
     NotAFullPath(PathBuf),
+    #[error("{} holds a colon, which the game's start cannot pass on", .0.display())]
+    Colon(PathBuf),
     #[error("{0} does not exist")]
     Missing(PathBuf),
     #[error("{path} cannot be opened: {source}")]
@@ -20,7 +22,7 @@ pub enum Error {
     Protected { folder: PathBuf, protected: PathBuf },
     #[error("{folder} and {other} overlap, and the game may write one of them")]
     Overlap { folder: PathBuf, other: PathBuf },
-    #[error("the variable {0:?} is not on the list of those the game may get")]
+    #[error("{}", crate::engine::list::refused_variable(&.0.to_string_lossy()))]
     Variable(OsString),
     #[error("{0} is no Wayland socket")]
     NoWaylandSocket(PathBuf),

@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 
+use super::pages::text;
 use super::screen::{Event, Game, Group, LogLines, LogText, Logs, PlayTime, ReportState, Screen};
 use super::view::{TITLE_END, printable, replace};
 use super::words;
@@ -16,8 +17,8 @@ use crate::engine::state::history::Ending;
 use crate::engine::state::{self, history};
 use crate::markup::{EndingView, GameView, GroupView, LogsView};
 
-/// How far a run's start and its log's may lie apart: the log is made first, and a network drive
-/// has a clock of its own.
+/// How far a run's start and its log's may lie apart at most: the log is made first, and a network
+/// drive has a clock of its own.
 const JOIN_SECONDS: u64 = 120;
 
 /// One game as the Logs page lists it, with where its log and its record lie.
@@ -58,9 +59,9 @@ pub(super) fn rows(record: Option<&history::Record>, logs: &[state::PastRun]) ->
         let found = match &run.log {
             Some(name) => left.iter().position(|past| {
                 past.path.file_name().and_then(|file| file.to_str()) == Some(name.as_str())
-                    && !is_made_after(past, run.started)
+                    && !is_made_after(past, run)
             }),
-            None => closest_log(&left, run.started),
+            None => closest_log(&left, run),
         };
         let log = found.map(|index| left.remove(index).path.clone());
         rows.push(Row {
@@ -92,27 +93,36 @@ pub(super) fn rows(record: Option<&history::Record>, logs: &[state::PastRun]) ->
     rows
 }
 
-/// Whether the log was made after the run that `started` began, hence for a later one. Where the
-/// file system keeps no time of making, `past.started` is the last write and says nothing.
-fn is_made_after(past: &state::PastRun, started: u64) -> bool {
-    let latest = SystemTime::UNIX_EPOCH + Duration::from_secs(started + JOIN_SECONDS);
+/// Whether the log was made too long after `run` began to be its own, hence for a later one. Where
+/// the file system keeps no time of making, `past.started` is the last write and says nothing.
+fn is_made_after(past: &state::PastRun, run: &history::Run) -> bool {
+    let slack = match run.ending {
+        Ending::Running => JOIN_SECONDS,
+        // The next start can follow as soon as the game ended. A start is recorded in whole
+        // seconds, and the log of a game that ended at once was made in the same one.
+        Ending::ByItself | Ending::Stopped | Ending::Crashed | Ending::CutOff => {
+            run.length.clamp(1, JOIN_SECONDS)
+        }
+    };
+    let latest = SystemTime::UNIX_EPOCH + Duration::from_secs(run.started + slack);
     past.started > latest
         && fs::metadata(&past.path)
             .and_then(|log| log.created())
             .is_ok_and(|made| made > latest)
 }
 
-/// The log closest to `started`, within `JOIN_SECONDS`.
-fn closest_log(logs: &[&state::PastRun], started: u64) -> Option<usize> {
+/// The log closest to the start of `run`, within `JOIN_SECONDS`, that is not made for a later one.
+fn closest_log(logs: &[&state::PastRun], run: &history::Run) -> Option<usize> {
     logs.iter()
         .enumerate()
+        .filter(|(_, past)| !is_made_after(past, run))
         .filter_map(|(index, past)| {
             let at = past
                 .started
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .ok()?
                 .as_secs();
-            let distance = at.abs_diff(started);
+            let distance = at.abs_diff(run.started);
             (distance <= JOIN_SECONDS).then_some((distance, index))
         })
         .min_by_key(|(distance, index)| (*distance, *index))
@@ -121,7 +131,7 @@ fn closest_log(logs: &[&state::PastRun], started: u64) -> Option<usize> {
 
 fn game_of_run(run: &history::Run, has_log: bool) -> Game {
     Game {
-        started: SystemTime::UNIX_EPOCH + Duration::from_secs(run.started),
+        started: SystemTime::UNIX_EPOCH + Duration::from_secs(run.ended_at()),
         ending: Some(run.ending),
         build: run.build.name.clone(),
         version: run.build.version.clone(),
@@ -142,7 +152,7 @@ pub(super) fn play_time(record: &history::Record) -> Option<PlayTime> {
     let last = record.last()?;
     Some(PlayTime {
         total: record.total(),
-        last: SystemTime::UNIX_EPOCH + Duration::from_secs(last.started),
+        last: SystemTime::UNIX_EPOCH + Duration::from_secs(last.ended_at()),
     })
 }
 
@@ -261,6 +271,7 @@ pub(super) fn display(window: &super::AppWindow, screen: &Screen, now: SystemTim
         ReportState::Ready(report) => Some(report),
         ReportState::None | ReportState::Reading | ReportState::Unreadable => None,
     };
+    view.set_report_typing_why(text(logs.typing_report.as_deref()));
     view.set_report_ready(report.is_some());
     view.set_report_saving(report.is_some_and(|report| report.saving));
     view.set_report_note(
@@ -365,6 +376,14 @@ fn group_view(group: &Group) -> GroupView {
     ));
     let (title_start, title_end) = title_parts(&title);
     GroupView {
+        name: printable(&words::group_name(
+            &title,
+            group.count,
+            &group.highest,
+            &group.lowest,
+            &group.lines,
+        ))
+        .into(),
         title: title.into(),
         title_start: title_start.into(),
         title_end: title_end.into(),
@@ -413,6 +432,15 @@ impl Model for LogModel {
 /// Calls `report` for everything a person does on the Logs page.
 pub(super) fn on_event(window: &super::AppWindow, report: &Rc<dyn Fn(Event)>) {
     let view = window.global::<LogsView<'_>>();
+    view.on_joined(|lines, first, count| {
+        let first = usize::try_from(first).unwrap_or(0);
+        let count = usize::try_from(count).unwrap_or(0);
+        let shown: Vec<SharedString> = (first..lines.row_count())
+            .take(count)
+            .filter_map(|line| lines.row_data(line))
+            .collect();
+        shown.join("\n").into()
+    });
     view.on_pick_game({
         let report = Rc::clone(report);
         move |index: i32| {
@@ -440,5 +468,13 @@ pub(super) fn on_event(window: &super::AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_save_report({
         let report = Rc::clone(report);
         move || report(Event::SaveReport)
+    });
+    view.on_report_path({
+        let report = Rc::clone(report);
+        move |text| report(Event::ReportPath(text.to_string()))
+    });
+    view.on_stop_report_path({
+        let report = Rc::clone(report);
+        move || report(Event::StopReportPath)
     });
 }

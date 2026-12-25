@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the files for Windows into target/package/release: sixstar.exe and one zip holding the
-# program and its licence files, with the SHA-256 sums of both. What another build script put there
-# from the same commit stays.
+# program and its licence files, with the SHA-256 sums of both. What another build script put
+# there from the same commit and a clean tree stays.
 # Needs Rust with the x86_64-pc-windows-gnu target, its MinGW-w64 compiler, binutils, icoutils,
 # curl, unzip, zip and git. Installs nothing.
 set -euo pipefail # a step that failed must never end in a release
@@ -23,6 +23,25 @@ die() {
 
 say() {
     printf '==> %s\n' "$1"
+}
+
+# Stops when a cargo config file sets rustflags: cargo joins them with the flags this script gives
+# the target, and one like `target-cpu=native` would make the program fail on older processors.
+check_rustflags() {
+    local dir=$PWD home=${CARGO_HOME:-$HOME/.cargo} file
+    local files=("$home/config.toml" "$home/config")
+    while :; do
+        files+=("$dir/.cargo/config.toml" "$dir/.cargo/config")
+        [[ $dir != / ]] || break
+        dir=${dir%/*}
+        [[ -n $dir ]] || dir=/
+    done
+    for file in "${files[@]}"; do
+        if [[ -f $file ]] &&
+            grep -Eq "^[[:space:]]*[^#]*rustflags[\"']?[[:space:]]*=" "$file"; then
+            die "$file sets rustflags, which cargo would join with the target's flags: remove that setting before building"
+        fi
+    done
 }
 
 [[ $(uname -sm) == 'Linux x86_64' ]] || die "only a 64-bit x86 Linux can build these files"
@@ -50,6 +69,9 @@ fi
 . packaging/licences.sh
 # shellcheck source=packaging/release.sh
 . packaging/release.sh
+
+check_rustflags
+lock_release
 
 mingw_text=$(mingw_licence)
 
@@ -154,7 +176,11 @@ font_licences "$pkg"
 
 say "the files"
 zipname=sixstar-$version-windows-x86_64.zip
-(cd "$stage" && zip -q -r -X "$stage/release/$zipname" "$pkgname")
+# The zip holds the commit's time in UTC: this computer's local time beside the program's own UTC
+# header would tell its time zone.
+epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)} || die "git does not name the commit's time"
+find "$pkg" -exec touch -d "@$epoch" {} +
+(cd "$stage" && TZ=UTC zip -q -r -X "$stage/release/$zipname" "$pkgname")
 cp "$program" "$stage/release/sixstar.exe"
 
 say "the search for this computer's names"

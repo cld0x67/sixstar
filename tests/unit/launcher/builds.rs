@@ -249,6 +249,7 @@ fn noting_the_build(
             part: Part::Build,
             version: build.version.clone(),
             download: 0,
+            size: 0,
         }]));
     }
     Err(SetupError::Cancelled)
@@ -746,9 +747,7 @@ fn play_with_a_damaged_chosen_build_refuses_and_installing_repairs_it() {
     });
     assert_eq!(
         refused.stage,
-        Stage::Failed(
-            "Fast's files are missing or changed. Install it again on the Builds page.".into()
-        )
+        Stage::Failed("Fast's files are missing or changed. Repair it on the Builds page.".into())
     );
     let damaged = run.until("Fast still installed, an install on offer", |screen| {
         screen.builds.cards.get(1)
@@ -862,11 +861,12 @@ fn play_gets_the_chosen_build_ready_in_larps_place() {
     let Stage::Getting(getting) = getting.stage else {
         unreachable!("the screen waited for")
     };
+    // It is installed, so nothing of it is left to download and its step is done from the start.
     assert_eq!(
         getting.steps,
         [Shown {
             name: "Fast v1".to_owned(),
-            progress: Progress::Waiting,
+            progress: Progress::Done,
         }]
     );
     run.until("Play ended", |screen| {
@@ -4602,11 +4602,12 @@ fn an_installed_build_plays_offline_without_asking_any_host() {
     let Stage::Getting(getting) = getting.stage else {
         unreachable!("the screen waited for")
     };
+    // It is installed, so nothing of it is left to download and its step is done from the start.
     assert_eq!(
         getting.steps,
         [Shown {
             name: "Fast v1".to_owned(),
-            progress: Progress::Waiting,
+            progress: Progress::Done,
         }]
     );
     run.until("Play ended", |screen| {
@@ -4810,6 +4811,7 @@ fn bringing_larp(
         part: Part::Larp,
         version: files.larp.version.clone(),
         download: files.larp.size,
+        size: files.larp.size,
     }]));
     place_official(data.path(), &files.larp);
     report(setup::Event::Done { part: Part::Larp });

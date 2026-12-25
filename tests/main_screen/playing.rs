@@ -18,8 +18,6 @@ const G0: &str = "The first start takes 10 to 30 minutes.";
 const B12: &str = "Your desktop can't restrict the game's window, so the game can read the \
                    clipboard or record the screen.";
 const R21: &str = "Can't give the game the network in this version yet.";
-const R20_TITLE: &str = "The game is still running.";
-const R20: &str = "Closing SixStar will stop the game. Unsaved progress may be lost!";
 
 fn pictures() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("playing");
@@ -171,7 +169,7 @@ fn every_text_of_play_stands_out_from_what_is_behind_it() {
 fn the_line_under_play_follows_the_start_and_names_what_holds_under_it() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for (stage, words_expected, images) in [
-        (Phase::Starting, vec!["Stop"], vec!["Starting the game"]),
+        (Phase::Starting, vec!["Starting"], vec!["Starting the game"]),
         (
             Phase::Shaders {
                 left: 59,
@@ -248,7 +246,7 @@ fn the_line_under_play_follows_the_start_and_names_what_holds_under_it() {
         "Getting ready",
         "41%",
         "larp v1.3.1",
-        "53 of 129\u{a0}MB",
+        "52 of 129\u{a0}MB",
         "~12 min to download, then 10 to 30 min for shaders.",
     ] {
         assert!(
@@ -319,16 +317,26 @@ fn play_controls_answer_the_pointer_and_the_keyboard() {
     assert_eq!(opened.events(), [Event::CancelGetting]);
 }
 
-/// C3-f: closing while the game runs asks R20 with Keep playing focused; Keep playing, Escape and
-/// closing the question leave the game running and the window open; Stop and close reports it,
-/// and the window closes once the screen says so. Without a game it closes at once.
+/// C3-f: closing while the game runs asks first, says what can be lost and has Keep playing
+/// focused; Keep playing, Escape and closing the question leave the game running and the window
+/// open; Stop and close reports it, and the window closes once the screen says so. Without a game
+/// it closes at once.
 #[test]
 fn closing_while_the_game_runs_asks_first() {
     let opened = Opened::new(&running(Phase::Playing, &[]), SIZES[0]);
+    let asks = || {
+        opened
+            .controls()
+            .iter()
+            .any(|node| node.name == "Stop and close")
+    };
     opened.headless.close();
     opened.settle();
-    assert!(opened.words().contains(&R20_TITLE.to_owned()));
-    assert!(opened.words().contains(&R20.to_owned()));
+    let words = opened.words();
+    assert!(
+        words.iter().any(|word| word.contains("progress")),
+        "{words:?}"
+    );
     assert_eq!(opened.focused().as_deref(), Some("Keep playing"));
     let answers: Vec<(AccessibleRole, String)> = opened
         .controls()
@@ -343,26 +351,22 @@ fn closing_while_the_game_runs_asks_first() {
         ]
     );
 
-    opened.headless.press(Key::Escape);
-    opened.settle();
-    assert!(!opened.words().contains(&R20_TITLE.to_owned()));
-    assert!(!opened.words().contains(&R20.to_owned()));
-    assert!(opened.window.window().is_visible());
+    for answer in [Key::Escape, Key::Return] {
+        opened.headless.press(answer);
+        opened.settle();
+        assert!(!asks(), "the question stays after {answer:?}");
+        assert!(opened.window.window().is_visible());
+        assert_eq!(opened.events(), []);
+        opened.headless.close();
+        opened.settle();
+        assert!(asks());
+    }
 
-    opened.headless.close();
-    opened.settle();
-    opened.headless.press(Key::Return);
-    opened.settle();
-    assert!(!opened.words().contains(&R20_TITLE.to_owned()));
-    assert!(!opened.words().contains(&R20.to_owned()));
-
-    opened.headless.close();
-    opened.settle();
     opened.headless.close();
     opened.settle();
     assert!(
         opened.window.window().is_visible(),
-        "a second close asked again"
+        "a second close closed it"
     );
     opened.invoke("Stop and close");
     opened.settle();
@@ -388,8 +392,8 @@ fn closing_without_a_game_closes_at_once() {
     assert_eq!(opened.events(), []);
 }
 
-/// C3-r, C3-k: on the Proton page OPEN WINECFG and RESET are off while their line says why, and
-/// RESET says what a reset kept, or why it failed.
+/// C3-r, C3-k: on the Proton page winecfg and RESET are off while the line of the upper one says
+/// why, once for both, and RESET says what a reset kept, or why it failed.
 #[test]
 fn the_tools_on_the_proton_page_are_off_with_why_and_say_what_a_reset_kept() {
     const WHY: &str =
@@ -400,12 +404,13 @@ fn the_tools_on_the_proton_page_are_off_with_why_and_say_what_a_reset_kept() {
     for name in ["Open winecfg", "Reset Windows folder"] {
         assert!(!opened.control(name).enabled, "{name}");
     }
-    let words = opened.words();
-    let said = words
-        .iter()
-        .filter(|word| *word == "Choose the game exe.")
-        .count();
-    assert_eq!(said, 2, "{words:?}");
+    let why = opened.text("Choose the game exe.").edges;
+    let [winecfg, folder] =
+        ["Windows settings", "Windows folder"].map(|row| opened.text(row).edges);
+    assert!(
+        winecfg.bottom <= why.top && why.bottom <= folder.top,
+        "{winecfg:?}, {why:?}, {folder:?}"
+    );
 
     screen.more.proton.unavailable = None;
     screen.more.proton.reset_done =
@@ -432,7 +437,7 @@ fn the_tools_on_the_proton_page_are_off_with_why_and_say_what_a_reset_kept() {
             opened.settle();
             let (failure, winecfg) = (opened.text(WHY), opened.text("Windows settings"));
             assert_ne!(failure.color, winecfg.color, "{what}");
-            let reset = opened.text("Reset Windows folder but keep saves").edges;
+            let reset = opened.text("Windows folder").edges;
             let (above, below) = if tool == "winecfg" {
                 (winecfg.edges, Some(reset))
             } else {

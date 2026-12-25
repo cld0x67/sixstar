@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Value, json};
 
 use sixstar::engine::hardware::Maker;
-use sixstar::engine::state::{Profile, Settings};
+use sixstar::engine::state::{ExtraFolder, Profile, Settings};
 use sixstar::ui::{
     CopiedReport, Event, LogText, Page, Phase, PlayTime, Portal, ReportState, Stage,
 };
@@ -105,15 +105,20 @@ fn the_strip_shows_the_two_runs_added_and_the_later_start() {
         serde_json::from_slice(&fs::read(&record_path).expect("the record")).expect("JSON");
     let first_runs = first["runs"].as_array().expect("runs");
     assert_eq!(first_runs.len(), 1);
-    let (first_started, first_length) = (
+    let (first_started, first_ended, first_length) = (
         first_runs[0]["started"].as_u64().expect("start"),
+        first_runs[0]["ended"].as_u64().expect("end"),
         first_runs[0]["length"].as_u64().expect("length"),
+    );
+    assert!(
+        first_ended >= first_started + first_length,
+        "{first_runs:?}"
     );
     assert_eq!(
         closed.play_time,
         Some(PlayTime {
             total: first_length,
-            last: epoch(first_started),
+            last: epoch(first_ended),
         })
     );
 
@@ -128,18 +133,28 @@ fn the_strip_shows_the_two_runs_added_and_the_later_start() {
         serde_json::from_slice(&fs::read(&record_path).expect("the record")).expect("JSON");
     let runs = second["runs"].as_array().expect("runs");
     assert_eq!(runs.len(), 2);
-    let (second_started, second_length) = (
+    let (second_started, second_ended, second_length) = (
         runs[1]["started"].as_u64().expect("start"),
+        runs[1]["ended"].as_u64().expect("end"),
         runs[1]["length"].as_u64().expect("length"),
     );
+    assert!(second_ended >= second_started + second_length, "{runs:?}");
     assert_eq!(
         stopped.play_time,
         Some(PlayTime {
             total: first_length + second_length,
-            last: epoch(second_started),
+            last: epoch(second_ended),
         }),
-        "the two runs added, and the later run's start as the last played"
+        "the two runs added, and the later run's end as the last played"
     );
+
+    // The Logs rows count from the games' ends too.
+    run.handle(Event::OpenLogs);
+    let logs = run.until("the two games", |screen| {
+        screen.page == Page::Logs && screen.logs.games.len() == 2
+    });
+    assert_eq!(logs.logs.games[0].started, epoch(second_ended));
+    assert_eq!(logs.logs.games[1].started, epoch(first_ended));
 }
 
 /// PA1-e: switching to another data folder shows that folder's own record, in Play's strip and
@@ -842,19 +857,22 @@ fn reports(home: &Home) -> Vec<(SystemTime, String)> {
 }
 
 /// A report holds the log of its own game and no other's: once the logs were cleared a later game's
-/// log has the name of an earlier one's, and a run recorded before logs were named has its own.
+/// log has the name of an earlier one's, and a run recorded before logs were named has its own. The
+/// person's extra folders are not in it.
 #[test]
 fn a_report_holds_the_log_of_its_own_game_only() {
     const GONE: &str = "the log of this run is no longer kept.";
     let run_of =
         |started: u64, log: &str| run_json(started, 600, "larp", "v1.3.0", "High", 60.0, 40.0, log);
     let home = Home::new("history-own-log");
-    keep(&home, &picked(&home));
+    let mut settings = picked(&home);
+    settings.extra_folders = vec![ExtraFolder::new("/mnt/savanna/extras".into(), false)];
+    keep(&home, &settings);
     let logs = home.folders().data.join("logs");
     fs::create_dir_all(&logs).expect("make the logs folder");
     fs::write(
         logs.join("sixstar-run-000001.log"),
-        "the later game's line\n",
+        "the later game's line on /mnt/savanna/extras/x\n",
     )
     .expect("write a log");
     let now = SystemTime::now()
@@ -873,7 +891,12 @@ fn a_report_holds_the_log_of_its_own_game_only() {
             panic!("two games");
         };
         assert_eq!((*newer, *older), (epoch(second), epoch(first)));
-        assert_eq!(its_own.matches("the later game's line").count(), 1);
+        assert_eq!(
+            its_own
+                .matches("the later game's line on <folder>/x")
+                .count(),
+            1
+        );
         assert!(!its_own.contains(GONE));
         let (own, recent) = others
             .split_once("the last three runs' logs")
@@ -882,15 +905,33 @@ fn a_report_holds_the_log_of_its_own_game_only() {
         assert_eq!(recent.matches("the later game's line").count(), 1);
     }
 
-    // The later game could not be recorded: its log still belongs to no other.
-    put_record(
-        &home.folders().data,
-        &record(600, &[run_of(first, "sixstar-run-000001.log")]),
-    );
-    let [(_, alone)] = &reports(&home)[..] else {
-        panic!("one recorded game");
+    // The later start could not be recorded: its log still belongs to no other, however short the
+    // first game was and however soon the start followed its end.
+    let alone = |length: u64, started: u64, log: Option<&str>| {
+        let mut one = run_of(started, log.unwrap_or_default());
+        let fields = one.as_object_mut().expect("a run");
+        fields.insert("length".to_owned(), length.into());
+        if log.is_none() {
+            fields.remove("log");
+        }
+        put_record(&home.folders().data, &record(length, &[one]));
+        let [(_, report)] = &reports(&home)[..] else {
+            panic!("one recorded game");
+        };
+        report.clone()
     };
-    assert!(alone.contains(GONE) && !alone.contains("the later game's line"));
+    for length in [30, 90, 3600] {
+        for log in [Some("sixstar-run-000001.log"), None] {
+            let report = alone(length, now - length - 5, log);
+            assert!(
+                report.contains(GONE) && !report.contains("the later game's line"),
+                "{length} s, {log:?}: {report}"
+            );
+        }
+    }
+    // A game that ended at once keeps its own.
+    let report = alone(0, now, Some("sixstar-run-000001.log"));
+    assert!(!report.contains(GONE) && report.contains("the later game's line"));
 }
 
 /// Both halves joined: a record run and its log stand once, a log whose record names it by file

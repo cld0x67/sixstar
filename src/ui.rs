@@ -48,15 +48,15 @@ pub use saves::{
 pub use screen::{
     Access, AdvancedSettings, BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds,
     ChangedOption, ChangesQuestion, Choice, CopiedReport, CrashNews, Elevate, Event, ExtraFolder,
-    FolderBox, FolderSettings, Game, Getting, GraphicsControl, GraphicsForm, GraphicsKind,
-    GraphicsNotice, GraphicsRow, GraphicsSettings, Group, INTERFACE_SIZES, LastGame,
+    Faults, FolderBox, FolderSettings, Game, Getting, Given, GraphicsControl, GraphicsForm,
+    GraphicsKind, GraphicsNotice, GraphicsRow, GraphicsSettings, Group, INTERFACE_SIZES, LastGame,
     LauncherAction, LogLines, LogText, Logs, Match, ModAction, ModCard, ModTyping, ModWarning,
     Mods, More, NewLauncher, Offer, Offered, Origin, Page, Phase, Picture, Platform, PlayTime,
-    Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Readiness, Reason, Recommended, Report,
-    ReportNote, ReportState, ReportView, Running, Screen, Section, SettingFile, Slot, Source,
-    SourceKind, SourceRow, SourceSettings, Spot, Stage, SteamLine, SteamPage, Step, StorageBuild,
-    StorageClear, StorageKind, StorageLine, StoragePage, StoragePart, UntestedCard, UpdateSettings,
-    Variable, VariableRow, Which, WindowSettings,
+    Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Readiness, Reason, Recommended,
+    ReplaceQuestion, Report, ReportNote, ReportState, ReportView, Running, Screen, Section,
+    SettingFile, Slot, Source, SourceKind, SourceRow, SourceSettings, Spot, Stage, SteamLine,
+    SteamPage, Step, StorageBuild, StorageClear, StorageKind, StorageLine, StoragePage,
+    StoragePart, UntestedCard, UpdateSettings, Variable, VariableRow, Which, WindowSettings,
 };
 
 const APP_ID: &str = "io.github.uwuclxdy.sixstar";

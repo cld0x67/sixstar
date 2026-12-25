@@ -12,8 +12,8 @@ use super::tests::parts_on;
 use super::{Message, Page, Worker, mpsc};
 use crate::engine::list::Lists;
 use crate::engine::state::Folders;
-use crate::engine::update::Updates;
-use crate::ui::screen::{Choice, LogLines, ReportState, ReportView};
+use crate::engine::update::{Checked, Unanswered, Updates};
+use crate::ui::screen::{LogLines, ReportState, ReportView};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -60,10 +60,85 @@ fn view(worker: &Worker) -> &ReportView {
 fn next_saved(messages: &mpsc::Receiver<Message>) -> Message {
     loop {
         let message = messages.recv_timeout(WAIT).expect("the save's answer");
-        if matches!(message, Message::ReportSaved(..)) {
+        if matches!(message, Message::ReportSaved(..) | Message::Replace(_)) {
             return message;
         }
     }
+}
+
+/// Hands the worker how the save under way ended, or the question it asks, and gives that
+/// question's number.
+fn settle(worker: &mut Worker, messages: &mpsc::Receiver<Message>) -> Option<i32> {
+    match next_saved(messages) {
+        Message::ReportSaved(number, result) => worker.report_saved(number, result),
+        Message::Replace(replacing) => worker.ask_to_replace(*replacing),
+        _ => unreachable!("the save's answer"),
+    }
+    let question = worker.screen.replacing.as_ref();
+    question.map(|question| question.number)
+}
+
+/// A save at a typed path replaces a file only once the person agreed to lose that very one: one
+/// that came in its place since the question is asked about anew. The desktop's own window asked
+/// about what lay at the path it gives when it opened, and about nothing that came there since.
+#[test]
+fn a_save_replaces_the_file_the_person_agreed_to_lose_alone() {
+    let folder = TempDir::new().expect("a test folder");
+    let (mut worker, messages) = worker(folder.path());
+    worker.screen.page = Page::Logs;
+    let target = folder.path().join("report.zip");
+    let holds = || fs::read_to_string(&target).expect("the file");
+    let typed = target.to_str().expect("a plain path");
+    put_report(&mut worker, "the report");
+
+    fs::write(&target, "the first file").expect("a file in the way");
+    worker.report_place_typed(typed);
+    let asked = settle(&mut worker, &messages).expect("a question");
+    let question = worker.screen.replacing.as_ref().expect("a question");
+    assert_eq!(question.title, "Replace report.zip?");
+    assert!(view(&worker).saving);
+    worker.answer_replacing(asked, false);
+    assert_eq!(
+        (worker.screen.replacing.as_ref(), &*holds()),
+        (None, "the first file")
+    );
+    assert!(!view(&worker).saving && view(&worker).note.is_none());
+
+    worker.report_place_typed(typed);
+    let asked = settle(&mut worker, &messages).expect("a question");
+    fs::write(&target, "another file").expect("a file that came since");
+    worker.answer_replacing(asked, true);
+    let again = settle(&mut worker, &messages).expect("a question about the other file");
+    assert_eq!(&*holds(), "another file");
+    // An answer to the question before says nothing about this one.
+    worker.answer_replacing(asked, true);
+    assert!(worker.screen.replacing.is_some());
+    worker.answer_replacing(again, true);
+    assert_eq!(settle(&mut worker, &messages), None);
+    assert_eq!(&*holds(), "the report");
+
+    put_report(&mut worker, "the next report");
+    worker.ask_save_report();
+    fs::write(&target, "another program's").expect("a file that came behind the window");
+    worker.chosen(worker.choices, Ok(Some(target.clone())));
+    let asked = settle(&mut worker, &messages).expect("a question about that file");
+    assert_eq!(&*holds(), "another program's");
+    worker.answer_replacing(asked, false);
+
+    worker.ask_save_report();
+    let window = worker.choosing.as_mut().expect("the window to save in");
+    window.opened += Duration::from_secs(30);
+    worker.chosen(worker.choices, Ok(Some(target.clone())));
+    assert_eq!(settle(&mut worker, &messages), None);
+    assert_eq!(&*holds(), "the next report");
+
+    let left = fs::read_dir(folder.path()).expect("the folder");
+    let left = left.filter_map(|entry| Some(entry.ok()?.file_name()));
+    assert_eq!(
+        left.filter(|name| name.to_string_lossy().ends_with(".tmp"))
+            .count(),
+        0
+    );
 }
 
 /// A report stays with the game it was opened for: the save dialog writes that one, whatever the
@@ -80,7 +155,7 @@ fn a_report_stays_with_the_game_it_was_opened_for() {
     put_report(&mut worker, "the first game");
     worker.ask_save_report();
     put_report(&mut worker, "the second game");
-    worker.chosen(Choice::ReportSave, Ok(Some(target.clone())));
+    worker.chosen(worker.choices, Ok(Some(target.clone())));
     let Message::ReportSaved(number, saved) = next_saved(&messages) else {
         unreachable!("the save's answer");
     };
@@ -101,7 +176,7 @@ fn a_report_stays_with_the_game_it_was_opened_for() {
     worker.ask_save_report();
     let number = worker.report_open;
     worker.open(Page::Main);
-    worker.chosen(Choice::ReportSave, Ok(Some(target.clone())));
+    worker.chosen(worker.choices, Ok(Some(target.clone())));
     drop(next_saved(&messages));
     assert_eq!(
         fs::read_to_string(&target).expect("the report"),
@@ -109,4 +184,36 @@ fn a_report_stays_with_the_game_it_was_opened_for() {
     );
     worker.report_opened(number, Some(("late".into(), Vec::new(), true)));
     assert_eq!(worker.screen.logs.report.state, ReportState::None);
+}
+
+/// The checked time ages by the minute's tick also after a check that no server answered.
+#[test]
+fn the_checked_time_ages_after_a_check_that_no_server_answered() {
+    let folder = TempDir::new().expect("a test folder");
+    let (mut worker, _messages) = worker(folder.path());
+    worker.screen.page = Page::Settings(crate::ui::screen::Section::Updates);
+    assert!(worker.minute_left().is_none(), "nothing was checked yet");
+    worker.update_told(crate::engine::update::Event::Checked(Checked::NoAnswer {
+        daily: false,
+        hosts: vec![Unanswered {
+            host: "https://one.example/".to_owned(),
+            detail: "gone".to_owned(),
+        }],
+    }));
+    worker.show();
+    assert!(
+        worker
+            .screen
+            .more
+            .updates
+            .checked
+            .as_deref()
+            .is_some_and(|text| text.starts_with("Checked ")),
+        "{:?}",
+        worker.screen.more.updates.checked
+    );
+    assert!(
+        worker.minute_left().is_some(),
+        "the checked time never ages"
+    );
 }

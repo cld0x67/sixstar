@@ -29,11 +29,13 @@ export global Tips {
         return self.serial;
     }
 
-    /// The part of the ask `serial` moved, as in a box that scrolls.
-    public function move(serial: int, x: length, y: length) {
+    /// The part of the ask `serial` moved or changed size, as in a box that scrolls.
+    public function move(serial: int, x: length, y: length, width: length, height: length) {
         if (serial == self.serial) {
             self.x = x;
             self.y = y;
+            self.width = width;
+            self.height = height;
         }
     }
 
@@ -112,12 +114,26 @@ export component TipAsk inherits Rectangle {
     }
     changed at-x => {
         if (self.asks) {
-            Tips.move(self.serial, self.absolute-position.x, self.absolute-position.y);
+            Tips.move(self.serial, self.absolute-position.x, self.absolute-position.y,
+                self.width, self.height);
         }
     }
     changed at-y => {
         if (self.asks) {
-            Tips.move(self.serial, self.absolute-position.x, self.absolute-position.y);
+            Tips.move(self.serial, self.absolute-position.x, self.absolute-position.y,
+                self.width, self.height);
+        }
+    }
+    changed width => {
+        if (self.asks) {
+            Tips.move(self.serial, self.absolute-position.x, self.absolute-position.y,
+                self.width, self.height);
+        }
+    }
+    changed height => {
+        if (self.asks) {
+            Tips.move(self.serial, self.absolute-position.x, self.absolute-position.y,
+                self.width, self.height);
         }
     }
 }

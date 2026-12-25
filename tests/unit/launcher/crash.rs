@@ -9,7 +9,7 @@ use super::{After, Stage, Worker, mpsc, play};
 use crate::engine::launch::{KeptAwake, Outcome};
 use crate::engine::list::{Lists, Overrides};
 use crate::engine::preset::Computer;
-use crate::engine::state::Folders;
+use crate::engine::state::{ExtraFolder, Folders};
 use crate::engine::update::Updates;
 use crate::engine::watch::{Crash, Ending, Known, Verdict};
 
@@ -100,9 +100,10 @@ fn a_fix_is_offered_for_the_official_larp_alone() {
 }
 
 /// The copied report of a game started with the larp of a repository link leaves the link out,
-/// its host, owner and repository alike, and still names the version that ran.
+/// its host, owner and repository alike, and still names the version that ran. The folders the
+/// person chose stay out of it too.
 #[test]
-fn the_copied_report_leaves_the_link_out() {
+fn the_copied_report_leaves_the_link_and_the_folders_out() {
     let folder = tempfile::tempdir().expect("a test folder");
     let folders = Folders {
         config: folder.path().join("config"),
@@ -125,6 +126,7 @@ fn the_copied_report_leaves_the_link_out() {
         .sources
         .set_larp_repository(link)
         .expect("a repository link");
+    worker.more.extra_folders = vec![ExtraFolder::new("/mnt/savanna/extras".into(), true)];
     let run = Run {
         larp: "larp (forge.example/maker) v1.3.1".to_owned(),
         report_larp: "v1.3.1".to_owned(),
@@ -145,10 +147,10 @@ fn the_copied_report_leaves_the_link_out() {
         lists: None,
     };
     let mut outcome = native_crash();
-    outcome
-        .ending
-        .last_lines
-        .push("sixstar: larp from https://forge.example/maker/larp, version v1.3.1".to_owned());
+    outcome.ending.last_lines.extend([
+        "sixstar: larp from https://forge.example/maker/larp, version v1.3.1".to_owned(),
+        r"read Z:\mnt\savanna\extras\x".to_owned(),
+    ]);
     worker.after = Some(After {
         stage: Stage::Crashed(Vec::new()),
         failure: None,
@@ -168,6 +170,7 @@ fn the_copied_report_leaves_the_link_out() {
         "forge.example",
         "maker/larp",
         "https://forge.example/maker/larp",
+        "savanna",
     ] {
         assert!(!report.text.contains(hidden), "{hidden}: {}", report.text);
     }

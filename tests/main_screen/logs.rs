@@ -6,8 +6,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use sixstar::engine::state::history;
 use sixstar::ui::{
-    CopiedReport, Event, Game, Group, LogLines, LogText, Logs, Report, ReportNote, ReportState,
-    Screen,
+    CopiedReport, Event, Game, Group, LogLines, LogText, Logs, ReplaceQuestion, Report, ReportNote,
+    ReportState, Screen,
 };
 use slint::platform::Key;
 
@@ -16,9 +16,10 @@ use crate::common::tree::{DrawnText, painted, scroll_boxes};
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
-const FAULT: &str = "Internal error. Send the report from Logs.";
-const COPIED: &str = "Copied, with your user name, computer name and home folder removed where \
-                      found. Check it before sharing.";
+/// Said once a report is on the clipboard.
+const COPIED: &str = "Report copied.";
+/// What stands beside the buttons that hand a report on.
+const NOTICE: &str = "Logs can still name you. Check and clean them before sharing.";
 
 fn pictures() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
@@ -41,17 +42,21 @@ fn contrast_all(opened: &Opened, (width, height): (u16, u16), what: &str) {
     }
 }
 
+const COMPARE: &str = "Compare builds and presets";
+const BACK: &str = "Back to the games";
+
 /// The accessible name of a game of the sample, from its lines and figures.
 fn sample_name(game: &Game, first: &str, second: &str) -> String {
     screens::row_name(game, first, second)
 }
 
+/// When a game of the sample was played, as its row shows it; how it ended is a glyph beside it.
 fn sample_first(index: usize) -> &'static str {
-    [
-        "2 minutes ago - Crashed",
-        "3 hours ago - Stopped",
-        "2 days ago - Stopped",
-    ][index]
+    ["2 minutes ago", "3 hours ago", "2 days ago"][index]
+}
+
+fn sample_ending(index: usize) -> &'static str {
+    ["Crashed", "Stopped", "Stopped"][index]
 }
 
 fn sample_second(index: usize) -> &'static str {
@@ -65,13 +70,13 @@ fn sample_second(index: usize) -> &'static str {
 fn sample_row(screen: &Screen, index: usize) -> String {
     sample_name(
         &screen.logs.games[index],
-        sample_first(index),
+        &format!("{} - {}", sample_first(index), sample_ending(index)),
         sample_second(index),
     )
 }
 
-/// The first line of a game of the sixty-game sample, `index` steps of four hours and two minutes
-/// back.
+/// When a game of the sixty-game sample was played and how it ended, `index` steps of four hours
+/// and two minutes back.
 fn sixty_first(index: usize) -> String {
     let hours = index * 4 + 1;
     let when = if hours < 24 {
@@ -135,9 +140,9 @@ fn logs_page_pictures_none_one_and_sixty_games() {
         // Nothing played yet: one plain line in the list's place, no box, no COMPARE.
         opened.display(&screens::logs_none());
         save(&opened, "logs-none", (width, height));
-        opened.text("No game was started yet.");
+        opened.saying("No games");
         for absent in [
-            "Compare games",
+            COMPARE,
             "Show the log",
             "Show the report",
             "Copy report",
@@ -159,7 +164,8 @@ fn logs_page_pictures_none_one_and_sixty_games() {
         let one = screens::logs_one(now);
         opened.display(&one);
         save(&opened, "logs-one", (width, height));
-        let first = opened.text("3 hours ago - Crashed");
+        let first = opened.text("3 hours ago");
+        assert!(opened.has_glyph("Crashed"), "{what}: how it ended");
         opened.text("larp v1.3.0 - High - 14 min");
         opened.text("AVERAGE FPS");
         opened.text("LOWEST FPS");
@@ -348,17 +354,13 @@ fn game_rows_show_three_aligned_columns_without_cut_cells() {
             "{what}: the chosen second line"
         );
         assert_eq!(
-            opened.text("2 minutes ago - Crashed").color,
+            opened.text("2 minutes ago").color,
             [0x24, 0x24, 0x30],
             "{what}: the chosen first line"
         );
         // An unchosen row's text is white and quiet body; a game that never reached its world
         // has no figures.
-        assert_eq!(
-            opened.text("3 hours ago - Crashed").color,
-            [0xF9; 3],
-            "{what}"
-        );
+        assert_eq!(opened.text("3 hours ago").color, [0xF9; 3], "{what}");
         assert_eq!(
             opened.text("larp v1.3.0 - Balanced - 1 min").color,
             [0xE1, 0xDE, 0xE0],
@@ -393,8 +395,8 @@ fn game_rows_show_three_aligned_columns_without_cut_cells() {
     assert_eq!(opened.events(), [Event::PickGame(1)]);
 }
 
-/// Where a time or a name is too long for the words at the left, it is cut at its end, and the
-/// whole lines show while the pointer or the keyboard is on the row.
+/// Where the names of a build and a preset are too long for the words at the left, their line is cut
+/// at its end, and it shows whole while the pointer or the keyboard is on the row.
 #[test]
 fn a_long_line_is_cut_at_its_end_and_shows_whole_on_hover_and_focus() {
     let now = SystemTime::now();
@@ -402,11 +404,10 @@ fn a_long_line_is_cut_at_its_end_and_shows_whole_on_hover_and_focus() {
     let long_version = "v1.2.345";
     let long_preset = "Another Very Long Preset Name";
     let second = format!("{long_first} {long_version} - {long_preset} - 14 min");
-    let first = "100000000 days ago - Stopped";
     let mut screen = screens::logs(now);
     screen.logs.games = vec![screens::game(
         now,
-        0,
+        3,
         long_first,
         long_version,
         Some(long_preset),
@@ -417,10 +418,7 @@ fn a_long_line_is_cut_at_its_end_and_shows_whole_on_hover_and_focus() {
         Some(history::Ending::Stopped),
         true,
     )];
-    screen.logs.games[0].started = now
-        .checked_sub(Duration::from_hours(2_400_000_000))
-        .expect("a time after 1970");
-    let name = screens::row_name(&screen.logs.games[0], first, &second);
+    let name = screens::row_name(&screen.logs.games[0], "3 hours ago - Stopped", &second);
     let opened = Opened::new(&screen, (760, 560));
     // The one row line drawn before any overlay is open.
     let line = |line: &str| {
@@ -448,53 +446,35 @@ fn a_long_line_is_cut_at_its_end_and_shows_whole_on_hover_and_focus() {
         opened.settle();
         let what = format!("{width}x{height}");
         save(&opened, "logs-long-line", (width, height));
-        // A time or a name too long for the words is one line cut at its end, not pieces of its
-        // beginning and its end; the columns stand clear of it.
-        let row_first = line(first);
+        // Names too long for the words are one line cut at its end, not pieces of its beginning and
+        // its end; the columns stand clear of it.
         let row_second = line(&second);
         assert!(row_second.is_cut, "{what}: the long name: {row_second:?}");
-        if width == 760 {
-            assert!(row_first.is_cut, "{what}: the long time: {row_first:?}");
-        } else {
-            assert!(
-                !row_first.is_cut,
-                "{what}: the time fits here: {row_first:?}"
-            );
-        }
-        for drawn in [&row_first, &row_second] {
-            assert!(
-                drawn.edges.right <= opened.text("AVERAGE FPS").edges.left + 0.5,
-                "{what}: {drawn:?} stays clear of the columns"
-            );
-        }
-        opened.assert_tidy_in_view_cutting(&format!("long line {what}"), |text| {
-            text.text == first || text.text == second
-        });
+        assert!(
+            row_second.edges.right <= opened.text("AVERAGE FPS").edges.left + 0.5,
+            "{what}: {row_second:?} stays clear of the columns"
+        );
+        opened
+            .assert_tidy_in_view_cutting(&format!("long line {what}"), |text| text.text == second);
 
-        // Under the pointer the whole lines show, inside the window.
+        // Under the pointer the whole line shows, inside the window.
         let row = opened.control(&name).edges;
         opened.headless.point_at(row.centre());
         opened.settle();
-        for drawn in [second.as_str(), first] {
-            if drawn == first && width != 760 {
-                continue;
-            }
-            let shown = whole(drawn);
-            assert!(!shown.is_clipped, "{what}: hover: {shown:?}");
-            assert!(
-                shown.edges.left >= 0.0
-                    && shown.edges.right <= f32::from(width)
-                    && shown.edges.bottom <= f32::from(height),
-                "{what}: hover leaves the window: {shown:?}"
-            );
-        }
+        let shown = whole(&second);
+        assert!(!shown.is_clipped, "{what}: hover: {shown:?}");
+        assert!(
+            shown.edges.left >= 0.0
+                && shown.edges.right <= f32::from(width)
+                && shown.edges.bottom <= f32::from(height),
+            "{what}: hover leaves the window: {shown:?}"
+        );
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
-        // The row shows its cut lines alone again.
-        line(first);
+        // The row shows its cut line alone again.
         line(&second);
 
-        // Under the keyboard the whole lines show too, with the row's ring; leaving hides them.
+        // Under the keyboard the whole line shows too, with the row's ring; leaving hides it.
         opened.clear_focus();
         opened.tab_to(&name);
         opened.settle();
@@ -502,12 +482,11 @@ fn a_long_line_is_cut_at_its_end_and_shows_whole_on_hover_and_focus() {
         assert!(!shown.is_clipped, "{what}: focus: {shown:?}");
         opened.clear_focus();
         opened.settle();
-        line(first);
         line(&second);
     }
 }
 
-/// The box's bar: LOG and REPORT as two small choices, COPY and SAVE at the right. A row without
+/// The box's bar: LOG and REPORT as two small choices, copy and save at the right. A row without
 /// a log opens on REPORT and says in the log's place that its log is no longer kept; a game known
 /// only by its log has no report.
 #[test]
@@ -553,18 +532,26 @@ fn a_row_without_a_log_opens_on_report_and_log_says_it_is_gone() {
     opened.invoke("Show the report");
     assert_eq!(opened.events(), [Event::ShowReport]);
 
-    // LOG says the log is no longer kept, and COPY and SAVE wait for the report.
+    // LOG says the log is no longer kept; copy and save are the report's and go with it.
+    let no_report_buttons = |what: &str| {
+        let controls = opened.controls();
+        assert!(
+            controls
+                .iter()
+                .all(|node| node.name != "Copy report" && node.name != "Save report"),
+            "{what}: {controls:?}"
+        );
+    };
     let mut gone = screen;
     gone.logs.showing_report = false;
     gone.logs.text = LogText::Gone;
     opened.display(&gone);
-    opened.text("The log of this run is no longer kept.");
+    opened.saying("no longer kept");
     assert_eq!(opened.control("Show the log").checked, Some(true));
-    assert!(!opened.control("Copy report").enabled);
-    assert!(!opened.control("Save report").enabled);
+    no_report_buttons("log gone");
     opened.assert_tidy_in_view("log gone");
 
-    // A game known only by its log has no report: REPORT, COPY and SAVE stay dimmed.
+    // A game known only by its log has no report: REPORT stays dimmed.
     let mut log_only = screens::logs_one(now);
     log_only.logs.games[0] =
         screens::game(now, 3, "", "", None, None, None, None, None, None, true);
@@ -572,8 +559,7 @@ fn a_row_without_a_log_opens_on_report_and_log_says_it_is_gone() {
     assert_eq!(opened.control("Show the log").checked, Some(true));
     assert!(opened.control("Show the log").enabled);
     assert!(!opened.control("Show the report").enabled);
-    assert!(!opened.control("Copy report").enabled);
-    assert!(!opened.control("Save report").enabled);
+    no_report_buttons("log only");
     opened.assert_tidy_in_view("log only");
 }
 
@@ -642,10 +628,7 @@ fn compare_groups_show_differences_spread_and_too_few_with_pictures() {
             2,
             "{what}: each group's count"
         );
-        opened.text(
-            "larp v1.3.0 - High is 12 FPS faster than larp v1.3.0 - Balanced (60 against 48 \
-             FPS average).",
-        );
+        opened.saying("12 FPS faster than larp v1.3.0 - Balanced");
         // The highest and lowest averages stand in the comparison's own two columns, that line up
         // above them, and no empty video-memory column stands beside them.
         let highest = opened.text("HIGHEST AVERAGE FPS").edges.right;
@@ -682,7 +665,7 @@ fn compare_groups_show_differences_spread_and_too_few_with_pictures() {
                 "{what}: {absent} in compare"
             );
         }
-        assert!(opened.control("Back to games").enabled, "{what}");
+        assert!(opened.control(BACK).enabled, "{what}");
         opened.assert_tidy_in_view(&format!("compare difference {what}"));
         contrast_all(
             &opened,
@@ -694,10 +677,7 @@ fn compare_groups_show_differences_spread_and_too_few_with_pictures() {
         let spread = screens::compare_screen(now, 4, 4, true);
         opened.display(&spread);
         save(&opened, "logs-compare-spread", (width, height));
-        opened.text(
-            "The runs spread too much to tell between larp v1.3.0 - High and larp v1.3.0 - \
-             Balanced.",
-        );
+        opened.saying("No clear difference from larp v1.3.0 - Balanced");
         assert_eq!(
             opened
                 .words()
@@ -715,11 +695,11 @@ fn compare_groups_show_differences_spread_and_too_few_with_pictures() {
         save(&opened, "logs-compare-too-few", (width, height));
         opened.text("2 sessions");
         opened.text("4 sessions");
-        opened.text("Too few runs to tell between larp v1.3.0 - High and larp v1.3.0 - Balanced.");
+        opened.saying("Too few sessions to compare with larp v1.3.0 - Balanced");
         opened.assert_tidy_in_view(&format!("compare too few {what}"));
     }
 
-    // COMPARE is dimmed below two groups and enabled with two; BACK goes back and reports it.
+    // The button that compares is there once two groups are; the same place leads back.
     let mut one = screens::logs_one(now);
     one.logs.groups = vec![Group {
         build: "larp".into(),
@@ -731,34 +711,40 @@ fn compare_groups_show_differences_spread_and_too_few_with_pictures() {
         lines: Vec::new(),
     }];
     opened.display(&one);
-    assert!(!opened.control("Compare games").enabled);
+    assert!(
+        opened.controls().iter().all(|node| node.name != COMPARE),
+        "one group has nothing to compare with"
+    );
     let ready = screens::compare_screen(now, 4, 4, false);
     let mut listed = ready.clone();
     listed.logs.comparing = false;
     opened.display(&listed);
-    let compare = opened.control("Compare games");
+    let compare = opened.control(COMPARE);
     assert!(compare.enabled);
     opened.headless.click(compare.edges.centre());
     assert_eq!(opened.events(), [Event::ToggleCompare]);
     opened.display(&ready);
-    let back = opened.control("Back to games");
+    let back = opened.control(BACK);
     opened.headless.click(back.edges.centre());
     assert_eq!(opened.events(), [Event::ToggleCompare]);
-    opened.invoke("Back to games");
+    opened.invoke(BACK);
     assert_eq!(opened.events(), [Event::ToggleCompare]);
 
-    // The keyboard reaches BACK with its ring and Enter presses it; Page Down scrolls the groups
-    // and Home returns to the first.
+    // The keyboard reaches the button back with its ring and Enter presses it; Page Down scrolls
+    // the groups and Home returns to the first.
     opened.headless.resize(1000, 680);
     opened.display(&ready);
     opened.clear_focus();
     opened.headless.point_at((1.0, 1.0));
     opened.settle();
     let without = opened.headless.picture(1000, 680);
-    opened.tab_to("Back to games");
+    opened.tab_to(BACK);
     opened.settle();
     let with = opened.headless.picture(1000, 680);
-    assert!(with.difference(&without).is_some(), "no ring on BACK");
+    assert!(
+        with.difference_beside(&without, opened.tip()).is_some(),
+        "no ring on the button back"
+    );
     opened.headless.press(Key::Return);
     assert_eq!(opened.events(), [Event::ToggleCompare]);
 
@@ -780,7 +766,7 @@ fn compare_groups_show_differences_spread_and_too_few_with_pictures() {
     drop(opened.headless.picture(760, 560));
     opened.clear_focus();
     opened.headless.point_at((1.0, 1.0));
-    opened.tab_to("Back to games");
+    opened.tab_to(BACK);
     opened.settle();
     for _ in 0..12 {
         opened.headless.press(Key::PageDown);
@@ -814,12 +800,7 @@ fn nothing_moves_when_a_game_is_chosen_a_report_is_made_or_compare_goes_back() {
                 .into_iter()
                 .map(|name| (name.to_owned(), opened.text(name).edges))
                 .collect();
-        for name in [
-            "Show the log",
-            "Show the report",
-            "Copy report",
-            "Save report",
-        ] {
+        for name in ["Show the log", "Show the report"] {
             items.push((name.to_owned(), opened.control(name).edges));
         }
         for row in opened.starts() {
@@ -827,6 +808,9 @@ fn nothing_moves_when_a_game_is_chosen_a_report_is_made_or_compare_goes_back() {
         }
         items
     };
+    // The two buttons that stand there while the report shows.
+    let buttons =
+        |opened: &Opened| ["Copy report", "Save report"].map(|name| opened.control(name).edges);
     let before = geometry(&opened);
 
     // Choosing a row in the middle: the same columns, box controls and row edges.
@@ -847,12 +831,13 @@ fn nothing_moves_when_a_game_is_chosen_a_report_is_made_or_compare_goes_back() {
     opened.display(&reading);
     opened.headless.point_at((1.0, 1.0));
     opened.settle();
-    opened.text("Making the report…");
+    assert!(opened.has_glyph("Making the report"));
     assert_eq!(
         geometry(&opened),
         before,
         "a report being made moved the page"
     );
+    let waiting = buttons(&opened);
     let mut ready = reading;
     ready.logs.report = screens::logs_report(now).logs.report;
     opened.display(&ready);
@@ -860,6 +845,11 @@ fn nothing_moves_when_a_game_is_chosen_a_report_is_made_or_compare_goes_back() {
     opened.settle();
     let first_line = opened.text("SixStar's report of a run.").edges;
     assert_eq!(geometry(&opened), before, "a ready report moved the page");
+    assert_eq!(
+        buttons(&opened),
+        waiting,
+        "a ready report moved its buttons"
+    );
 
     // The note under the report takes its own strip and moves nothing.
     let mut noted = ready;
@@ -874,6 +864,7 @@ fn nothing_moves_when_a_game_is_chosen_a_report_is_made_or_compare_goes_back() {
     opened.settle();
     opened.text("Report saved to ~/report.zip.");
     assert_eq!(geometry(&opened), before, "a note moved the page");
+    assert_eq!(buttons(&opened), waiting, "a note moved the buttons");
     assert_eq!(
         opened.text("SixStar's report of a run.").edges,
         first_line,
@@ -886,20 +877,16 @@ fn nothing_moves_when_a_game_is_chosen_a_report_is_made_or_compare_goes_back() {
     opened.display(&listed);
     opened.headless.point_at((1.0, 1.0));
     opened.settle();
-    let compare = opened.control("Compare games").edges;
+    let compare = opened.control(COMPARE).edges;
     let mut comparing = listed;
     comparing.logs.comparing = true;
     opened.display(&comparing);
     opened.headless.point_at((1.0, 1.0));
     opened.settle();
     assert_eq!(
-        (
-            opened.control("Back to games").edges.right,
-            opened.control("Back to games").edges.top,
-            opened.control("Back to games").edges.bottom,
-        ),
-        (compare.right, compare.top, compare.bottom),
-        "COMPARE moved when it read BACK"
+        opened.control(BACK).edges,
+        compare,
+        "the button moved as it became the one back"
     );
 
     // The list comes back as it was left: the same rows in view after COMPARE.
@@ -955,8 +942,15 @@ fn a_report_copies_once_saves_and_the_keyboard_walks_the_bar() {
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
         let what = format!("{width}x{height}");
-        opened.text("SixStar's report of a run.");
-        opened.text("Read it before you share it.");
+        let first = opened.text("SixStar's report of a run.");
+        let below = opened
+            .texts()
+            .iter()
+            .any(|drawn| drawn.text == NOTICE && drawn.edges.top > first.edges.top);
+        assert!(
+            below,
+            "{what}: the report's second line is not below its first"
+        );
         opened.text("run: 2026-12-24 14:22 UTC, 14 min, ended by itself");
         opened.text("the log of this run (sixstar-run-000001.log):");
         opened.text("the game started");
@@ -1042,7 +1036,7 @@ fn a_report_copies_once_saves_and_the_keyboard_walks_the_bar() {
         opened.headless.copied().as_deref(),
         Some("the report's text")
     );
-    opened.text(COPIED);
+    opened.saying(COPIED);
     opened.assert_tidy_in_view("copied");
     opened.display(&with_copy(
         1,
@@ -1058,7 +1052,169 @@ fn a_report_copies_once_saves_and_the_keyboard_walks_the_bar() {
         Some("the report's text")
     );
     opened.display(&screen);
-    assert!(!opened.words().iter().any(|word| word == COPIED));
+    assert!(!opened.words().iter().any(|word| word.contains(COPIED)));
+}
+
+/// Whoever hands a report on reads first that it can still name them: the notice stands whole
+/// beside COPY, on Logs and in the crash panel, before a click and after one.
+#[test]
+fn the_notice_stands_beside_copy_before_a_report_is_handed_on() {
+    let now = SystemTime::now();
+    let noted = |text: &str| {
+        let mut screen = screens::logs_report(now);
+        if let ReportState::Ready(view) = &mut screen.logs.report.state {
+            view.note = Some(ReportNote {
+                text: text.to_owned(),
+                failed: false,
+            });
+        }
+        screen
+    };
+    let mut typing = screens::logs_report(now);
+    typing.logs.typing_report = Some(
+        "The file chooser needs xdg-desktop-portal. Until it's installed, type the path.".into(),
+    );
+    let mut everything = screens::crash_with_a_step();
+    everything.no_backup =
+        Some("Not enough room for the backup. Free up space and try again.".into());
+    everything.more.advanced.sandbox_off = true;
+    let opened = Opened::new(&screens::logs_report(now), SIZES[0]);
+    for (name, screen) in [
+        ("logs", screens::logs_report(now)),
+        ("logs-saved", noted("Report saved to ~/report.zip.")),
+        ("logs-typing", typing),
+        ("crash", screens::crash()),
+        ("crash-known", screens::known_crash()),
+        ("crash-everything", everything),
+    ] {
+        for (width, height) in SIZES {
+            let what = format!("{name} at {width}x{height}");
+            opened.headless.resize(width, height);
+            opened.display(&screen);
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+            save(&opened, &format!("notice-{name}"), (width, height));
+            // The report's second line repeats the notice inside the box below it.
+            let notice = opened
+                .texts()
+                .into_iter()
+                .filter(|drawn| drawn.text == NOTICE)
+                .min_by(|a, b| a.edges.top.total_cmp(&b.edges.top))
+                .expect("the notice beside COPY");
+            assert!(
+                !notice.is_cut && !notice.is_clipped,
+                "{what}: {notice:?} is cut"
+            );
+            let copy = opened.control("Copy report").edges;
+            let below = notice.edges.top - copy.bottom;
+            assert!(
+                (-8.0..24.0).contains(&below),
+                "{what}: {notice:?} away from {copy:?}"
+            );
+            opened.assert_tidy_in_view(&what);
+            // Nor does a button's tip hide it from who is about to press.
+            for (button, tip) in [
+                ("Copy report", "Copy report"),
+                ("Save report", "Save the report as a ZIP file"),
+            ] {
+                if opened.controls().iter().all(|node| node.name != button) {
+                    continue;
+                }
+                opened.clear_focus();
+                opened.tab_to(button);
+                opened.settle();
+                opened.settle();
+                let tip = opened.text(tip).edges;
+                assert!(!tip.overlaps(notice.edges), "{what}: {button}: {tip:?}");
+            }
+        }
+    }
+}
+
+/// The question whether a save replaces a file: the safe answer has the keyboard, each answer names
+/// its question, and one that was answered is not asked again.
+#[test]
+fn a_save_asks_over_the_page_before_it_replaces_a_file() {
+    let ask = |number| Screen {
+        replacing: Some(ReplaceQuestion {
+            number,
+            title: "Replace report.zip?".into(),
+            text: "The one in ~/Documents is lost for good.".into(),
+        }),
+        ..screens::logs_report(SystemTime::now())
+    };
+    let opened = Opened::new(&screens::logs_report(SystemTime::now()), SIZES[0]);
+    for (number, answer, is_agreed) in [(1, "Keep", false), (2, "Replace", true)] {
+        opened.display(&ask(number));
+        for (width, height) in SIZES {
+            opened.headless.resize(width, height);
+            opened.settle();
+            save(&opened, "replace-question", (width, height));
+            opened.text("Replace report.zip?");
+            opened.text("The one in ~/Documents is lost for good.");
+            opened.assert_tidy_in_view(&format!("the question at {width}x{height}"));
+        }
+        assert_eq!(opened.focused().as_deref(), Some("Keep"));
+        opened.events();
+        opened.headless.click(opened.control(answer).edges.centre());
+        assert_eq!(opened.events(), [Event::AnswerReplace(number, is_agreed)]);
+        // The launcher's next screen can still hold the question.
+        opened.display(&ask(number));
+        opened.text("SixStar's report of a run.");
+        assert!(
+            !opened
+                .words()
+                .iter()
+                .any(|word| word.starts_with("Replace"))
+        );
+    }
+}
+
+/// Where no window to save in opens, the report's path is typed as on the other pages, and the
+/// keyboard goes back to SAVE once the save has ended.
+#[test]
+fn a_report_is_saved_at_a_typed_path_where_no_dialog_opens() {
+    let mut typing = screens::logs_report(SystemTime::now());
+    let opened = Opened::new(&typing, SIZES[0]);
+    typing.logs.typing_report = Some("The file chooser failed.".into());
+    opened.display(&typing);
+    assert_eq!(opened.focused().as_deref(), Some("Report path"));
+    opened.text("The file chooser failed.");
+    opened.headless.press(Key::Escape);
+    assert_eq!(opened.events(), [Event::StopReportPath]);
+
+    // The box goes, and a second try opens it anew.
+    typing.logs.typing_report = None;
+    opened.display(&typing);
+    save(&opened, "report-typing-closed", SIZES[0]);
+    assert_eq!(opened.focused().as_deref(), Some("Save report"));
+    typing.logs.typing_report = Some("The file chooser failed.".into());
+    opened.display(&typing);
+    assert_eq!(opened.focused().as_deref(), Some("Report path"));
+    opened.headless.type_text("/mnt/report.zip");
+    opened.events();
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::ReportPath("/mnt/report.zip".into())]
+    );
+    if let ReportState::Ready(view) = &mut typing.logs.report.state {
+        view.saving = true;
+    }
+    opened.display(&typing);
+    assert!(!opened.control("Save report").enabled);
+    // A file lies there, and the question takes the keyboard meanwhile.
+    typing.replacing = Some(ReplaceQuestion {
+        number: 1,
+        title: "Replace report.zip?".into(),
+        text: "The one in /mnt is lost for good.".into(),
+    });
+    opened.display(&typing);
+    assert_eq!(opened.focused().as_deref(), Some("Keep"));
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.events(), [Event::AnswerReplace(1, false)]);
+    opened.display(&screens::logs_report(SystemTime::now()));
+    assert_eq!(opened.focused().as_deref(), Some("Save report"));
 }
 
 /// PB4-b and the brief: a full history of five hundred games opens without freezing the window, a
@@ -1234,12 +1390,12 @@ fn log_that_cannot_be_read_or_is_missing_says_so() {
     let mut screen = screens::logs(SystemTime::now());
     screen.logs.text = LogText::Unreadable;
     opened.display(&screen);
-    opened.text(FAULT);
+    opened.saying("Internal error");
     opened.assert_tidy_in_view("unreadable");
 
     // No game was played yet.
     opened.display(&screens::logs_none());
-    opened.text("No game was started yet.");
+    opened.saying("No games");
     opened.assert_tidy_in_view("no games");
 }
 
@@ -1256,7 +1412,7 @@ fn lines_split_at_their_ends() {
 }
 
 /// A run the record still marks as running, and one the launcher stopped writing, each say how
-/// they ended in their first line.
+/// they ended with a glyph beside their time.
 #[test]
 fn a_running_or_cut_off_run_says_how_it_ended() {
     let now = SystemTime::now();
@@ -1290,7 +1446,9 @@ fn a_running_or_cut_off_run_says_how_it_ended() {
         ),
     ];
     let opened = Opened::new(&screen, SIZES[0]);
-    opened.text("2 minutes ago - Running");
-    opened.text("3 hours ago - Cut off");
+    for (when, ending) in [("2 minutes ago", "Running"), ("3 hours ago", "Cut off")] {
+        opened.text(when);
+        assert!(opened.has_glyph(ending), "{ending}");
+    }
     opened.assert_tidy_in_view("running and cut off");
 }

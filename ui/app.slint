@@ -1,5 +1,5 @@
 import { Size, Theme } from "theme.slint";
-import { Asking, BoxLeaving, PageTitle, Question, RailRow } from "controls.slint";
+import { Asking, BoxLeaving, PageTitle, Press, Question, RailRow } from "controls.slint";
 import { Glyphs } from "glyphs.slint";
 import { Notice } from "pieces.slint";
 import { TipLayer, Tips } from "tips.slint";
@@ -22,6 +22,7 @@ export {
 } from "main-view.slint";
 export { Tips } from "tips.slint";
 export { Asking, BoxLeaving, Question } from "controls.slint";
+export { ReplaceView } from "questions.slint";
 export { BuildCardView, BuildsView } from "builds.slint";
 export { BackupView, SavesView, SetCardView } from "saves.slint";
 export { ModCardView, ModOrigin, ModsView } from "mods.slint";
@@ -91,6 +92,23 @@ export component AppWindow inherits Window {
     changed page => { Tips.hide(); }
     changed section => { Tips.hide(); }
     changed panel => { Tips.hide(); }
+
+    /// What Escape does where nothing nearer to the keyboard takes it: it closes the tip, and
+    /// without one it leads back to Play.
+    function escape(key: string) -> EventResult {
+        if (key != Key.Escape) {
+            return reject;
+        }
+        if (Tips.shown) {
+            Tips.hide();
+            return accept;
+        }
+        if (root.page != PageView.main && !root.asking) {
+            SettingsView.back();
+            return accept;
+        }
+        reject
+    }
 
     private property <bool> opening-started;
     private property <bool> opening-skipped;
@@ -270,6 +288,10 @@ export component AppWindow inherits Window {
         visible: root.show-page;
         // Before whatever else Escape does: it takes the tip away that stands over the page.
         capture-key-pressed(event) => {
+            Press.moving = event.text == Key.Tab || event.text == Key.Backtab
+                || event.text == Key.UpArrow || event.text == Key.DownArrow
+                || event.text == Key.Home || event.text == Key.End
+                || event.text == Key.PageUp || event.text == Key.PageDown;
             if (event.text == Key.Escape && Tips.shown) {
                 Tips.hide();
                 return accept;
@@ -277,11 +299,7 @@ export component AppWindow inherits Window {
             reject
         }
         key-pressed(event) => {
-            if (event.text == Key.Escape && root.page != PageView.main && !root.asking) {
-                SettingsView.back();
-                return accept;
-            }
-            reject
+            root.escape(event.text)
         }
 
         // Around every place: a press that no control takes, Play while it is off included, ends
@@ -291,6 +309,7 @@ export component AppWindow inherits Window {
                 || SettingsView.typing != FolderBoxView.none || ModsView.typing;
             pointer-event(event) => {
                 if (event.kind == PointerEventKind.down) {
+                    Press.moving = false;
                     BoxLeaving.ask();
                 }
             }
@@ -422,15 +441,16 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Stays as long as the sandbox is off, on every place, and has nothing to close it.
+            // Stays as long as the sandbox is off, or a game runs that was started without it, on
+            // every place, and has nothing to close it.
             off := Notice {
-                visible: SettingsView.sandbox-off && MainView.sandboxed;
+                visible: MainView.sandbox-line != "";
                 x: root.left-x;
                 y: Size.at(8, 10);
                 width: root.right-end - root.left-x;
                 ground: Theme.danger;
                 glyph: Glyphs.shield-slash;
-                text: "Sandbox off: the game can read and change all your files.";
+                text: MainView.sandbox-line;
             }
 
             // On a system without the sandbox, on every place: that the game can reach the
@@ -576,13 +596,6 @@ export component AppWindow inherits Window {
         room-bottom: root.height - root.bottom-edge;
     }
 
-    if root.opened: TipLayer {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
-
     // While the window opens, a click or a key only ends the opening.
     if !root.opened: TouchArea {
         x: 0;
@@ -592,18 +605,33 @@ export component AppWindow inherits Window {
         scroll-event(event) => { accept }
     }
 
-    if !root.opened: FocusScope {
+    // Has the keyboard from the start until a control takes it, so that Escape works for a person
+    // who has used the pointer alone: a key reaches nothing while nothing has the keyboard. Neither
+    // Tab nor a click comes back to it.
+    FocusScope {
         x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
         init => {
             self.focus();
         }
         key-pressed(event) => {
-            // The page's own once the window has opened, should a key find this still there.
-            if (root.opened) {
-                return reject;
+            if (!root.opened) {
+                root.finish();
+                return accept;
             }
-            root.finish();
-            accept
+            root.escape(event.text)
         }
+    }
+
+    // Last, so that it draws over everything else and its words stand last in the tree.
+    if root.opened: TipLayer {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
     }
 }

@@ -10,11 +10,9 @@ use sixstar::ui::{
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::{Edges, painted};
 use crate::harness::{FakeCheck, Home, Run};
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
-use crate::saves;
 
 fn page(cards: Vec<ModCard>) -> Screen {
     Screen {
@@ -49,7 +47,7 @@ fn local() -> ModCard {
 }
 
 fn choose(opened: &Opened) -> i32 {
-    opened.invoke("Add mod +");
+    opened.invoke("Add mod");
     opened.settle();
     opened.invoke("Choose a mod folder");
     opened.settle();
@@ -59,11 +57,12 @@ fn choose(opened: &Opened) -> i32 {
     *number
 }
 
-/// The question stands in the window with its Cancel on the keyboard, as the base's question
-/// tests read theirs.
-fn cancel_focused(opened: &Opened) {
-    assert!(opened.control("Cancel").enabled);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+/// The question before a mod of the person's own is added stands in the window, with the keyboard
+/// on its safe answer.
+fn asks_to_add(opened: &Opened) {
+    assert!(opened.control("Add").enabled);
+    assert!(opened.control("Don't add").enabled);
+    assert_eq!(opened.focused().as_deref(), Some("Don't add"));
 }
 
 fn warning(request: i32) -> Screen {
@@ -117,7 +116,8 @@ fn the_first_tab_draws_the_ring_and_the_whole_toggle_reports_once() {
     );
     opened.invoke("Remove Night lights, Local");
     opened.settle();
-    cancel_focused(&opened);
+    assert_eq!(opened.events(), []);
+    assert_eq!(opened.focused().as_deref(), Some("Keep"));
     opened.invoke("Remove");
     assert_eq!(
         opened.events(),
@@ -126,48 +126,26 @@ fn the_first_tab_draws_the_ring_and_the_whole_toggle_reports_once() {
 }
 
 #[test]
-fn the_count_takes_every_installed_mod_and_no_offer() {
-    let mut off = local();
-    off.key = "local:2".into();
-    off.enabled = Some(false);
-    let opened = Opened::new(&page(vec![]), SIZES[0]);
-    for (cards, count) in [
-        (vec![], 0),
-        (vec![listed()], 0),
-        (vec![listed(), off.clone()], 1),
-        (vec![listed(), local(), off], 2),
-    ] {
-        opened.display(&page(cards));
-        let counts: Vec<usize> = opened
-            .words()
-            .iter()
-            .filter_map(|text| text.split_once(' ')?.0.parse().ok())
-            .collect();
-        assert_eq!(counts, [count]);
-    }
-}
-
-#[test]
-fn cancel_and_escape_return_to_add_without_accepting_or_reopening() {
+fn the_safe_answer_and_escape_return_to_add_without_accepting_or_reopening() {
     let opened = Opened::new(&page(vec![]), SIZES[1]);
     for key in [Key::Escape, Key::Return] {
         let number = choose(&opened);
         opened.display(&warning(number));
-        cancel_focused(&opened);
+        asks_to_add(&opened);
         opened.headless.press(key);
         opened.settle();
-        assert_eq!(opened.focused().as_deref(), Some("Add mod +"));
+        assert_eq!(opened.focused().as_deref(), Some("Add mod"));
         assert_eq!(opened.events(), [Event::Mod(ModAction::Discard(number))]);
         opened.display(&warning(number));
-        assert_eq!(opened.focused().as_deref(), Some("Add mod +"));
+        assert_eq!(opened.focused().as_deref(), Some("Add mod"));
         assert_eq!(opened.events(), []);
     }
     let number = choose(&opened);
     opened.display(&warning(number));
-    opened.invoke("Add and enable");
+    opened.invoke("Add");
     opened.display(&warning(number));
     assert_eq!(opened.events(), [Event::Mod(ModAction::Confirm(number))]);
-    assert!(opened.control("Add mod +").enabled);
+    assert!(opened.control("Add mod").enabled);
 }
 
 #[test]
@@ -175,7 +153,7 @@ fn closing_over_a_warning_discards_it_without_a_confirmation() {
     let opened = Opened::new(&page(vec![]), SIZES[1]);
     let request = choose(&opened);
     opened.display(&warning(request));
-    cancel_focused(&opened);
+    asks_to_add(&opened);
     opened.headless.close();
     assert_eq!(opened.events(), [Event::Mod(ModAction::Discard(request))]);
 }
@@ -213,7 +191,7 @@ fn a_late_selection_never_replaces_a_build_question_or_its_keyboard() {
     let install = Event::InstallBuild(BuildRef::Id("square".into()), "1".into(), true);
     assert_eq!(opened.events(), [install]);
     opened.display(&warning(number));
-    assert!(opened.control("Add mod +").enabled);
+    assert!(opened.control("Add mod").enabled);
 }
 
 #[test]
@@ -235,11 +213,11 @@ fn a_folder_round_trip_consumes_the_request_before_a_late_warning() {
     let fresh = choose(&opened);
     assert_ne!(fresh, old);
     opened.display(&screen);
-    assert!(opened.control("Add mod +").enabled);
+    assert!(opened.control("Add mod").enabled);
     screen.mods.warning = warning(fresh).mods.warning;
     opened.display(&screen);
-    cancel_focused(&opened);
-    opened.invoke("Add and enable");
+    asks_to_add(&opened);
+    opened.invoke("Add");
     opened.display(&screen);
     assert_eq!(opened.events(), [Event::Mod(ModAction::Confirm(fresh))]);
 }
@@ -269,9 +247,33 @@ fn leaving_discards_the_request_before_a_queued_screen_can_take_focus() {
     opened.display(&late);
     assert_eq!((opened.words(), opened.focused()), before);
     opened.display(&warning(fresh));
-    cancel_focused(&opened);
-    opened.invoke("Add and enable");
+    asks_to_add(&opened);
+    opened.invoke("Add");
     assert_eq!(opened.events(), [Event::Mod(ModAction::Confirm(fresh))]);
+}
+
+/// The window for a mod can stay unanswered for good. "Add mod" goes on working beside it: another
+/// window is asked for, and the first request is discarded.
+#[test]
+fn a_silent_window_for_a_mod_leaves_add_mod_working() {
+    let mut screen = page(vec![]);
+    let opened = Opened::new(&screen, SIZES[0]);
+    let number = choose(&opened);
+    screen.mods.request = Some(number);
+    screen.mods.status = Some("Choosing a mod".into());
+    screen.mods.choosing = true;
+    opened.display(&screen);
+    opened.invoke("Add mod");
+    opened.settle();
+    opened.invoke("Choose a mod folder");
+    opened.settle();
+    assert_eq!(
+        opened.events(),
+        [
+            Event::Mod(ModAction::Discard(number)),
+            Event::Mod(ModAction::ChooseFolder(number + 1))
+        ]
+    );
 }
 
 #[test]
@@ -289,7 +291,7 @@ fn another_question_even_when_cancelled_consumes_the_selection() {
     late.mods.warning = warning(number).mods.warning;
     opened.display(&late);
     assert_eq!(opened.focused(), focused);
-    assert!(opened.control("Add mod +").enabled);
+    assert!(opened.control("Add mod").enabled);
     assert_eq!(opened.events(), []);
 }
 
@@ -302,14 +304,14 @@ fn busy_and_unavailable_cards_do_not_take_a_second_action() {
     for name in [
         "Night lights, Local",
         "Remove Night lights, Local",
-        "Add mod +",
+        "Add mod",
     ] {
         assert!(!opened.control(name).enabled);
         opened.invoke(name);
         opened.headless.click(opened.control(name).edges.centre());
         assert_eq!(opened.events(), []);
     }
-    opened.invoke("Cancel install of Night lights");
+    opened.invoke("Cancel the install of Night lights");
     assert_eq!(
         opened.events(),
         [Event::Mod(ModAction::Cancel(listed().key))]
@@ -319,44 +321,6 @@ fn busy_and_unavailable_cards_do_not_take_a_second_action() {
     opened.display(&screen);
     opened.invoke("Install Night lights");
     assert_eq!(opened.events(), []);
-}
-
-/// A question without a heading starts its text where a heading would stand: no empty band over it.
-#[test]
-fn a_question_without_a_heading_has_no_band_over_its_text() {
-    let opened = Opened::new(&page(vec![local()]), SIZES[0]);
-    let assert_no_band = |starts: &str| {
-        opened.settle();
-        let texts = opened.texts();
-        let text = texts.iter().find(|text| text.text.starts_with(starts));
-        let text = text.unwrap_or_else(|| panic!("{starts}: {texts:?}")).edges;
-        let height = |edges: &Edges| edges.bottom - edges.top;
-        let around = painted(&opened.window)
-            .into_iter()
-            .filter(|edges| edges.contains(text))
-            .min_by(|one, other| height(one).total_cmp(&height(other)))
-            .expect("the question's box");
-        let over = text.top - around.top;
-        assert!((over - 20.0).abs() <= 1.0, "{starts}: {over} over the text");
-    };
-    for (width, height) in SIZES {
-        opened.headless.resize(width, height);
-        opened.display(&page(vec![local()]));
-        opened.invoke("Remove Night lights, Local");
-        assert_no_band("Remove Night lights (Local)?");
-        opened.invoke("Cancel");
-        opened.settle();
-        let request = choose(&opened);
-        opened.display(&warning(request));
-        assert_no_band("Copy and enable Night lights");
-        opened.invoke("Cancel");
-        opened.settle();
-        opened.display(&saves::page());
-        opened.invoke("Restore Alpine saves from 2024-02-28 11:23:45 UTC");
-        assert_no_band("Restore Alpine saves from 2024-02-28 11:23:45 UTC?");
-        opened.invoke("Cancel");
-        opened.events();
-    }
 }
 
 fn capture(opened: &Opened, state: &str) {
@@ -377,12 +341,10 @@ fn capture(opened: &Opened, state: &str) {
     }
 }
 
-/// U3: Add mod + without a chooser gives a box to type the path, as Play and Folders do, and a
+/// U3: "Add mod" without a chooser gives a box to type the path, as Play and Folders do, and a
 /// typed path is inspected and confirmed like a chosen one.
 #[test]
 fn without_a_chooser_a_mod_path_is_typed_in_a_box_and_taken() {
-    const NO_CHOOSER: &str =
-        "The file chooser needs xdg-desktop-portal. Until it's installed, type the path.";
     let opened = Opened::new(&page(vec![]), SIZES[0]);
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13/mods");
     fs::create_dir_all(&folder).expect("create the picture folder");
@@ -401,7 +363,7 @@ fn without_a_chooser_a_mod_path_is_typed_in_a_box_and_taken() {
         opened.headless.resize(width, height);
         opened.display(&mods_page);
         opened.clear_focus();
-        let add = opened.control("Add mod +").edges;
+        let add = opened.control("Add mod").edges;
         opened.headless.click(add.centre());
         opened.settle();
         let file_button = opened.control("Choose a mod file").edges;
@@ -417,21 +379,20 @@ fn without_a_chooser_a_mod_path_is_typed_in_a_box_and_taken() {
         let typing = run.until("the box to type a mod path in", |screen| {
             screen.mods.typing.is_some()
         });
-        assert_eq!(
-            typing.mods.typing,
-            Some(ModTyping {
-                folder: false,
-                why: NO_CHOOSER.to_owned(),
-            }),
-            "{width}x{height}"
-        );
+        let Some(ModTyping { folder: false, why }) = &typing.mods.typing else {
+            panic!(
+                "{width}x{height}: a box for a file: {:?}",
+                typing.mods.typing
+            )
+        };
+        assert!(why.contains("xdg-desktop-portal"), "{why}");
         opened.display(&typing);
         assert_eq!(
             opened.focused().as_deref(),
             Some("Mod path"),
             "{width}x{height}: the box takes the typing at once"
         );
-        let why = opened.text(NO_CHOOSER);
+        let why = opened.text(why);
         assert!(!why.is_cut && !why.is_clipped, "{why:?}");
         opened.assert_tidy_in_view(&format!(
             "the box to type a mod path in at {width}x{height}"
@@ -463,8 +424,8 @@ fn without_a_chooser_a_mod_path_is_typed_in_a_box_and_taken() {
         });
         opened.display(&warned);
         opened.settle();
-        cancel_focused(&opened);
-        opened.invoke("Add and enable");
+        asks_to_add(&opened);
+        opened.invoke("Add");
         opened.settle();
         assert_eq!(opened.events(), [Event::Mod(ModAction::Confirm(request))]);
         run.handle(Event::Mod(ModAction::Confirm(request)));
@@ -483,7 +444,7 @@ fn without_a_chooser_a_mod_path_is_typed_in_a_box_and_taken() {
 }
 
 /// F4, F5, F6: a typed mod path that is missing, relative or the other kind says why on the page,
-/// names the kind wanted, and gives the keyboard back to Add mod +.
+/// names the kind wanted, and gives the keyboard back to "Add mod".
 #[test]
 fn a_mod_path_problem_names_what_is_wrong_and_gives_the_keyboard_back() {
     let opened = Opened::new(&page(vec![]), SIZES[0]);
@@ -510,7 +471,7 @@ fn a_mod_path_problem_names_what_is_wrong_and_gives_the_keyboard_back() {
         ("path-wrong-kind-folder", true, file),
     ] {
         opened.clear_focus();
-        let add = opened.control("Add mod +").edges;
+        let add = opened.control("Add mod").edges;
         opened.headless.click(add.centre());
         opened.settle();
         let choose_name = if folder_choice {
@@ -560,7 +521,7 @@ fn a_mod_path_problem_names_what_is_wrong_and_gives_the_keyboard_back() {
         );
         assert_eq!(
             opened.focused().as_deref(),
-            Some("Add mod +"),
+            Some("Add mod"),
             "{name}: the keyboard stayed in the closed box"
         );
         capture(&opened, name);

@@ -154,6 +154,9 @@ pub struct Planned {
     pub version: String,
     /// The bytes still to download for it.
     pub download: u64,
+    /// The bytes it downloads when none of it is here yet: the package's size, 0 for a part that
+    /// is installed already.
+    pub size: u64,
 }
 
 /// Where everything lies after a setup, for the start.
@@ -450,7 +453,7 @@ pub fn prepare(
 /// unpacked: what the system check asks for before a start. Reads, and changes nothing.
 pub fn space_needed(data_folder: &Path, files: &Files) -> u64 {
     missing(data_folder, files)
-        .map(|package| package.size.saturating_add(package.unpacked_size))
+        .map(|package| still_needed(data_folder, package).saturating_add(package.unpacked_size))
         .fold(0, u64::saturating_add)
 }
 
@@ -458,8 +461,16 @@ pub fn space_needed(data_folder: &Path, files: &Files) -> u64 {
 /// Reads, and changes nothing.
 pub fn still_to_download(data_folder: &Path, files: &Files) -> u64 {
     missing(data_folder, files)
-        .map(|package| package.size)
+        .map(|package| still_needed(data_folder, package))
         .fold(0, u64::saturating_add)
+}
+
+/// The bytes of `package` still to download into `data_folder`: its size less the bytes of an
+/// unfinished download that [`fetch`] goes on from, and none for a complete version.
+fn still_needed(data_folder: &Path, package: &Package) -> u64 {
+    package
+        .size
+        .saturating_sub(fetch::have(data_folder, package))
 }
 
 /// The larp folder [`prepare`] makes in `data_folder` for `files`, whether it is there yet or not.
@@ -534,11 +545,8 @@ pub(crate) fn prepare_with(
         .map(|(part, package)| Planned {
             part,
             version: package.version.clone(),
-            download: if fetch::is_complete(data_folder, package) {
-                0
-            } else {
-                package.size
-            },
+            download: still_needed(data_folder, package),
+            size: package.size,
         })
         .collect();
     if let Some(build) = &files.build {
@@ -548,6 +556,7 @@ pub(crate) fn prepare_with(
                 part: Part::Build,
                 version: build.version.clone(),
                 download: 0,
+                size: 0,
             },
         );
     }
@@ -1272,9 +1281,9 @@ fn missing<'a>(data_folder: &'a Path, files: &'a Files) -> impl Iterator<Item = 
         .filter(|package| !fetch::is_complete(data_folder, package))
 }
 
-/// The packages to fetch, in the order of the work. A chosen build leaves larp's official release
-/// out.
-fn downloads(files: &Files) -> Vec<(Part, &Package)> {
+/// The packages a start with `files` fetches, in the order of the work. A chosen build leaves
+/// larp's official release out.
+pub(crate) fn downloads(files: &Files) -> Vec<(Part, &Package)> {
     let larp = match (&files.build, &files.larp) {
         (None, Some(larp)) => Some((Part::Larp, larp)),
         _ => None,
@@ -1630,11 +1639,7 @@ struct Fetcher<'a> {
 
 impl Fetcher<'_> {
     fn fetch(&mut self, part: Part, package: &Package) -> Result<PathBuf, SetupError> {
-        let had = if fetch::is_complete(self.data_folder, package) {
-            0
-        } else {
-            package.size
-        };
+        let had = still_needed(self.data_folder, package);
         let report = &mut *self.report;
         let received = &mut self.received;
         let result = fetch::fetch_with(

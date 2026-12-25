@@ -20,6 +20,13 @@ pub(crate) enum Step {
     Renamed,
     Unlink,
     Removed,
+    /// A new file is there and holds nothing of what is copied into it yet.
+    Copying,
+    /// A refusal here plays a file system without a rename that refuses a taken name.
+    #[cfg(target_os = "linux")]
+    RenameNew,
+    /// A refusal here plays a file system that gives no file a second name.
+    LinkNew,
     #[cfg(windows)]
     InUse,
 }
@@ -494,7 +501,9 @@ fn an_ancestor_swap_at_the_system_call_cannot_redirect_reads_writes_or_cleanup()
                     fs::write(old.join("saves/slot"), b"discard").unwrap();
                     old
                 }
-                Step::Renamed | Step::Removed => unreachable!(),
+                Step::Renamed | Step::Removed | Step::Copying | Step::RenameNew | Step::LinkNew => {
+                    unreachable!()
+                }
             };
             let matched = Rc::new(std::cell::Cell::new(false));
             let seen = Rc::clone(&matched);

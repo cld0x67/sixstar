@@ -2,9 +2,9 @@
 // it, and the comparison of their groups in the place of both.
 
 import { Size, Theme } from "theme.slint";
-import { Control, Hairline, Motion, Press } from "controls.slint";
+import { Control, Hairline, Motion, PathEntry, Press } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
-import { IconButton, StateGlyph } from "pieces.slint";
+import { IconButton, ShareNotice, StateGlyph } from "pieces.slint";
 import { ListView } from "graphics.slint";
 import { Scroller } from "builds.slint";
 
@@ -30,6 +30,8 @@ export struct GameView {
 
 /// One group of the comparison.
 export struct GroupView {
+    /// What a screen reader calls its row: everything the row shows.
+    name: string,
     title: string,
     title-start: string,
     title-end: string,
@@ -91,6 +93,8 @@ export global LogsView {
     in property <string> report-note;
     in property <bool> report-note-failed;
     in property <bool> report-saving;
+    /// Why the path to save the report at is typed; empty while it is not.
+    in property <string> report-typing-why;
     /// The copy whose text was last put on the clipboard.
     in-out property <int> copy-number: 0;
 
@@ -100,6 +104,21 @@ export global LogsView {
     callback toggle-compare();
     callback copy-report();
     callback save-report();
+    callback report-path(text: string);
+    callback stop-report-path();
+    /// `count` of `lines` from `first` on as one text, for a screen reader.
+    pure callback joined(lines: [string], first: int, count: int) -> string;
+}
+
+/// The lines in view of a log or a report as one text to a screen reader, over the box that draws
+/// them: a stop for each line would be thousands.
+component LinesRead inherits Rectangle {
+    in property <string> name;
+    in property <string> lines;
+
+    accessible-role: text;
+    accessible-label: root.lines;
+    accessible-description: root.name;
 }
 
 /// One of two small choices over the box: the chosen one is white with a pink bar under it.
@@ -439,6 +458,8 @@ component GroupRow inherits Rectangle {
 
     height: root.row-height + (root.item.lines.length > 0
         ? sentences.preferred-height + root.pad : 0px);
+    accessible-role: text;
+    accessible-label: root.item.name;
 
     title-measure := Text {
         visible: false;
@@ -663,7 +684,9 @@ export component LogsPage inherits Rectangle {
     private property <length> choice-gap: Size.at(6, 8);
     private property <length> line-height: 17 * Size.px;
     private property <length> report-line: 16 * Size.px;
-    private property <length> note-strip: Size.at(36, 40);
+    /// A save began from the box to type its path in: the keyboard goes back to its button once
+    /// the save has ended, after a question too.
+    private property <bool> save-hands-back;
 
     // The widest word of each heading and the widest cell of each column, measured and never
     // drawn: a heading gives way between its words so that its column stays narrow.
@@ -1040,7 +1063,7 @@ export component LogsPage inherits Rectangle {
                 }
 
                 Text {
-                    text: "No games yet";
+                    text: "No games to show";
                     color: Theme.body;
                     font-size: Size.at(14, 15);
                     letter-spacing: Theme.dashes(self.text);
@@ -1169,6 +1192,12 @@ export component LogsPage inherits Rectangle {
                     came => {
                         root.forget-row-focus();
                     }
+                    changed enabled => {
+                        if (self.enabled && root.save-hands-back) {
+                            root.save-hands-back = false;
+                            self.take-focus();
+                        }
+                    }
                 }
 
                 Hairline {
@@ -1176,6 +1205,14 @@ export component LogsPage inherits Rectangle {
                     y: root.bar-height;
                     width: parent.width;
                     strength: 18%;
+                }
+
+                notice := ShareNotice {
+                    visible: LogsView.showing-report;
+                    x: 12 * Size.px;
+                    y: root.bar-height + Size.at(6, 8);
+                    // Clear of the tips that open under the two buttons.
+                    width: copy.x - self.x - 80 * Size.px;
                 }
 
                 log-view := Scroller {
@@ -1213,6 +1250,15 @@ export component LogsPage inherits Rectangle {
                     }
                 }
 
+                if log-view.visible && LogsView.log.length > 0: LinesRead {
+                    x: log-view.x;
+                    y: log-view.y;
+                    width: log-view.width;
+                    height: log-view.height;
+                    name: "Log";
+                    lines: LogsView.joined(LogsView.log, log-view.first, log-view.shown);
+                }
+
                 if !LogsView.showing-report && LogsView.log-problem != "": Text {
                     x: 12 * Size.px;
                     y: root.bar-height + 10 * Size.px;
@@ -1239,13 +1285,13 @@ export component LogsPage inherits Rectangle {
 
                 if LogsView.showing-report && LogsView.report-reading: Spinner {
                     x: 12 * Size.px;
-                    y: root.bar-height + 12 * Size.px;
+                    y: notice.y + notice.height + 10 * Size.px;
                     name: "Making the report";
                 }
 
                 if LogsView.showing-report && LogsView.report-unreadable: Text {
                     x: 12 * Size.px;
-                    y: root.bar-height + 10 * Size.px;
+                    y: notice.y + notice.height + 8 * Size.px;
                     width: parent.width - 2 * self.x;
                     height: self.preferred-height;
                     text: "Couldn't make the report.";
@@ -1258,9 +1304,9 @@ export component LogsPage inherits Rectangle {
                 report-text := Scroller {
                     visible: LogsView.showing-report && LogsView.report-ready;
                     x: Size.surface-pixel;
-                    y: root.bar-height + Size.surface-pixel;
+                    y: notice.y + notice.height + 2 * Size.px;
                     width: parent.width - 2 * self.x - 16 * Size.px;
-                    height: max(0px, parent.height - self.y - root.note-strip);
+                    height: max(0px, parent.height - self.y - foot.height);
                     active: root.shown && LogsView.showing-report && LogsView.report-ready;
                     content-height: LogsView.report-lines.length * root.report-line + 14 * Size.px;
                     // Only the lines in view are drawn: a report can hold millions.
@@ -1288,20 +1334,73 @@ export component LogsPage inherits Rectangle {
                     }
                 }
 
-                if LogsView.showing-report && LogsView.report-ready && root.note != "": Text {
+                if report-text.visible: LinesRead {
+                    x: report-text.x;
+                    y: report-text.y;
+                    width: report-text.width;
+                    height: report-text.height;
+                    name: "Report";
+                    lines: LogsView.joined(
+                        LogsView.report-lines, report-text.first, report-text.shown);
+                }
+
+                // Under the report: the box to type a path in where no window to save in opened, or
+                // what the last copy or save left.
+                foot := Rectangle {
+                    property <bool> typing: LogsView.report-typing-why != "";
+                    property <string> words: self.typing ? LogsView.report-typing-why : root.note;
+                    property <length> pad: 8 * Size.px;
+                    property <length> entry-height: Size.at(26, 30);
+
+                    visible: LogsView.showing-report && LogsView.report-ready && self.words != "";
                     x: 12 * Size.px;
-                    y: parent.height - root.note-strip
-                        + max(0px, round((root.note-strip - self.preferred-height)
-                            / (2 * Size.px)) * Size.px);
+                    y: parent.height - self.height;
                     width: parent.width - 2 * self.x;
-                    height: self.preferred-height;
-                    text: root.note;
-                    color: LogsView.report-note-failed ? Theme.error : Theme.body;
-                    font-size: Size.at(11, 12);
-                    line-height-factor: 17 / 15.6;
-                    letter-spacing: Theme.dashes(self.text);
-                    wrap: word-wrap;
-                    accessible-live-region: AccessibleLiveness.polite;
+                    height: self.visible ? said.y + said.height + Size.at(8, 10) : 0px;
+
+                    said := Text {
+                        x: 0;
+                        y: foot.pad + (foot.typing ? foot.entry-height + 5 * Size.px : 0px);
+                        width: parent.width;
+                        height: self.preferred-height;
+                        text: foot.words;
+                        color: !foot.typing && LogsView.report-note-failed ? Theme.error : Theme.body;
+                        font-size: Size.at(11, 12);
+                        line-height-factor: 17 / 15.6;
+                        letter-spacing: Theme.dashes(self.text);
+                        wrap: word-wrap;
+                        accessible-live-region: AccessibleLiveness.polite;
+                    }
+                }
+
+                // Made anew each time it opens: the box takes the keyboard when it is made.
+                if foot.visible && foot.typing: PathEntry {
+                    x: foot.x;
+                    y: foot.y + foot.pad;
+                    width: foot.width;
+                    height: foot.entry-height;
+                    enabled: !LogsView.report-saving;
+                    name: "Choose report path";
+                    box-name: "Report path";
+                    empty: true;
+                    typing: true;
+                    typed-from: "";
+                    in-front: root.shown;
+                    awaited: true;
+                    choose => {
+                        LogsView.save-report();
+                    }
+                    typed(text) => {
+                        root.save-hands-back = true;
+                        LogsView.report-path(text);
+                    }
+                    stop-typing => {
+                        LogsView.stop-report-path();
+                    }
+                    // The field goes with its box.
+                    give-back => {
+                        save.take-focus();
+                    }
                 }
             }
 

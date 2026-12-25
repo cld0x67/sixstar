@@ -3,8 +3,8 @@
 
 import { Size, Theme } from "theme.slint";
 import {
-    Asking, Chevron, Control, Field, FittedText, FocusSpot, Hairline, Motion, PathEntry, Press,
-    Question, TextButton
+    Asking, BoxLeaving, Chevron, Control, Field, FittedText, FocusSpot, Hairline, Motion,
+    PathEntry, Press, Question, TextButton
 } from "controls.slint";
 import { Glyph, Glyphs } from "glyphs.slint";
 import { IconButton, StateGlyph } from "pieces.slint";
@@ -100,6 +100,9 @@ export component ListView inherits Rectangle {
         min(self.height, max(24 * Size.px, self.height * self.height / max(1px, self.content-height)));
     private property <int> spot: FocusSpot.serial;
 
+    /// The person moved the list, or the keyboard did as it went to a row out of view.
+    callback moved();
+
     // The compiler supplies the body: it scrolls so that `row` is wholly in view.
     public function ensure-row-visible(row: int, behavior: ScrollBehavior) { }
 
@@ -135,6 +138,7 @@ export component ListView inherits Rectangle {
 
     function scroll-to(hidden-above: length) {
         flick.content-y = -clamp(hidden-above, 0px, self.hidden-height);
+        self.moved();
     }
 
     flick := Flickable {
@@ -142,6 +146,10 @@ export component ListView inherits Rectangle {
         y: 0;
         width: parent.width + 2 * root.ring-room;
         height: parent.height;
+        // The wheel over the rows, or a finger.
+        flicked => {
+            root.moved();
+        }
         // Dragging the rows with a mouse would hold back every press for 100 ms and take a slider
         // out of the hand that wanders 8 px up or down. A finger still drags them.
         mouse-drag-pan-enabled: false;
@@ -585,6 +593,9 @@ component GraphicsRow inherits Rectangle {
     /// never reacts to it.
     in property <string> handoff-name;
     in property <bool> handoff-undo;
+    /// The box of this row's own setting holds a value nobody has taken yet, and that value.
+    in property <bool> holding-typed: false;
+    in property <string> typed-value;
     /// Why a custom row's value box refused what was typed, while it is that row's.
     in property <string> row-refusal;
     private property <bool> named-wanted: false;
@@ -593,10 +604,14 @@ component GraphicsRow inherits Rectangle {
     private property <bool> undo-focused: false;
     private property <bool> wants-named: root.named-wanted
         && root.handoff-name == root.item.name;
-    private property <bool> wants-control: root.wants-named
-        && (!root.named-wanted-undo || !root.item.undo || root.item.proton);
-    private property <bool> wants-undo: root.wants-named && root.named-wanted-undo
-        && root.item.undo && !root.item.proton;
+    /// The row has an undo button or a bin, and nothing else the keyboard can stand on.
+    private property <bool> has-secondary: (root.item.undo || root.item.remove) && !root.item.proton;
+    private property <bool> only-secondary: root.has-secondary
+        && root.item.control == GraphicsControlKind.none
+        && (root.item.kind != GraphicsRowKind.custom || root.item.dimmed);
+    private property <bool> wants-undo: root.wants-named && root.has-secondary
+        && (root.named-wanted-undo || root.only-secondary);
+    private property <bool> wants-control: root.wants-named && !root.wants-undo;
 
     callback got-focus();
     callback got-undo-focus();
@@ -608,6 +623,9 @@ component GraphicsRow inherits Rectangle {
     callback set-custom-value(name: string, value: string);
     callback remove-setting(name: string);
     callback custom-edited();
+    /// What the value box of an own setting holds and nobody has taken, and that it is gone.
+    callback custom-typed(value: string);
+    callback custom-untyped();
     callback open-custom-form();
     callback open-proton();
 
@@ -619,7 +637,7 @@ component GraphicsRow inherits Rectangle {
     }
 
     changed item => {
-        if (root.undo-focused && !(root.item.undo && !root.item.proton)) {
+        if (root.undo-focused && !root.has-secondary) {
             root.undo-focused = false;
             root.undo-gone();
         }
@@ -804,6 +822,7 @@ component GraphicsRow inherits Rectangle {
                 clicked => {
                     if (!root.in-undo-column(self.mouse-x) && !root.in-undo-column(self.pressed-x)) {
                         Press.by-pointer = true;
+                        Press.moving = false;
                         row-switch.take-focus();
                         root.set-value(root.item.name, root.item.on ? root.item.off-value : root.item.on-value);
                     }
@@ -960,6 +979,8 @@ component GraphicsRow inherits Rectangle {
         source: root.item.source;
         left-out: root.item.left_out;
         value: root.item.value;
+        holding-typed: root.holding-typed;
+        typed-value: root.typed-value;
         dimmed: root.item.dimmed;
         locked: root.locked;
         last: root.item.last;
@@ -967,6 +988,12 @@ component GraphicsRow inherits Rectangle {
         // Hidden on every other row, whose own control the keyboard is meant for.
         wanted: self.visible && (root.wanted || root.wants-control);
         secondary-wanted: self.visible && (root.undo-wanted || root.wants-undo);
+        typed(value) => {
+            root.custom-typed(value);
+        }
+        untyped => {
+            root.custom-untyped();
+        }
         submit(value) => {
             root.set-custom-value(root.item.name, value);
         }
@@ -1284,8 +1311,18 @@ component GroupChips inherits FocusScope {
                 accessible-label: "Groups";
 
                 for group[index] in root.groups: GroupChip {
+                    /// How far the row is moved with this chip in its middle.
+                    property <length> middle: self.x - (box.width - self.width) / 2;
+
                     function show-whole() {
-                        root.scroll-to(self.x - (box.width - self.width) / 2);
+                        root.scroll-to(self.middle);
+                    }
+
+                    // The window or the groups before it changed their size.
+                    changed middle => {
+                        if (self.shown) {
+                            self.show-whole();
+                        }
                     }
 
                     name: group.name;
@@ -1301,9 +1338,11 @@ component GroupChips inherits FocusScope {
                             }
                         }
                     }
+                    // One made as the shown one is no change.
                     init => {
                         if (self.shown) {
                             root.at = index;
+                            self.show-whole();
                         }
                     }
                     came => {
@@ -1398,15 +1437,14 @@ export component GraphicsSection inherits Rectangle {
     /// The keyboard is on the button that saves the changes, which goes with them.
     private property <bool> saving-focused;
     private property <bool> savable: self.own-preset && self.has-changes;
-    private property <length> ring-room: 6 * Size.px;
+    /// A glyph button at the end of a row reaches 8 px past it, and its ring stands on its edge.
+    private property <length> ring-room: 8 * Size.px;
     /// The group of the first row in view, which its chip marks; or the one a chip was pressed
-    /// for, as long as the list stands where that press left it: the last groups are too short to
-    /// reach the top.
+    /// for, until the list is moved or the keyboard goes to a row of another one: the last groups
+    /// are too short to reach the top.
     private property <string> top-group;
     private property <string> pressed-group;
-    private property <length> pressed-at;
-    private property <string> shown-group: self.pressed-group != ""
-        && abs(self.pressed-at - list.content-y) < 1px ? self.pressed-group
+    private property <string> shown-group: self.pressed-group != "" ? self.pressed-group
         : self.top-group != "" ? self.top-group
         : self.groups.length > 0 ? self.groups[0].name : "";
     /// How wide each chevron takes a click, how far inside that it is drawn, and the gap between a
@@ -1456,6 +1494,30 @@ export component GraphicsSection inherits Rectangle {
     /// Where the keyboard goes once the rows that replace a removed row are there.
     private property <string> pending-name: "";
     private property <bool> pending-undo: false;
+    /// The first of the rows the person removed one after the other that still stand here, or -1.
+    private property <int> leaving-from: -1;
+    /// The own setting whose box holds a value nobody has taken, and that value; no name for none.
+    private property <string> typed-name;
+    private property <string> typed-value;
+    private property <int> arrivals: BoxLeaving.arrivals;
+    private property <int> asks: BoxLeaving.asks;
+
+    /// Takes what was typed into an own setting's box, as Enter does.
+    function take-typed() {
+        if (self.typed-name != "") {
+            let name = self.typed-name;
+            self.typed-name = "";
+            self.set-setting-value(name, self.typed-value);
+        }
+    }
+
+    // The keyboard came to another control, or a press goes to one.
+    changed arrivals => {
+        self.take-typed();
+    }
+    changed asks => {
+        self.take-typed();
+    }
     private property <PresetFormKind> last-form: PresetFormKind.none;
     private property <bool> form-open: root.form != PresetFormKind.none;
     /// The title's buttons stand side by side, 34 px from one to the next.
@@ -1526,13 +1588,18 @@ export component GraphicsSection inherits Rectangle {
             width: parent.width;
             height: 32 * Size.px;
 
-            PresetStepper {
+            stepper := PresetStepper {
                 x: 0;
                 y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
                 width: min(Size.at(230, 290), save-button.x - 8 * Size.px);
                 arrow-size: Size.at(26, 28);
                 full-size: Size.at(16, 18);
                 least-size: Size.at(13, 14);
+                line-room: MainView.profile-line != "" && !root.form-open
+                    ? about.y + (root.own-preset && root.has-changes
+                        ? 32 * Size.px + 3 * Size.px : 0px)
+                        + profile-line-measure.height - stepper.y - stepper.height
+                    : 0px;
             }
 
             save-button := IconButton {
@@ -1567,7 +1634,9 @@ export component GraphicsSection inherits Rectangle {
                 name: "Delete preset";
                 property <bool> asking: Question.asking == Asking.delete-preset;
                 changed asking => {
-                    if (!self.asking && self.visible && self.enabled) {
+                    // Another question in the place of its own does not give the keyboard back.
+                    if (!self.asking && Question.asking == Asking.nothing
+                        && self.visible && self.enabled) {
                         self.take-focus();
                     }
                 }
@@ -1757,6 +1826,13 @@ export component GraphicsSection inherits Rectangle {
         }
     }
 
+    // The line under the preset's name as it is laid out: the star's tip stands below it.
+    profile-line-measure := Line {
+        visible: false;
+        width: parent.width;
+        text: MainView.profile-line;
+    }
+
     chips := GroupChips {
         x: 0;
         y: about.y + about.height + (about.height > 0px ? Size.at(2, 4) : 0px);
@@ -1814,6 +1890,11 @@ export component GraphicsSection inherits Rectangle {
             height: parent.height;
             active: root.in-front;
             ring-room: root.ring-room;
+            moved => {
+                root.pressed-group = "";
+                // The row that was typed in may be out of view, and gone, right after this.
+                root.take-typed();
+            }
 
             for entry[index] in root.rows: GraphicsRow {
                 x: root.ring-room;
@@ -1824,6 +1905,12 @@ export component GraphicsSection inherits Rectangle {
                 property <length> top: self.absolute-position.y - list.absolute-position.y;
                 property <bool> leads: self.top <= 8 * Size.px && self.top + self.height > 8 * Size.px;
                 property <string> group: entry.group;
+                // A row made at the top leads from its start, which is no change.
+                init => {
+                    if (self.leads) {
+                        root.top-group = entry.group;
+                    }
+                }
                 changed leads => {
                     if (self.leads) {
                         root.top-group = entry.group;
@@ -1838,6 +1925,8 @@ export component GraphicsSection inherits Rectangle {
                 undo-wanted: index == root.wanted-undo-row;
                 handoff-name: root.handoff-name;
                 handoff-undo: root.handoff-undo;
+                holding-typed: root.typed-name == entry.name;
+                typed-value: root.typed-value;
                 locked: root.locked;
                 picker-width: root.picker-width;
                 arrow-touch: root.arrow-touch;
@@ -1850,6 +1939,7 @@ export component GraphicsSection inherits Rectangle {
                 row-refusal: entry.kind == GraphicsRowKind.custom
                     && entry.name == root.row-refusal-name ? root.row-refusal-text : "";
                 got-focus => {
+                    root.leave-pressed(entry.group);
                     let by-name = root.handoff-name != "";
                     root.focused-row = index;
                     root.focused-undo = false;
@@ -1865,6 +1955,7 @@ export component GraphicsSection inherits Rectangle {
                     }
                 }
                 got-undo-focus => {
+                    root.leave-pressed(entry.group);
                     let by-name = root.handoff-name != "";
                     root.focused-row = index;
                     root.focused-undo = true;
@@ -1915,7 +2006,15 @@ export component GraphicsSection inherits Rectangle {
                     root.set-graphics(name, value);
                 }
                 set-custom-value(name, value) => {
+                    root.typed-name = "";
                     root.set-setting-value(name, value);
+                }
+                custom-typed(value) => {
+                    root.typed-name = entry.name;
+                    root.typed-value = value;
+                }
+                custom-untyped => {
+                    root.typed-name = "";
                 }
                 custom-edited => {
                     root.row-edited();
@@ -1956,7 +2055,13 @@ export component GraphicsSection inherits Rectangle {
         list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
         list.ensure-row-visible(row, ScrollBehavior.instant);
         root.pressed-group = name;
-        root.pressed-at = list.content-y;
+    }
+
+    /// The keyboard came to a row of `group`: a chip pressed for another one counts no more.
+    function leave-pressed(group: string) {
+        if (root.pressed-group != group) {
+            root.pressed-group = "";
+        }
     }
 
     changed savable => {
@@ -1989,7 +2094,8 @@ export component GraphicsSection inherits Rectangle {
 
     // The rows were replaced whole: the keyboard goes back to the stop it stood on, found by its
     // row's name in the new rows, or to what `return-to-row` picked for a row that went. The new
-    // row reads the name once in `init`, so the rows being replaced cannot take it instead.
+    // row reads the name once in `init`, so the rows being replaced cannot take it instead. A
+    // value only typed stays in its box and is not taken by the refresh.
     changed rows => {
         if (!root.in-front) {
             return;
@@ -2002,6 +2108,7 @@ export component GraphicsSection inherits Rectangle {
         root.handoff-undo = name != "" && undo;
         root.pending-name = "";
         root.pending-undo = false;
+        root.leaving-from = -1;
         root.maybe-reveal();
     }
 
@@ -2056,15 +2163,31 @@ export component GraphicsSection inherits Rectangle {
         if (row < 0 || row >= root.rows.length) {
             return;
         }
+        root.wanted-row = -1;
+        root.wanted-undo-row = -1;
+        root.leave-row(row);
+    }
+
+    /// `row` goes: the keyboard moves to the stop after it, or to the one before all rows that are
+    /// on their way out, and is remembered by its row's name for the rows that replace these.
+    function leave-row(row: int) {
+        if (root.leaving-from < 0 || row < root.leaving-from) {
+            root.leaving-from = row;
+        }
+        let next = root.rows[row].next-focus;
+        let target = next >= 0 ? next : root.rows[root.leaving-from].prev-focus;
         root.pending-name = "";
         root.pending-undo = false;
-        let next = root.rows[row].next-focus;
-        let target = next >= 0 ? next : root.rows[row].prev-focus;
         if (target >= 0 && target < root.rows.length) {
-            let target-row = root.rows[target];
-            root.pending-name = target-row.name;
-            root.pending-undo = false;
-            root.wanted-row = target;
+            // An own setting that is left out has nothing but its bin.
+            let undo = !root.has-control(target) && root.has-secondary(target);
+            root.pending-name = root.rows[target].name;
+            root.pending-undo = undo;
+            if (undo) {
+                root.wanted-undo-row = target;
+            } else {
+                root.wanted-row = target;
+            }
             list.ensure-row-visible(target, ScrollBehavior.instant);
         }
     }
@@ -2093,6 +2216,10 @@ export component GraphicsSection inherits Rectangle {
             return false;
         }
         Press.by-pointer = false;
+        // The person goes on from here, whatever a row that is on its way out had picked.
+        root.pending-name = "";
+        root.pending-undo = false;
+        root.leaving-from = -1;
         root.aim(row, undo);
         return true;
     }
@@ -2148,20 +2275,7 @@ export component GraphicsSection inherits Rectangle {
         if (!item.undo && !item.remove) {
             return;
         }
-        let next = item.next-focus;
-        let target = next >= 0 ? next : item.prev-focus;
-        if (target >= 0 && target < root.rows.length) {
-            let target_row = root.rows[target];
-            let undo = !root.has-control(target);
-            root.pending-name = target_row.name;
-            root.pending-undo = undo;
-            if (undo) {
-                root.wanted-undo-row = target;
-            } else {
-                root.wanted-row = target;
-            }
-            list.ensure-row-visible(target, ScrollBehavior.instant);
-        }
+        root.leave-row(row);
     }
 
     /// The keyboard was on a row's undo button and the new row data took it away: hand it to the

@@ -88,6 +88,8 @@ export global StorageView {
 component StorageRow inherits Rectangle {
     in property <StorageRowView> entry;
     in property <color> tint;
+    /// Its page is in front.
+    in property <bool> shown;
     callback ask-cleared();
     callback opened();
 
@@ -190,14 +192,15 @@ component StorageRow inherits Rectangle {
     if root.entry.clearable: IconButton {
         x: root.width - self.width;
         y: (root.line-height - self.height) / 2;
-        glyph: Glyphs.remove;
+        // The spinner takes its place.
+        glyph: root.entry.clearing ? "" : Glyphs.remove;
         name: "Clear " + root.entry.name;
         tip: root.entry.clear-tip;
         enabled: root.entry.clear-enabled;
         property <bool> asking: StorageView.asking;
-        // The answer gives the keyboard back here.
+        // The answer gives the keyboard back here. Leaving the page puts the question away too.
         changed asking => {
-            if (!self.asking && StorageView.rows[StorageView.asked].kind == root.entry.kind) {
+            if (!self.asking && root.shown && StorageView.rows[StorageView.asked].kind == root.entry.kind) {
                 self.take-focus();
             }
         }
@@ -220,6 +223,9 @@ component StorageRow inherits Rectangle {
 
 /// The bar and the parts of the data folder, under its path.
 export component StorageSection inherits VerticalLayout {
+    /// The section is in front.
+    in property <bool> shown;
+
     padding-top: Size.at(8, 12);
 
     Rectangle {
@@ -267,6 +273,7 @@ export component StorageSection inherits VerticalLayout {
     for row[index] in StorageView.rows: StorageRow {
         entry: row;
         tint: StorageView.tint(row.kind);
+        shown: root.shown;
         ask-cleared => {
             StorageView.asked = index;
             StorageView.asking = true;
@@ -288,6 +295,7 @@ export component StorageSection inherits VerticalLayout {
 
         if StorageView.blocked != "": Line {
             text: StorageView.blocked;
+            accessible-live-region: AccessibleLiveness.polite;
         }
     }
 }

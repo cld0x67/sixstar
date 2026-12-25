@@ -373,25 +373,6 @@ fn an_extra_folder_typed_with_parent_dirs_is_the_folder_it_leads_to() {
     );
 }
 
-/// Asks for the desktop's window with `event` until it opens: one opens at a time, so a choice
-/// asked for while the last one is still being taken in opens nothing.
-fn choose_until_asked(run: &Run, event: &Event, asked: &std::sync::mpsc::Receiver<Asked>) -> Asked {
-    for _ in 0..10 {
-        run.handle(event.clone());
-        if let Ok(asked) = asked.recv_timeout(Duration::from_secs(2)) {
-            return asked;
-        }
-    }
-    panic!("the portal was never asked");
-}
-
-/// Chooses the data folder twice: the second window opens only once the first choice was taken in.
-pub(crate) fn choose_data_folder_and_wait(run: &Run, asked: &std::sync::mpsc::Receiver<Asked>) {
-    for _ in 0..2 {
-        choose_until_asked(run, &Event::ChooseDataFolder, asked);
-    }
-}
-
 /// The portal's question for a folder, starting in `start_in`.
 fn folder_asked(title: &str, start_in: Option<&Path>) -> Asked {
     Asked {
@@ -410,10 +391,15 @@ fn change_writes_no_settings_another_launcher_holds() {
     let other = State::open(home.folders()).expect("another launcher's claim");
     let chosen = home.root.join("chosen");
     fs::create_dir_all(&chosen).expect("create the chosen folder");
-    let (mut run, _bus, asked) = with_portal(&home, &[&chosen]);
+    let mut run = Run::start(&home, &FakeCheck::default());
     let held = run.until("held", |screen| matches!(screen.stage, Stage::Blocked(_)));
-    choose_data_folder_and_wait(&run, &asked);
-    let shown = run.until("the same", |screen| screen.stage == held.stage);
+    // The folder shows nothing here: the switch after it tells that it was taken in.
+    run.handle(Event::TypedFolder(FolderBox::Data, chosen));
+    run.handle(Event::Allow(Access::Network, true));
+    let shown = run.until("the switch moved", |screen| {
+        screen.allowed.contains(&Access::Network)
+    });
+    assert_eq!(shown.stage, held.stage);
     assert_eq!(shown.more.folders.data_folder_problem, None);
     assert!(
         !home.folders().config.join("settings.json").exists(),
@@ -538,10 +524,19 @@ fn a_data_folder_another_launcher_uses_is_refused_beside_the_row() {
 #[test]
 fn choosing_the_recommended_data_folder_keeps_it_the_recommended_one() {
     let home = Home::new("recommended-chosen");
-    let (mut run, _bus, asked) = with_portal(&home, &[&home.folders().data]);
+    // The refusal of the first choice goes once the second one is taken in.
+    let file = home.file("a-file", b"text");
+    let (mut run, _bus, _asked) = with_portal(&home, &[&file, &home.folders().data]);
     checked(&mut run);
-    choose_data_folder_and_wait(&run, &asked);
-    let shown = run.until("unchanged", |screen| !screen.more.folders.changed);
+    run.handle(Event::ChooseDataFolder);
+    run.until("refused", |screen| {
+        screen.more.folders.data_folder_problem.as_deref() == Some(D2)
+    });
+    run.handle(Event::ChooseDataFolder);
+    let shown = run.until("the recommended one", |screen| {
+        screen.more.folders.data_folder_problem.is_none()
+    });
+    assert!(!shown.more.folders.changed);
     assert_eq!(shown.more.folders.data_folder, Some(home.folders().data));
     assert_eq!(home.settings().data_folder, None);
 }
@@ -554,15 +549,20 @@ fn add_folder_adds_a_read_only_folder_once() {
     for folder in [&shots, &music] {
         fs::create_dir_all(folder).expect("create the folder");
     }
-    let (mut run, _bus, asked) = with_portal(&home, &[&shots, &shots, &music]);
+    let (mut run, _bus, asked) = with_portal(&home, &[&shots, &music]);
     checked(&mut run);
-    let first = choose_until_asked(&run, &Event::AddExtraFolder, &asked);
-    assert_eq!(first, folder_asked("Extra folders", None));
+    let asked_for = || {
+        asked
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the portal was asked")
+    };
+    run.handle(Event::AddExtraFolder);
+    assert_eq!(asked_for(), folder_asked("Extra folders", None));
+    run.until("one added", |screen| screen.more.folders.extra.len() == 1);
+    run.handle(Event::TypedFolder(FolderBox::Extra, shots.clone()));
     // The next one starts where the last one added lies.
-    for _ in 0..2 {
-        let next = choose_until_asked(&run, &Event::AddExtraFolder, &asked);
-        assert_eq!(next, folder_asked("Extra folders", Some(&home.root)));
-    }
+    run.handle(Event::AddExtraFolder);
+    assert_eq!(asked_for(), folder_asked("Extra folders", Some(&home.root)));
     let shown = run.until("both added", |screen| screen.more.folders.extra.len() == 2);
     let folders: Vec<(PathBuf, bool, Option<String>)> = shown
         .more
@@ -779,6 +779,67 @@ fn extra_folders_the_sandbox_would_refuse_say_why_before_the_start() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("open it again");
 }
 
+/// A picked extra folder whose path or link target holds a colon is refused where it is picked,
+/// sandbox on or off, and a link's sentence names the target that holds the colon.
+#[test]
+fn an_extra_folder_with_a_colon_is_refused_where_it_is_picked_sandbox_on_or_off() {
+    let home = Home::new("colon-extra");
+    let target = home.root.join("disk:1/shots");
+    fs::create_dir_all(&target).expect("make the folder");
+    let link = home.root.join("shots");
+    symlink(&target, &link).expect("link the folder");
+    let mut kept = Settings::default();
+    kept.sandbox_off = true;
+    keep(&home, &kept);
+    let mut run = Run::start(&home, &FakeCheck::default());
+    run.until("Play", |screen| screen.stage == Stage::Ready);
+    let sentence = |path: &Path| {
+        format!(
+            "{} holds a colon. Choose a different folder.",
+            path.display()
+        )
+    };
+
+    // With the sandbox off, a link to a target that holds the colon names that target.
+    run.handle(Event::TypedFolder(FolderBox::Extra, link));
+    let shown = run.until("refused", |screen| {
+        screen
+            .more
+            .folders
+            .extra
+            .first()
+            .is_some_and(|folder| folder.problem.is_some())
+    });
+    assert_eq!(
+        shown.more.folders.extra[0].problem.as_deref(),
+        Some(sentence(&target).as_str())
+    );
+    assert_eq!(shown.stage, Stage::Blocked(EXTRA_FOLDER_TO_FIX.to_owned()));
+    assert!(shown.more.advanced.sandbox_off);
+
+    // With the sandbox on, the same folder is refused the same way.
+    run.handle(Event::RemoveExtraFolder(0));
+    run.until("removed", |screen| {
+        screen.more.folders.extra.is_empty() && screen.stage == Stage::Ready
+    });
+    run.handle(Event::SandboxOff(false));
+    run.until("sandbox on", |screen| !screen.more.advanced.sandbox_off);
+    run.handle(Event::TypedFolder(FolderBox::Extra, target.clone()));
+    let shown = run.until("refused", |screen| {
+        screen
+            .more
+            .folders
+            .extra
+            .first()
+            .is_some_and(|folder| folder.problem.is_some())
+    });
+    assert_eq!(
+        shown.more.folders.extra[0].problem.as_deref(),
+        Some(sentence(&target).as_str())
+    );
+    assert_eq!(shown.stage, Stage::Blocked(EXTRA_FOLDER_TO_FIX.to_owned()));
+}
+
 #[test]
 fn an_extra_folder_on_a_drive_plugged_in_later_is_judged_again_at_the_front() {
     let home = Home::new("unplugged");
@@ -980,6 +1041,42 @@ fn installed_ge_protons_are_listed_and_an_older_one_cannot_be_picked() {
     run.handle(Event::PickProton(0));
     run.until("tested", |screen| screen.more.proton.chosen == 0);
     assert_eq!(home.settings().proton, Proton::tested());
+}
+
+#[test]
+fn an_installed_proton_whose_path_holds_a_colon_cannot_be_picked() {
+    let home = Home::new("colon-proton");
+    let steam = home.root.join(".local/share/Steam/compatibilitytools.d");
+    proton(&steam.join("GE-Proton11-17"), Some(STEAM_RUNTIME_4));
+    let bad = steam.join("GE-Proton11-20:bad");
+    proton(&bad, Some(STEAM_RUNTIME_4));
+    let real_bad = fs::canonicalize(&bad).expect("the folder");
+    let real_good = fs::canonicalize(steam.join("GE-Proton11-17")).expect("the folder");
+    let sentence = format!(
+        "{} holds a colon. Move it, or pick another Proton.",
+        real_bad.display()
+    );
+
+    let mut run = Run::start(&home, &FakeCheck::default());
+    let shown = run.until("listed", |screen| screen.more.proton.builds.len() == 3);
+    assert_eq!(shown.more.proton.builds[1].name, "GE-Proton11-20:bad");
+    assert_eq!(
+        shown.more.proton.builds[1].refused.as_deref(),
+        Some(sentence.as_str())
+    );
+
+    // Picking it shows why beside it, and the tested Proton stays in use.
+    run.handle(Event::PickProton(1));
+    let shown = run.until("shown", |screen| screen.more.proton.chosen == 1);
+    assert_eq!(
+        shown.more.proton.builds[1].refused.as_deref(),
+        Some(sentence.as_str())
+    );
+    assert_eq!(home.settings().proton, Proton::tested());
+
+    run.handle(Event::PickProton(2));
+    run.until("picked", |screen| screen.more.proton.chosen == 2);
+    assert_eq!(home.settings().proton, Proton::installed(real_good));
 }
 
 #[test]

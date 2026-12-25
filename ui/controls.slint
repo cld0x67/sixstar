@@ -88,7 +88,7 @@ export component Heading inherits Text {
 }
 
 /// The question that stands in place of the page, when one does.
-export enum Asking { nothing, sandbox-off, lists-off, reset, close, install-build, remove-build, import-mod, remove-mod, delete-preset, larp-source }
+export enum Asking { nothing, sandbox-off, lists-off, reset, close, install-build, remove-build, import-mod, remove-mod, delete-preset, larp-source, replace-file }
 
 export global Question {
     in-out property <Asking> asking;
@@ -125,6 +125,10 @@ export global Question {
 /// press, as after a click.
 export global Press {
     in-out property <bool> by-pointer: true;
+    /// The last key was one that moves the keyboard from control to control: Tab, Backtab or a
+    /// list's arrow and page keys. A control the keyboard arrives at this way shows its tip at
+    /// once; one the program gives the keyboard back to waits until the person moves on.
+    in-out property <bool> moving: false;
 }
 
 /// What closes a box to type a path in that nobody pressed a key in: the box watches both counts.
@@ -208,6 +212,11 @@ export component Control {
     /// It takes the pointer and the keyboard.
     out property <bool> usable: self.enabled;
     private property <bool> by-pointer;
+    /// The keyboard came to it by `Press.moving`, not because the program gave it back: only the
+    /// first opens its tip with the ring.
+    private property <bool> tip-keyed;
+    /// The next arrival of the keyboard is `take-focus`'s, whose worth is `tip-keyed`.
+    private property <bool> took-focus;
     private property <length> ring-border: 2 * Size.px;
     /// How far the ring reaches past the part it goes around.
     private property <length> ring-reach: self.ring-gap + self.ring-border;
@@ -222,6 +231,8 @@ export component Control {
     /// after a click.
     public function take-focus() {
         root.by-pointer = Press.by-pointer;
+        root.tip-keyed = Press.moving;
+        root.took-focus = true;
         focus.focus();
     }
 
@@ -245,12 +256,21 @@ export component Control {
     // With its ring, which a box that scrolls would otherwise cut off at its edge.
     changed has-focus => {
         if (self.has-focus) {
+            // Anything but `take-focus` is the window's own Tab or Backtab: the person moved the
+            // keyboard here, so the tip opens with the ring.
+            if (!root.took-focus) {
+                root.tip-keyed = true;
+            }
+            root.took-focus = false;
             BoxLeaving.arrive();
             FocusSpot.reveal(
                 self.absolute-position.x,
                 self.absolute-position.y + self.ring-y - self.ring-reach,
                 self.ring-height + 2 * self.ring-reach);
             root.came();
+        } else {
+            root.tip-keyed = false;
+            root.took-focus = false;
         }
     }
 
@@ -272,6 +292,7 @@ export component Control {
         // Before the click does its own: a path that was typed is taken first.
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) {
+                Press.moving = false;
                 BoxLeaving.ask();
             }
         }
@@ -279,6 +300,7 @@ export component Control {
             // The next Tab goes on from here, but a ring nobody asked for stays away.
             root.by-pointer = true;
             Press.by-pointer = true;
+            Press.moving = false;
             focus.focus();
             root.activated();
         }
@@ -294,7 +316,7 @@ export component Control {
         text: root.tip;
         pointed: touch.has-hover;
         pressed: touch.pressed;
-        keyed: root.has-ring;
+        keyed: root.has-ring && root.tip-keyed;
     }
 
     focus := FocusScope {
@@ -370,6 +392,9 @@ export component Chevron inherits Path {
 export component TextBox inherits Rectangle {
     in property <string> name;
     in property <bool> enabled: true;
+    /// The keyboard is put back in the box by the program: `BoxLeaving` hears nothing of it, so a
+    /// value only typed stays in the box and is not taken by the row's refresh.
+    in-out property <bool> arrives-quietly: false;
     in-out property <string> text <=> input.text;
     out property <bool> has-focus: input.has-focus;
     /// Where the caret stands in the text, and how far the text stands left of the box.
@@ -415,7 +440,10 @@ export component TextBox inherits Rectangle {
         accessible-label: root.name;
         changed has-focus => {
             if (self.has-focus) {
-                BoxLeaving.arrive();
+                if (!root.arrives-quietly) {
+                    BoxLeaving.arrive();
+                }
+                root.arrives-quietly = false;
             }
         }
         cursor-position-changed(position) => {
@@ -567,6 +595,9 @@ export component PathEntry inherits PathField {
     in property <bool> in-front;
     /// The keyboard is on what asked for the box, which then takes it.
     in property <bool> awaited: self.has-focus;
+    /// How far its sentence, which says why there is no window to choose in, reaches below the
+    /// field: a box that opens in a list that scrolls brings it into view as well.
+    in property <length> said-below: 0px;
     private property <bool> box-focus;
     /// The last press that was one of the arrow beside the open box, as `BoxLeaving` counts them.
     private property <int> arrow-pressed: -1;
@@ -630,8 +661,8 @@ export component PathEntry inherits PathField {
         init => {
             if (root.awaited) {
                 self.take-typing();
-                FocusSpot.reveal(
-                    self.absolute-position.x, self.absolute-position.y, self.height);
+                FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y,
+                    self.height + root.said-below);
             }
             root.box-focus = self.has-focus;
             self.had-focus = self.has-focus;

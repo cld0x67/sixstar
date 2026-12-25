@@ -2563,6 +2563,41 @@ fn the_game_folder_as_the_data_folder_is_refused() {
     assert!(!game.join("instance.lock").exists());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_data_folder_with_a_colon_in_its_path_is_refused() {
+    let root = scratch("colon-data");
+    let data = root.join("disk/a:b");
+    fs::create_dir_all(&data).expect("create the data folder");
+    let mut settings = Settings::default();
+    settings.data_folder = Some(data.clone());
+    let folders = folders_with_game(&root, settings);
+
+    match open_judged(&folders) {
+        Err(StartError::DataFolder(DataFolderError::Colon { path })) => {
+            assert_eq!(path, data);
+        }
+        other => panic!("a data folder with a colon was not refused: {other:?}"),
+    }
+    assert!(
+        entries(&data).is_empty(),
+        "the refused data folder was written in"
+    );
+
+    // A link whose target holds the colon is refused too, naming the target.
+    let link = root.join("shots");
+    symlink(&data, &link).expect("link the data folder");
+    let mut settings = Settings::default();
+    settings.data_folder = Some(link);
+    let folders = folders_with_game(&root, settings);
+    match open_judged(&folders) {
+        Err(StartError::DataFolder(DataFolderError::Colon { path })) => {
+            assert_eq!(path, data);
+        }
+        other => panic!("a linked data folder with a colon was not refused: {other:?}"),
+    }
+}
+
 // A read-only folder is made with Unix modes; Windows gives a folder no mode that stops writes.
 #[cfg(unix)]
 #[test]
@@ -4530,6 +4565,71 @@ fn the_record_keeps_each_run_what_was_played_and_how_it_ended() {
         !json.contains("host.invalid") && !json.contains("user") && !json.contains("repository"),
         "{json}"
     );
+}
+
+/// A run as an older program reads the record, without the end the newer one wrote.
+#[derive(serde::Deserialize)]
+struct OldRun {
+    started: u64,
+    length: u64,
+    ending: Ending,
+    build: BuildInfo,
+    #[serde(default)]
+    preset: Option<PresetInfo>,
+}
+
+/// A run keeps when it ended beside its start: an older record without an end counts from its
+/// start, and an older program still reads a record that holds one.
+#[test]
+fn a_run_keeps_its_end_and_both_older_and_newer_programs_read_it() {
+    let root = scratch("history-end");
+    let data = claimed_data(&root, &root.join("data"));
+    let logs = data.path().join("logs");
+    fs::create_dir_all(&logs).expect("make the logs folder");
+    let old = serde_json::json!({
+        "version": 1,
+        "total": 90,
+        "runs": [{
+            "started": 1_000_000,
+            "length": 90,
+            "ending": "stopped",
+            "build": {"name": "larp", "version": "v1.3.1"},
+        }],
+    });
+    fs::write(history_file(data.path()), old.to_string()).expect("write the old record");
+    let record = Record::open(&data).expect("open the old record");
+    let run = record.last().expect("the old run");
+    assert_eq!(run.ended, None);
+    assert_eq!(
+        run.ended_at(),
+        1_000_000,
+        "an old record counts from its start"
+    );
+
+    let clock = FakeClock::new(1_100_000, true);
+    let (run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", None),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(45);
+    run.end(&Verdict::Stopped, None).expect("end the run");
+    let record = Record::open(&data).expect("open the new record");
+    let last = record.last().expect("the new run");
+    assert_eq!(last.started, 1_100_000);
+    assert_eq!(last.ended, Some(1_100_045));
+    assert_eq!(last.ended_at(), 1_100_045);
+
+    let bytes = fs::read(history_file(data.path())).expect("read the record file");
+    let file: serde_json::Value = serde_json::from_slice(&bytes).expect("the record as JSON");
+    let written = file["runs"][1].clone();
+    assert_eq!(written["ended"].as_u64(), Some(1_100_045));
+    let older: OldRun = serde_json::from_value(written).expect("an older program reads it");
+    assert_eq!((older.started, older.length), (1_100_000, 45));
+    assert_eq!(older.ending, Ending::Stopped);
+    assert_eq!(older.build.name, "larp");
+    assert!(older.preset.is_none());
 }
 
 #[test]

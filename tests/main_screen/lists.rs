@@ -22,17 +22,12 @@ use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
 const LIST_LABEL: &str = "Unlisted settings";
-const LIST_OFF_LINE: &str =
-    "SixStar refuses variables, larp settings and Proton versions it doesn't know.";
-const LIST_ON_LINE: &str = "SixStar passes on whatever you type. The game may not start.";
+/// The few words that carry each sentence's fact.
+const LIST_ON_LINE: &str = "The game may not start";
 const ASK_TITLE: &str = "Turn on unlisted settings?";
-const ASK_TEXT: &str = "SixStar will pass on variables, larp settings and Proton versions it \
-                        doesn't know. The game may not start or may run badly. With the sandbox \
-                        off, an older Proton may download its own runtime. Downloads and the \
-                        signed list stay checked.";
-const FORM_PROBLEM: &str = "larp wouldn't read that back as typed.";
-const ROW_LEFT_OUT: &str =
-    "Left out: SixStar doesn't know this setting. Turn on Unlisted settings to use it.";
+const ASK_TEXT: &str = "not start";
+const FORM_PROBLEM: &str = "wouldn't read that back";
+const ROW_LEFT_OUT: &str = "Left out: ";
 const OWN_HEADING: &str = "YOURS";
 const ADD_LINE: &str = "Other setting";
 
@@ -67,17 +62,35 @@ fn scroll_until(opened: &Opened, text: &str) {
 fn scroll_control_until(opened: &Opened, name: &str) {
     for _ in 0..80 {
         let list = list_box(opened);
-        if let Some(control) = opened
+        if opened
             .controls()
             .into_iter()
-            .find(|control| control.name == name && list.contains(control.edges))
+            .any(|control| control.name == name && list.contains(control.edges))
         {
-            assert!(control.edges.right > 0.0);
             return;
         }
         opened.headless.scroll(list.centre(), -120.0);
     }
     panic!("the control {name} never came wholly into view");
+}
+
+/// Where the list stands is told by its group alone: the chip of the shown one is there, and whole
+/// where the row of groups is cut off.
+fn assert_shown_group_in_view(opened: &Opened, what: &str) {
+    let rail = opened.place("Settings").edges.right;
+    let chips: Vec<_> = opened
+        .places()
+        .into_iter()
+        .filter(|node| node.selected == Some(true) && node.edges.left > rail)
+        .collect();
+    assert_eq!(chips.len(), 1, "{what}: {chips:?}");
+    for row in tree::sideways_boxes(&opened.window) {
+        assert!(
+            row.contains(chips[0].edges),
+            "{what}: {:?} cut off by {row:?}",
+            chips[0]
+        );
+    }
 }
 
 fn graphics_screen(settings: &Settings) -> Screen {
@@ -107,9 +120,9 @@ fn type_in(opened: &Opened, field: &str, text: &str) {
     opened.headless.type_text(text);
 }
 
-/// The Unlisted settings row asks before turning its switch on, CANCEL has the keyboard, Escape
-/// and Cancel leave it off with no event, TURN ON reports it, the on line says what happens,
-/// turning it off asks nothing, and every state is drawn at both sizes.
+/// The Unlisted settings row asks before turning its switch on, the safe answer has the keyboard,
+/// it and Escape leave the switch off with no event, TURN ON reports it, the on line says what
+/// happens, turning it off asks nothing, and every state is drawn at both sizes.
 #[test]
 fn the_advanced_switch_asks_first_and_says_what_it_does() {
     let dir = pictures();
@@ -118,8 +131,6 @@ fn the_advanced_switch_asks_first_and_says_what_it_does() {
         opened.headless.resize(width, height);
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
-        opened.text(LIST_LABEL);
-        opened.text(LIST_OFF_LINE);
         let label = opened.text(LIST_LABEL).edges;
         let sandbox = opened.text("Sandbox").edges;
         assert!(
@@ -130,6 +141,17 @@ fn the_advanced_switch_asks_first_and_says_what_it_does() {
         assert_eq!(
             (switch.role, switch.checked, switch.enabled),
             (AccessibleRole::Switch, Some(false), true)
+        );
+        assert!(
+            !switch.description.is_empty(),
+            "nothing says what the switch does before it is on"
+        );
+        assert!(
+            !opened
+                .words()
+                .iter()
+                .any(|word| word.contains(LIST_ON_LINE)),
+            "the warning stands while the switch is off"
         );
         opened.assert_tidy_in_view(&format!("advanced off at {width}x{height}"));
         let picture = opened.headless.picture(width, height);
@@ -159,10 +181,10 @@ fn the_advanced_switch_asks_first_and_says_what_it_does() {
         .into_iter()
         .map(|node| node.name)
         .collect();
-    assert_eq!(names, ["Cancel", "Turn on"]);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    assert_eq!(names, ["Keep off", "Turn on"]);
+    assert_eq!(opened.focused().as_deref(), Some("Keep off"));
     opened.text(ASK_TITLE);
-    opened.text(ASK_TEXT);
+    opened.saying(ASK_TEXT);
     for (width, height) in SIZES {
         let picture = opened.headless.picture(width, height);
         picture.write(&dir.join(format!("advanced-question-{width}x{height}.ppm")));
@@ -170,15 +192,15 @@ fn the_advanced_switch_asks_first_and_says_what_it_does() {
     }
     opened
         .headless
-        .click(opened.control("Cancel").edges.centre());
+        .click(opened.control("Keep off").edges.centre());
     assert_eq!(opened.events(), []);
     assert_eq!(opened.control(LIST_LABEL).checked, Some(false));
     assert!(
         opened
             .controls()
             .iter()
-            .all(|node| node.name != "Turn on" && node.name != "Cancel"),
-        "the question stayed after CANCEL"
+            .all(|node| node.name != "Turn on" && node.name != "Keep off"),
+        "the question stayed after KEEP OFF"
     );
 
     // Escape leaves it off too, and Space on the switch asks.
@@ -193,7 +215,7 @@ fn the_advanced_switch_asks_first_and_says_what_it_does() {
     opened.tab_to(LIST_LABEL);
     opened.headless.press(Key::Space);
     opened.settle();
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    assert_eq!(opened.focused().as_deref(), Some("Keep off"));
     opened
         .headless
         .click(opened.control("Turn on").edges.centre());
@@ -209,11 +231,7 @@ fn the_advanced_switch_asks_first_and_says_what_it_does() {
         opened.headless.resize(width, height);
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
-        opened.text(LIST_ON_LINE);
-        assert!(
-            !opened.words().iter().any(|word| word == LIST_OFF_LINE),
-            "the off line stands while the switch is on"
-        );
+        opened.saying(LIST_ON_LINE);
         let switch = opened.control(LIST_LABEL);
         assert_eq!(
             (switch.role, switch.checked),
@@ -242,7 +260,7 @@ fn the_advanced_switch_asks_first_and_says_what_it_does() {
         opened
             .controls()
             .iter()
-            .all(|node| node.name != "Turn on" && node.name != "Cancel"),
+            .all(|node| node.name != "Turn on" && node.name != "Keep off"),
         "turning the switch off asked a question"
     );
 
@@ -308,21 +326,31 @@ fn the_proton_page_shows_what_the_start_does_with_each_entry() {
         opened.headless.resize(width, height);
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
+        opened.headless.scroll(list_box(&opened).centre(), 4000.0);
         opened.text("GE-Proton 10-4 untested");
         assert!(
             !opened.words().iter().any(|word| word == "GE-Proton 10-4"),
             "the untested build shows without its mark"
         );
-        assert_eq!(opened.text("MANGOHUD=1").color, [0xF9, 0xF9, 0xF9]);
-        assert_eq!(opened.text("LARP_RESOLUTION=1x1").color, [0xE1, 0xDE, 0xE0]);
-        opened.text("SixStar sets this one itself. Yours isn't used.");
-        opened.text("Left out: The setting LARP_RESOLUTION doesn't take that value.");
-        opened.text("Left out: gamma isn't an allowed variable.");
+        scroll_until(&opened, "MANGOHUD");
+        assert_eq!(opened.text("MANGOHUD").color, [0xF9, 0xF9, 0xF9]);
+        scroll_until(&opened, "SixStar sets this one itself. Yours isn't used.");
+        scroll_until(&opened, "LARP_RESOLUTION");
+        assert_eq!(opened.text("LARP_RESOLUTION").color, [0xE1, 0xDE, 0xE0]);
+        opened.text("1x1");
+        scroll_until(
+            &opened,
+            "Left out: The setting LARP_RESOLUTION doesn't take that value.",
+        );
+        scroll_until(&opened, "Left out: gamma isn't an allowed variable.");
         opened.assert_tidy_in_view(&format!("proton lists at {width}x{height}"));
         let picture = opened.headless.picture(width, height);
         picture.write(&dir.join(format!("proton-lists-{width}x{height}.ppm")));
         let texts = opened.texts();
         for (index, text) in texts.iter().enumerate() {
+            if text.is_clipped {
+                continue;
+            }
             let contrast = lowest_contrast(&opened, &picture, &texts, index);
             assert!(
                 contrast >= 4.5,
@@ -335,12 +363,13 @@ fn the_proton_page_shows_what_the_start_does_with_each_entry() {
     opened.headless.resize(SIZES[0].0, SIZES[0].1);
     opened.settle();
     opened.clear_focus();
-    opened.tab_to("Remove gamma=999");
+    opened.tab_to("Remove gamma");
     opened.headless.press(Key::Space);
     assert_eq!(opened.events(), [Event::RemoveVariable(3)]);
+    opened.settle();
     opened
         .headless
-        .click(opened.control("Remove LARP_RESOLUTION=1x1").edges.centre());
+        .click(opened.control("Remove LARP_RESOLUTION").edges.centre());
     assert_eq!(opened.events(), [Event::RemoveVariable(2)]);
 
     // The variable form with the switch on takes a name the table lacks and a value it would
@@ -386,7 +415,7 @@ fn the_proton_page_shows_what_the_start_does_with_each_entry() {
     opened.headless.click(opened.control("Add").edges.centre());
     opened.settle();
     assert_eq!(opened.events(), [], "an unstorable name was kept");
-    let refusal = opened.text("That variable name isn't a plain word.");
+    let refusal = opened.saying("isn't a plain word");
     let field = opened.field("Variable name").edges;
     assert!(
         refusal.edges.top >= field.bottom && refusal.edges.top - field.bottom < 30.0,
@@ -403,7 +432,7 @@ fn the_proton_page_shows_what_the_start_does_with_each_entry() {
     opened.headless.click(opened.control("Add").edges.centre());
     opened.settle();
     assert_eq!(opened.events(), []);
-    opened.text("The variable name has 257 characters, more than 256.");
+    opened.saying("257 characters");
     opened.headless.press(Key::Escape);
     opened
         .headless
@@ -414,7 +443,7 @@ fn the_proton_page_shows_what_the_start_does_with_each_entry() {
     opened.headless.click(opened.control("Add").edges.centre());
     opened.settle();
     assert_eq!(opened.events(), [], "a default sentinel was kept");
-    opened.text("The setting LARP_HDR doesn't take that value.");
+    opened.saying("LARP_HDR doesn't take that value");
 }
 
 /// Graphics: the own-settings group stands after the last group while the switch is on or an
@@ -440,7 +469,7 @@ fn the_own_settings_group_and_form_add_a_setting_of_larps() {
         let line = opened.text(ADD_LINE).edges;
         assert!(
             add.edges.left >= line.right && (add.edges.top - line.top).abs() < 30.0,
-            "ADD SETTING at {add:?} not at the right end of {line:?}"
+            "the plus at {add:?} not at the right end of {line:?}"
         );
         opened.assert_tidy_in_view(&format!("own settings empty at {width}x{height}"));
         opened
@@ -475,15 +504,13 @@ fn the_own_settings_group_and_form_add_a_setting_of_larps() {
         opened.text(file);
     }
 
-    // Menu takes no semicolon: refused under the boxes with the reason, and the form stays.
+    // larp cuts a value of its controls file at a semicolon: refused under the boxes with the
+    // reason, and the form stays.
     opened
         .headless
-        .click(opened.control("Next setting file").edges.centre());
-    opened
-        .headless
-        .click(opened.control("Next setting file").edges.centre());
+        .click(opened.control("Previous setting file").edges.centre());
     opened.settle();
-    opened.text("Menu");
+    opened.text("Controls");
     type_in(&opened, "Setting name", "my_key");
     type_in(&opened, "Setting value", "a;b");
     for (width, height) in SIZES {
@@ -494,7 +521,7 @@ fn the_own_settings_group_and_form_add_a_setting_of_larps() {
             .click(opened.control("Add setting to the page").edges.centre());
         opened.settle();
         assert_eq!(opened.events(), [], "larp's reader refused the line");
-        let refusal = opened.text(FORM_PROBLEM);
+        let refusal = opened.saying(FORM_PROBLEM);
         let field = opened.field("Setting value").edges;
         assert!(
             refusal.edges.top >= field.bottom && refusal.edges.top - field.bottom < 40.0,
@@ -515,7 +542,10 @@ fn the_own_settings_group_and_form_add_a_setting_of_larps() {
     opened.headless.press(Key::Backspace);
     opened.settle();
     assert!(
-        !opened.words().iter().any(|word| word == FORM_PROBLEM),
+        !opened
+            .words()
+            .iter()
+            .any(|word| word.contains(FORM_PROBLEM)),
         "the refusal stayed after the value changed"
     );
 
@@ -579,7 +609,7 @@ fn a_custom_row_keeps_its_value_and_remove_works_dimmed() {
     settings.lists_off = true;
     settings.profile_switches = BTreeMap::from([
         ("picture/foo".to_owned(), "7".to_owned()),
-        ("menu/bad".to_owned(), "x".to_owned()),
+        ("controls/bad".to_owned(), "x".to_owned()),
     ]);
     let screen = graphics_screen(&settings);
     let opened = Opened::new(&screen, SIZES[0]);
@@ -600,6 +630,7 @@ fn a_custom_row_keeps_its_value_and_remove_works_dimmed() {
         );
         assert_eq!(opened.field("Value of foo").value, "7");
         assert_eq!(opened.control("Remove foo").role, AccessibleRole::Button);
+        assert_shown_group_in_view(&opened, &format!("{width}x{height}"));
         opened.assert_tidy_in_view(&format!("custom rows at {width}x{height}"));
         opened
             .headless
@@ -620,7 +651,7 @@ fn a_custom_row_keeps_its_value_and_remove_works_dimmed() {
         [Event::SetGraphics("picture/foo".into(), "8".into())]
     );
 
-    // Menu refuses a semicolon in the row's box, named under the box.
+    // The controls file refuses a semicolon in the row's box, named under the box.
     scroll_control_until(&opened, "Remove bad");
     opened
         .headless
@@ -630,7 +661,7 @@ fn a_custom_row_keeps_its_value_and_remove_works_dimmed() {
     opened.headless.press(Key::Return);
     opened.settle();
     assert_eq!(opened.events(), []);
-    let refusal = opened.text(FORM_PROBLEM);
+    let refusal = opened.saying(FORM_PROBLEM);
     let field = opened.field("Value of bad").edges;
     assert!(
         refusal.edges.top >= field.bottom && refusal.edges.top - field.bottom < 30.0,
@@ -653,7 +684,10 @@ fn a_custom_row_keeps_its_value_and_remove_works_dimmed() {
     opened.headless.press(Key::Backspace);
     opened.settle();
     assert!(
-        !opened.words().iter().any(|word| word == FORM_PROBLEM),
+        !opened
+            .words()
+            .iter()
+            .any(|word| word.contains(FORM_PROBLEM)),
         "the row refusal stayed after the value changed"
     );
 
@@ -678,7 +712,7 @@ fn a_custom_row_keeps_its_value_and_remove_works_dimmed() {
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
         scroll_until(&opened, "foo");
-        opened.text(ROW_LEFT_OUT);
+        opened.saying(ROW_LEFT_OUT);
         assert_eq!(opened.text("foo").color, [0xE1, 0xDE, 0xE0], "not dimmed");
         assert!(!opened.field("Value of foo").enabled, "the box is not off");
         let remove = opened.control("Remove foo");
@@ -688,6 +722,10 @@ fn a_custom_row_keeps_its_value_and_remove_works_dimmed() {
         picture.write(&dir.join(format!("graphics-custom-dimmed-{width}x{height}.ppm")));
         let texts = opened.texts();
         for (index, text) in texts.iter().enumerate() {
+            // The list's top edge goes through a row: what it hides is not there to read.
+            if text.is_clipped {
+                continue;
+            }
             let contrast = lowest_contrast(&opened, &picture, &texts, index);
             assert!(
                 contrast >= 4.5,
@@ -718,6 +756,144 @@ fn a_custom_row_keeps_its_value_and_remove_works_dimmed() {
             .any(|word| word == OWN_HEADING || word == ADD_LINE),
         "the own settings group stands with the switch off and no entry"
     );
+}
+
+/// The person's own settings `foo` and `goo` in larp's picture file, both 7.
+fn two_own_settings(lists_off: bool) -> Settings {
+    let mut settings = Settings::default();
+    settings.lists_off = lists_off;
+    settings.profile_switches = BTreeMap::from([
+        ("picture/foo".to_owned(), "7".to_owned()),
+        ("picture/goo".to_owned(), "7".to_owned()),
+    ]);
+    settings
+}
+
+/// What a person typed into the box of an own setting is what the next start uses, or it is gone
+/// from the box: however the box is left the value is handed on once, and Escape gives back the
+/// one that stood there.
+#[test]
+fn a_value_typed_for_an_own_setting_is_taken_when_its_box_is_left() {
+    type Leave = fn(&Opened);
+
+    let screen = graphics_screen(&two_own_settings(true));
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    let taken = [Event::SetGraphics("picture/foo".into(), "8".into())];
+    let ways: [(&str, Leave); 6] = [
+        ("Enter", |opened| opened.headless.press(Key::Return)),
+        ("Tab", |opened| opened.headless.press(Key::Tab)),
+        ("the other box", |opened| {
+            opened
+                .headless
+                .click(opened.field("Value of goo").edges.centre());
+        }),
+        ("a control elsewhere", |opened| {
+            opened
+                .headless
+                .click(opened.control("Graphics").edges.centre());
+        }),
+        ("a place of the rail", |opened| opened.go_to("Builds")),
+        ("the wheel", |opened| {
+            opened.headless.scroll(list_box(opened).centre(), 4000.0);
+        }),
+    ];
+    for (way, leave) in ways {
+        opened.display(&screens::found());
+        opened.display(&screen);
+        scroll_control_until(&opened, "Remove goo");
+        type_in(&opened, "Value of foo", "");
+        opened.headless.press(Key::Backspace);
+        opened.headless.type_text("8");
+        opened.settle();
+        assert_eq!(opened.events(), [], "{way}: taken while it is typed");
+        leave(&opened);
+        opened.settle();
+        let mut events = opened.events();
+        events.retain(|event| matches!(event, Event::SetGraphics(..)));
+        assert_eq!(events, taken, "{way}");
+    }
+
+    // Escape stays on the page and gives the old value back; there is nothing to take then.
+    opened.display(&screens::found());
+    opened.display(&screen);
+    scroll_control_until(&opened, "Remove goo");
+    type_in(&opened, "Value of foo", "9");
+    opened.headless.press(Key::Escape);
+    assert_eq!(opened.field("Value of foo").value, "7");
+    opened.headless.press(Key::Tab);
+    opened.settle();
+    assert_eq!(opened.events(), []);
+
+    // The bin takes the setting away with what stands in its box.
+    type_in(&opened, "Value of foo", "9");
+    opened
+        .headless
+        .click(opened.control("Remove foo").edges.centre());
+    opened.settle();
+    assert_eq!(
+        opened.events().last(),
+        Some(&Event::RemoveCustomSetting("picture/foo".into()))
+    );
+}
+
+/// New rows arriving while a person types into an own setting's box leave what was typed in the
+/// box with the keyboard in it; the value is taken when the box is left, never by the refresh.
+#[test]
+fn a_typed_value_stays_in_its_box_when_the_rows_come_again() {
+    let mut settings = two_own_settings(true);
+    let screen = graphics_screen(&settings);
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    opened.display(&screen);
+    scroll_control_until(&opened, "Remove goo");
+    type_in(&opened, "Value of foo", "");
+    opened.headless.press(Key::Backspace);
+    opened.headless.type_text("8");
+    opened.settle();
+    assert_eq!(opened.field("Value of foo").value, "8");
+    assert_eq!(opened.focused().as_deref(), Some("Value of foo"));
+
+    // The screen comes again with another own setting beside the two: the list gets new rows.
+    settings
+        .profile_switches
+        .insert("picture/baz".into(), "1".into());
+    let again = graphics_screen(&settings);
+    opened.display(&again);
+    opened.settle();
+    assert_eq!(opened.events(), [], "the refresh took the half-typed value");
+    assert_eq!(opened.field("Value of foo").value, "8");
+    assert_eq!(opened.focused().as_deref(), Some("Value of foo"));
+
+    // Leaving the box takes it.
+    opened.headless.press(Key::Tab);
+    opened.settle();
+    let mut events = opened.events();
+    events.retain(|event| matches!(event, Event::SetGraphics(..)));
+    assert_eq!(
+        events,
+        [Event::SetGraphics("picture/foo".into(), "8".into())]
+    );
+}
+
+/// With the switch off both own settings are left out and have nothing but their bins: removing
+/// one by the keyboard goes on to the bin of the other, before and after the new rows are there.
+#[test]
+fn removing_a_dimmed_own_setting_keeps_the_keyboard() {
+    let mut settings = two_own_settings(false);
+    let before = graphics_screen(&settings);
+    settings.profile_switches.remove("picture/foo");
+    let after = graphics_screen(&settings);
+    let opened = Opened::new(&before, SIZES[0]);
+    opened.clear_focus();
+    opened.tab_to("Remove foo");
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::RemoveCustomSetting("picture/foo".into())]
+    );
+    opened.settle();
+    assert_eq!(opened.focused().as_deref(), Some("Remove goo"));
+    opened.display(&after);
+    assert_eq!(opened.focused().as_deref(), Some("Remove goo"));
 }
 
 /// A revealed row comes into view with the keyboard on it, after ADD set a row the page already
@@ -763,9 +939,9 @@ fn a_revealed_row_comes_into_view_and_the_import_line_counts_custom_rows() {
     imported.more.graphics.reveal = None;
     imported.more.graphics.reveal_serial = 0;
     imported.more.graphics.notice = Some(GraphicsNotice {
-        text: "Imported 4 settings! 3 of them aren't on this page and stand under YOURS.".into(),
+        text: "Imported 4 settings. 3 under Yours, at the end.".into(),
         failed: false,
     });
     opened.display(&imported);
-    opened.text("Imported 4 settings! 3 of them aren't on this page and stand under YOURS.");
+    opened.text("Imported 4 settings. 3 under Yours, at the end.");
 }

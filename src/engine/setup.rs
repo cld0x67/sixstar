@@ -38,6 +38,7 @@ use crate::engine::builds;
 use crate::engine::fetch::{
     self, Cancel, Existing, FetchError, Kind, Package, Progress, Sha256, Step,
 };
+use crate::engine::find;
 use crate::engine::launch::GameLock;
 use crate::engine::list::Overrides;
 use crate::engine::mods::{self, Tools};
@@ -62,10 +63,13 @@ const WINECFG: &str = "winecfg";
 const WINECFG_LOG: &str = "sixstar-winecfg.log";
 /// umu's name for a game it knows nothing about; larp's own scripts start it so.
 const GAME_ID: &str = "umu-default";
-/// Where Steam keeps the tools a person installs, below their home; one may lead to the other.
-const STEAM_TOOLS: [&str; 2] = [
+/// Where Steam keeps the tools a person installs: below their home for the native Steam, and under
+/// Flathub Steam's own folder for its sandboxed Steam; one may lead to the other.
+const STEAM_TOOLS: [&str; 4] = [
     ".steam/root/compatibilitytools.d",
     ".local/share/Steam/compatibilitytools.d",
+    ".var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d",
+    ".var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d",
 ];
 /// How the folder of each GE-Proton release is named.
 const GE_PROTON: &str = "GE-Proton";
@@ -166,8 +170,12 @@ pub struct Planned {
     pub part: Part,
     /// The version, or the folder's name of an installed Proton; empty for the prefix.
     pub version: String,
-    /// The bytes still to download for it.
+    /// The bytes still to download for it: its size less the bytes of an unfinished download
+    /// already in the data folder, and 0 when the version is here or made already.
     pub download: u64,
+    /// The bytes it downloads when none of it is here yet: the package's size, 0 for a part that
+    /// is made or installed already.
+    pub size: u64,
 }
 
 /// Where everything lies after a setup, for the start.
@@ -304,15 +312,17 @@ pub fn installed_protons_with(home: &Path, overrides: Overrides) -> Vec<Installe
             {
                 continue;
             }
-            match runtime::required(&path, overrides) {
-                Ok(_) => found.push(Installed {
+            match check_installed_proton_with(&path, overrides) {
+                Ok(()) => found.push(Installed {
                     path,
                     refused: None,
                 }),
-                Err(refused @ SetupError::OtherRuntime { .. }) => found.push(Installed {
-                    path,
-                    refused: Some(refused),
-                }),
+                Err(refused @ (SetupError::OtherRuntime { .. } | SetupError::Colon { .. })) => {
+                    found.push(Installed {
+                        path,
+                        refused: Some(refused),
+                    });
+                }
                 // No manifest, or one that cannot be read: a folder unpacked halfway.
                 Err(_) => {}
             }
@@ -342,8 +352,9 @@ fn version_numbers(path: &Path) -> Vec<u64> {
 ///
 /// # Errors
 ///
-/// [`SetupError::ProtonGone`] where it holds no Proton, [`SetupError::OtherRuntime`] where it
-/// needs a runtime SixStar does not bring.
+/// [`SetupError::Colon`] where its path or the target of a link at it holds a colon, a path
+/// Proton's container cannot be given; [`SetupError::ProtonGone`] where it holds no Proton;
+/// [`SetupError::OtherRuntime`] where it needs a runtime SixStar does not bring.
 pub fn check_installed_proton(path: &Path) -> Result<(), SetupError> {
     check_installed_proton_with(path, Overrides::strict())
 }
@@ -353,9 +364,11 @@ pub fn check_installed_proton(path: &Path) -> Result<(), SetupError> {
 ///
 /// # Errors
 ///
+/// [`SetupError::Colon`] where its path or the target of a link at it holds a colon;
 /// [`SetupError::ProtonGone`] where it holds no Proton; [`SetupError::OtherRuntime`] only with
 /// the list on.
 pub fn check_installed_proton_with(path: &Path, overrides: Overrides) -> Result<(), SetupError> {
+    find::colon(path).map_err(|refused| SetupError::Colon { path: refused.path })?;
     runtime::required(path, overrides).map(drop)
 }
 
@@ -604,20 +617,19 @@ fn prepare_parts(
     }
     python::check(&conduct.python)?;
     let installed_runtime = match &files.proton {
-        Proton::Installed(path) => Some(runtime::required(path, files.overrides)?),
+        Proton::Installed(path) => {
+            find::colon(path).map_err(|refused| SetupError::Colon { path: refused.path })?;
+            Some(runtime::required(path, files.overrides)?)
+        }
         Proton::Download(_) => None,
     };
-    let downloads = downloads(files, installed_runtime.as_ref());
-    let mut plan: Vec<Planned> = downloads
-        .iter()
-        .map(|&(part, package)| Planned {
+    let mut plan: Vec<Planned> = downloads(files)
+        .into_iter()
+        .map(|(part, package)| Planned {
             part,
             version: package.version.clone(),
-            download: if fetch::is_complete_in(tools.path(), package) {
-                0
-            } else {
-                package.size
-            },
+            download: still_needed_in(tools.path(), package),
+            size: package.size,
         })
         .collect();
     // In larp's place, and installed already.
@@ -628,6 +640,7 @@ fn prepare_parts(
                 part: Part::Build,
                 version: build.version.clone(),
                 download: 0,
+                size: 0,
             },
         );
     }
@@ -639,6 +652,7 @@ fn prepare_parts(
                 part: Part::Proton,
                 version: name.to_string_lossy().into_owned(),
                 download: 0,
+                size: 0,
             },
         );
     }
@@ -646,6 +660,7 @@ fn prepare_parts(
         part: Part::WindowsFolder,
         version: String::new(),
         download: 0,
+        size: 0,
     });
     report(Event::Plan(plan.clone()));
 
@@ -819,7 +834,7 @@ fn prepare_parts(
 /// unpacked: what the system check asks for before a start. Reads, and changes nothing.
 pub fn space_needed(data_folder: &Path, files: &Files) -> u64 {
     missing(data_folder, files)
-        .map(|package| package.size.saturating_add(package.unpacked_size))
+        .map(|package| still_needed(data_folder, package).saturating_add(package.unpacked_size))
         .fold(0, u64::saturating_add)
 }
 
@@ -827,34 +842,40 @@ pub fn space_needed(data_folder: &Path, files: &Files) -> u64 {
 /// Reads, and changes nothing.
 pub fn still_to_download(data_folder: &Path, files: &Files) -> u64 {
     missing(data_folder, files)
-        .map(|package| package.size)
+        .map(|package| still_needed(data_folder, package))
         .fold(0, u64::saturating_add)
 }
 
+/// The bytes of `package` still to download into `data_folder`: its size less the bytes of an
+/// unfinished download that [`fetch`] goes on from, and none for a complete version.
+fn still_needed(data_folder: &Path, package: &Package) -> u64 {
+    package
+        .size
+        .saturating_sub(fetch::have(data_folder, package))
+}
+
+/// As [`still_needed`], in this tools folder.
+fn still_needed_in(tools: &Path, package: &Package) -> u64 {
+    package.size.saturating_sub(fetch::have_in(tools, package))
+}
+
 fn missing<'a>(data_folder: &'a Path, files: &'a Files) -> impl Iterator<Item = &'a Package> {
-    let installed_runtime = match &files.proton {
-        Proton::Installed(path) => runtime::required(path, files.overrides).ok(),
-        Proton::Download(_) => None,
-    };
-    downloads(files, installed_runtime.as_ref())
+    downloads(files)
         .into_iter()
         .map(|(_, package)| package)
         .filter(|package| !fetch::is_complete(data_folder, package))
 }
 
-/// The packages to fetch, in the order of the work: the small ones first. A chosen build leaves
-/// larp's official release out.
-fn downloads<'a>(
-    files: &'a Files,
-    installed_runtime: Option<&runtime::Runtime>,
-) -> Vec<(Part, &'a Package)> {
+/// The packages a start with `files` fetches, in the order of the work: the small ones first. A
+/// chosen build leaves larp's official release out, and an installed Proton is used where it lies.
+pub(crate) fn downloads(files: &Files) -> Vec<(Part, &Package)> {
     let larp = files.build.is_none().then_some((Part::Larp, &files.larp));
-    let proton = match &files.proton {
-        Proton::Download(package) => Some((Part::Proton, package)),
-        Proton::Installed(_) => None,
+    let (proton, asks_for) = match &files.proton {
+        Proton::Download(package) => (Some((Part::Proton, package)), None),
+        Proton::Installed(path) => (None, runtime::required(path, files.overrides).ok()),
     };
     // SixStar downloads no runtime for a Proton that asks for one it does not bring.
-    let runtime = (!matches!(installed_runtime, Some(runtime::Runtime::Other { .. })))
+    let runtime = (!matches!(asks_for, Some(runtime::Runtime::Other { .. })))
         .then_some((Part::ProtonRuntime, &files.runtime));
     larp.into_iter()
         .chain(proton)
@@ -916,11 +937,7 @@ struct Fetcher<'a> {
 impl Fetcher<'_> {
     fn fetch(&mut self, part: Part, package: &Package) -> Result<PathBuf, SetupError> {
         self.tools.check()?;
-        let had = if fetch::is_complete_in(self.tools.path(), package) {
-            0
-        } else {
-            package.size
-        };
+        let had = still_needed_in(self.tools.path(), package);
         let report = &mut *self.report;
         let received = &mut self.received;
         let result = fetch::fetch_in(
@@ -1010,6 +1027,8 @@ pub enum SetupError {
     /// The installed Proton the person picked is no longer there.
     #[error("there is no Proton at {}", path.display())]
     ProtonGone { path: PathBuf },
+    #[error("{} holds a colon, which Proton's container cannot be given", path.display())]
+    Colon { path: PathBuf },
     #[error(
         "the Proton at {} needs the runtime {}, which is not brought",
         proton.display(),

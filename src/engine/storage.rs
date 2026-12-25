@@ -170,10 +170,11 @@ impl Measured {
     }
 }
 
-/// How far a measurement is: the entry just counted and the bytes so far.
+/// How far a measurement is: one part's bytes so far and those of all parts. At most ten come a
+/// second, and at the end one more for each part whose last figure was not told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Progress {
-    /// The part of the entry just counted.
+    /// The part `bytes` is of.
     pub part: Part,
     /// The bytes counted so far for `part`.
     pub bytes: u64,
