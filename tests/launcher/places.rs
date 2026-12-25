@@ -351,6 +351,24 @@ fn another_proton_counts_its_parts_in_the_stars() {
     assert_eq!(shown.ready.have, 0);
 }
 
+/// Nothing is downloaded for a Proton that needs another runtime than the one the list brings, so
+/// the first start's size leaves the list's runtime out.
+#[test]
+fn a_proton_with_another_runtime_counts_no_runtime() {
+    let home = Home::new("other-runtime-stars");
+    let installed = home.root.join("GE-Proton10-34");
+    crate::more::proton(&installed, Some("1628350"));
+    let mut settings = Settings::default();
+    settings.lists_off = true;
+    settings.proton = Proton::installed(installed);
+    settings
+        .save(&home.folders().config)
+        .expect("save the settings");
+    let mut run = Run::start(&home, &FakeCheck::default());
+    // Less the 175 324 116 bytes of umu's runtime.
+    assert_eq!(checked(&mut run).ready.total, 145_636_269);
+}
+
 /// W5-d: a cancelled download's bytes belong to the data folder they were brought into.
 #[test]
 fn switching_the_data_folder_drops_the_bytes_a_cancelled_download_held() {

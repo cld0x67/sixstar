@@ -80,7 +80,7 @@ fn settle(worker: &mut Worker, messages: &mpsc::Receiver<Message>) -> Option<i32
 
 /// A save at a typed path replaces a file only once the person agreed to lose that very one: one
 /// that came in its place since the question is asked about anew. The desktop's own window asked
-/// about what lies at the path it gives.
+/// about what lay at the path it gives when it opened, and about nothing that came there since.
 #[test]
 fn a_save_replaces_the_file_the_person_agreed_to_lose_alone() {
     let folder = TempDir::new().expect("a test folder");
@@ -119,6 +119,15 @@ fn a_save_replaces_the_file_the_person_agreed_to_lose_alone() {
 
     put_report(&mut worker, "the next report");
     worker.ask_save_report();
+    fs::write(&target, "another program's").expect("a file that came behind the window");
+    worker.chosen(worker.choices, Ok(Some(target.clone())));
+    let asked = settle(&mut worker, &messages).expect("a question about that file");
+    assert_eq!(&*holds(), "another program's");
+    worker.answer_replacing(asked, false);
+
+    worker.ask_save_report();
+    let window = worker.choosing.as_mut().expect("the window to save in");
+    window.opened += Duration::from_secs(30);
     worker.chosen(worker.choices, Ok(Some(target.clone())));
     assert_eq!(settle(&mut worker, &messages), None);
     assert_eq!(&*holds(), "the next report");

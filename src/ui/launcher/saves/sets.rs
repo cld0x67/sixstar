@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::super::Worker;
+use super::super::place::Agreed;
 use super::{Work, row};
 use crate::engine::builds;
 use crate::engine::saves::{
@@ -39,29 +40,6 @@ pub(super) struct JobExtra {
     pub(super) agreed: Agreed,
     pub(super) target: Option<SetTarget>,
     pub(super) card_key: Option<String>,
-}
-
-/// Which file at an export's path the person agreed to lose.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Agreed {
-    /// None: nobody asked about one.
-    #[default]
-    Nothing,
-    /// The one the desktop's window asked about, which opened at this moment.
-    InWindow(SystemTime),
-    /// The one the page asked about.
-    File(FileSeen),
-}
-
-impl Agreed {
-    /// That file, as it was then.
-    pub(super) fn file(self, path: &Path) -> Option<FileSeen> {
-        match self {
-            Self::Nothing => None,
-            Self::InWindow(opened) => FileSeen::since_before(path, opened),
-            Self::File(file) => Some(file),
-        }
-    }
 }
 
 /// What a save-set job did, for the card it was about.
@@ -138,7 +116,6 @@ pub(super) enum Pending {
         target: SetTarget,
         card: String,
         name: String,
-        opened: SystemTime,
     },
     Import {
         folder: bool,
@@ -453,7 +430,18 @@ impl Worker {
             }
             _ => {}
         }
-        if let Some(why) = self.unanswered() {
+        // A press that opens a window of the desktop gives up the one before, which can stay
+        // unanswered for good. Any other act waits for its answer.
+        let takes_its_place = self.saves.choice.is_some()
+            && matches!(
+                action,
+                SaveAction::Export(_)
+                    | SaveAction::ExportDialog
+                    | SaveAction::Import
+                    | SaveAction::ImportFolder
+                    | SaveAction::ImportChoose
+            );
+        if let Some(why) = self.unanswered().filter(|_| !takes_its_place) {
             self.refuse_saves(why.to_owned());
             return;
         }
@@ -515,8 +503,13 @@ impl Worker {
         self.choose(choice);
     }
 
-    /// Takes the answer of the desktop's window for a save set, unless the person gave the wait up.
-    pub(crate) fn save_chosen(&mut self, answer: Result<Option<PathBuf>, PortalError>) {
+    /// Takes the answer of the desktop's window for a save set, asked for at `opened`, unless the
+    /// person gave the wait up.
+    pub(crate) fn save_chosen(
+        &mut self,
+        opened: SystemTime,
+        answer: Result<Option<PathBuf>, PortalError>,
+    ) {
         let Some(pending) = self.saves.choice.take() else {
             return;
         };
@@ -530,12 +523,7 @@ impl Worker {
                     return;
                 }
                 match pending {
-                    Pending::Export {
-                        target,
-                        card,
-                        opened,
-                        ..
-                    } => {
+                    Pending::Export { target, card, .. } => {
                         self.start_set_export(target, card, path, Agreed::InWindow(opened));
                     }
                     Pending::Import { .. } => self.start_set_import(path),
@@ -960,7 +948,6 @@ impl Worker {
             target: target.clone(),
             card,
             name,
-            opened: SystemTime::now(),
         });
     }
 
@@ -997,12 +984,7 @@ impl Worker {
         ) else {
             return;
         };
-        self.choose_for_saves(Pending::Export {
-            target,
-            card,
-            name,
-            opened: SystemTime::now(),
-        });
+        self.choose_for_saves(Pending::Export { target, card, name });
     }
 
     fn set_export_typed(&mut self, text: &str) {

@@ -254,15 +254,17 @@ impl Folder {
         to: &OsStr,
         replace: bool,
     ) -> io::Result<()> {
+        let source = self.path.join(name);
         let target = parent.path.join(to);
-        if !replace {
-            match parent.entry(to) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-                Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
-            }
+        if replace {
+            // A virus scanner opens a file just made, and Windows moves none that it holds.
+            return while_in_use(&target, || fs::rename(&source, &target));
         }
-        fs::rename(self.path.join(name), target)
+        match parent.entry(to) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(source, target),
+            Err(error) => Err(error),
+            Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+        }
     }
 
     /// Gives the file `name` the free name `to` in this folder, in one step that refuses a name
