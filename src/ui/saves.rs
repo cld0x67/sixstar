@@ -378,10 +378,10 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
             // Its first sentence asks, and a name in it can hold a question mark of its own.
             let text = printable(&question.text);
             let (title, body) = match text.rsplit_once("? ") {
-                Some((title, body)) => (format!("{title}?"), body),
-                None => (text.to_string(), ""),
+                Some((title, body)) => (slint::format!("{title}?"), body),
+                None => (SharedString::from(&*text), ""),
             };
-            view.set_question(title.into());
+            view.set_question(title);
             view.set_question_text(body.into());
             view.set_question_risky_text(question.risky_text.as_str().into());
             view.set_question_risky_name(question.risky_name.as_str().into());

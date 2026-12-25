@@ -20,6 +20,9 @@ use crate::opened::Opened;
 /// The three windows: measured, smallest, and a large one.
 const WINDOWS: [(u16, u16); 3] = [(1000, 680), (760, 560), (2560, 1440)];
 
+/// The one text of the walk that no window has room for: it ends in dots, and its tip says it.
+const LONG_NAME: &str = "Alpine for older cards, with every speedup its maker ever found";
+
 fn play() -> Vec<(&'static str, Screen)> {
     let now = SystemTime::now();
     let with = |stage: Stage| Screen {
@@ -357,7 +360,7 @@ fn builds() -> Vec<(&'static str, Screen)> {
     faults.builds.consents.push(String::new());
     faults.builds.chosen = 4;
     let mut long = build_page();
-    long.builds.cards[1].name = "Alpine for older cards, with every speedup its maker found".into();
+    long.builds.cards[1].name = LONG_NAME.into();
     long.builds.cards[1].version = Some("v0.1.3-nightly.20261103".into());
     long.builds.cards[1].offer = Some(offer("v0.1.4-nightly.20261224"));
     let mut alone = screens::found();
@@ -581,7 +584,12 @@ fn walk(part: &str, states: &[(&'static str, Screen)]) {
                 .headless
                 .picture(width, height)
                 .write(&folder.join(format!("{what}.ppm")));
-            untidy.extend(opened.untidy(&what));
+            untidy.extend(
+                opened
+                    .untidy(&what)
+                    .into_iter()
+                    .filter(|fault| !(fault.contains(": cut: ") && fault.contains(LONG_NAME))),
+            );
         }
     }
     assert!(untidy.is_empty(), "{}", untidy.join("\n"));

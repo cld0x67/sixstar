@@ -3,7 +3,7 @@
 
 import { Size, Theme } from "theme.slint";
 import { Control, Hairline, Motion } from "controls.slint";
-import { Glyph, Glyphs } from "glyphs.slint";
+import { Glyph, Glyphs, Spinner } from "glyphs.slint";
 import { TipAsk } from "tips.slint";
 
 /// An act with a known glyph. Its name is what a screen reader calls it and, unless `tip` says
@@ -228,6 +228,65 @@ export component ProblemLine inherits Rectangle {
         letter-spacing: Theme.dashes(self.text);
         wrap: word-wrap;
         accessible-live-region: root.calm ? AccessibleLiveness.off : AccessibleLiveness.polite;
+    }
+}
+
+/// What a card is doing now, with a spinner before it unless something else shows how far it is.
+export component WorkLine inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> spins: true;
+
+    spacing: 8 * Size.px;
+
+    if root.spins: Rectangle {
+        width: 14 * Size.px;
+
+        Spinner {
+            size: 14 * Size.px;
+        }
+    }
+
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: Theme.white;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        wrap: word-wrap;
+        accessible-live-region: AccessibleLiveness.polite;
+    }
+}
+
+/// A name that ends in dots where it is too long, and is whole in its tip then.
+export component NameLine inherits TipSpot {
+    in property <string> text;
+    in property <length> font-size: Size.at(14, 15);
+    private property <bool> cut: whole.preferred-width > self.width + 0.5px;
+
+    height: Size.at(19, 20);
+    tip: self.cut ? self.text : "";
+    name: self.text;
+    accessible-role: AccessibleRole.text;
+
+    whole := Text {
+        visible: false;
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+    }
+
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: Theme.white;
+        font-size: root.font-size;
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
     }
 }
 

@@ -6,7 +6,9 @@ import {
     Control, FocusSpot, PathEntry, Press, SwitchBox, TextBox
 } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
-import { GlyphTextButton, IconButton, MarkTile, ProblemLine, SectionTitle } from "pieces.slint";
+import {
+    GlyphTextButton, IconButton, MarkTile, NameLine, ProblemLine, SectionTitle, WorkLine
+} from "pieces.slint";
 import { Scroller } from "builds.slint";
 import { Row, Switch } from "rows.slint";
 import { QuestionBox } from "question-box.slint";
@@ -181,28 +183,6 @@ component NameBox inherits FocusScope {
         if (root.mode != 0) {
             input.take-typing();
         }
-    }
-}
-
-/// What a row does now, beside a spinner.
-component WorkLine inherits HorizontalLayout {
-    in property <string> text;
-
-    spacing: 8 * Size.px;
-
-    Rectangle {
-        width: 14 * Size.px;
-
-        Spinner {
-            size: 14 * Size.px;
-        }
-    }
-
-    Line {
-        horizontal-stretch: 1;
-        text: root.text;
-        color: Theme.white;
-        accessible-live-region: AccessibleLiveness.polite;
     }
 }
 
@@ -408,14 +388,9 @@ component SetCard inherits Rectangle {
         height: self.preferred-height;
         spacing: 1 * Size.px;
 
-        if !root.naming: Text {
+        if !root.naming: NameLine {
             text: root.card.title;
-            color: Theme.white;
-            font-size: Size.at(14, 15);
-            font-weight: 600;
-            letter-spacing: Theme.dashes(self.text);
-            overflow: elide;
-            accessible-label: root.in-use ? self.text + ", in use" : self.text;
+            name: root.in-use ? self.text + ", in use" : self.text;
         }
 
         if root.naming: NameBox {

@@ -6,7 +6,7 @@ import {
     Asking, Control, FocusSpot, Motion, PathEntry, Press, Question, SwitchBox
 } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
-import { Badge, GlyphTextButton, IconButton, ProblemLine } from "pieces.slint";
+import { Badge, GlyphTextButton, IconButton, ProblemLine, WorkLine } from "pieces.slint";
 import { Scroller } from "builds.slint";
 import { Line } from "rows.slint";
 import { QuestionBox } from "question-box.slint";
@@ -85,6 +85,17 @@ component ModRow inherits Rectangle {
     private property <length> band: 32 * Size.px;
     private property <bool> pointed: (toggle.has-hover || badge.has-hover) && toggle.usable;
 
+    private property <bool> name-cut:
+        whole-name.preferred-width > shown-name.width + 0.5px;
+
+    whole-name := Text {
+        visible: false;
+        text: root.card.name;
+        font-size: shown-name.font-size;
+        font-weight: shown-name.font-weight;
+        letter-spacing: shown-name.letter-spacing;
+    }
+
     height: max(2 * self.pad + self.band, body.y + body.height + self.pad);
     background: Theme.card.with-alpha(root.card.on ? 86% : 62%);
     border-color: root.pointed ? Theme.white.with-alpha(40%) : Theme.white.with-alpha(14%);
@@ -109,6 +120,7 @@ component ModRow inherits Rectangle {
         visible: root.card.installed;
         enabled: ModsView.enabled && root.card.installed;
         name: root.card.name + ", " + root.card.source;
+        tip: root.name-cut ? root.card.name : "";
         accessible-role: switch;
         accessible-description: root.card.line + " " + root.card.problem;
         accessible-checkable: true;
@@ -143,7 +155,7 @@ component ModRow inherits Rectangle {
             height: 20 * Size.px;
             spacing: 10 * Size.px;
 
-            Text {
+            shown-name := Text {
                 text: root.card.name;
                 color: root.card.installed && !root.card.on ? Theme.body : Theme.white;
                 font-size: Size.at(15, 16);
@@ -181,10 +193,9 @@ component ModRow inherits Rectangle {
             text: root.card.line;
         }
 
-        if root.card.work != "" && root.card.cancel: Detail {
+        if root.card.work != "" && root.card.cancel: WorkLine {
             text: root.card.work;
-            color: Theme.white;
-            accessible-live-region: AccessibleLiveness.polite;
+            spins: root.card.progress < 0;
         }
 
         if root.card.problem != "": ProblemLine {
@@ -405,10 +416,9 @@ export component ModsPage inherits Rectangle {
             width: (root.rows-width - root.gap) / 2;
             height: ModsView.empty ? root.empty-height : 56 * Size.px;
             glyph: Glyphs.file;
-            text: "File";
+            text: ".dll or .asi file";
             tall: ModsView.empty;
             name: "Choose a mod file";
-            tip: "A .dll or .asi file.";
             enabled: ModsView.enabled && self.visible;
             activated => {
                 root.choose(false);
@@ -425,7 +435,6 @@ export component ModsPage inherits Rectangle {
             text: "Folder";
             tall: file.tall;
             name: "Choose a mod folder";
-            tip: "A folder with a .dll or .asi file inside.";
             enabled: ModsView.enabled && self.visible;
             activated => {
                 root.choose(true);

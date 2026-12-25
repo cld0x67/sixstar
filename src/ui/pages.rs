@@ -214,6 +214,7 @@ fn build_card(
         newer: text(newer),
         note: note.into(),
         note_calm,
+        damaged: repair,
         can_choose: card.can_start() && !installing && selectable,
         install: install.map_or_else(SharedString::new, |(act, size)| {
             words::build_install(act, size).into()

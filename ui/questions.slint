@@ -77,7 +77,9 @@ export component Questions inherits Rectangle {
     if Question.asking == Asking.install-build: QuestionBox {
         glyph: Glyphs.shield-alert;
         title: "Install " + Question.build-name + " unchecked?";
-        text: "It comes straight from its maker. SixStar doesn't check it.";
+        text: MainView.sandboxed && !SettingsView.sandbox-off
+            ? "It comes straight from its maker. SixStar doesn't check it."
+            : "It comes straight from its maker. SixStar doesn't check it. No sandbox holds it: it can read and change all your files.";
         safe-text: "DON'T INSTALL";
         safe-name: "Don't install";
         risky-text: "INSTALL";

@@ -6,7 +6,7 @@ import { Size, Theme } from "theme.slint";
 import { Asking, Control, FocusSpot, Heading, Motion, Press, Question } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
 import {
-    Badge, GlyphTextButton, IconButton, MarkTile, ProblemLine, StateGlyph
+    Badge, GlyphTextButton, IconButton, MarkTile, ProblemLine, StateGlyph, WorkLine
 } from "pieces.slint";
 
 /// A box whose content scrolls when it is taller: a bar right of the box shows the part in view,
@@ -140,6 +140,8 @@ export struct BuildCardView {
     note: string,
     /// The note is one to know of and tells of nothing wrong.
     note-calm: bool,
+    /// Its files are missing or changed, and its main act repairs them.
+    damaged: bool,
     /// SixStar checks it against its signed list.
     checked: bool,
     /// Its version and whether it is installed.
@@ -392,7 +394,9 @@ component BuildSlot inherits Rectangle {
 
     button := BuildButton {
         visible: root.shown;
+        x: 0;
         y: 0;
+        width: root.width;
         card: root.card;
         chosen: root.chosen;
         activated => {
@@ -560,8 +564,59 @@ component RowGlyph inherits IconButton {
     }
 }
 
-/// One build on the Builds page. The row itself picks the build; at its right end stand the one
-/// main act and, apart from it, the glyph that removes the build.
+/// The version a build has and the one it would get, never cut: beside each other, or `stacked`
+/// where that is too wide.
+component Versions inherits Rectangle {
+    in property <string> version;
+    in property <string> newer;
+    in property <bool> stacked;
+    private property <bool> both: self.version != "" && self.newer != "";
+    private property <length> line-height: Size.at(16, 17);
+    private property <length> newer-x: self.stacked ? 0px : old.preferred-width + 6 * Size.px;
+    out property <length> full-width: (self.version == "" ? 0px : old.preferred-width)
+        + (self.both ? 24 * Size.px : 0px) + (self.newer == "" ? 0px : new.preferred-width);
+
+    width: self.stacked ? max(old.preferred-width, 18 * Size.px + new.preferred-width)
+        : self.full-width;
+    height: self.stacked ? 2 * self.line-height : self.line-height;
+
+    old := Text {
+        x: 0;
+        y: 0;
+        width: self.preferred-width;
+        height: root.stacked ? root.line-height : root.height;
+        text: root.version;
+        color: Theme.body;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+    }
+
+    if root.both: Glyph {
+        x: root.newer-x;
+        y: new.y + (new.height - self.height) / 2;
+        size: 12 * Size.px;
+        path: Glyphs.becomes;
+        tint: Theme.pink;
+    }
+
+    new := Text {
+        x: root.both ? root.newer-x + 18 * Size.px : 0px;
+        y: root.stacked ? root.line-height : 0px;
+        width: self.preferred-width;
+        height: old.height;
+        text: root.newer;
+        color: root.both ? Theme.white : Theme.body;
+        font-size: Size.at(12, 13);
+        font-weight: root.both ? 600 : 400;
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+        accessible-label: root.both ? "Update to " + root.newer : root.newer;
+    }
+}
+
+/// One build on the Builds page. The row itself picks the build, which a word on it says; at its
+/// right end stand the act that brings files and, apart from it, the glyph that removes them.
 component BuildRow inherits Rectangle {
     in property <BuildCardView> card;
     in property <bool> chosen;
@@ -571,6 +626,29 @@ component BuildRow inherits Rectangle {
     private property <length> band: 36 * Size.px;
     private property <bool> pickable: root.card.can-choose && !root.chosen;
     private property <bool> pointed: root.pickable && (pick.has-hover || shield.has-hover);
+    /// What the words of the row have, left of its acts.
+    private property <length> room:
+        (word.visible ? word.x : acts.x) - body.x - 12 * Size.px;
+    // A name gives way to a version, down to this much; then the versions get a line of their own.
+    private property <length> least-name: min(whole-name.preferred-width, 110 * Size.px);
+    private property <bool> versions-below: versions.full-width > self.room - self.least-name
+        - shield.width - 20 * Size.px - (self.card.looking ? 24 * Size.px : 0px);
+    private property <bool> name-cut:
+        whole-name.preferred-width > shown-name.width + 0.5px;
+
+    versions := Versions {
+        visible: false;
+        version: root.card.version;
+        newer: root.card.newer;
+    }
+
+    whole-name := Text {
+        visible: false;
+        text: root.card.name;
+        font-size: shown-name.font-size;
+        font-weight: shown-name.font-weight;
+        letter-spacing: shown-name.letter-spacing;
+    }
 
     height: max(2 * self.pad + self.band, body.y + body.height + self.pad);
 
@@ -602,10 +680,11 @@ component BuildRow inherits Rectangle {
         ring-width: root.width;
         ring-gap: 0px;
         name: root.card.name;
-        // The word at the row's end says it where no other act stands there.
-        tip: root.pickable && root.card.install != "" ? "Play this build." : "";
-        tip-x: root.pad;
-        tip-width: root.band;
+        tip: root.name-cut ? root.card.name : "";
+        tip-x: body.x;
+        tip-y: body.y;
+        tip-width: root.room;
+        tip-height: 20 * Size.px;
         accessible-role: radio-button;
         accessible-checkable: true;
         accessible-checked: root.chosen;
@@ -630,7 +709,7 @@ component BuildRow inherits Rectangle {
         x: root.pad + root.band + 14 * Size.px;
         // One or two lines stand in the middle beside the mark.
         y: root.pad + max(0px, (root.band - self.preferred-height) / 2);
-        width: (word.visible ? word.x : acts.x) - self.x - 12 * Size.px;
+        width: root.room;
         height: self.preferred-height;
         spacing: 3 * Size.px;
 
@@ -638,7 +717,7 @@ component BuildRow inherits Rectangle {
             height: 20 * Size.px;
             spacing: 10 * Size.px;
 
-            Text {
+            shown-name := Text {
                 text: root.card.name;
                 color: Theme.white;
                 font-size: Size.at(15, 16);
@@ -648,41 +727,10 @@ component BuildRow inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            if root.card.version != "": Text {
-                max-width: 130 * Size.px;
-                text: root.card.version;
-                color: Theme.body;
-                font-size: Size.at(12, 13);
-                letter-spacing: Theme.dashes(self.text);
-                overflow: elide;
-                vertical-alignment: center;
-            }
-
-            if root.card.newer != "": HorizontalLayout {
-                spacing: 6 * Size.px;
-
-                if root.card.version != "": Rectangle {
-                    width: 12 * Size.px;
-
-                    Glyph {
-                        size: 12 * Size.px;
-                        path: Glyphs.becomes;
-                        tint: Theme.pink;
-                    }
-                }
-
-                Text {
-                    max-width: 130 * Size.px;
-                    text: root.card.newer;
-                    color: root.card.version == "" ? Theme.body : Theme.white;
-                    font-size: Size.at(12, 13);
-                    font-weight: root.card.version == "" ? 400 : 600;
-                    letter-spacing: Theme.dashes(self.text);
-                    overflow: elide;
-                    vertical-alignment: center;
-                    accessible-label: root.card.version == "" ? root.card.newer
-                        : "Update to " + root.card.newer;
-                }
+            if versions.full-width > 0px && !root.versions-below: Versions {
+                version: root.card.version;
+                newer: root.card.newer;
+                height: 20 * Size.px;
             }
 
             // Its place keeps the shield's width whichever it is.
@@ -726,13 +774,21 @@ component BuildRow inherits Rectangle {
             }
         }
 
-        if root.card.work != "": Text {
+        if root.versions-below: HorizontalLayout {
+            Versions {
+                version: root.card.version;
+                newer: root.card.newer;
+                stacked: self.full-width > root.room;
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+        }
+
+        if root.card.work != "": WorkLine {
             text: root.card.work;
-            color: Theme.white;
-            font-size: Size.at(12, 13);
-            letter-spacing: Theme.dashes(self.text);
-            vertical-alignment: center;
-            accessible-live-region: AccessibleLiveness.polite;
+            spins: root.card.progress < 0;
         }
 
         if root.card.work == "" && root.card.line != "": Text {
@@ -764,7 +820,8 @@ component BuildRow inherits Rectangle {
 
     // It belongs to the row, whose press it names.
     word := Rectangle {
-        visible: root.pickable && root.card.install == "" && root.card.work == "";
+        // Play refuses a build whose files are missing or changed: its repair stands alone.
+        visible: root.pickable && !root.card.damaged && root.card.work == "";
         x: acts.x - self.width - 10 * Size.px;
         y: root.pad + (root.band - self.height) / 2;
         width: word-text.preferred-width + 24 * Size.px;
@@ -788,7 +845,7 @@ component BuildRow inherits Rectangle {
     }
 
     acts := HorizontalLayout {
-        x: parent.width - self.width - (self.preferred-width > 0px ? root.pad : 4 * Size.px);
+        x: parent.width - self.width - (self.preferred-width > 0px ? root.pad : 2 * Size.px);
         y: root.pad + (root.band - self.height) / 2;
         width: self.preferred-width;
         height: 32 * Size.px;
@@ -802,6 +859,8 @@ component BuildRow inherits Rectangle {
             glyph: Glyphs.updates;
             text: root.card.install;
             name: root.card.install-name;
+            // A row that cannot be picked has no other control to say its whole name.
+            tip: root.name-cut && !root.card.can-choose ? root.card.name : "";
             enabled: root.card.changeable;
             // The answer gives the keyboard back here, while this card is still its build.
             changed asking => {
