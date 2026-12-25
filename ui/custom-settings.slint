@@ -35,6 +35,9 @@ export component CustomSettingRow inherits Rectangle {
     /// Why the entry is left out of the start; empty while it is used.
     in property <string> left-out;
     in property <string> value;
+    /// The box holds a value nobody has taken yet, and that value: a refreshed row shows it.
+    in property <bool> holding-typed: false;
+    in property <string> typed-value;
     in property <bool> dimmed;
     in property <bool> locked;
     in property <bool> last;
@@ -150,18 +153,21 @@ export component CustomSettingRow inherits Rectangle {
     }
 
     init => {
-        field.text = root.value;
+        field.text = root.holding-typed ? root.typed-value : root.value;
         if (root.wanted) {
+            field.arrives-quietly = root.holding-typed;
             field.take-typing();
         }
     }
     changed value => {
         if (!field.has-focus) {
-            field.text = root.value;
+            field.text = root.holding-typed ? root.typed-value : root.value;
         }
     }
     changed wanted => {
         if (root.wanted) {
+            field.text = root.holding-typed ? root.typed-value : root.value;
+            field.arrives-quietly = root.holding-typed;
             field.take-typing();
         }
     }

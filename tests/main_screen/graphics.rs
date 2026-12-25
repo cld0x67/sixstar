@@ -321,6 +321,25 @@ fn the_page_shows_the_card_and_the_display_output_rows() {
         opened.settle();
         let picture = opened.headless.picture(width, height);
         picture.write(&pictures().join(format!("graphics-top-{what}.ppm")));
+        // The star keeps its tip, clear of the line under the preset's name.
+        let star = opened
+            .nodes()
+            .into_iter()
+            .find(|node| node.role == AccessibleRole::Image && node.name == "Recommended")
+            .expect("the star badge");
+        opened.headless.point_at(star.edges.centre());
+        opened.settle();
+        let tip = opened.saying("Recommended for your");
+        let line = opened
+            .text("1440p on a 16:9 screen of 1440p or more, full textures.")
+            .edges;
+        assert!(
+            !tip.edges.overlaps(line),
+            "{what}: the star's tip {tip:?} covers the line {line:?}"
+        );
+        assert!(!tip.is_cut && !tip.is_clipped, "{what}: {tip:?}");
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
         for words in [
             "Very High",
             "1440p on a 16:9 screen of 1440p or more, full textures.",

@@ -495,6 +495,12 @@ fn the_typed_path_box_opens_where_no_dialog_answers() {
             if let GraphicsForm::ExportPath { .. } = form {
                 opened.assert_tidy_in_view("export path box");
             }
+            if let GraphicsForm::ImportPath { .. } = form {
+                opened
+                    .headless
+                    .picture(1000, 680)
+                    .write(&pictures().join("graphics-import-form-1000x680.ppm"));
+            }
             opened.headless.type_text(typed);
             opened.events();
             opened.headless.press(Key::Return);
@@ -842,7 +848,8 @@ fn the_play_picker_marks_own_presets_and_holds_twelve() {
 }
 
 /// F5: a long own preset's name on the Graphics title is shortened in its middle and reads whole
-/// in a tip under the title while the pointer is on the name and the keyboard is on an arrow.
+/// in a tip under the title while the pointer is on the name; the arrows keep their names and
+/// carry no tip of the preset's.
 #[test]
 fn a_long_own_preset_name_on_the_card_shortens_in_the_middle_and_reads_whole() {
     let long = "A preset name that is exactly sixty-four characters long right!!";
@@ -908,16 +915,16 @@ fn a_long_own_preset_name_on_the_card_shortens_in_the_middle_and_reads_whole() {
             "{what}: the whole name stayed after the pointer left"
         );
 
-        // The keyboard on an arrow shows the whole name too.
+        // The keyboard on an arrow shows no tip of the preset's name.
         opened.clear_focus();
         opened.tab_to("Next preset");
         opened.settle();
-        let whole = opened.saying(long);
+        assert_eq!(opened.focused().as_deref(), Some("Next preset"), "{what}");
+        assert_eq!(opened.tip(), None, "{what}: the arrow shows a tip");
         assert!(
-            !whole.is_cut && !whole.is_clipped,
-            "{what}: focus: {whole:?}"
+            !opened.words().iter().any(|word| word == long),
+            "{what}: the whole name shows on the arrow"
         );
-        opened.headless.press(Key::Escape);
         opened.clear_focus();
         opened.settle();
     }

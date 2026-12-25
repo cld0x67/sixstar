@@ -336,13 +336,13 @@ impl Opened {
             control.edges = shown(control.edges);
         }
 
-        let text_places = texts.iter().map(|text| (&text.text, text.edges));
-        let control_places = controls.iter().map(|node| (&node.name, node.edges));
-        for places in [
-            text_places.collect::<Vec<(&String, Edges)>>(),
-            control_places.collect(),
-        ] {
-            for (index, (name, edges)) in places.iter().enumerate() {
+        let text_places = text_places(&texts);
+        let control_places: Vec<(&String, Edges)> = controls
+            .iter()
+            .map(|node| (&node.name, node.edges))
+            .collect();
+        for places in [text_places, control_places] {
+            for (name, edges) in &places {
                 if edges.left < 0.0
                     || edges.top < 0.0
                     || edges.right > size.width
@@ -350,14 +350,8 @@ impl Opened {
                 {
                     faults.push(format!("{what}: outside the window: {name} at {edges:?}"));
                 }
-                for (other_name, other) in &places[index + 1..] {
-                    if edges.overlaps(*other) {
-                        faults.push(format!(
-                            "{what}: {name} at {edges:?} runs into {other_name} at {other:?}"
-                        ));
-                    }
-                }
             }
+            faults.extend(running_into(what, &places));
         }
         let paths = tree::stroked_paths(&self.window);
         for (text, control) in texts
@@ -388,4 +382,78 @@ fn only<T: std::fmt::Debug>(mut all: Vec<T>, wanted: &str, key: impl Fn(&T) -> &
     all.retain(|one| key(one) == wanted);
     assert_eq!(all.len(), 1, "not exactly one {wanted}: {all:?}");
     all.remove(0)
+}
+
+fn text_places(texts: &[DrawnText]) -> Vec<(&String, Edges)> {
+    texts.iter().map(|text| (&text.text, text.edges)).collect()
+}
+
+/// Where two places overlap, named: two texts that run into each other, or two controls.
+fn running_into(what: &str, places: &[(&String, Edges)]) -> Vec<String> {
+    let mut faults = Vec::new();
+    for (index, (name, edges)) in places.iter().enumerate() {
+        for (other_name, other) in &places[index + 1..] {
+            if edges.overlaps(*other) {
+                faults.push(format!(
+                    "{what}: {name} at {edges:?} runs into {other_name} at {other:?}"
+                ));
+            }
+        }
+    }
+    faults
+}
+
+/// A tip drawn over page text is no overlap; two texts that run into each other still are.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tip_over_a_text_passes_and_two_overlapping_texts_fail() {
+    let opened = Opened::new(
+        &crate::common::screens::logs_report(std::time::SystemTime::now()),
+        (1000, 680),
+    );
+    opened.clear_focus();
+    opened.tab_to("Save report");
+    opened.settle();
+    let report = opened.text("SixStar's report of a run.");
+    let tip = opened.tip().expect("the tip of Save report");
+    assert!(
+        tip.overlaps(report.edges),
+        "the tip {tip:?} covers no text of the page: {report:?}"
+    );
+    opened.assert_tidy_in_view("a tip over the page's text");
+
+    let drawn = |text: &str, edges: Edges| DrawnText {
+        text: text.to_owned(),
+        color: [249, 249, 249],
+        size: 13.0,
+        letter_spacing: 0.0,
+        edges,
+        ink: edges,
+        line: edges,
+        is_cut: false,
+        is_clipped: false,
+    };
+    let one = drawn(
+        "one",
+        Edges {
+            left: 10.0,
+            top: 10.0,
+            right: 100.0,
+            bottom: 30.0,
+        },
+    );
+    let two = drawn(
+        "two",
+        Edges {
+            left: 50.0,
+            top: 20.0,
+            right: 150.0,
+            bottom: 40.0,
+        },
+    );
+    let faults = running_into("probe", &text_places(&[one, two]));
+    assert!(
+        faults.iter().any(|fault| fault.contains("runs into")),
+        "{faults:?}"
+    );
 }

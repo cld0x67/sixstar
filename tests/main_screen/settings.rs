@@ -865,6 +865,80 @@ fn closed_variable_form_gives_the_keyboard_back_to_add_variable() {
     );
 }
 
+/// A control the program gives the keyboard back to keeps its tip shut until the person moves
+/// the keyboard on or moves the pointer onto it.
+#[test]
+fn a_given_back_keyboard_opens_no_tip_until_the_person_moves() {
+    let opened = Opened::new(&screens::settings(Section::Safety), SIZES[0]);
+    opened.headless.point_at((1.0, 1.0));
+    opened.clear_focus();
+    opened.settle();
+    // An answered question gives the keyboard back to the switch that asked it.
+    opened.tab_to("Sandbox");
+    opened.settle();
+    assert!(
+        opened.tip().is_some(),
+        "the keyboard's arrival shows the tip"
+    );
+    opened.headless.press(Key::Space);
+    assert_eq!(opened.focused().as_deref(), Some("Keep on"));
+    opened.headless.press(Key::Escape);
+    opened.settle();
+    assert_eq!(opened.focused().as_deref(), Some("Sandbox"));
+    assert_eq!(
+        opened.tip(),
+        None,
+        "a tip opened on the given-back keyboard"
+    );
+    // The keyboard moves on: the next control opens its tip at once.
+    opened.headless.press(Key::Tab);
+    opened.settle();
+    assert_eq!(opened.focused().as_deref(), Some("Unlisted settings"));
+    assert!(opened.tip().is_some(), "the tip of the control Tab reached");
+    // The pointer moving onto the switch opens its tip.
+    opened.clear_focus();
+    opened.tab_to("Sandbox");
+    opened.headless.press(Key::Space);
+    opened.headless.press(Key::Escape);
+    opened.settle();
+    assert_eq!(opened.focused().as_deref(), Some("Sandbox"));
+    assert_eq!(opened.tip(), None);
+    opened
+        .headless
+        .point_at(opened.control("Sandbox").edges.centre());
+    opened.settle();
+    assert!(
+        opened.tip().is_some(),
+        "the tip after the pointer moved onto it"
+    );
+
+    // A variable added with Enter gives the keyboard back to "Add variable".
+    opened.display(&screens::settings(Section::Proton));
+    opened.headless.point_at((1.0, 1.0));
+    opened.clear_focus();
+    opened.tab_to("Add variable");
+    opened.headless.press(Key::Space);
+    assert_eq!(opened.focused().as_deref(), Some("Variable name"));
+    opened.headless.type_text("LARP_HDR");
+    opened.headless.press(Key::Return);
+    opened.headless.type_text("1");
+    opened.headless.press(Key::Return);
+    opened.settle();
+    assert_eq!(
+        opened.events(),
+        [Event::AddVariable(Variable {
+            name: "LARP_HDR".into(),
+            value: "1".into(),
+        })]
+    );
+    assert_eq!(opened.focused().as_deref(), Some("Add variable"));
+    assert_eq!(opened.tip(), None, "a tip opened over the new row's value");
+    opened.headless.press(Key::Tab);
+    opened.settle();
+    assert_eq!(opened.focused().as_deref(), Some("Reset safety"));
+    assert!(opened.tip().is_some(), "the tip of the control Tab reached");
+}
+
 #[test]
 fn removed_row_gives_the_keyboard_to_the_button_that_adds_one() {
     let (width, height) = SIZES[0];

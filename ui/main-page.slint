@@ -773,6 +773,16 @@ component PresetPicker inherits Rectangle {
 
     height: parts.preferred-height;
 
+    // The line under the name as the layout draws it: its height says how far the star's tip
+    // stands below the stepper.
+    measure-line := BalancedLine {
+        visible: false;
+        room: root.width;
+        text: MainView.profile-line;
+        font-size: Size.at3(12, 13.5, 21);
+        horizontal-alignment: center;
+    }
+
     parts := VerticalLayout {
         x: 0;
         y: 0;
@@ -784,6 +794,8 @@ component PresetPicker inherits Rectangle {
             arrow-size: root.arrow-size;
             full-size: Size.at3(19, 24, 40);
             least-size: Size.at3(14, 16, 24);
+            line-room: MainView.profile-line != ""
+                ? 6 * Size.px + measure-line.height : 0px;
         }
 
         if MainView.profile-line != "": Rectangle {

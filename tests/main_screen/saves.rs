@@ -366,7 +366,7 @@ fn saves_and_mods_say_who_holds_the_data_folder() {
             let lock = fs::File::create(data.join("game.lock")).unwrap();
             lock.lock().unwrap();
             game = Some(lock);
-            "game is running"
+            "The game was started outside this window. Close the game first."
         } else {
             let mut run = Run::start(&home, &FakeCheck::default());
             run.until("the first window", |screen| screen.stage == Stage::Ready);

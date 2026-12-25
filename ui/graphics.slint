@@ -593,6 +593,9 @@ component GraphicsRow inherits Rectangle {
     /// never reacts to it.
     in property <string> handoff-name;
     in property <bool> handoff-undo;
+    /// The box of this row's own setting holds a value nobody has taken yet, and that value.
+    in property <bool> holding-typed: false;
+    in property <string> typed-value;
     /// Why a custom row's value box refused what was typed, while it is that row's.
     in property <string> row-refusal;
     private property <bool> named-wanted: false;
@@ -819,6 +822,7 @@ component GraphicsRow inherits Rectangle {
                 clicked => {
                     if (!root.in-undo-column(self.mouse-x) && !root.in-undo-column(self.pressed-x)) {
                         Press.by-pointer = true;
+                        Press.moving = false;
                         row-switch.take-focus();
                         root.set-value(root.item.name, root.item.on ? root.item.off-value : root.item.on-value);
                     }
@@ -975,6 +979,8 @@ component GraphicsRow inherits Rectangle {
         source: root.item.source;
         left-out: root.item.left_out;
         value: root.item.value;
+        holding-typed: root.holding-typed;
+        typed-value: root.typed-value;
         dimmed: root.item.dimmed;
         locked: root.locked;
         last: root.item.last;
@@ -1582,13 +1588,18 @@ export component GraphicsSection inherits Rectangle {
             width: parent.width;
             height: 32 * Size.px;
 
-            PresetStepper {
+            stepper := PresetStepper {
                 x: 0;
                 y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
                 width: min(Size.at(230, 290), save-button.x - 8 * Size.px);
                 arrow-size: Size.at(26, 28);
                 full-size: Size.at(16, 18);
                 least-size: Size.at(13, 14);
+                line-room: MainView.profile-line != "" && !root.form-open
+                    ? about.y + (root.own-preset && root.has-changes
+                        ? 32 * Size.px + 3 * Size.px : 0px)
+                        + profile-line-measure.height - stepper.y - stepper.height
+                    : 0px;
             }
 
             save-button := IconButton {
@@ -1815,6 +1826,13 @@ export component GraphicsSection inherits Rectangle {
         }
     }
 
+    // The line under the preset's name as it is laid out: the star's tip stands below it.
+    profile-line-measure := Line {
+        visible: false;
+        width: parent.width;
+        text: MainView.profile-line;
+    }
+
     chips := GroupChips {
         x: 0;
         y: about.y + about.height + (about.height > 0px ? Size.at(2, 4) : 0px);
@@ -1907,6 +1925,8 @@ export component GraphicsSection inherits Rectangle {
                 undo-wanted: index == root.wanted-undo-row;
                 handoff-name: root.handoff-name;
                 handoff-undo: root.handoff-undo;
+                holding-typed: root.typed-name == entry.name;
+                typed-value: root.typed-value;
                 locked: root.locked;
                 picker-width: root.picker-width;
                 arrow-touch: root.arrow-touch;
@@ -2074,10 +2094,9 @@ export component GraphicsSection inherits Rectangle {
 
     // The rows were replaced whole: the keyboard goes back to the stop it stood on, found by its
     // row's name in the new rows, or to what `return-to-row` picked for a row that went. The new
-    // row reads the name once in `init`, so the rows being replaced cannot take it instead.
+    // row reads the name once in `init`, so the rows being replaced cannot take it instead. A
+    // value only typed stays in its box and is not taken by the refresh.
     changed rows => {
-        // The new rows show the values the launcher has, not what was typed over one of them.
-        root.take-typed();
         if (!root.in-front) {
             return;
         }

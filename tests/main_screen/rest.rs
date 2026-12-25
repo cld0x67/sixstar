@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{
     CopiedReport, CrashNews, Event, LauncherAction, NewLauncher, Offered, Origin, Page, Phase,
     Picture, Reason, Running, Screen, Section, Stage,
@@ -346,6 +347,23 @@ fn play_says_what_there_is_to_know_of_the_preset() {
     // The keyboard on a dot keeps the dot and the warning under it in view at either size.
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
+        opened.settle();
+        // The star keeps its tip, clear of the line under the preset's name.
+        let star = opened
+            .nodes()
+            .into_iter()
+            .find(|node| node.role == AccessibleRole::Image && node.name == "Recommended")
+            .expect("the star badge");
+        opened.headless.point_at(star.edges.centre());
+        opened.settle();
+        let tip = opened.text(recommended);
+        let line = opened.text(picture.line.as_deref().expect("a line")).edges;
+        assert!(
+            !tip.edges.overlaps(line),
+            "{width}x{height}: the star's tip {tip:?} covers the line {line:?}"
+        );
+        assert!(!tip.is_cut && !tip.is_clipped, "{width}x{height}: {tip:?}");
+        opened.headless.point_at((1.0, 1.0));
         opened.settle();
         opened.clear_focus();
         opened.tab_to("Low");

@@ -836,6 +836,44 @@ fn a_value_typed_for_an_own_setting_is_taken_when_its_box_is_left() {
     );
 }
 
+/// New rows arriving while a person types into an own setting's box leave what was typed in the
+/// box with the keyboard in it; the value is taken when the box is left, never by the refresh.
+#[test]
+fn a_typed_value_stays_in_its_box_when_the_rows_come_again() {
+    let mut settings = two_own_settings(true);
+    let screen = graphics_screen(&settings);
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    opened.display(&screen);
+    scroll_control_until(&opened, "Remove goo");
+    type_in(&opened, "Value of foo", "");
+    opened.headless.press(Key::Backspace);
+    opened.headless.type_text("8");
+    opened.settle();
+    assert_eq!(opened.field("Value of foo").value, "8");
+    assert_eq!(opened.focused().as_deref(), Some("Value of foo"));
+
+    // The screen comes again with another own setting beside the two: the list gets new rows.
+    settings
+        .profile_switches
+        .insert("picture/baz".into(), "1".into());
+    let again = graphics_screen(&settings);
+    opened.display(&again);
+    opened.settle();
+    assert_eq!(opened.events(), [], "the refresh took the half-typed value");
+    assert_eq!(opened.field("Value of foo").value, "8");
+    assert_eq!(opened.focused().as_deref(), Some("Value of foo"));
+
+    // Leaving the box takes it.
+    opened.headless.press(Key::Tab);
+    opened.settle();
+    let mut events = opened.events();
+    events.retain(|event| matches!(event, Event::SetGraphics(..)));
+    assert_eq!(
+        events,
+        [Event::SetGraphics("picture/foo".into(), "8".into())]
+    );
+}
+
 /// With the switch off both own settings are left out and have nothing but their bins: removing
 /// one by the keyboard goes on to the bin of the other, before and after the new rows are there.
 #[test]

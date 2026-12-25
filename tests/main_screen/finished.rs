@@ -1041,6 +1041,9 @@ fn every_more_settings_control_shows_a_hover_and_a_pressed_look() {
             opened.settle();
             let pointed = opened.headless.picture(width, height);
             press(&opened, spot);
+            // A box that scrolls holds a press 100 ms before passing it on; only then does the
+            // press's own motion begin, and it takes its own time.
+            opened.settle();
             opened.settle();
             let pressed = opened.headless.picture(width, height);
             let_go_elsewhere(&opened);
@@ -1235,16 +1238,34 @@ fn every_new_animation_ends_in_the_same_picture_with_less_motion() {
         .map(|change| {
             change.start(&opened, size);
             (change.act)(&opened);
-            let moving = opened.headless.picture(width, height);
-            // The motion is over, and the tip of what the pointer rests on has not come yet.
-            opened.headless.advance(2 * duration);
-            let ended = opened.headless.picture(width, height);
-            assert_ne!(
-                moving.difference(&ended),
-                None,
-                "{}: nothing moves",
-                change.what
-            );
+            // A control's look moves in `Motion.duration`; the stars fill on their own, slower.
+            // The picture is at rest once it holds still for 200 ms; every motion stops before
+            // the pointer's tip comes at 400 ms.
+            let mut last = opened.headless.picture(width, height);
+            let mut moved = false;
+            let mut waited = Duration::ZERO;
+            let mut still = Duration::ZERO;
+            let ended = loop {
+                opened.headless.advance(Duration::from_millis(20));
+                waited += Duration::from_millis(20);
+                let now = opened.headless.picture(width, height);
+                if now == last {
+                    still += Duration::from_millis(20);
+                    if still >= Duration::from_millis(200) && waited >= 2 * duration {
+                        break now;
+                    }
+                } else {
+                    moved = true;
+                    last = now;
+                    still = Duration::ZERO;
+                }
+                assert!(
+                    opened.tip().is_none(),
+                    "{}: the tip came before the motion ended",
+                    change.what
+                );
+            };
+            assert!(moved, "{}: nothing moves", change.what);
             ended
         })
         .collect();

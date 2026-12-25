@@ -50,6 +50,9 @@ export component IconButton inherits Control {
 export component TipSpot inherits Rectangle {
     in property <string> tip;
     in property <string> name: self.tip;
+    /// How far below the spot the part the tip must stand clear of reaches, like the line under
+    /// the preset's name.
+    in property <length> tip-below: 0px;
     out property <bool> has-hover: touch.has-hover;
 
     callback clicked();
@@ -70,7 +73,7 @@ export component TipSpot inherits Rectangle {
         x: 0;
         y: 0;
         width: parent.width;
-        height: parent.height;
+        height: parent.height + root.tip-below;
         text: root.tip;
         pointed: touch.has-hover;
         pressed: touch.pressed;
