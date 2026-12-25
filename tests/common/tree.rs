@@ -9,7 +9,7 @@ use i_slint_core::item_tree::{ItemRc, ItemWeak, ParentItemTraversalMode};
 use i_slint_core::items::{
     AccessibleRole, BasicBorderRectangle, BorderRectangle, ComplexText, Flickable, FocusReason,
     ImageItem, Opacity, Orientation, Path, Rectangle, SimpleText, TextHorizontalAlignment,
-    TextWrap,
+    TextVerticalAlignment, TextWrap,
 };
 use i_slint_core::window::{WindowAdapter, WindowInner};
 use slint::{Brush, ComponentHandle, Image};
@@ -145,6 +145,9 @@ pub(crate) struct DrawnText {
     pub(crate) edges: Edges,
     /// The part of `edges` that the letters reach.
     pub(crate) ink: Edges,
+    /// The part of `ink` as high as the text's lines: a text that stands in the middle of a
+    /// button is given all of the button's height, its border with it.
+    pub(crate) line: Edges,
     /// The text is larger than the room it was given.
     pub(crate) is_cut: bool,
     /// A box around the text, such as a list's, shows only part of it.
@@ -258,6 +261,40 @@ pub(crate) fn scroll_boxes(window: &impl ComponentHandle) -> Vec<Edges> {
         .collect()
 }
 
+/// The box of every visible scrolling area whose content is wider than it: what lies left or right
+/// of it is cut off.
+pub(crate) fn sideways_boxes(window: &impl ComponentHandle) -> Vec<Edges> {
+    visible_items(window)
+        .iter()
+        .filter_map(|item| {
+            let content = item
+                .downcast::<Flickable>()?
+                .as_pin_ref()
+                .content_width()
+                .get();
+            let edges = Edges::of(item);
+            (content > edges.right - edges.left + 0.5).then_some(edges)
+        })
+        .collect()
+}
+
+/// The box of the tip while one shows. The window draws it over everything else, its words last.
+pub(crate) fn tip(window: &impl ComponentHandle) -> Option<Edges> {
+    let items = visible_items(window);
+    let words = items.last()?;
+    if words.downcast::<ComplexText>().is_none() && words.downcast::<SimpleText>().is_none() {
+        return None;
+    }
+    let mut ancestor = words.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(parent) = ancestor {
+        if paints(&parent) {
+            return Some(Edges::of(&parent));
+        }
+        ancestor = parent.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    None
+}
+
 /// Every visible rectangle that paints a background or a border.
 pub(crate) fn painted(window: &impl ComponentHandle) -> Vec<Edges> {
     visible_items(window)
@@ -350,7 +387,7 @@ pub(crate) fn painted_beside(
                 && area.left < edges.right
                 && edges.top < area.bottom
                 && area.top < edges.bottom
-                && !edges.overlaps(text.ink)
+                && !edges.overlaps(text.line)
         })
         .collect()
 }
@@ -367,7 +404,7 @@ pub(crate) fn backing(window: &impl ComponentHandle, text: &DrawnText) -> Option
         .rev()
         .filter(|item| paints(item) && has_fill(item))
         .map(|item| Edges::of(item).inset(border_width(item)))
-        .find(|fill| fill.contains(text.ink))
+        .find(|fill| fill.contains(text.line))
 }
 
 /// Where `text` stands among `items`, which the window draws in their order.
@@ -480,7 +517,7 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
     let (text, brush, wrap, alignment, size, letter_spacing) =
         if let Some(text) = item.downcast::<ComplexText>() {
             let text = text.as_pin_ref();
-            let alignment = text.horizontal_alignment();
+            let alignment = (text.horizontal_alignment(), text.vertical_alignment());
             let size = text.font_size().get();
             (
                 text.text(),
@@ -493,7 +530,7 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
         } else {
             let text = item.downcast::<SimpleText>()?;
             let text = text.as_pin_ref();
-            let alignment = text.horizontal_alignment();
+            let alignment = (text.horizontal_alignment(), text.vertical_alignment());
             let size = text.font_size().get();
             (
                 text.text(),
@@ -521,8 +558,10 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
     let wanted_width = wanted(Orientation::Horizontal, -1.0);
     // The layout reports a text's height rounded up to a whole pixel, so a box as high as the
     // text's own line can read up to one pixel short of it.
-    let is_cut = wanted(Orientation::Vertical, width) > edges.bottom - edges.top + 1.0
-        || wrap == TextWrap::NoWrap && wanted_width > width + 0.5;
+    let height = edges.bottom - edges.top;
+    let wanted_height = wanted(Orientation::Vertical, width);
+    let is_cut =
+        wanted_height > height + 1.0 || wrap == TextWrap::NoWrap && wanted_width > width + 0.5;
     // A word on Play's bar is drawn once on the filled part and once on the rest, each cut off
     // where its own part ends: only what is left of it is there.
     let room = room_of(item);
@@ -534,7 +573,8 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
         })
     };
     let unused = (width - wanted_width).max(0.0);
-    let unused_left = match alignment {
+    let (across, down) = alignment;
+    let unused_left = match across {
         TextHorizontalAlignment::Start | TextHorizontalAlignment::Left => 0.0,
         TextHorizontalAlignment::Center => unused / 2.0,
         TextHorizontalAlignment::End | TextHorizontalAlignment::Right => unused,
@@ -545,6 +585,18 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
         right: edges.right - (unused - unused_left),
         ..edges
     });
+    let unused_height = (height - wanted_height).max(0.0);
+    let unused_above = match down {
+        TextVerticalAlignment::Top => 0.0,
+        TextVerticalAlignment::Center => unused_height / 2.0,
+        TextVerticalAlignment::Bottom => unused_height,
+        other => panic!("{text}: aligned in a new way: {other:?}"),
+    };
+    let line = Edges {
+        top: ink.top + unused_above,
+        bottom: ink.bottom - (unused_height - unused_above),
+        ..ink
+    };
     if ink.right <= ink.left && wanted_width > 0.0 {
         return None;
     }
@@ -555,6 +607,7 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
         letter_spacing,
         edges: beside(edges),
         ink,
+        line,
         is_cut,
         is_clipped: room.is_some_and(|room| !room.contains(edges)),
     })

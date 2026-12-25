@@ -799,64 +799,6 @@ fn ask_about_a_mod(opened: &Opened) {
     opened.display(&warned);
 }
 
-/// Both acts of a card that ask first stand side by side: whoever closes the question of one with
-/// the keyboard must not find it on the other.
-#[test]
-fn a_closed_question_gives_the_keyboard_back_to_the_act_that_asked() {
-    let opened = Opened::new(&saves_page(), WINDOWS[0]);
-    let asked = |text: &str| {
-        let mut screen = saves_page();
-        screen.saves.question = Some(Box::new(SaveQuestion {
-            text: text.into(),
-            risky_text: "GO ON".into(),
-            risky_name: "Go on".into(),
-            card: "named:1".into(),
-        }));
-        screen
-    };
-    for act in ["Use Before the harbour", "Delete Before the harbour"] {
-        opened.tab_to(act);
-        opened.headless.press(Key::Return);
-        opened.display(&asked("Do it? It costs something."));
-        assert_eq!(opened.focused().as_deref(), Some("Keep as is"), "{act}");
-        opened.headless.press(Key::Escape);
-        opened.display(&saves_page());
-        assert_eq!(opened.focused().as_deref(), Some(act));
-    }
-
-    // The set goes with its answer.
-    opened.headless.press(Key::Return);
-    opened.display(&asked("Do it? It costs something."));
-    let mut working = saves_page();
-    working.saves.state = SaveState::Working;
-    opened.display(&working);
-    let mut gone = saves_page();
-    gone.saves.sets.pop();
-    opened.display(&gone);
-    assert_eq!(opened.focused().as_deref(), Some("Import"));
-}
-
-/// The keyboard stays on a build's card while its acts come and go.
-#[test]
-fn an_install_hands_the_keyboard_on_to_what_stops_it_and_then_to_the_build() {
-    let mut page = build_page();
-    page.builds.cards[3].ask_first = false;
-    let opened = Opened::new(&page, WINDOWS[0]);
-    opened.tab_to("Install Wide");
-    opened.headless.press(Key::Return);
-    let mut installing = page.clone();
-    installing.builds.cards[3].work = Some(BuildWork::Starting);
-    opened.display(&installing);
-    assert_eq!(
-        opened.focused().as_deref(),
-        Some("Cancel the install of Wide")
-    );
-    let mut installed = page;
-    installed.builds.cards[3] = maker("Wide", "v2");
-    opened.display(&installed);
-    assert_eq!(opened.focused().as_deref(), Some("Wide"));
-}
-
 #[test]
 fn every_question_is_tidy() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tour");

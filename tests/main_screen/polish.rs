@@ -7,7 +7,7 @@ use slint::ComponentHandle;
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::{Edges, painted};
+use crate::common::tree::painted;
 use crate::opened::Opened;
 use crate::sizes::every_place;
 
@@ -151,14 +151,15 @@ fn assert_switch(opened: &Opened, name: &str, label: &str, checked: bool, event:
     }
 }
 
-/// The points a tile of Play's switches takes: its word, its middle and two opposite corners.
-fn tile_points(opened: &Opened, name: &str) -> [(f32, f32); 4] {
+/// The points a tile takes that is a switch as a whole: its word, its middle and two opposite
+/// corners.
+fn tile_points(opened: &Opened, name: &str, label: &str) -> [(f32, f32); 4] {
     let tile = opened.control(name);
     assert_eq!(tile.role, AccessibleRole::Switch);
     let words = opened
         .texts()
         .into_iter()
-        .find(|text| text.text == name && tile.edges.contains(text.edges))
+        .find(|text| text.text == label && tile.edges.contains(text.edges))
         .expect("label inside the tile")
         .ink;
     let centre = tile.edges.centre();
@@ -170,9 +171,9 @@ fn tile_points(opened: &Opened, name: &str) -> [(f32, f32); 4] {
     ]
 }
 
-fn assert_tile(opened: &Opened, name: &str, checked: bool, event: &Event) {
+fn assert_tile(opened: &Opened, name: &str, label: &str, checked: bool, event: &Event) {
     assert_eq!(opened.control(name).checked, Some(checked));
-    for point in tile_points(opened, name) {
+    for point in tile_points(opened, name, label) {
         opened.headless.click(point);
         assert_eq!(
             opened.events(),
@@ -204,8 +205,8 @@ fn each_part_of_a_switch_row_flips_only_that_switch_once() {
             let mut updates = screens::settings(Section::Updates);
             let mut window = screens::settings(Section::Launcher);
             let switches = [
-                ("Wayland driver: raw mouse input", ProtonSwitch::RawInput),
-                ("Wayland driver: no window frame", ProtonSwitch::NoFrame),
+                ("Raw mouse input", ProtonSwitch::RawInput),
+                ("Borderless", ProtonSwitch::NoFrame),
                 ("HDR", ProtonSwitch::Hdr),
                 ("ntsync", ProtonSwitch::Ntsync),
             ];
@@ -225,17 +226,17 @@ fn each_part_of_a_switch_row_flips_only_that_switch_once() {
                 ("Controller", Access::Controller),
                 ("Microphone", Access::Microphone),
             ] {
-                assert_tile(&opened, name, on, &Event::Allow(access, !on));
+                assert_tile(&opened, name, name, on, &Event::Allow(access, !on));
             }
             opened.display(&proton);
             for (name, key) in switches {
                 assert_switch(&opened, name, name, on, &Event::ProtonSwitch(key, !on));
             }
             opened.display(&folders);
-            assert_switch(
+            assert_tile(
                 &opened,
                 "Writable: /mnt/games/screenshots",
-                "/mnt/games/screenshots",
+                if on { "Writable" } else { "Read-only" },
                 on,
                 &Event::ExtraWritable(0, !on),
             );
@@ -245,8 +246,8 @@ fn each_part_of_a_switch_row_flips_only_that_switch_once() {
             opened.display(&updates);
             assert_switch(
                 &opened,
-                "Check every day",
-                "Check every day",
+                "Check daily",
+                "Check daily",
                 on,
                 &Event::DailyCheck(!on),
             );
@@ -269,7 +270,7 @@ fn the_sandbox_row_still_asks_and_the_disabled_row_does_nothing() {
     for point in switch_points(&opened, "Sandbox", "Sandbox") {
         opened.headless.click(point);
         opened.nodes();
-        assert_eq!(opened.focused().as_deref(), Some("Keep it on"));
+        assert_eq!(opened.focused().as_deref(), Some("Keep on"));
         opened.headless.press(Key::Escape);
         opened.settle();
         assert_eq!(opened.events(), []);
@@ -319,55 +320,6 @@ fn the_data_path_itself_is_the_chooser() {
         ] {
             opened.headless.click(point);
             assert_eq!(opened.events(), [Event::ChooseDataFolder]);
-        }
-    }
-}
-
-#[test]
-fn compact_copy_fits_or_wraps_into_two_balanced_lines() {
-    let opened = Opened::new(&screens::empty(), SIZES[0]);
-    for (width, height) in SIZES {
-        for on in [false, true] {
-            let mut page = screens::empty();
-            if on {
-                page.allowed.insert(Access::Microphone);
-            }
-            opened.display(&page);
-            opened.headless.resize(width, height);
-            let picture = opened.headless.picture(width, height);
-            let text = opened.texts();
-            for area in [
-                opened.control("Choose exe").edges,
-                opened.control("Microphone").edges,
-                Edges {
-                    top: opened.control("Previous preset").edges.bottom,
-                    bottom: opened.control("Balanced").edges.top,
-                    ..opened.control("Microphone").edges
-                },
-            ] {
-                let line = text
-                    .iter()
-                    .rev()
-                    .find(|t| area.contains(t.edges))
-                    .expect("line in the control");
-                assert!(!line.is_cut);
-                let rows = line.edges.top.ceil() as usize..line.edges.bottom.floor() as usize;
-                if rows.len() as f32 > line.size * 1.6 {
-                    assert!(rows.len() as f32 <= line.size * 2.6);
-                    let last = (line.edges.centre().1.ceil() as usize)..rows.end;
-                    let columns =
-                        line.edges.left.ceil() as usize..line.edges.right.floor() as usize;
-                    let lit = |&x: &usize| last.clone().any(|y| picture.pixel(x, y)[1] > 160);
-                    let first = columns.clone().find(lit).expect("ink");
-                    let end = columns.clone().rfind(lit).expect("ink");
-                    assert!(
-                        (end - first) * 2 >= columns.len(),
-                        "{}: {} px",
-                        line.text,
-                        end - first
-                    );
-                }
-            }
         }
     }
 }

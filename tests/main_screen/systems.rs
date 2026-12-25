@@ -4,9 +4,14 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use i_slint_core::items::AccessibleRole;
-use sixstar::ui::{Elevate, Event, Origin, Platform, Screen, Section, Slot, Stage, UntestedCard};
+use sixstar::ui::{
+    BuildCard, BuildRef, BuildSource, Elevate, Event, Origin, Page, Platform, Screen, Section,
+    Slot, Stage, UntestedCard,
+};
+use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES, filled};
 use crate::common::tree::DrawnText;
@@ -56,15 +61,15 @@ fn states(platform: Platform) -> Vec<(&'static str, Screen)> {
         .collect()
 }
 
-/// `line` stands whole in the window, at a contrast of 4.5 to 1 at least against what lies behind
-/// it, and a screen reader reads it.
+/// `line` stands whole in the window, alone or with another one in the same box, at a contrast of
+/// 4.5 to 1 at least against what lies behind it, and a screen reader reads it.
 fn assert_permanent(opened: &Opened, line: &str, what: &str, (width, height): (u16, u16)) {
     opened.headless.point_at((1.0, 1.0));
     let picture = opened.headless.picture(width, height);
     let texts = opened.texts();
     let index = texts
         .iter()
-        .position(|text| text.text == line)
+        .position(|text| text.text.contains(line))
         .unwrap_or_else(|| panic!("{what}: no {line:?} among {:?}", opened.words()));
     let drawn = &texts[index];
     assert!(!drawn.is_cut && !drawn.is_clipped, "{what}: {drawn:?}");
@@ -77,11 +82,13 @@ fn assert_permanent(opened: &Opened, line: &str, what: &str, (width, height): (u
     );
     let contrast = lowest_contrast(opened, &picture, &texts, index);
     assert!(contrast >= 4.5, "{what}: {contrast:.2} for {drawn:?}");
+    // A mark with a glyph is one picture to it, which has the words as its name.
     assert!(
-        opened
-            .nodes()
-            .iter()
-            .any(|node| node.role == AccessibleRole::Text && node.name == line),
+        opened.has_glyph(line)
+            || opened
+                .nodes()
+                .iter()
+                .any(|node| node.role == AccessibleRole::Text && node.name.contains(line)),
         "{what}: a screen reader finds no {line:?}"
     );
 }
@@ -107,12 +114,10 @@ fn the_way_to_saves_stands_on_linux_and_windows_alone() {
 }
 
 /// On Windows a saved choice the list no longer offers shows as an unlisted card that cannot be
-/// chosen, and the official card's SELECT recovers Play; no maker is asked there, and macOS has
-/// no select action.
+/// chosen, and picking the official one recovers Play; no maker is asked there, and on macOS no
+/// build can be picked.
 #[test]
-fn only_windows_can_recover_an_unsupported_choice_with_the_official_select_action() {
-    use sixstar::ui::{BuildCard, BuildRef, BuildSource, Page};
-
+fn only_windows_can_recover_an_unsupported_choice_by_picking_the_official_build() {
     let mut screen = on(Platform::Windows, screens::found());
     screen.page = Page::Builds;
     screen.builds.cards = vec![
@@ -126,22 +131,57 @@ fn only_windows_can_recover_an_unsupported_choice_with_the_official_select_actio
     ];
     screen.builds.chosen = 1;
     let opened = Opened::new(&screen, SIZES[1]);
-    let select = "Select larp (official)";
-    assert!(opened.control(select).enabled);
+    let official = "larp (official)";
+    assert!(opened.control(official).enabled);
     // No maker is asked there.
-    let check = "Check for updates of the builds";
-    assert!(!opened.nodes().iter().any(|node| node.name == check));
-    assert!(!opened.nodes().iter().any(|node| node.name == "Select Old"));
-    opened.headless.click(opened.control(select).edges.centre());
+    let can_press = |name: &str| opened.controls().iter().any(|node| node.name == name);
+    assert!(!can_press("Check for updates"));
+    assert!(!can_press("Old"));
+    opened
+        .headless
+        .click(opened.control(official).edges.centre());
     assert_eq!(opened.events(), [Event::ChooseBuild(BuildRef::Official)]);
     screen.platform = Platform::MacOs;
     opened.display(&screen);
-    assert!(!opened.nodes().iter().any(|node| node.name == select));
+    assert!(!can_press(official));
     assert_eq!(opened.events(), []);
 }
 
-/// Windows and macOS say in every state and at both sizes that the game runs
-/// there without a sandbox (with the system's name), and that nobody played it there.
+/// Every place of the window beside Play that the system has, and Builds with a build whose install
+/// asks first.
+fn other_places(platform: Platform) -> Vec<(String, Screen)> {
+    let mut builds = screens::found();
+    builds.page = Page::Builds;
+    builds.builds.cards.push(BuildCard {
+        id: BuildRef::Id("fast".into()),
+        name: "Fast".into(),
+        source: BuildSource::Maker,
+        ask_first: true,
+        ..BuildCard::official(None, false)
+    });
+    builds.builds.consents.push("fast-consent".into());
+    let saves = Screen {
+        page: Page::Saves,
+        ..screens::found()
+    };
+    let settings = [
+        Section::Graphics,
+        Section::Folders,
+        Section::Updates,
+        Section::Launcher,
+    ]
+    .map(|section| (format!("{section:?}"), screens::settings(section)));
+    [("Builds".to_owned(), builds)]
+        .into_iter()
+        .chain((platform == Platform::Windows).then(|| ("Saves".to_owned(), saves)))
+        .chain(settings)
+        .chain([("Logs".to_owned(), screens::logs(SystemTime::now()))])
+        .map(|(place, screen)| (place, on(platform, screen)))
+        .collect()
+}
+
+/// Windows and macOS say in every state, on every place, over a question and at both sizes that
+/// the game runs there without a sandbox (with the system's name), and that nobody played it there.
 #[test]
 fn windows_and_macos_say_permanently_that_the_game_runs_without_a_sandbox() {
     let opened = Opened::new(&on(Platform::Windows, screens::empty()), SIZES[0]);
@@ -149,22 +189,27 @@ fn windows_and_macos_say_permanently_that_the_game_runs_without_a_sandbox() {
         (Platform::Windows, NO_SANDBOX_WINDOWS, UNTESTED_WINDOWS),
         (Platform::MacOs, NO_SANDBOX_MACOS, UNTESTED_MACOS),
     ] {
-        for (state, screen) in states(platform) {
-            opened.display(&screen);
+        let assert_both = |shown: &str| {
             for size in SIZES {
-                let what = format!("{platform:?} {state} at {}x{}", size.0, size.1);
+                let what = format!("{platform:?} {shown} at {}x{}", size.0, size.1);
                 assert_permanent(&opened, line, &what, size);
                 assert_permanent(&opened, untested, &what, size);
             }
+        };
+        for (state, screen) in states(platform) {
+            opened.display(&screen);
+            assert_both(state);
         }
-        // On Settings too, as on every place.
-        opened.display(&on(platform, screens::settings(Section::Folders)));
-        assert_permanent(
-            &opened,
-            line,
-            &format!("{platform:?} on Settings"),
-            SIZES[0],
-        );
+        for (place, screen) in other_places(platform) {
+            opened.display(&screen);
+            assert_both(&place);
+            if place == "Builds" {
+                opened.invoke("Install Fast");
+                opened.control("Don't install");
+                assert_both("with a question");
+                opened.headless.press(Key::Escape);
+            }
+        }
     }
 }
 
@@ -255,7 +300,10 @@ fn windows_and_macos_leave_out_the_sandboxs_parts() {
         opened.display(&on(platform, screens::settings(Section::Folders)));
         assert_eq!(
             (
-                opened.words().iter().any(|word| word == "Extra folders"),
+                opened
+                    .words()
+                    .iter()
+                    .any(|word| word == "/mnt/games/screenshots"),
                 names(&opened).iter().any(|name| name == "Add folder"),
                 names(&opened)
                     .iter()

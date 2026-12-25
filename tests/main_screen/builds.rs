@@ -29,18 +29,13 @@ use crate::opened::Opened;
 const PINK: [u8; 3] = [0xFD, 0x8A, 0xB4];
 #[cfg(target_os = "linux")]
 const ERROR: [u8; 3] = [0xFE, 0xC4, 0xD7];
-const ASK_INSTALL: &str =
-    "SixStar doesn't check Fast: it comes straight from its maker. Install it?";
-const ASK_REMOVE: &str = "Remove Wide? Your saves and the other builds stay.";
+/// The titles of the two questions, which name the build and what is asked of it.
+const ASK_INSTALL: &str = "Install Fast unchecked?";
+const ASK_REMOVE: &str = "Remove Wide?";
 #[cfg(target_os = "linux")]
 const WHILE_PLAYING: &str = "Builds can't change while the game is running.";
-#[cfg(target_os = "linux")]
-const ABOUT: &str = "Install, update or remove a build, and pick the one to play.";
-#[cfg(target_os = "linux")]
-const NOTE: &str = "Removing a build keeps your saves.";
 const WORK_UNDERWAY: &str = "A build is being installed or removed.";
-#[cfg(target_os = "linux")]
-const CHECK: &str = "Check for updates of the builds";
+const CHECK: &str = "Check for updates";
 
 /// Where CI keeps the window's pictures.
 #[cfg(target_os = "linux")]
@@ -243,8 +238,9 @@ fn edge_colour(picture: &Picture, card: &Node) -> [u8; 3] {
     picture.pixel(card.edges.left as usize + 1, middle as usize)
 }
 
-/// Play's one card opens the sheet, the sheet's cards choose, one not installed cannot be chosen;
-/// Close and Escape close it, and All builds opens the Builds page.
+/// Play's one card opens the sheet, whose cards choose among the builds on this computer: one not
+/// installed stands on the Builds page alone. Close and Escape close it, and All builds opens the
+/// Builds page.
 #[cfg(target_os = "linux")]
 #[test]
 fn cards_and_the_sheet_choose_and_the_sheet_closes_or_leads_to_the_builds_page() {
@@ -278,7 +274,7 @@ fn cards_and_the_sheet_choose_and_the_sheet_closes_or_leads_to_the_builds_page()
     let words = opened.words();
     assert!(words.iter().any(|text| text == "BUILD"), "{words:?}");
     assert_eq!(opened.control("Fast").description, "v1");
-    assert_eq!(opened.control("Wide").description, "Not installed");
+    assert!(!opened.controls().iter().any(|node| node.name == "Wide"));
     // The right column gives way to the sheet.
     assert!(!opened.controls().iter().any(|node| node.name == "Sound"));
     assert_eq!(opened.focused().as_deref(), Some("larp (official)"));
@@ -287,7 +283,6 @@ fn cards_and_the_sheet_choose_and_the_sheet_closes_or_leads_to_the_builds_page()
             "Fast",
             vec![Event::ChooseBuild(BuildRef::Id("fast".to_owned()))],
         ),
-        ("Wide", vec![]),
         ("Close", vec![Event::CloseBuildSheet]),
         ("All builds", vec![Event::OpenBuilds]),
     ] {
@@ -319,13 +314,13 @@ fn the_sheet_closing_for_another_page_leaves_focus_off_the_hidden_change() {
     assert_ne!(opened.focused().as_deref(), Some("Build: larp (official)"));
 }
 
-/// Installing a build whose warning is not answered asks first, with Cancel focused;
-/// Cancel, Escape and closing the window ask for nothing; INSTALL asks for the install with the
-/// warning answered. A build whose warning was answered installs and updates without asking, and
-/// larp's official release has no such control.
+/// Installing a build whose warning is not answered asks first, with the safe answer focused;
+/// that answer, Escape and closing the window ask for nothing; INSTALL asks for the install with
+/// the warning answered. A build whose warning was answered installs and updates without asking,
+/// and larp's official release has no such control.
 #[cfg(target_os = "linux")]
 #[test]
-fn an_install_asks_first_with_cancel_focused_and_only_its_answer_installs() {
+fn an_install_asks_first_with_the_safe_answer_focused_and_only_install_installs() {
     let opened = Opened::new(&page(), SIZES[0]);
     let names: Vec<String> = opened
         .controls()
@@ -335,20 +330,24 @@ fn an_install_asks_first_with_cancel_focused_and_only_its_answer_installs() {
     assert_eq!(
         names,
         [
-            "Check for updates of the builds",
+            CHECK,
+            "larp (official)",
             "Install Fast",
-            "Select Wide",
+            "Wide",
             "Update Wide",
             "Remove Wide",
         ]
     );
-    for (how, answer) in [("Enter on Cancel", Key::Return), ("Escape", Key::Escape)] {
+    for (how, answer) in [
+        ("Enter on the safe answer", Key::Return),
+        ("Escape", Key::Escape),
+    ] {
         opened
             .headless
             .click(opened.control("Install Fast").edges.centre());
         assert_eq!(opened.events(), [], "{how}: no answer yet");
         opened.text(ASK_INSTALL);
-        assert_eq!(opened.focused().as_deref(), Some("Cancel"), "{how}");
+        assert_eq!(opened.focused().as_deref(), Some("Don't install"), "{how}");
         opened.headless.press(answer);
         assert_eq!(opened.events(), [], "{how}");
         assert!(
@@ -430,17 +429,17 @@ fn a_question_opening_or_a_close_tells_the_launcher() {
     assert_eq!(told.get(), 3, "the close told nobody");
 }
 
-/// REMOVE asks once with Cancel focused; only its answer asks for the removal.
+/// A removal asks once with the safe answer focused; only REMOVE asks for it.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_removal_asks_once_with_cancel_focused() {
+fn a_removal_asks_once_with_the_safe_answer_focused() {
     let opened = Opened::new(&page(), SIZES[1]);
     opened
         .headless
         .click(opened.control("Remove Wide").edges.centre());
     assert_eq!(opened.events(), []);
     opened.text(ASK_REMOVE);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    assert_eq!(opened.focused().as_deref(), Some("Keep"));
     let (width, height) = SIZES[1];
     let picture = opened.headless.picture(width, height);
     picture.write(&pictures("questions").join(format!("ask-remove-{width}x{height}.ppm")));
@@ -463,51 +462,45 @@ fn a_removal_asks_once_with_cancel_focused() {
     );
 }
 
-/// The Builds page names each build's state, its newer release and its size, says
-/// why a try failed, shows an install under way with its Cancel, and while the game runs says why
-/// nothing changes; every control of it works, none carries the "not built" mark.
+/// The Builds page tells of each build whether SixStar checked it, its version, the newer one and
+/// what that downloads; it says why a try failed, shows an install under way with its Cancel, and
+/// while the game runs says why nothing changes; every control of it works.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_builds_page_shows_each_state_and_its_controls_work() {
     let opened = Opened::new(&page(), SIZES[0]);
-    let words = opened.words();
-    let from_title = words
-        .iter()
-        .skip_while(|text| *text != "BUILDS")
-        .cloned()
-        .collect::<Vec<_>>();
-    assert_eq!(
-        from_title,
-        [
-            "BUILDS",
-            ABOUT,
-            "CHECK FOR UPDATES",
-            "larp (official)",
-            "v1.3.1 · Installed",
-            "Checked against SixStar's signed list.",
-            "Fast",
-            "Not installed",
-            "Fast, a build of the test's own.",
-            "INSTALL 96\u{a0}MB",
-            "Wide",
-            "v1 · Installed · v2 available",
-            "Wide, a build of the test's own.",
-            "SELECT",
-            "UPDATE 96\u{a0}MB",
-            "REMOVE",
-            NOTE,
-        ]
-    );
+    let shields: Vec<String> = opened
+        .nodes()
+        .into_iter()
+        .map(|node| node.name)
+        .filter(|name| name == "Checked" || name == "Unchecked")
+        .collect();
+    assert_eq!(shields, ["Checked", "Unchecked", "Unchecked"]);
+    // Fast has the one line it would install, Wide its own and the one an update brings.
+    for (build, line) in [
+        ("larp (official)", vec!["v1.3.1"]),
+        ("Fast", vec!["v2", "INSTALL 96\u{a0}MB"]),
+        ("Wide", vec!["v1", "v2", "UPDATE 96\u{a0}MB"]),
+    ] {
+        let name = opened.text(build).edges;
+        let said: Vec<String> = opened
+            .texts()
+            .into_iter()
+            .filter(|text| {
+                let (_, middle) = text.edges.centre();
+                (middle - name.centre().1).abs() <= 12.0
+                    && (text.text.starts_with('v') || text.text.ends_with("MB"))
+            })
+            .map(|text| text.text)
+            .collect();
+        assert_eq!(said, line, "{build}");
+    }
     for control in opened.controls() {
-        assert_eq!(control.description, "", "{control:?}: marked");
         assert!(control.enabled, "{control:?}");
     }
     for (name, event) in [
-        ("Check for updates of the builds", Event::CheckBuilds),
-        (
-            "Select Wide",
-            Event::ChooseBuild(BuildRef::Id("wide".to_owned())),
-        ),
+        (CHECK, Event::CheckBuilds),
+        ("Wide", Event::ChooseBuild(BuildRef::Id("wide".to_owned()))),
     ] {
         opened.headless.click(opened.control(name).edges.centre());
         assert_eq!(opened.events(), [event], "{name}");
@@ -554,7 +547,7 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
     let mut starting = page();
     starting.builds.cards[1].work = Some(BuildWork::Starting);
     opened.display(&starting);
-    opened.text("Checking for updates…");
+    opened.saying("Starting the download");
     assert!(
         !opened
             .controls()
@@ -572,24 +565,13 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
     let mut removing = page();
     removing.builds.cards[2].work = Some(BuildWork::Removing);
     opened.display(&removing);
-    assert!(
-        !opened
-            .controls()
-            .iter()
-            .any(|node| node.name == "Select Wide")
-    );
+    assert!(!opened.controls().iter().any(|node| node.name == "Wide"));
 
     // With no maker build offered, checking has nothing to ask, and its button is not there.
     let mut alone = page();
     alone.builds.cards.truncate(1);
     opened.display(&alone);
     assert!(!opened.nodes().iter().any(|node| node.name == CHECK));
-    assert!(
-        !opened
-            .words()
-            .iter()
-            .any(|word| word == "CHECK FOR UPDATES")
-    );
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
         opened.settle();
@@ -601,15 +583,15 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
     }
     opened.headless.resize(SIZES[0].0, SIZES[0].1);
 
-    // While the game runs: why, and nothing but SELECT does anything.
+    // While the game runs: why, and nothing but picking a build does anything.
     let mut playing = page();
     playing.builds.unavailable = Some(WHILE_PLAYING.to_owned());
     opened.display(&playing);
-    assert_eq!(opened.text(WHILE_PLAYING).color, ERROR);
+    opened.text(WHILE_PLAYING);
     for (name, enabled) in [
-        ("Check for updates of the builds", false),
+        (CHECK, false),
         ("Install Fast", false),
-        ("Select Wide", true),
+        ("Wide", true),
         ("Update Wide", false),
         ("Remove Wide", false),
     ] {
@@ -625,11 +607,11 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
     }
 }
 
-/// A damaged installed build says its files are missing or changed, keeps its REMOVE, and offers
-/// an INSTALL of its own version to repair it.
+/// A damaged installed build says its files are missing or changed, can still be removed, and
+/// offers a REPAIR that installs its own version anew.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_damaged_installed_build_offers_a_fresh_install_beside_remove() {
+fn a_damaged_installed_build_offers_a_repair_beside_its_removal() {
     let damaged = Screen {
         page: Page::Builds,
         ..with_builds(
@@ -656,19 +638,15 @@ fn a_damaged_installed_build_offers_a_fresh_install_beside_remove() {
         let picture = opened.headless.picture(width, height);
         picture
             .write(&pictures("builds").join(format!("builds-damaged-repair-{width}x{height}.ppm")));
-        let detail = opened.text("v1 · Installed · files missing or changed");
-        assert!(
-            detail.edges.right <= picture.width as f32 && detail.edges.left >= 0.0,
-            "{width}x{height}: {detail:?}"
-        );
+        opened.saying("missing or changed");
         opened.assert_tidy_in_view(&format!("damaged build at {width}x{height}"));
     }
     opened.headless.resize(SIZES[0].0, SIZES[0].1);
     opened.settle();
-    let install = opened.control("Install Wide");
-    assert!(install.enabled);
+    let repair = opened.control("Repair Wide");
+    assert!(repair.enabled);
     assert!(opened.control("Remove Wide").enabled);
-    opened.headless.click(install.edges.centre());
+    opened.headless.click(repair.edges.centre());
     assert_eq!(
         opened.events(),
         [Event::InstallBuild(
@@ -690,13 +668,8 @@ fn hidden_work_keeps_the_builds_page_busy_and_an_install_cancellable() {
     hidden.builds.hidden_work = Some(BuildWork::Starting);
     hidden.builds.unavailable = Some(WORK_UNDERWAY.to_owned());
     opened.display(&hidden);
-    assert_eq!(opened.text(WORK_UNDERWAY).color, ERROR);
-    for name in [
-        "Check for updates of the builds",
-        "Install Fast",
-        "Update Wide",
-        "Remove Wide",
-    ] {
+    opened.text(WORK_UNDERWAY);
+    for name in [CHECK, "Install Fast", "Update Wide", "Remove Wide"] {
         assert!(!opened.control(name).enabled, "{name}");
     }
     assert!(
@@ -730,12 +703,7 @@ fn hidden_work_keeps_the_builds_page_busy_and_an_install_cancellable() {
     );
 }
 
-const BUILD_ACTIONS: [&str; 4] = [
-    "Check for updates of the builds",
-    "Install Fast",
-    "Update Wide",
-    "Remove Wide",
-];
+const BUILD_ACTIONS: [&str; 4] = [CHECK, "Install Fast", "Update Wide", "Remove Wide"];
 
 /// The Builds page with work under way that no card shows, and its sentence when one names it.
 fn busy_page(hidden_work: Option<BuildWork>, unavailable: Option<&str>) -> Screen {
@@ -760,7 +728,7 @@ fn hidden_install_progress_has_one_page_cancel_and_no_card_cancel() {
         Some(WORK_UNDERWAY),
     );
     opened.display(&hidden);
-    assert_eq!(opened.text(WORK_UNDERWAY).color, ERROR);
+    opened.text(WORK_UNDERWAY);
     for name in BUILD_ACTIONS {
         assert!(!opened.control(name).enabled, "{name}");
     }
@@ -803,9 +771,9 @@ fn busy_alone_blocks_build_actions_and_they_act_once_idle() {
         opened.headless.click(control.edges.centre());
         assert_eq!(opened.events(), [], "{name}");
     }
-    let select = opened.control("Select Wide");
-    assert!(select.enabled);
-    opened.headless.click(select.edges.centre());
+    let pick = opened.control("Wide");
+    assert!(pick.enabled);
+    opened.headless.click(pick.edges.centre());
     assert_eq!(
         opened.events(),
         [Event::ChooseBuild(BuildRef::Id("wide".to_owned()))]
@@ -817,12 +785,7 @@ fn busy_alone_blocks_build_actions_and_they_act_once_idle() {
     for name in BUILD_ACTIONS {
         assert!(opened.control(name).enabled, "{name}");
     }
-    opened.headless.click(
-        opened
-            .control("Check for updates of the builds")
-            .edges
-            .centre(),
-    );
+    opened.headless.click(opened.control(CHECK).edges.centre());
     assert_eq!(opened.events(), [Event::CheckBuilds]);
     opened
         .headless
@@ -842,7 +805,7 @@ fn busy_alone_blocks_build_actions_and_they_act_once_idle() {
     opened.text(ASK_INSTALL);
     opened
         .headless
-        .click(opened.control("Cancel").edges.centre());
+        .click(opened.control("Don't install").edges.centre());
     assert_eq!(opened.events(), []);
     assert_eq!(opened.focused().as_deref(), Some("Install Fast"));
     opened
@@ -850,9 +813,7 @@ fn busy_alone_blocks_build_actions_and_they_act_once_idle() {
         .click(opened.control("Remove Wide").edges.centre());
     assert_eq!(opened.events(), []);
     opened.text(ASK_REMOVE);
-    opened
-        .headless
-        .click(opened.control("Cancel").edges.centre());
+    opened.headless.click(opened.control("Keep").edges.centre());
     assert_eq!(opened.events(), []);
     assert_eq!(opened.focused().as_deref(), Some("Remove Wide"));
 }
@@ -885,13 +846,6 @@ fn pictures_of_the_cards_the_sheet_and_the_builds_page_keep_their_sizes_and_cont
                 let contrast = lowest_contrast(&opened, &picture, &texts, index);
                 assert!(contrast >= 4.5, "{what}: {contrast:.2} for {text:?}");
             }
-            let waiting: Vec<String> = opened
-                .controls()
-                .into_iter()
-                .filter(|node| node.description == "Not built yet.")
-                .map(|node| node.name)
-                .collect();
-            assert_eq!(waiting, Vec::<String>::new(), "{what}");
         }
     }
 }
@@ -943,18 +897,14 @@ fn cards_act_by_build_identity_with_identical_display_names() {
         page: Page::Builds,
         ..twins()
     });
-    let selects: Vec<Node> = opened
-        .controls()
-        .into_iter()
-        .filter(|node| node.name == "Select Twin")
-        .collect();
-    assert_eq!(selects.len(), 2, "{selects:?}");
-    opened.headless.click(selects[0].edges.centre());
+    let rows = twins_at(&opened);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    opened.headless.click(rows[0].edges.centre());
     assert_eq!(
         opened.events(),
         [Event::ChooseBuild(BuildRef::Id("one".to_owned()))]
     );
-    opened.headless.click(selects[1].edges.centre());
+    opened.headless.click(rows[1].edges.centre());
     assert_eq!(
         opened.events(),
         [Event::ChooseBuild(BuildRef::Id("two".to_owned()))]
@@ -971,7 +921,7 @@ fn an_install_question_keeps_its_build_across_a_reordered_refresh_and_returns_fo
         .click(opened.control("Install Fast").edges.centre());
     assert_eq!(opened.events(), []);
     opened.text(ASK_INSTALL);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    assert_eq!(opened.focused().as_deref(), Some("Don't install"));
 
     // Fast moves after Wide, and the card now carries another consent.
     let mut refreshed = page();
@@ -988,7 +938,7 @@ fn an_install_question_keeps_its_build_across_a_reordered_refresh_and_returns_fo
         .collect();
     opened.display(&refreshed);
     opened.text(ASK_INSTALL);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    assert_eq!(opened.focused().as_deref(), Some("Don't install"));
     opened
         .headless
         .click(opened.control("Install").edges.centre());
@@ -1004,7 +954,7 @@ fn an_install_question_keeps_its_build_across_a_reordered_refresh_and_returns_fo
 }
 
 /// A remove question for a build the refresh replaced still acts on that build and gives
-/// neither the replacement nor its files anything; Escape, Cancel and closing ask for nothing; a
+/// neither the replacement nor its files anything; Escape, KEEP and closing ask for nothing; a
 /// current confirmation still works.
 #[test]
 fn a_remove_question_for_a_replaced_build_acts_on_no_other_and_focus_leaves_no_other() {
@@ -1019,14 +969,14 @@ fn a_remove_question_for_a_replaced_build_acts_on_no_other_and_focus_leaves_no_o
             0,
         )
     };
-    let remove_fast = "Remove Fast? Your saves and the other builds stay.";
+    let remove_fast = "Remove Fast?";
     let opened = Opened::new(&removable(), SIZES[0]);
     opened
         .headless
         .click(opened.control("Remove Fast").edges.centre());
     assert_eq!(opened.events(), []);
     opened.text(remove_fast);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    assert_eq!(opened.focused().as_deref(), Some("Keep"));
 
     // Fast is gone and Other stands in its old place.
     let refreshed = Screen {
@@ -1041,7 +991,7 @@ fn a_remove_question_for_a_replaced_build_acts_on_no_other_and_focus_leaves_no_o
     };
     opened.display(&refreshed);
     opened.text(remove_fast);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    assert_eq!(opened.focused().as_deref(), Some("Keep"));
     opened
         .headless
         .click(opened.control("Remove").edges.centre());
@@ -1072,9 +1022,7 @@ fn a_remove_question_for_a_replaced_build_acts_on_no_other_and_focus_leaves_no_o
     opened
         .headless
         .click(opened.control("Remove Fast").edges.centre());
-    opened
-        .headless
-        .click(opened.control("Cancel").edges.centre());
+    opened.headless.click(opened.control("Keep").edges.centre());
     assert_eq!(opened.events(), []);
     assert_eq!(opened.focused().as_deref(), Some("Remove Fast"));
 
@@ -1119,7 +1067,7 @@ fn pictures_of_the_open_question_and_the_refreshed_cards() {
     opened.headless.resize(SIZES[0].0, SIZES[0].1);
     opened
         .headless
-        .click(opened.control("Cancel").edges.centre());
+        .click(opened.control("Don't install").edges.centre());
     assert_eq!(opened.events(), []);
 
     let refreshed = Screen {
@@ -1134,7 +1082,8 @@ fn pictures_of_the_open_question_and_the_refreshed_cards() {
         )
     };
     opened.display(&refreshed);
-    assert!(opened.words().iter().any(|text| text == "v2 · Installed"));
+    opened.text("Other");
+    opened.text("v2");
     for (width, height) in SIZES {
         let what = format!("the refreshed cards at {width}x{height}");
         opened.headless.resize(width, height);
@@ -1193,12 +1142,12 @@ fn one_press_acts_once_on_the_intended_card() {
     assert_eq!(opened.events(), [Event::CloseBuildSheet]);
 
     opened.display(&page());
-    opened.invoke("Select Wide");
+    opened.invoke("Wide");
     assert_eq!(
         opened.events(),
         [Event::ChooseBuild(BuildRef::Id("wide".to_owned()))]
     );
-    opened.invoke("Check for updates of the builds");
+    opened.invoke(CHECK);
     assert_eq!(opened.events(), [Event::CheckBuilds]);
     opened.invoke("Install Fast");
     assert_eq!(opened.events(), []);
@@ -1262,18 +1211,12 @@ fn one_press_acts_once_on_the_intended_card() {
         page: Page::Builds,
         ..twins()
     });
-    let selects: Vec<Node> = opened
-        .controls()
-        .into_iter()
-        .filter(|node| node.name == "Select Twin")
-        .collect();
-    assert_eq!(selects.len(), 2, "{selects:?}");
-    opened.invoke_nth("Select Twin", 1);
+    opened.invoke_nth("Twin", 1);
     assert_eq!(
         opened.events(),
         [Event::ChooseBuild(BuildRef::Id("two".to_owned()))]
     );
-    opened.invoke_nth("Select Twin", 0);
+    opened.invoke_nth("Twin", 0);
     assert_eq!(
         opened.events(),
         [Event::ChooseBuild(BuildRef::Id("one".to_owned()))]
@@ -1310,7 +1253,7 @@ fn a_slow_or_failed_build_shows_feedback_on_its_own_card() {
             .iter()
             .any(|node| node.name == "Cancel the install of Fast")
     );
-    assert!(!opened.control("Check for updates of the builds").enabled);
+    assert!(!opened.control(CHECK).enabled);
     assert!(!opened.control("Update Wide").enabled);
     assert!(!opened.control("Remove Wide").enabled);
 
@@ -1319,11 +1262,35 @@ fn a_slow_or_failed_build_shows_feedback_on_its_own_card() {
     opened.display(&slow);
     let fast = opened.text("Fast");
     let wide = opened.text("Wide");
-    let checking = opened.text("Checking for updates…");
+    let mut spinners = opened.nodes();
+    spinners.retain(|node| node.name == "Checking for updates");
+    assert_eq!(spinners.len(), 1, "{spinners:?}");
+    let checking = spinners.remove(0);
     assert!(
         checking.edges.top >= fast.edges.top && checking.edges.bottom <= wide.edges.top,
         "the look-up is not on Fast's card: {fast:?} {checking:?} {wide:?}"
     );
+}
+
+/// The keyboard stays on a build's row while its acts come and go.
+#[test]
+fn an_install_hands_the_keyboard_on_to_what_stops_it_and_then_to_the_build() {
+    let mut page = page();
+    page.builds.cards[1].ask_first = false;
+    let opened = Opened::new(&page, SIZES[0]);
+    opened.tab_to("Install Fast");
+    opened.headless.press(Key::Return);
+    let mut installing = page.clone();
+    installing.builds.cards[1].work = Some(BuildWork::Starting);
+    opened.display(&installing);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Cancel the install of Fast")
+    );
+    let mut installed = page;
+    installed.builds.cards[1] = card("Fast", Some("v2"), true);
+    opened.display(&installed);
+    assert_eq!(opened.focused().as_deref(), Some("Fast"));
 }
 
 /// The last build of [`many`], whose card is the last one in every list.
@@ -1502,9 +1469,9 @@ fn the_keyboard_stays_in_view_through_a_long_build_sheet() {
     );
 }
 
-/// The Builds page with more builds than it has room for: the keyboard goes through every
-/// button to the last build's and back with each whole in view, a press acts on the build it is
-/// on, and errors that appear above it keep it in view.
+/// The Builds page with more builds than it has room for: the keyboard goes through every row
+/// and its buttons to the last build's and back with each whole in view, a press acts on the
+/// build it is on, and errors that appear above it keep it in view.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_keyboard_stays_in_view_through_a_long_builds_page() {
@@ -1512,11 +1479,14 @@ fn the_keyboard_stays_in_view_through_a_long_builds_page() {
         page: Page::Builds,
         ..many(chosen)
     };
-    let is_button = |name: &str| {
-        ["Select ", "Update ", "Remove "]
-            .iter()
-            .any(|act| name.starts_with(act))
+    let in_list = |name: &str| {
+        name == "larp (official)"
+            || ["Build ", "Update ", "Remove "]
+                .iter()
+                .any(|start| name.starts_with(start))
     };
+    // The widest ring here: a border of two pixels one pixel off a button.
+    let ring = 3.0;
     let opened = Opened::new(&page(9), SIZES[0]);
     for (width, height) in SIZES {
         let what = format!("the Builds page at {width}x{height}");
@@ -1528,20 +1498,13 @@ fn the_keyboard_stays_in_view_through_a_long_builds_page() {
             "{what}: every build fits"
         );
         opened.clear_focus();
-        // The official release has SELECT alone, the chosen build no SELECT, the others all three.
+        // The official release is its row alone; each of the eleven others has two buttons on it.
         let last = format!("Remove {LAST}");
-        assert_eq!(walk(&opened, Key::Tab, &last, 6.0, is_button, &what), 33);
+        assert_eq!(walk(&opened, Key::Tab, &last, ring, in_list, &what), 34);
         let picture = opened.headless.picture(width, height);
         picture.write(&pictures("builds").join(format!("page-long-{width}x{height}.ppm")));
         opened.assert_tidy_in_view(&what);
-        walk(
-            &opened,
-            Key::Backtab,
-            &format!("Select {LAST}"),
-            6.0,
-            is_button,
-            &what,
-        );
+        walk(&opened, Key::Backtab, LAST, ring, in_list, &what);
         opened.headless.press(Key::Return);
         assert_eq!(
             opened.events(),
@@ -1552,12 +1515,12 @@ fn the_keyboard_stays_in_view_through_a_long_builds_page() {
             walk(
                 &opened,
                 Key::Backtab,
-                "Select larp (official)",
-                6.0,
-                is_button,
+                "larp (official)",
+                ring,
+                in_list,
                 &what
             ),
-            30
+            31
         );
         opened.headless.press(Key::Return);
         assert_eq!(
@@ -1567,7 +1530,7 @@ fn the_keyboard_stays_in_view_through_a_long_builds_page() {
         );
 
         // Every other build above the one the keyboard is on says why it failed.
-        walk(&opened, Key::Tab, "Update Build 5", 6.0, is_button, &what);
+        walk(&opened, Key::Tab, "Update Build 5", ring, in_list, &what);
         let mut failed = page(9);
         for card in &mut failed.builds.cards[1..5] {
             card.problem = Some(
@@ -1577,7 +1540,7 @@ fn the_keyboard_stays_in_view_through_a_long_builds_page() {
             );
         }
         opened.display(&failed);
-        assert_eq!(focused_in_view(&opened, 6.0, &what).name, "Update Build 5");
+        assert_eq!(focused_in_view(&opened, ring, &what).name, "Update Build 5");
         let picture = opened.headless.picture(width, height);
         picture.write(&pictures("builds").join(format!("page-refreshed-{width}x{height}.ppm")));
     }

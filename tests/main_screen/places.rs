@@ -7,7 +7,7 @@ use sixstar::ui::{Event, Page, Screen, Section, Slot, Which};
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::{Edges, painted};
+use crate::common::tree::{Edges, painted, stroked_paths};
 use crate::controls::RAIL;
 use crate::opened::Opened;
 
@@ -204,11 +204,8 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
             "getting",
             screens::getting(),
             &["Change game folder", "Change game exe", "Cancel"],
-            &[
-                "Proton 9.0",
-                "1.2 of 2.8\u{a0}GB",
-                "~4 min to download, then 10 to 30 min for shaders.",
-            ],
+            // What is there is rounded down and the whole is rounded up, in units of 1024.
+            &["Proton 9.0", "1.1 of 2.8\u{a0}GB", "~4 min"],
         ),
         (
             "crash",
@@ -279,7 +276,7 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
                 assert_eq!((bar.left, bar.right), (left_from, left_to), "{what}");
             }
             for text in under {
-                let line = opened.text(text).edges;
+                let line = opened.saying(text).edges;
                 assert!(
                     left_from <= line.left && line.right <= left_to,
                     "{what}: {text} at {line:?}"
@@ -313,7 +310,7 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
             }
             let mut above = 0.0_f32;
             for name in right {
-                let control = opened.control(name).edges;
+                let control = drawn(&opened, opened.control(name).edges);
                 assert!(
                     right_from <= control.left && control.right <= right_to,
                     "{what}: {name} at {control:?} leaves the right column"
@@ -323,6 +320,24 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
             }
         }
     }
+}
+
+/// What a person sees of a control: the glyph of a button that is nothing else, which takes the
+/// pointer up to nine pixels around it, and all of any other control.
+fn drawn(opened: &Opened, control: Edges) -> Edges {
+    if control.right - control.left > 32.1 {
+        return control;
+    }
+    stroked_paths(&opened.window)
+        .into_iter()
+        .filter(|path| control.contains(*path))
+        .reduce(|one, other| Edges {
+            left: one.left.min(other.left),
+            top: one.top.min(other.top),
+            right: one.right.max(other.right),
+            bottom: one.bottom.max(other.bottom),
+        })
+        .unwrap_or(control)
 }
 
 /// W13-c: Settings shows its six tabs in a list at the columns' left edge, and the chosen tab's
@@ -372,11 +387,11 @@ fn settings_shows_its_list_at_the_left_and_the_chosen_parts_controls_beside_it()
                 above = row.edges.bottom;
             }
             for control in &controls[list.len()..] {
+                let edges = drawn(&opened, control.edges);
                 assert!(
-                    part_from <= control.edges.left && control.edges.right <= columns[3] + 0.01,
-                    "{what}: {} at {:?} is not beside the list",
-                    control.name,
-                    control.edges
+                    part_from <= edges.left && edges.right <= columns[3] + 0.01,
+                    "{what}: {} at {edges:?} is not beside the list",
+                    control.name
                 );
             }
             opened.assert_tidy_in_view(&what);
@@ -396,7 +411,7 @@ fn a_question_stands_over_the_page_and_the_rail_waits_for_its_answer() {
         .into_iter()
         .map(|node| node.name)
         .collect();
-    assert_eq!(names, ["Keep it on", "Turn it off"]);
+    assert_eq!(names, ["Keep on", "Turn off"]);
     for row in opened.places() {
         assert!(!row.enabled, "{row:?} can be used under the question");
         opened.headless.click(row.edges.centre());
@@ -407,10 +422,7 @@ fn a_question_stands_over_the_page_and_the_rail_waits_for_its_answer() {
     for _ in 0..4 {
         opened.headless.press(Key::Tab);
         assert!(
-            matches!(
-                opened.focused().as_deref(),
-                Some("Keep it on" | "Turn it off")
-            ),
+            matches!(opened.focused().as_deref(), Some("Keep on" | "Turn off")),
             "{:?}",
             opened.focused()
         );
@@ -476,7 +488,7 @@ fn empty_mods_offers_both_local_choices() {
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
         opened.settle();
-        let add = opened.control("Add mod +");
+        let add = opened.control("Add mod");
         assert!(add.enabled);
         opened.headless.click(add.edges.centre());
         opened.settle();
@@ -485,7 +497,7 @@ fn empty_mods_offers_both_local_choices() {
         opened.assert_tidy_in_view("choosing a local mod");
         opened.headless.press(Key::Escape);
         opened.settle();
-        assert_eq!(opened.focused().as_deref(), Some("Add mod +"));
+        assert_eq!(opened.focused().as_deref(), Some("Add mod"));
         assert_eq!(opened.events(), []);
     }
 }

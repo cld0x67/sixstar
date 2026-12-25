@@ -383,6 +383,7 @@ component SetCard inherits Rectangle {
     private property <bool> naming: self.card.naming != 0;
     /// The name box closed: the keyboard goes to the act that opens it again.
     private property <bool> returning;
+    private property <bool> name-cut: whole-name.full-width > body.width + 0.5px;
     private property <length> pad: 12 * Size.px;
     private property <length> band: 36 * Size.px;
 
@@ -397,6 +398,11 @@ component SetCard inherits Rectangle {
             && SavesView.question == "") {
             self.returning = true;
         }
+    }
+
+    whole-name := NameLine {
+        visible: false;
+        text: root.card.title;
     }
 
     if root.in-use: Rectangle {
@@ -500,6 +506,8 @@ component SetCard inherits Rectangle {
             glyph: Glyphs.play;
             text: "USE";
             name: "Use " + root.card.title;
+            // The keyboard reaches the whole name here.
+            tip: root.name-cut ? root.card.title : "";
             enabled: root.can && root.card.progress;
             activated => {
                 SavesView.ask("use", root.card.key, root.card.receipt);
