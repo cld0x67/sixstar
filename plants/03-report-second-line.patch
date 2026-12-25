@@ -1,0 +1,24 @@
+# red: logs::a_report_copies_once_saves_and_the_keyboard_walks_the_bar
+diff --git a/tests/common/screens.rs b/tests/common/screens.rs
+--- a/tests/common/screens.rs
++++ b/tests/common/screens.rs
+@@ -887,8 +887,7 @@ pub(crate) fn logs_report(now: SystemTime) -> Screen {
+ /// Logs with the chosen game's report shown in the box.
+ pub(crate) fn logs_report(now: SystemTime) -> Screen {
+     let mut screen = logs_one(now);
+-    let text = "SixStar's report of a run.\n\
+-                Logs can still name you. Check and clean them before sharing.\n\
++    let text = "SixStar's report of a run.\nRead it before you share it.\n\
+                 run: 2026-12-24 14:22 UTC, 14 min, ended by itself\n\
+                 build: larp v1.3.0\n\
+                 average: 60 FPS\n\
+@@ -931,8 +930,7 @@ pub(crate) fn logs_no_log(now: SystemTime) -> Screen {
+ pub(crate) fn logs_no_log(now: SystemTime) -> Screen {
+     let mut screen = logs_one(now);
+     screen.logs.games[0].has_log = false;
+-    let text = "SixStar's report of a run.\n\
+-                Logs can still name you. Check and clean them before sharing.\n\
++    let text = "SixStar's report of a run.\nRead it before you share it.\n\
+                 run: 2026-12-24 14:22 UTC, 14 min, ended by itself\n\
+                 build: larp v1.3.0\n\
+                 average: 60 FPS\n\

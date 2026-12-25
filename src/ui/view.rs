@@ -897,11 +897,7 @@ fn bar(stage: &Stage, shaders_share: Option<u16>) -> Bar {
 /// Before the first Play, with both paths good: what the click starts, the bytes still to download
 /// by the signed list and the shaders after them. It is gone once a game has started.
 fn first_start(screen: &Screen, paths_good: bool) -> Option<String> {
-    let ready = match &screen.stage {
-        Stage::Ready | Stage::Advised(_) => true,
-        Stage::Failed(said) => said == words::STOPPED,
-        _ => false,
-    };
+    let ready = matches!(screen.stage, Stage::Ready | Stage::Advised(_) | Stage::Failed(_));
     (paths_good && ready && screen.play_time.is_none() && screen.ready.total > 0)
         .then(|| words::first_start(screen.ready.total.saturating_sub(screen.ready.have)))
 }

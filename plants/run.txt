@@ -1,0 +1,1 @@
+-E '(test(/^ui::launcher::changes::tests::/)) | (binary(launcher) & test(/^presets::/)) | (binary(main_screen) & test(/^(real_run|logs|tour|opened)::/))'
