@@ -623,10 +623,9 @@ fn prepare_parts(
         }
         Proton::Download(_) => None,
     };
-    let downloads = downloads(files, installed_runtime.as_ref());
-    let mut plan: Vec<Planned> = downloads
-        .iter()
-        .map(|&(part, package)| Planned {
+    let mut plan: Vec<Planned> = downloads(files)
+        .into_iter()
+        .map(|(part, package)| Planned {
             part,
             version: package.version.clone(),
             download: still_needed_in(tools.path(), package),
@@ -861,29 +860,22 @@ fn still_needed_in(tools: &Path, package: &Package) -> u64 {
 }
 
 fn missing<'a>(data_folder: &'a Path, files: &'a Files) -> impl Iterator<Item = &'a Package> {
-    let installed_runtime = match &files.proton {
-        Proton::Installed(path) => runtime::required(path, files.overrides).ok(),
-        Proton::Download(_) => None,
-    };
-    downloads(files, installed_runtime.as_ref())
+    downloads(files)
         .into_iter()
         .map(|(_, package)| package)
         .filter(|package| !fetch::is_complete(data_folder, package))
 }
 
-/// The packages to fetch, in the order of the work: the small ones first. A chosen build leaves
-/// larp's official release out.
-fn downloads<'a>(
-    files: &'a Files,
-    installed_runtime: Option<&runtime::Runtime>,
-) -> Vec<(Part, &'a Package)> {
+/// The packages a start with `files` fetches, in the order of the work: the small ones first. A
+/// chosen build leaves larp's official release out, and an installed Proton is used where it lies.
+pub(crate) fn downloads(files: &Files) -> Vec<(Part, &Package)> {
     let larp = files.build.is_none().then_some((Part::Larp, &files.larp));
-    let proton = match &files.proton {
-        Proton::Download(package) => Some((Part::Proton, package)),
-        Proton::Installed(_) => None,
+    let (proton, asks_for) = match &files.proton {
+        Proton::Download(package) => (Some((Part::Proton, package)), None),
+        Proton::Installed(path) => (None, runtime::required(path, files.overrides).ok()),
     };
     // SixStar downloads no runtime for a Proton that asks for one it does not bring.
-    let runtime = (!matches!(installed_runtime, Some(runtime::Runtime::Other { .. })))
+    let runtime = (!matches!(asks_for, Some(runtime::Runtime::Other { .. })))
         .then_some((Part::ProtonRuntime, &files.runtime));
     larp.into_iter()
         .chain(proton)

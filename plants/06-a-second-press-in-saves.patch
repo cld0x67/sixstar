@@ -1,0 +1,12 @@
+# red: launcher saves::a_window_of_the_desktop_closes_with_the_wait_for_it
+--- a/src/ui/launcher/saves/sets.rs
++++ b/src/ui/launcher/saves/sets.rs
+@@ -441,7 +441,7 @@
+                     | SaveAction::ImportFolder
+                     | SaveAction::ImportChoose
+             );
+-        if let Some(why) = self.unanswered().filter(|_| !takes_its_place) {
++        if let Some(why) = self.unanswered().filter(|_| !takes_its_place || self.saves.choice.is_some()) {
+             self.refuse_saves(why.to_owned());
+             return;
+         }

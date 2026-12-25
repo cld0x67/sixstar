@@ -1281,9 +1281,9 @@ fn missing<'a>(data_folder: &'a Path, files: &'a Files) -> impl Iterator<Item = 
         .filter(|package| !fetch::is_complete(data_folder, package))
 }
 
-/// The packages to fetch, in the order of the work. A chosen build leaves larp's official release
-/// out.
-fn downloads(files: &Files) -> Vec<(Part, &Package)> {
+/// The packages a start with `files` fetches, in the order of the work. A chosen build leaves
+/// larp's official release out.
+pub(crate) fn downloads(files: &Files) -> Vec<(Part, &Package)> {
     let larp = match (&files.build, &files.larp) {
         (None, Some(larp)) => Some((Part::Larp, larp)),
         _ => None,

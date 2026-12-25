@@ -93,6 +93,8 @@ use crate::engine::update::{self, Updates};
 use crate::engine::watch::Person;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::watch::{Status, Verdict};
+#[cfg(target_os = "linux")]
+use crate::ui::portal::Window;
 #[cfg(windows)]
 use crate::ui::screen::Elevate;
 use crate::ui::screen::{
@@ -625,52 +627,6 @@ struct Download {
     have: u64,
 }
 
-/// Every package the first Play downloads on Windows: larp's package and `SDL3.dll`, without larp's
-/// official release in the place of a chosen build.
-#[cfg(windows)]
-fn packages(files: &Files) -> Vec<(setup::Part, &fetch::Package)> {
-    let Files {
-        larp, build, sdl3, ..
-    } = files;
-    let mut packages = vec![(setup::Part::ControllerSupport, sdl3)];
-    if build.is_none()
-        && let Some(larp) = larp
-    {
-        packages.insert(0, (setup::Part::Larp, larp));
-    }
-    packages
-}
-
-/// Every package the first Play downloads for `files`, by the part of the setup it is. An
-/// installed Proton is not among them: it is used where it lies; nor is larp's official release in
-/// the place of a chosen build.
-#[cfg(target_os = "linux")]
-fn packages(files: &Files) -> Vec<(setup::Part, &fetch::Package)> {
-    let Files {
-        larp,
-        build,
-        proton,
-        umu,
-        sdl3,
-        shader_compiler,
-        runtime,
-        overrides: _,
-    } = files;
-    let mut packages = vec![
-        (setup::Part::Umu, umu),
-        (setup::Part::ControllerSupport, sdl3),
-        (setup::Part::ShaderCompiler, shader_compiler),
-        (setup::Part::ProtonRuntime, runtime),
-    ];
-    if build.is_none() {
-        packages.insert(0, (setup::Part::Larp, larp));
-    }
-    if let setup::Proton::Download(package) = proton {
-        packages.push((setup::Part::Proton, package));
-    }
-    packages
-}
-
 /// A download's progress as a step of the window shows it.
 #[cfg(any(target_os = "linux", windows))]
 fn progress_shown(progress: fetch::Progress) -> Progress {
@@ -833,6 +789,10 @@ enum Unopened {
 struct Choosing {
     number: u64,
     choice: Choice,
+    /// When it was asked for: it can have asked the person about no file that came later.
+    opened: SystemTime,
+    #[cfg(target_os = "linux")]
+    window: Arc<Window>,
 }
 
 struct Worker {
@@ -865,6 +825,9 @@ struct Worker {
     search: u64,
     cancel: Option<Cancel>,
     choosing: Option<Choosing>,
+    /// The windows given up that the system still shows.
+    #[cfg(not(target_os = "linux"))]
+    still_open: Vec<Choosing>,
     /// Counts the desktop's windows to choose in that were asked for.
     choices: u64,
     #[cfg(any(target_os = "linux", windows))]
@@ -1637,6 +1600,8 @@ impl Worker {
             search: 0,
             cancel: None,
             choosing: None,
+            #[cfg(not(target_os = "linux"))]
+            still_open: Vec::new(),
             choices: 0,
             #[cfg(any(target_os = "linux", windows))]
             check: CheckRun::Idle,
@@ -2421,7 +2386,7 @@ impl Worker {
             let card = report.card.as_ref().or(previous);
             let planned = files_for(card, &needs.data_folder);
             let downloads = planned.as_ref().map(|files| {
-                packages(files)
+                setup::downloads(files)
                     .into_iter()
                     .map(|(part, package)| Download {
                         part,
@@ -3607,6 +3572,7 @@ impl Worker {
         self.forget_kept_play();
         self.cancel_launcher();
         self.cancel_source_look();
+        self.give_up_window(|_| true);
         #[cfg(target_os = "linux")]
         self.end_mod_work();
         self.finish_saves();
@@ -4526,11 +4492,26 @@ impl Worker {
     /// chooses lies in now. The one asked for before is given up.
     fn choose(&mut self, choice: Choice) {
         self.forget_kept_play();
+        self.give_up_window(|_| true);
+        #[cfg(not(target_os = "linux"))]
+        if let Some(at) = self
+            .still_open
+            .iter()
+            .position(|open| open.choice == choice)
+        {
+            self.choosing = Some(self.still_open.swap_remove(at));
+            return;
+        }
         self.choices = self.choices.wrapping_add(1);
         let number = self.choices;
+        #[cfg(target_os = "linux")]
+        let window = Arc::new(Window::default());
         self.choosing = Some(Choosing {
             number,
             choice: choice.clone(),
+            opened: SystemTime::now(),
+            #[cfg(target_os = "linux")]
+            window: Arc::clone(&window),
         });
         let now = match &choice {
             Choice::Slot(which) => self.slot(*which).beneath().path().map(Path::to_path_buf),
@@ -4560,6 +4541,9 @@ impl Worker {
         let opened = thread::Builder::new()
             .name("chooser".to_owned())
             .spawn(move || {
+                #[cfg(target_os = "linux")]
+                let answer = portal.choose_in(&window, &choice, start_in.as_deref());
+                #[cfg(not(target_os = "linux"))]
                 let answer = portal.choose(choice, start_in.as_deref());
                 deliver(&sender, Message::Chosen(number, answer));
             });
@@ -4569,11 +4553,28 @@ impl Worker {
         }
     }
 
+    /// Gives up the wait for the desktop's window where `is_meant` says so of what it is for: its
+    /// answer counts no longer. On Linux the window closes. The other systems give no hold on
+    /// theirs, which stays open until the next press for the same choice waits for it again.
+    fn give_up_window(&mut self, is_meant: impl FnOnce(&Choice) -> bool) {
+        let Some(given_up) = self.choosing.take_if(|open| is_meant(&open.choice)) else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        if let Err(error) = given_up.window.close() {
+            self.log("closing the desktop's window", &error);
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.still_open.push(given_up);
+    }
+
     /// Takes the answer of the window with this number, unless that one was given up.
     fn chosen(&mut self, number: u64, answer: Result<Option<PathBuf>, PortalError>) {
-        let Some(Choosing { choice, .. }) =
+        let Some(Choosing { choice, opened, .. }) =
             self.choosing.take_if(|choosing| choosing.number == number)
         else {
+            #[cfg(not(target_os = "linux"))]
+            self.still_open.retain(|open| open.number != number);
             return;
         };
         match (choice, answer) {
@@ -4583,16 +4584,16 @@ impl Worker {
             }
             #[cfg(any(target_os = "linux", windows))]
             (Choice::SaveSet { .. } | Choice::SaveArchive | Choice::SaveFolder, answer) => {
-                self.save_chosen(answer);
+                self.save_chosen(opened, answer);
             }
-            (Choice::ReportSave, answer) => self.report_place_chosen(answer),
+            (Choice::ReportSave, answer) => self.report_place_chosen(opened, answer),
             (_, Ok(None)) => {}
             (Choice::Slot(which), Ok(Some(path))) => self.pick(which, path),
             (Choice::DataFolder, Ok(Some(path))) => self.take_folder(FolderBox::Data, path),
             (Choice::ExtraFolder, Ok(Some(path))) => self.take_folder(FolderBox::Extra, path),
             #[cfg(any(target_os = "linux", windows))]
             (Choice::ExportSave, Ok(Some(path))) => {
-                self.start_export(path, place::Agreed::WhatLiesThere);
+                self.start_export(path, place::Agreed::InWindow(opened));
             }
             #[cfg(any(target_os = "linux", windows))]
             (Choice::SettingsFile, Ok(Some(path))) => self.start_import(path),

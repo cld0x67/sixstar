@@ -235,6 +235,7 @@ impl Worker {
     }
 
     pub(super) fn discard_mod(&mut self) {
+        self.give_up_window(|choice| matches!(choice, Choice::ModFile | Choice::ModFolder));
         if let Some(Request {
             step: Step::Inspecting(cancel),
             ..
@@ -318,6 +319,7 @@ impl Worker {
             unread: library.folder.is_none() || library.unreadable.is_some(),
             problem: library.problem.clone(),
             status: self.mods_unavailable(),
+            choosing: false,
             request: library.selection.as_ref().map(|request| request.number),
             warning: None,
             typing: None,
@@ -325,7 +327,10 @@ impl Worker {
         // A local mod has no card yet.
         if let Some(request) = &library.selection {
             match &request.step {
-                Step::Choosing => shown.status = Some("Choosing a mod…".to_owned()),
+                Step::Choosing => {
+                    shown.status = Some("Choosing a mod…".to_owned());
+                    shown.choosing = true;
+                }
                 Step::Inspecting(_) => shown.status = Some("Checking mod files…".to_owned()),
                 Step::Failed(problem) => shown.problem = Some(problem.clone()),
                 Step::Warning(chosen) => {

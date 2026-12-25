@@ -218,9 +218,9 @@ impl Worker {
     /// is given up. One that saves a file goes on.
     #[cfg(any(target_os = "linux", windows))]
     pub(super) fn give_up_paths(&mut self) {
-        self.choosing.take_if(|choosing| {
+        self.give_up_window(|choice| {
             matches!(
-                choosing.choice,
+                choice,
                 Choice::Slot(_) | Choice::DataFolder | Choice::ExtraFolder | Choice::SettingsFile
             )
         });

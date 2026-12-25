@@ -8,8 +8,9 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
+use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process};
 use sixstar::engine::hardware::Problem;
@@ -17,6 +18,7 @@ use sixstar::engine::mods::Store;
 use sixstar::ui::{
     Choice, Event, ModAction, Origin, Page, Portal, PortalError, Slot, Stage, Which,
 };
+use zbus::Message;
 use zbus::blocking::connection::Builder;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::Type;
@@ -191,6 +193,194 @@ fn serve(
             )
             .expect("send the answer");
     }
+}
+
+/// A desktop whose file windows stand until the test answers one or SixStar closes it.
+pub(crate) struct Desktop {
+    connection: Connection,
+    windows: Arc<(Mutex<Windows>, Condvar)>,
+}
+
+#[derive(Default)]
+struct Windows {
+    asked: usize,
+    /// Each window that stands: its request, and who asked for it.
+    open: Vec<(String, String)>,
+}
+
+impl Desktop {
+    /// Owns the portal's name on `bus`. A slow one opens its first window only once it is asked for
+    /// the second.
+    pub(crate) fn on(bus: &Bus, is_slow: bool) -> Self {
+        let connection = Builder::address(bus.address.as_str())
+            .expect("the bus's address")
+            .build()
+            .expect("connect the test's desktop");
+        let messages = MessageIterator::from(&connection);
+        connection
+            .request_name("org.freedesktop.portal.Desktop")
+            .expect("the portal's name");
+        let desktop = Self {
+            connection,
+            windows: Arc::default(),
+        };
+        let (connection, windows) = (desktop.connection.clone(), Arc::clone(&desktop.windows));
+        thread::spawn(move || {
+            let open_window = |call: Message| {
+                let window = request_of(&call);
+                connection
+                    .reply(
+                        &call.header(),
+                        &ObjectPath::try_from(window.0.as_str()).expect("a path"),
+                    )
+                    .expect("open the window");
+                window
+            };
+            let mut unopened = Vec::new();
+            for message in messages {
+                let Ok(message) = message else { return };
+                let header = message.header();
+                if header.message_type() != Type::MethodCall {
+                    continue;
+                }
+                let (windows, changed) = &*windows;
+                let mut windows = windows.lock().expect("the windows");
+                match header.member().map_or_default(MemberName::as_str) {
+                    "OpenFile" | "SaveFile" => {
+                        windows.asked += 1;
+                        unopened.push(message.clone());
+                        let wanted = if is_slow { 2 } else { 1 };
+                        if windows.asked >= wanted {
+                            windows.open.extend(unopened.drain(..).map(open_window));
+                        }
+                    }
+                    "Close" => {
+                        let closed = header.path().map(ToString::to_string);
+                        windows
+                            .open
+                            .retain(|(request, _)| Some(request) != closed.as_ref());
+                    }
+                    _ => {}
+                }
+                drop(windows);
+                changed.notify_all();
+            }
+        });
+        desktop
+    }
+
+    /// Waits until windows were asked for `asked` times and `open` of them stand.
+    pub(crate) fn until(&self, what: &str, asked: usize, open: usize) {
+        let (windows, changed) = &*self.windows;
+        let (windows, _) = changed
+            .wait_timeout_while(
+                windows.lock().expect("the windows"),
+                Duration::from_secs(10),
+                |windows| (windows.asked, windows.open.len()) != (asked, open),
+            )
+            .expect("the windows");
+        let now = (windows.asked, windows.open.len());
+        drop(windows);
+        assert_eq!(now, (asked, open), "{what}: asked for, open");
+    }
+
+    /// Answers the window that stands with the file or folder at `path`.
+    pub(crate) fn answer(&self, path: &Path) {
+        let (windows, _) = &*self.windows;
+        let standing = windows.lock().expect("the windows").open.pop();
+        let (request, caller) = standing.expect("a window that stands");
+        let uris = Value::from(vec![format!("file://{}", path.display())]);
+        self.connection
+            .emit_signal(
+                Some(caller.as_str()),
+                request.as_str(),
+                "org.freedesktop.portal.Request",
+                "Response",
+                &(0_u32, HashMap::from([("uris", uris)])),
+            )
+            .expect("send the answer");
+    }
+}
+
+/// The request a call for a file window makes, by its path, and its caller.
+fn request_of(call: &Message) -> (String, String) {
+    let (_parent, _title, options): (String, String, HashMap<String, OwnedValue>) =
+        call.body().deserialize().expect("the window's arguments");
+    let token = options["handle_token"].try_clone().expect("a token");
+    let token = String::try_from(token).expect("a token");
+    let caller = call.header().sender().expect("a caller").to_string();
+    let name = caller.trim_start_matches(':').replace('.', "_");
+    (
+        format!("/org/freedesktop/portal/desktop/request/{name}/{token}"),
+        caller,
+    )
+}
+
+/// A double click on Choose, also where the desktop is slower than the person: the first window
+/// goes, and the answer of the one that stands counts.
+#[test]
+fn a_double_click_leaves_one_window_whose_answer_counts() {
+    for is_slow in [false, true] {
+        let home = Home::new("double-click");
+        let game = home.game_folder("my-game");
+        let bus = Bus::start(&home.root);
+        let desktop = Desktop::on(&bus, is_slow);
+        let mut run = Run::start_with(
+            &home,
+            &FakeCheck::default(),
+            Setup {
+                portal: Portal::at(bus.address.clone()),
+                ..Setup::default()
+            },
+        );
+        run.handle(Event::ChooseFolder);
+        desktop.until("the first click", 1, usize::from(!is_slow));
+        run.handle(Event::ChooseFolder);
+        desktop.until("the second click", 2, 1);
+        desktop.answer(&game);
+        let screen = run.until("the chosen folder", |screen| screen.folder.path().is_some());
+        assert_eq!(screen.folder.path(), Some(game.as_path()));
+    }
+}
+
+/// Another program saves a file at the chosen place while the window stands, which can have asked
+/// about none there.
+#[test]
+fn a_file_that_comes_behind_the_window_for_the_settings_stays() {
+    let home = Home::new("export-behind");
+    let bus = Bus::start(&home.root);
+    let desktop = Desktop::on(&bus, false);
+    let mut run = Run::start_with(
+        &home,
+        &FakeCheck::default(),
+        Setup {
+            portal: Portal::at(bus.address.clone()),
+            ..Setup::default()
+        },
+    );
+    run.until("the check answered", |screen| {
+        screen.stage != Stage::Checking
+    });
+    let target = home.root.join("settings.ini");
+    run.handle(Event::Export);
+    desktop.until("the window to save in", 1, 1);
+    fs::write(&target, "another program's").expect("a file that comes");
+    desktop.answer(&target);
+    let asked = run.until("the question", |screen| screen.replacing.is_some());
+    let theirs = fs::read_to_string(&target).expect("their file");
+    assert_eq!(theirs, "another program's");
+    let question = asked.replacing.expect("the question");
+    run.handle(Event::AnswerReplace(question.number, true));
+    run.until("the export", |screen| {
+        screen
+            .more
+            .graphics
+            .notice
+            .as_ref()
+            .is_some_and(|notice| !notice.failed)
+    });
+    let ours = fs::read_to_string(&target).expect("the export");
+    assert!(ours.starts_with("[larp-settings]"), "{ours}");
 }
 
 #[test]

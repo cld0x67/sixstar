@@ -1,0 +1,12 @@
+# red: launcher saves::a_window_of_the_desktop_closes_with_the_wait_for_it
+--- a/src/ui/launcher/saves.rs
++++ b/src/ui/launcher/saves.rs
+@@ -629,7 +629,7 @@
+         if self.screen.page != Page::Saves {
+             sets::leave_page(&mut self.saves);
+         }
+-        if self.saves.choice.is_none() {
++        if self.saves.choice.is_none() && self.screen.close {
+             // The person gave the wait up, or left the page or the saves it was for.
+             self.give_up_window(|choice| {
+                 matches!(

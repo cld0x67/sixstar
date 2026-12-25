@@ -267,6 +267,8 @@ pub struct Mods {
     /// A queued chooser status or failure belongs only to the request that produced it.
     pub request: Option<i32>,
     pub status: Option<String>,
+    /// The status tells of a window to choose a mod in that has not answered.
+    pub choosing: bool,
     pub problem: Option<String>,
     pub warning: Option<ModWarning>,
     /// A box to type a local mod's path in, where no chooser opened, and why it is there.

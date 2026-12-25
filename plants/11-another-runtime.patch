@@ -1,0 +1,12 @@
+# red: launcher places::a_proton_with_another_runtime_counts_no_runtime
+--- a/src/engine/setup.rs
++++ b/src/engine/setup.rs
+@@ -875,7 +875,7 @@
+         Proton::Installed(path) => (None, runtime::required(path, files.overrides).ok()),
+     };
+     // SixStar downloads no runtime for a Proton that asks for one it does not bring.
+-    let runtime = (!matches!(asks_for, Some(runtime::Runtime::Other { .. })))
++    let runtime = (!matches!(asks_for, Some(runtime::Runtime::Other { appid: None })))
+         .then_some((Part::ProtonRuntime, &files.runtime));
+     larp.into_iter()
+         .chain(proton)

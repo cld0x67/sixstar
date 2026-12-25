@@ -1,0 +1,13 @@
+# red: launcher systems::chooser::a_choice_whose_window_stands_opens_no_second_one
+# on Windows alone: Linux does not compile the changed line
+--- a/src/ui/launcher.rs
++++ b/src/ui/launcher.rs
+@@ -4497,7 +4497,7 @@
+         if let Some(at) = self
+             .still_open
+             .iter()
+-            .position(|open| open.choice == choice)
++            .position(|open| open.choice == choice && open.number == 0)
+         {
+             self.choosing = Some(self.still_open.swap_remove(at));
+             return;

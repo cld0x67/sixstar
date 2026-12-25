@@ -25,6 +25,7 @@ use super::setup::Files;
 use super::state::{DataFolder, Settings};
 use super::update::Updates;
 pub use archive::ArchiveError;
+pub(crate) use archive::save_file;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use named::end_deleted_private_saves;
 pub(crate) use named::has_visible_name;

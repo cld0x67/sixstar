@@ -1,0 +1,13 @@
+# red: engine::saves::archive::tests::a_saved_file_replaces_the_one_agreed_to_and_no_other
+# red too: engine::saves::archive::tests::a_file_written_while_an_export_works_is_not_the_one_agreed_to, ui::launcher::history_tests::a_save_replaces_the_file_the_person_agreed_to_lose_alone
+--- a/src/engine/saves/archive.rs
++++ b/src/engine/saves/archive.rs
+@@ -1478,7 +1478,7 @@
+     /// other file there is refused.
+     fn holds_agreed(&self, agreed: Option<&FileSeen>) -> SetResult<bool> {
+         match self.file()? {
+-            Some(file) if Some(&file) != agreed => Err(SetError::DestinationExists {
++            Some(file) if agreed.is_none() => Err(SetError::DestinationExists {
+                 path: self.path.clone(),
+                 file,
+             }),
