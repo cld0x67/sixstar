@@ -339,7 +339,8 @@ fn steps_and_log_lines_past_the_room_make_place_for_the_newest() {
         let names: Vec<String> = opened
             .nodes()
             .into_iter()
-            .filter(|node| node.name.starts_with("Step "))
+            // The line under the segments names the one under way once more.
+            .filter(|node| node.role == AccessibleRole::Image && node.name.starts_with("Step "))
             .map(|node| node.name)
             .collect();
         assert_eq!(names, expected, "{what}");
@@ -390,7 +391,11 @@ fn download_progress_counts_in_percent_and_never_looks_finished_early() {
         let stage = Stage::Getting(sixstar::ui::Getting {
             share,
             left: None,
-            steps: Vec::new(),
+            // Without a step nobody knows how much there is, and the bar only moves.
+            steps: vec![Step {
+                name: "larp v1.3.1".into(),
+                progress: Progress::Unpacking,
+            }],
         });
         opened.display(&Screen {
             stage,

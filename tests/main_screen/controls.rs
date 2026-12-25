@@ -255,7 +255,7 @@ fn ring_goes_around_the_control_the_keyboard_is_on() {
             let with = opened.headless.picture(1000, 680);
             let edges = node(&opened, part, name).edges;
             let drawn = with
-                .difference(&without)
+                .difference_beside(&without, opened.tip())
                 .unwrap_or_else(|| panic!("{state}: no ring at {name}"));
             let room = Edges {
                 left: edges.left - 6.0,

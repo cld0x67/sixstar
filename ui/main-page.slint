@@ -443,8 +443,10 @@ component WorkLine inherits HorizontalLayout {
         overflow: elide;
     }
 
+    // Whole beside a long name, which gives way.
     Text {
         horizontal-stretch: 1;
+        min-width: self.preferred-width;
         text: MainView.work-amount;
         color: Theme.body;
         font-size: root.letters;

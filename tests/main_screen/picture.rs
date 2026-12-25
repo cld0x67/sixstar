@@ -75,18 +75,8 @@ fn own_choice_marks_the_preset() {
     screen.picture.reason = Reason::ChosenByPerson;
     let opened = Opened::new(&screen, SIZES[0]);
     opened.text("Sharp");
-    let nodes = opened.nodes();
-    assert!(
-        nodes.iter().any(
-            |node| node.role == i_slint_core::items::AccessibleRole::Image
-                && node.name == "Your preset"
-        ),
-        "{nodes:?}"
-    );
-    assert!(
-        !nodes.iter().any(|node| node.name == "Recommended"),
-        "{nodes:?}"
-    );
+    assert!(opened.has_glyph("Your preset"), "{:?}", opened.nodes());
+    assert!(!opened.has_glyph("Recommended"), "{:?}", opened.nodes());
     assert!(
         !opened
             .words()
@@ -104,14 +94,7 @@ fn own_choice_marks_the_preset_on_the_graphics_page() {
     screen.picture.reason = Reason::ChosenByPerson;
     let opened = Opened::new(&screen, SIZES[0]);
     opened.text("Very High");
-    let nodes = opened.nodes();
-    assert!(
-        nodes.iter().any(
-            |node| node.role == i_slint_core::items::AccessibleRole::Image
-                && node.name == "Your preset"
-        ),
-        "{nodes:?}"
-    );
+    assert!(opened.has_glyph("Your preset"), "{:?}", opened.nodes());
     assert!(
         !opened
             .words()

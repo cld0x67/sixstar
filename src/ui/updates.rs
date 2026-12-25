@@ -266,7 +266,11 @@ fn build_row(card: &BuildCard, consent: &str, current: bool, free: bool) -> Upda
         }) = &card.offer
     {
         row.act = UpdateActView::Get;
-        let act = act(!repair);
+        let act = if *repair {
+            BuildAct::Repair
+        } else {
+            BuildAct::Update
+        };
         row.action = words::build_install(act, Some(*size)).into();
         row.action_name = printable(&words::build_install_name(act, &card.name)).into();
         if *repair {

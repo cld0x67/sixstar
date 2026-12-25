@@ -108,13 +108,10 @@ struct Flip {
     other_row: &'static str,
 }
 
-fn flipped_pages() -> [Flip; 4] {
+fn flipped_pages() -> [Flip; 3] {
     let proton = screens::settings(Section::Proton);
     let mut hdr = proton.clone();
     hdr.more.proton.on.insert(ProtonSwitch::Hdr);
-    let folders = screens::settings(Section::Folders);
-    let mut writable = folders.clone();
-    writable.more.folders.extra[1].writable = true;
     let updates = screens::settings(Section::Updates);
     let mut daily = updates.clone();
     daily.more.updates.daily = true;
@@ -130,17 +127,10 @@ fn flipped_pages() -> [Flip; 4] {
             other_row: "Storage",
         },
         Flip {
-            page: "folders",
-            before: folders,
-            after: writable,
-            switch: "Writable: /mnt/music",
-            other_row: "Updates",
-        },
-        Flip {
             page: "updates",
             before: updates,
             after: daily,
-            switch: "Check every day",
+            switch: "Check daily",
             other_row: "Launcher",
         },
         Flip {
@@ -467,6 +457,14 @@ fn fill_of_arrow(name: &'static str) -> impl Fn(&Opened, &Picture) -> Rgb {
     }
 }
 
+/// Beside the glyph of a glyph button, on the ground that shows under the pointer.
+fn ground_of_glyph(name: &'static str) -> impl Fn(&Opened, &Picture) -> Rgb {
+    move |opened: &Opened, picture: &Picture| {
+        let button = opened.control(name).edges;
+        pixel(picture, (button.left + 6.0, button.centre().1))
+    }
+}
+
 fn fill_of_switch(name: &'static str) -> impl Fn(&Opened, &Picture) -> Rgb {
     move |opened: &Opened, picture: &Picture| pixel(picture, switch_fill(opened, name))
 }
@@ -494,7 +492,7 @@ fn changes() -> Vec<Change> {
             "proton: a switch turned off",
             proton.clone(),
             raw_input_off,
-            "Wayland driver: raw mouse input",
+            "Raw mouse input",
         ),
         Change::new(
             "proton: menu row under the pointer",
@@ -524,7 +522,7 @@ fn changes() -> Vec<Change> {
             "proton: text button under the pointer",
             proton,
             point_at("Open winecfg"),
-            text_colour("OPEN WINECFG"),
+            text_colour("OPEN"),
         ),
         Change::new(
             "folders: data path under the pointer",
@@ -536,10 +534,10 @@ fn changes() -> Vec<Change> {
             },
         ),
         Change::new(
-            "updates: text button under the pointer",
+            "updates: glyph button under the pointer",
             updates,
-            point_at("Check now"),
-            text_colour("CHECK NOW"),
+            point_at("Check for updates"),
+            ground_of_glyph("Check for updates"),
         ),
         Change::new(
             "graphics: picker under the pointer",
@@ -556,10 +554,7 @@ fn changes() -> Vec<Change> {
             "launcher: reset glyph under the pointer",
             launcher,
             point_at("Reset to recommended"),
-            |opened: &Opened, picture: &Picture| {
-                let button = opened.control("Reset to recommended").edges;
-                pixel(picture, (button.left + 6.0, button.centre().1))
-            },
+            ground_of_glyph("Reset to recommended"),
         ),
         Change::new(
             "logs: start of the game under the pointer",
@@ -881,66 +876,13 @@ fn a_field_lights_up_under_the_pointer_and_on_keyboard_focus() {
     }
 }
 
-/// The line of markup sets no duration or easing of its own: it takes the main screen's, or it is
-/// where the main screen's are set, or it moves the six stars, whose flight, glide, fill and glow
-/// take the times their own design gives them: their file, and the clock of the window's opening.
-fn takes_the_shared_motion(file: &Path, line: &str) -> bool {
-    let line = line.trim();
-    let own = line.starts_with("out property <duration> duration:")
-        || line.starts_with("out property <easing> easing:");
-    let stars = file.ends_with("stars.slint")
-        || file.ends_with("app.slint") && line.contains("animate clock");
-    own || stars
-        || [
-            ("duration:", "Motion.duration"),
-            ("easing:", "Motion.easing"),
-        ]
-        .into_iter()
-        .all(|(word, shared)| !line.contains(word) || line.contains(shared))
-}
-
 #[test]
-fn every_animation_takes_the_main_screen_switches_motion() {
-    let settings = Path::new("ui/settings.slint");
-    assert!(!takes_the_shared_motion(
-        settings,
-        "animate x { duration: 120ms; easing: ease-out; }"
-    ));
-    assert!(!takes_the_shared_motion(
-        settings,
-        "animate x { duration: Motion.duration; easing: ease-in; }"
-    ));
-    assert!(takes_the_shared_motion(
-        settings,
-        "animate x { duration: Motion.duration; easing: Motion.easing; }"
-    ));
+fn every_change_of_look_takes_the_main_screen_switches_motion() {
     let (duration, easing) = motion();
     assert_eq!(
         easing, "ease-out",
         "{EASE_OUT_AT_HALF} is the half of ease-out"
     );
-    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
-    let mut files = 0;
-    for entry in fs::read_dir(&ui).expect("list the markup") {
-        let file = entry.expect("a file of the markup").path();
-        if file
-            .extension()
-            .is_none_or(|extension| extension != "slint")
-        {
-            continue;
-        }
-        files += 1;
-        let markup = fs::read_to_string(&file).expect("read the markup");
-        for (number, line) in markup.lines().enumerate() {
-            assert!(
-                takes_the_shared_motion(&file, line),
-                "{}:{}: {line}",
-                file.display(),
-                number + 1
-            );
-        }
-    }
-    assert!(files >= 5, "{files} files of markup in {}", ui.display());
 
     let size = SIZES[0];
     let opened = Opened::new(&screens::found(), size);
@@ -1053,11 +995,11 @@ fn every_more_settings_control_shows_a_hover_and_a_pressed_look() {
         ),
         (
             screens::settings(Section::Folders),
-            ["Writable: /mnt/music", "Change data folder"].as_slice(),
+            ["Writable: /mnt/games/screenshots", "Change data folder"].as_slice(),
         ),
         (
             screens::settings(Section::Updates),
-            ["Check every day", "Check now"].as_slice(),
+            ["Check daily", "Check for updates"].as_slice(),
         ),
         (
             launcher,

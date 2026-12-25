@@ -354,11 +354,14 @@ fn updates() -> Vec<(&'static str, Screen)> {
         ..newer(None, false, LauncherAction::Relaunch)
     });
     let mut broken = updates_tab();
-    broken.more.updates.new_launcher = Some(newer(
-        Some("one.example is unreachable. Check your network."),
-        true,
-        LauncherAction::Get(screens::launcher_offer()),
-    ));
+    broken.more.updates.new_launcher = Some(NewLauncher {
+        news: "Update not installed.".into(),
+        ..newer(
+            Some("one.example is unreachable. Check your network."),
+            true,
+            LauncherAction::Get(screens::launcher_offer()),
+        )
+    });
     let mut link = updates_tab();
     link.more.sources.unchecked = true;
     link.more.sources.repository = Some("https://forge.example/somebody/larp-fast".into());
@@ -1078,7 +1081,7 @@ fn every_control_of_the_settings_tabs_does_its_own_act() {
         opened.headless.press(Key::Escape);
     }
     assert_eq!(
-        after(&opened, &offers, ["Install Fast", "Install"]),
+        after(&opened, &offers, ["Repair Fast", "Install"]),
         [Event::InstallBuild(
             BuildRef::Id("fast".into()),
             "of-fast".into(),
@@ -1095,10 +1098,14 @@ fn every_control_of_the_settings_tabs_does_its_own_act() {
             vec![Event::ProtonSwitch(ProtonSwitch::NoFrame, true)],
         ),
         (["Reset Windows folder"], Vec::new()),
-        (["Sandbox"], Vec::new()),
-        (["Unlisted settings"], Vec::new()),
     ] {
         assert_eq!(after(&opened, &proton, presses), events, "{presses:?}");
+        opened.headless.press(Key::Escape);
+    }
+    // Without the variables over them, which would push them out of view.
+    let safety = screens::settings(Section::Safety);
+    for control in ["Sandbox", "Unlisted settings"] {
+        assert_eq!(after(&opened, &safety, [control]), [], "{control}");
         opened.headless.press(Key::Escape);
     }
 
