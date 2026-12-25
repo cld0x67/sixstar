@@ -31,7 +31,7 @@ use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SO
 use crate::engine::launch;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::list::CardMaker;
-use crate::engine::list::{Date, Destination, Fault, Recompile, Refused};
+use crate::engine::list::{Date, Destination, Fault, Recompile, Refused, Setting};
 use crate::engine::preset::{self, Short};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::OtherCards;
@@ -2276,10 +2276,18 @@ pub(crate) fn meaning(known: watch::Known) -> String {
     format!("larp says: {}", known.larp_words())
 }
 
-/// Beside the button that changes the one setting of this name, as Settings names it, and starts
-/// again.
-pub(crate) fn fix_changes(setting: &str) -> String {
-    format!("Changes {setting}.")
+/// Beside the button that gives one setting this value and starts again, both as the Graphics tab
+/// shows them.
+pub(crate) fn fix_changes(setting: &Setting) -> String {
+    let label = setting
+        .allowed()
+        .and_then(|allowed| allowed.f10.as_ref())
+        .map_or_else(|| setting.name(), |option| option.label);
+    let value = match setting.value() {
+        "default" => graphics_default_value(),
+        value => value,
+    };
+    format!("{label}: {value}")
 }
 
 /// R14, once the report of a crash is on the clipboard.
@@ -3180,9 +3188,8 @@ const IMPORT_PROTON_SWITCHES: &str = "The Proton page sets HDR, ntsync and its o
 // it knew and left out.
 const NOTHING_IMPORTED: &str = "Nothing was imported.";
 
-/// The line under the preset card after an import. `proton_switches` says a skipped name is one
-/// the Proton page's switches own.
-// PLACEHOLDER(copy): the line under the preset card after an import.
+/// The line under the preset after an import. `proton_switches` says a skipped name is one the
+/// Proton page's switches own.
 pub(crate) fn import_done(
     imported: usize,
     skipped: usize,
@@ -3198,12 +3205,8 @@ pub(crate) fn import_done(
     };
     let custom = if custom == 0 {
         String::new()
-    } else if custom == 1 {
-        // PLACEHOLDER(copy): the line after an import, for the one setting the page doesn't know.
-        " 1 of them isn't on this page and stands under YOUR OWN SETTINGS.".to_owned()
     } else {
-        // PLACEHOLDER(copy): the line after an import, for the settings the page doesn't know.
-        format!(" {custom} of them aren't on this page and stand under YOUR OWN SETTINGS.")
+        format!(" {custom} under {OWN_SETTINGS}, at the end.")
     };
     let reason = if proton_switches {
         format!(" {IMPORT_PROTON_SWITCHES}")
@@ -3218,7 +3221,7 @@ pub(crate) fn import_done(
         };
     }
     if skipped == 0 {
-        format!("Imported {}!{custom}", setting(imported))
+        format!("Imported {}.{custom}", setting(imported))
     } else if proton_switches {
         format!(
             "Imported {}. {} left out. {IMPORT_PROTON_SWITCHES}{custom}",
@@ -3762,13 +3765,12 @@ pub(crate) fn storage_measure_problem(error: &storage::Error) -> String {
     }
 }
 
-// PLACEHOLDER(copy): the Flatpak Steam permission sentence and its command.
-pub(crate) const STEAM_FLATPAK: &str = "Flatpak Steam needs permission to start SixStar on your computer. Run this command, then \
-     restart Steam:";
-// PLACEHOLDER(copy): the command that grants Flatpak Steam the permission its shortcut needs.
+pub(crate) const STEAM_FLATPAK: &str =
+    "Flatpak Steam needs permission to start SixStar. Run this, then restart Steam:";
+/// Grants Flatpak Steam the permission its shortcut needs.
 pub(crate) const STEAM_FLATPAK_COMMAND: &str =
     "flatpak override --user --talk-name=org.freedesktop.Flatpak com.valvesoftware.Steam";
-// PLACEHOLDER(copy): when Add to Steam cannot name SixStar's own program file.
+/// Add to Steam cannot name SixStar's own program file.
 pub(crate) const STEAM_NO_FILE: &str =
     "Couldn't add SixStar: it couldn't find its own program file. Start SixStar again.";
 
@@ -3781,7 +3783,7 @@ pub(crate) fn steam_report(report: &steam::Report) -> (Vec<SteamLine>, String, b
     let mut lines = Vec::new();
     if !report.found {
         lines.push(SteamLine {
-            text: "SixStar found no Steam installation.".to_owned(),
+            text: "No Steam installation found.".to_owned(),
             error: false,
         });
         return (lines, String::new(), false);
@@ -3806,7 +3808,7 @@ pub(crate) fn steam_report(report: &steam::Report) -> (Vec<SteamLine>, String, b
     if users.is_empty() {
         if report.folder_failures.is_empty() {
             lines.push(SteamLine {
-                text: "SixStar found Steam, but no Steam accounts in it.".to_owned(),
+                text: "No Steam account found. Sign in to Steam once.".to_owned(),
                 error: false,
             });
         }
@@ -3826,13 +3828,9 @@ pub(crate) fn steam_report(report: &steam::Report) -> (Vec<SteamLine>, String, b
         let outcome = &users[0].outcome;
         lines.push(SteamLine {
             text: match outcome {
-                Outcome::Added => {
-                    "Added to your Steam library! Steam shows it after its next start.".to_owned()
-                }
-                Outcome::Corrected => {
-                    "Updated in your Steam library. Steam shows it after its next start.".to_owned()
-                }
-                Outcome::AlreadyThere => "SixStar is already in your Steam library.".to_owned(),
+                Outcome::Added => "Steam shows it after its next start.".to_owned(),
+                Outcome::Corrected => "Updated. Steam shows it after its next start.".to_owned(),
+                Outcome::AlreadyThere => "Already in your Steam library.".to_owned(),
                 Outcome::Failed(failure) => steam_failure(failure),
             },
             error: matches!(outcome, Outcome::Failed(_)),

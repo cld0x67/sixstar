@@ -151,7 +151,7 @@ pub(crate) fn known_crash() -> Screen {
         crash: CrashNews {
             meaning: Some("larp says: Engine breakpoint / assertion (int3)".into()),
             cause: Some("The Series S profile has no room for native 1080p upscaling.".into()),
-            fix: Some("LARP_UPSCALER_SCALE".into()),
+            fix: Some("Upscaler mode: quality".into()),
             report: None,
         },
         ..crash()
@@ -365,7 +365,7 @@ pub(crate) fn graphics() -> GraphicsSettings {
     settings
 }
 
-/// More settings on `section`, over the found main screen, with every part filled as a person may
+/// Settings on `section`, over the found main screen, with every part filled as a person may
 /// have it.
 pub(crate) fn settings(section: Section) -> Screen {
     let build = |name: &str| ProtonBuild {
@@ -637,7 +637,7 @@ pub(crate) fn steam_none() -> SteamPage {
         working: false,
         added: false,
         lines: vec![SteamLine {
-            text: "SixStar found no Steam installation.".into(),
+            text: "No Steam installation found.".into(),
             error: false,
         }],
         command: String::new(),
@@ -651,12 +651,12 @@ pub(crate) fn steam_flatpak() -> SteamPage {
         added: false,
         lines: vec![
             SteamLine {
-                text: "Added to your Steam library! Steam shows it after its next start.".into(),
+                text: "Steam shows it after its next start.".into(),
                 error: false,
             },
             SteamLine {
-                text: "Flatpak Steam needs permission to start SixStar on your computer. Run this \
-                       command, then restart Steam:"
+                text: "Flatpak Steam needs permission to start SixStar. Run this, then restart \
+                       Steam:"
                     .into(),
                 error: true,
             },

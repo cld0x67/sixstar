@@ -1,4 +1,4 @@
-//! More settings do what they say: the data folder and the extra folders come from the desktop's
+//! Settings do what they say: the data folder and the extra folders come from the desktop's
 //! window to choose in and are judged as the start judges them, the Proton picker lists the
 //! GE-Protons installed for Steam, and a change that cannot be saved says so beside its control.
 

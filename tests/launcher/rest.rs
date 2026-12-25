@@ -28,6 +28,8 @@ const NATIVE_CRASH: &str = "echo 'larp: unhandled exception 0x80000003 at \
      echo 'rax 0x1 rdx 0x882000 rsi 0x2 rdi 0x882000 rsp 0x3'\n\
      echo '[larp exited with code -2147483645]'\nexit 3";
 const SCALE: &str = "LARP_UPSCALER_SCALE";
+/// What the built-in fix changes, as the Graphics tab names it.
+const CHANGE: &str = "Upscaler mode: quality";
 const BREAKPOINT: &str = "larp says: Engine breakpoint / assertion (int3)";
 const NO_ROOM: &str = "The Series S profile has no room for native 1080p upscaling.";
 
@@ -61,7 +63,7 @@ fn the_fix_after_a_crash_changes_one_setting_and_starts_again() {
     let known = CrashNews {
         meaning: Some(BREAKPOINT.to_owned()),
         cause: Some(NO_ROOM.to_owned()),
-        fix: Some(SCALE.to_owned()),
+        fix: Some(CHANGE.to_owned()),
         report: None,
     };
     assert_eq!(crash(&mut run).crash, known);
@@ -108,7 +110,7 @@ fn the_fix_changes_the_extra_variable_that_would_win_over_it() {
     let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
     ready(&mut run);
     run.handle(Event::Play);
-    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(SCALE));
+    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(CHANGE));
     run.saves_read();
     run.handle(Event::ApplyFix);
     run.until("the second crash", |screen| {
@@ -151,7 +153,7 @@ fn the_fix_changes_a_typed_entry_that_names_the_row_by_another_name() {
         let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
         ready(&mut run);
         run.handle(Event::Play);
-        assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(SCALE), "{key}");
+        assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(CHANGE), "{key}");
         fs::remove_file(home.root.join("prepared")).expect("forget the first start");
         run.saves_read();
         run.handle(Event::ApplyFix);
@@ -206,7 +208,7 @@ fn no_fix_after_a_stop_a_failed_start_or_another_choice() {
     say(&home, "stand-in.sh", NATIVE_CRASH);
     run.saves_read();
     run.handle(Event::Play);
-    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(SCALE));
+    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(CHANGE));
     // The person picks another exe: the crash was not that game's.
     let other = home.exe("other/game.exe");
     run.handle(Event::Typed(sixstar::ui::Which::Exe, other.clone()));
@@ -1199,7 +1201,7 @@ fn the_fix_after_a_crash_writes_over_an_f10_change_and_starts() {
     let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
     ready(&mut run);
     run.handle(Event::Play);
-    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(SCALE));
+    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(CHANGE));
     fs::remove_file(home.root.join("prepared")).expect("forget the first start");
     run.saves_read();
     run.handle(Event::ApplyFix);
@@ -1293,7 +1295,7 @@ fn the_fix_after_a_crash_goes_by_variable_outside_the_menu() {
     run.handle(Event::Play);
     assert_eq!(
         crash(&mut run).crash.fix.as_deref(),
-        Some("LARP_FRAME_RATE")
+        Some("Frame-rate cap: 75")
     );
     fs::remove_file(home.root.join("prepared")).expect("forget the first start");
     run.saves_read();
@@ -1349,7 +1351,7 @@ fn the_fix_after_a_crash_says_so_while_the_game_lock_is_held() {
     let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
     ready(&mut run);
     run.handle(Event::Play);
-    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(SCALE));
+    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(CHANGE));
     fs::remove_file(home.root.join("prepared")).expect("forget the first start");
     run.saves_read();
     let lock = fs::File::options()
@@ -1381,7 +1383,7 @@ fn the_fix_after_a_crash_says_so_when_the_settings_cannot_be_saved() {
     let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
     ready(&mut run);
     run.handle(Event::Play);
-    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(SCALE));
+    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(CHANGE));
     fs::remove_file(home.root.join("prepared")).expect("forget the first start");
     let blocker = home.folders().config.join("settings.json.tmp");
     fs::create_dir_all(blocker.join("in-the-way")).expect("block the save");

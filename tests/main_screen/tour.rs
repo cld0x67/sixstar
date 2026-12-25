@@ -2,15 +2,20 @@
 //! smallest window, the measured one and a large one: nothing is cut or runs into anything else,
 //! and each state is written down as a picture to look at.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use i_slint_core::items::AccessibleRole;
+use sixstar::engine::list::Overrides;
+use sixstar::engine::preset::{Computer, graphics as preset_graphics};
+use sixstar::engine::state::Settings;
 use sixstar::ui::{
     BackupRow, BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, ChangedOption,
-    ChangesQuestion, Event, ModAction, ModCard, ModWarning, Page, PathTyping, Phase, Platform,
-    Progress, SaveQuestion, SaveState, SavesPage, Screen, Section, SetCard, Slot, Stage,
-    UntestedCard,
+    ChangesQuestion, Event, GraphicsControl, GraphicsForm, GraphicsKind, GraphicsSettings,
+    ModAction, ModCard, ModWarning, Page, PathTyping, Phase, Platform, Progress, SaveQuestion,
+    SaveState, SavesPage, Screen, Section, SetCard, Slot, Stage, UntestedCard,
 };
 use slint::platform::Key;
 
@@ -625,6 +630,82 @@ fn every_question_is_tidy() {
     assert!(untidy.is_empty(), "{}", untidy.join("\n"));
 }
 
+/// The Graphics tab at its end, where two settings of larp's stand that the person added.
+fn own_settings() -> Screen {
+    let mut settings = Settings::default();
+    settings.lists_off = true;
+    settings.profile_switches = BTreeMap::from([
+        ("picture/bloom_scale".to_owned(), "7".to_owned()),
+        ("menu/accent".to_owned(), "blue".to_owned()),
+    ]);
+    let mut screen = screens::settings(Section::Graphics);
+    screen.more.advanced.lists_off = true;
+    let built = preset_graphics(
+        Overrides::of(&settings),
+        None,
+        &Computer::default(),
+        &settings.profile_switches,
+        &[],
+    );
+    *screen.more.graphics = GraphicsSettings::from_settings(&built, &settings);
+    screen.more.graphics.reveal = screen.more.graphics.custom_add_row;
+    screen
+}
+
+/// The boxes to type in on the Graphics tab: the name of a preset, and a setting of the person's
+/// own under the list.
+#[test]
+fn the_forms_of_the_graphics_tab_are_tidy() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tour");
+    fs::create_dir_all(&folder).expect("create the picture directory");
+    let mut naming = screens::settings(Section::Graphics);
+    naming.more.graphics.form = Some(GraphicsForm::Save {
+        refused: Some("This name is taken.".into()),
+    });
+    let opened = Opened::new(&screens::found(), WINDOWS[0]);
+    let mut untidy = Vec::new();
+    let mut asks = 0;
+    for (width, height) in WINDOWS {
+        for (name, mut screen, opens) in [
+            ("naming", naming.clone(), None),
+            ("own", own_settings(), None),
+            ("adding", own_settings(), Some("Add setting")),
+        ] {
+            // Another page in between closes what the last state left open.
+            opened.display(&screens::found());
+            opened.headless.resize(width, height);
+            asks += 1;
+            screen.more.graphics.reveal_serial = asks;
+            opened.display(&screen);
+            if let Some(button) = opens {
+                opened.invoke(button);
+                opened.settle();
+            }
+            let what = format!("graphics-{name}-{width}x{height}");
+            opened
+                .headless
+                .picture(width, height)
+                .write(&folder.join(format!("{what}.ppm")));
+            untidy.extend(untidy_beside_groups(&opened, &screen, &what));
+        }
+    }
+    assert!(untidy.is_empty(), "{}", untidy.join("\n"));
+}
+
+/// What is untidy, without the names of the settings' groups that lie beyond the end of their row:
+/// its box cuts them off, and an arrow leads there.
+fn untidy_beside_groups(opened: &Opened, screen: &Screen, what: &str) -> Vec<String> {
+    let rows = &screen.more.graphics.rows;
+    let mut faults = opened.untidy(what);
+    faults.retain(|fault| {
+        !rows.iter().any(|row| {
+            !row.group.is_empty()
+                && fault.starts_with(&format!("{what}: outside the window: {} at ", row.group))
+        })
+    });
+    faults
+}
+
 fn walk(part: &str, states: &[(&'static str, Screen)]) {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tour");
     fs::create_dir_all(&folder).expect("create the picture directory");
@@ -641,14 +722,201 @@ fn walk(part: &str, states: &[(&'static str, Screen)]) {
                 .picture(width, height)
                 .write(&folder.join(format!("{what}.ppm")));
             untidy.extend(
-                opened
-                    .untidy(&what)
+                untidy_beside_groups(&opened, screen, &what)
                     .into_iter()
                     .filter(|fault| !(fault.contains(": cut: ") && fault.contains(LONG_NAME))),
             );
+            for control in opened.controls() {
+                // The smallest thing to press is a dot of the presets, 20 px wide and cut to 14
+                // where there are many.
+                if control.edges.right - control.edges.left < 14.0 {
+                    untidy.push(format!("{what}: collapsed: {control:?}"));
+                }
+            }
         }
     }
     assert!(untidy.is_empty(), "{}", untidy.join("\n"));
+}
+
+/// The two paths and the bar are the page's column: each spans all of it whatever the bar shows
+/// and however long a path is.
+#[test]
+fn the_paths_and_the_bar_span_the_column_in_every_state_of_play() {
+    let opened = Opened::new(&screens::found(), WINDOWS[0]);
+    let mut wrong = Vec::new();
+    for ((width, height), column) in WINDOWS.into_iter().zip([438.0, 330.0, 1300.0]) {
+        for (state, screen) in play() {
+            opened.headless.resize(width, height);
+            opened.display(&screen);
+            let nodes = opened.nodes();
+            let named = |names: &[&str]| {
+                nodes
+                    .iter()
+                    .find(|node| names.contains(&node.name.as_str()))
+                    .map(|node| (node.edges.left, node.edges.right - node.edges.left))
+            };
+            let folder = named(&["Choose game folder", "Change game folder"]);
+            let exe = named(&["Choose game exe", "Change game exe"]);
+            let bar =
+                named(&["Getting ready", "Compiling shaders", "Stop", "Stopping"]).or_else(|| {
+                    nodes
+                        .iter()
+                        .find(|node| node.is_control() && node.name == "Play")
+                        .map(|node| (node.edges.left, node.edges.right - node.edges.left))
+                });
+            let spans = |part: Option<(f32, f32)>| {
+                part.is_some_and(|(left, wide)| {
+                    folder.is_some_and(|(first, _)| (left - first).abs() < 1.0)
+                        && (wide - column).abs() < 1.0
+                })
+            };
+            if ![folder, exe, bar].into_iter().all(spans) {
+                wrong.push(format!("{state} at {width}: {folder:?} {exe:?} {bar:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Tab goes through every setting of larp's from the first to the last and to the undo button of a
+/// changed one, and Shift with Tab the same way back: a row the keyboard passes over cannot be
+/// changed without a mouse.
+#[test]
+fn the_keyboard_reaches_every_setting_of_the_graphics_tab() {
+    let mut screen = screens::settings(Section::Graphics);
+    let rows = &mut screen.more.graphics.rows;
+    // One changed row in the middle and one at the end, beside the one the sample has.
+    let options: Vec<usize> = (0..rows.len())
+        .filter(|&row| {
+            rows[row].kind == GraphicsKind::Option && rows[row].control != GraphicsControl::None
+        })
+        .collect();
+    for row in [options[options.len() / 2], options[options.len() - 1]] {
+        rows[row].changed = true;
+        rows[row].undo = true;
+    }
+    let stops: Vec<String> = rows
+        .iter()
+        .filter(|row| row.kind == GraphicsKind::Option)
+        .flat_map(|row| {
+            let own = if row.proton {
+                Some("Open Proton".to_owned())
+            } else {
+                (row.control != GraphicsControl::None).then(|| row.label.clone())
+            };
+            let undo = (row.undo && !row.proton).then(|| format!("Put back {}", row.label));
+            own.into_iter().chain(undo)
+        })
+        .collect();
+    assert!(stops.len() > 100, "{}", stops.len());
+
+    let opened = Opened::new(&screen, WINDOWS[0]);
+    opened.tab_to(&stops[0]);
+    for (index, stop) in stops.iter().enumerate().skip(1) {
+        opened.headless.press(Key::Tab);
+        opened.settle();
+        assert_eq!(opened.focused().as_ref(), Some(stop), "stop {index}");
+    }
+    for (index, stop) in stops.iter().enumerate().rev().skip(1) {
+        opened.headless.press(Key::Backtab);
+        opened.settle();
+        assert_eq!(opened.focused().as_ref(), Some(stop), "back at {index}");
+    }
+}
+
+/// The buttons that go once they did what they say hand the keyboard to the tab's row: a person
+/// without a mouse goes on from there.
+#[test]
+fn a_button_that_goes_with_its_act_hands_the_keyboard_on() {
+    let changed = screens::settings(Section::Graphics);
+    let mut own = changed.clone();
+    own.more.graphics.own = Some("My preset".into());
+    own.more.graphics.has_changes = true;
+    let opened = Opened::new(&changed, WINDOWS[0]);
+    for (button, before) in [
+        ("Reset to recommended", &changed),
+        ("Save to this preset", &own),
+    ] {
+        opened.display(before);
+        opened.tab_to(button);
+        opened.headless.press(Key::Return);
+        let mut after = before.clone();
+        after.more.graphics.changed = false;
+        after.more.graphics.has_changes = false;
+        opened.display(&after);
+        assert!(
+            opened
+                .controls()
+                .iter()
+                .all(|control| control.name != button),
+            "{button} stays"
+        );
+        assert_eq!(opened.focused().as_deref(), Some("Graphics"), "{button}");
+    }
+}
+
+/// Every group of settings can be picked in the smallest window: the row of names moves with the
+/// arrow keys, and the one that is shown is all in view.
+#[test]
+fn the_arrow_keys_go_through_every_group_of_the_graphics_tab() {
+    let screen = screens::settings(Section::Graphics);
+    let opened = Opened::new(&screen, (760, 560));
+    let shown = || {
+        let nodes = opened.nodes();
+        let mut chips: Vec<_> = nodes
+            .into_iter()
+            .filter(|node| node.role == AccessibleRole::Tab && node.selected == Some(true))
+            .filter(|node| node.edges.left > 300.0)
+            .collect();
+        assert_eq!(chips.len(), 1, "one group is shown: {chips:?}");
+        chips.remove(0)
+    };
+    let first = shown().name;
+    // The rail's rows are tabs too, and come before it.
+    let on_chip = || {
+        opened
+            .focused_node()
+            .is_some_and(|node| node.name == first && node.edges.left > 300.0)
+    };
+    for _ in 0..40 {
+        if on_chip() {
+            break;
+        }
+        opened.headless.press(Key::Tab);
+    }
+    assert!(on_chip(), "Tab never reaches {first}");
+    let mut seen = vec![first.clone()];
+    loop {
+        opened.headless.press(Key::RightArrow);
+        // The list moves in one turn, and the chip that is shown for it in the next.
+        for _ in 0..2 {
+            opened.settle();
+        }
+        let chip = shown();
+        assert!(
+            chip.edges.left >= 300.0 && chip.edges.right <= 748.0,
+            "{chip:?}"
+        );
+        assert_eq!(opened.focused().as_ref(), Some(&chip.name));
+        if seen.last() == Some(&chip.name) {
+            break;
+        }
+        seen.push(chip.name);
+    }
+    let groups: Vec<String> = screen
+        .more
+        .graphics
+        .rows
+        .iter()
+        .filter(|row| !row.group.is_empty())
+        .map(|row| row.group.clone())
+        .fold(Vec::new(), |mut groups, group| {
+            if groups.last() != Some(&group) {
+                groups.push(group);
+            }
+            groups
+        });
+    assert_eq!(seen, groups);
 }
 
 #[test]

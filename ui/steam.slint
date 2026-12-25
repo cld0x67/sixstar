@@ -34,6 +34,7 @@ export component SteamSection inherits VerticalLayout {
     }
 
     Row {
+        glyph: Glyphs.library;
         label: "Steam library";
         tip: "Adds SixStar to Steam as a non-Steam game.";
         // A steady room for the button keeps the words still while it changes.
@@ -65,9 +66,14 @@ export component SteamSection inherits VerticalLayout {
         }
     }
 
-    for line in SteamView.lines: Line {
-        text: line.text;
-        color: line.error ? Theme.error : Theme.body;
+    // Under the row's words, which stand after its glyph.
+    for line in SteamView.lines: HorizontalLayout {
+        padding-left: 28 * Size.px;
+
+        Line {
+            text: line.text;
+            color: line.error ? Theme.error : Theme.body;
+        }
     }
 
     if SteamView.command != "": Rectangle {

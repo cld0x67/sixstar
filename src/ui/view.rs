@@ -116,7 +116,12 @@ impl AppWindow {
         // The panel after a crash has a line of its own for a backup that failed.
         let crashed = matches!(screen.stage, Stage::Crashed(_));
         let no_backup = screen.no_backup.as_deref();
-        let mut said = status(&screen.stage, typing.or(missing));
+        // A slot that is being searched for says so itself, and may be filled the next moment.
+        let searching = slots
+            .iter()
+            .any(|slot| matches!(slot, Slot::Searching { .. }));
+        let to_choose = missing.filter(|_| !searching);
+        let mut said = status(&screen.stage, typing.or(to_choose));
         for why in [
             typing,
             no_backup.filter(|_| !crashed && missing.is_none()),
@@ -238,7 +243,6 @@ impl AppWindow {
             |model| view.set_stars(model),
         );
         view.set_stars_ready(stars == [FULL_STAR; 6]);
-        // PLACEHOLDER(copy): what a screen reader calls the six stars, and how many are full.
         view.set_stars_name("Readiness".into());
         view.set_stars_value(stars_value(stars));
         self.show_interface_size(screen.more.window.interface_size);
@@ -279,14 +283,7 @@ impl AppWindow {
         view.set_crash_title(printable(title.trim_end_matches('.')).into());
         view.set_crash_cause(printable(rest).into());
         view.set_crash_meaning(pages::text(crash.meaning.as_deref()));
-        view.set_fix_changes(
-            crash
-                .fix
-                .as_deref()
-                .map_or_else(SharedString::new, |setting| {
-                    printable(&words::fix_changes(setting)).into()
-                }),
-        );
+        view.set_fix_changes(pages::text(crash.fix.as_deref()));
         let copied = crash.report.as_ref().map(|_| words::REPORT_COPIED);
         view.set_report_copied(pages::text(copied));
         if let Some(report) = &crash.report
@@ -790,7 +787,6 @@ fn stars(screen: &Screen) -> [u16; 6] {
 fn stars_value(stars: [u16; 6]) -> SharedString {
     let tenths: u16 = stars.iter().sum::<u16>() / (FULL_STAR / 10);
     let (whole, tenth) = (tenths / 10, tenths % 10);
-    // PLACEHOLDER(copy): how many of the six stars are full, for a screen reader.
     if tenth == 0 {
         slint::format!("{whole} of 6")
     } else {
@@ -848,8 +844,6 @@ fn bar(stage: &Stage) -> Bar {
     match stage {
         Stage::Ready
         | Stage::Advised(_)
-        | Stage::Checking
-        | Stage::CheckingSaves
         | Stage::Blocked(_)
         | Stage::Failed(_)
         | Stage::Stopped
@@ -858,8 +852,24 @@ fn bar(stage: &Stage) -> Bar {
             text: "Play",
             ..Bar::default()
         },
+        Stage::Checking => Bar {
+            text: "Play",
+            busy: "Checking your system",
+            ..Bar::default()
+        },
+        Stage::CheckingSaves => Bar {
+            text: "Play",
+            busy: "Checking your saves",
+            ..Bar::default()
+        },
+        // Nobody knows yet what there is to do.
+        Stage::Getting(getting) if getting.steps.is_empty() => Bar {
+            text: "Getting ready",
+            moves: true,
+            ..Bar::default()
+        },
         Stage::Getting(getting) => {
-            let (part, amount) = active_step(&getting.steps).map_or_else(Default::default, work);
+            let (part, amount) = step_at_work(&getting.steps).map_or_else(Default::default, work);
             Bar {
                 text: "Getting ready",
                 share: Some((
@@ -928,9 +938,18 @@ fn work(step: &Step) -> (String, String) {
 fn status(stage: &Stage, missing: Option<&str>) -> Vec<String> {
     match (stage, missing) {
         (Stage::Running(running), _) => running.lines.iter().map(|line| printable(line)).collect(),
-        // While the game is got ready, the line of the work says it all.
+        // While the game is got ready, the line of the work says it all; while something is
+        // checked, the bar turns a spinner.
         (Stage::Getting(_), _)
-        | (Stage::Ready | Stage::Stopped | Stage::Closed | Stage::Crashed(_), None) => Vec::new(),
+        | (
+            Stage::Ready
+            | Stage::Checking
+            | Stage::CheckingSaves
+            | Stage::Stopped
+            | Stage::Closed
+            | Stage::Crashed(_),
+            None,
+        ) => Vec::new(),
         (Stage::Blocked(sentence) | Stage::Failed(sentence), _)
         | (Stage::Advised(sentence), None) => vec![sentence.clone()],
         (
@@ -943,8 +962,6 @@ fn status(stage: &Stage, missing: Option<&str>) -> Vec<String> {
             | Stage::Crashed(_),
             Some(missing),
         ) => vec![missing.to_owned()],
-        (Stage::Checking, None) => vec!["Checking your system.".to_owned()],
-        (Stage::CheckingSaves, None) => vec!["Checking your saves.".to_owned()],
     }
 }
 
@@ -1025,16 +1042,21 @@ fn step_view(step: &Step) -> StepView {
     }
 }
 
-/// The step that is under way.
-fn active_step(steps: &[Step]) -> Option<&Step> {
-    steps.iter().find(|step| match step.progress {
+/// The step that is under way, or between two of them the one that comes next.
+fn step_at_work(steps: &[Step]) -> Option<&Step> {
+    let under_way = |step: &&Step| match step.progress {
         Progress::Active { .. }
         | Progress::Reconnecting { .. }
         | Progress::Checking
         | Progress::Unpacking
         | Progress::Preparing => true,
         Progress::Waiting | Progress::Done => false,
-    })
+    };
+    let to_come = |step: &&Step| step.progress == Progress::Waiting;
+    steps
+        .iter()
+        .find(under_way)
+        .or_else(|| steps.iter().find(to_come))
 }
 
 fn share(done: u64, total: u64) -> f32 {

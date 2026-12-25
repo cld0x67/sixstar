@@ -129,8 +129,8 @@ pub struct CrashNews {
     pub meaning: Option<String>,
     /// The cause of a known crash, with what the person can do where no button does it.
     pub cause: Option<String>,
-    /// The one setting whose change ends the crash, as Settings names it: a button changes it and
-    /// starts the game again.
+    /// The one setting whose change ends the crash and its new value, as Settings shows them: a
+    /// button changes it and starts the game again.
     pub fix: Option<String>,
     /// The report the person asked for, which the window puts on the clipboard once.
     pub report: Option<CopiedReport>,

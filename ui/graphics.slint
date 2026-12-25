@@ -936,8 +936,6 @@ component GraphicsRow inherits Rectangle {
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             enabled: !root.locked;
             wanted: root.undo-wanted || root.wants-undo;
-            // PLACEHOLDER(copy): what a screen reader calls the undo button on a changed Graphics
-            // row; it puts the row back to the preset's value.
             name: "Put back " + root.item.label;
             activated => {
                 root.undo-graphics(root.item.name);
@@ -1045,6 +1043,7 @@ component NameForm inherits FocusScope {
         name := Field {
             horizontal-stretch: 1;
             name: "Preset name";
+            hint: "Preset name";
             initial: root.initial;
             accepted => {
                 Press.by-pointer = false;
@@ -1148,44 +1147,84 @@ component PathForm inherits FocusScope {
 component GroupChip inherits Control {
     in property <bool> shown;
 
-    width: words.preferred-width + 12 * Size.px;
+    width: ceil((words.preferred-width + 20 * Size.px) / 1px) * 1px;
     height: 28 * Size.px;
+    // Inside the chip, which the row's box cuts off at its edges.
     ring-gap: 0px;
+    ring-x: 2 * Size.px;
+    ring-y: 2 * Size.px;
+    ring-width: self.width - 4 * Size.px;
+    ring-height: self.height - 4 * Size.px;
     tab-stop: self.shown;
     accessible-role: tab;
     accessible-item-selectable: true;
     accessible-item-selected: root.shown;
 
+    Rectangle {
+        x: 0;
+        y: 2 * Size.px;
+        width: parent.width;
+        height: parent.height - 4 * Size.px;
+        border-radius: self.height / 2;
+        border-width: Size.edge;
+        border-color: root.shown ? Theme.white
+            : Theme.white.with-alpha(root.has-hover ? 70% : 28%);
+        background: root.shown ? Theme.white : Theme.rail.with-alpha(root.has-hover ? 60% : 30%);
+
+        animate background, border-color { duration: Motion.duration; easing: Motion.easing; }
+    }
+
     words := Text {
         text: root.name;
-        color: root.has-hover ? Theme.error : root.shown ? Theme.white : Theme.body;
+        color: root.shown ? Theme.ink : root.has-hover ? Theme.white : Theme.body;
         font-size: Size.at(12, 13);
-        font-weight: root.shown ? 600 : 400;
+        font-weight: 500;
         letter-spacing: Theme.dashes(self.text);
         accessible-role: none;
     }
+}
 
-    Rectangle {
-        visible: root.shown;
-        x: 6 * Size.px;
-        y: parent.height - self.height - 1 * Size.px;
-        width: parent.width - 12 * Size.px;
-        height: 2 * Size.px;
-        background: Theme.pink;
+/// An arrow at an end of the row of groups, faint while nothing lies beyond it. The keyboard needs
+/// none: its arrows go through the groups themselves.
+component ChipArrow inherits TouchArea {
+    in property <bool> left;
+
+    width: 24 * Size.px;
+    height: 28 * Size.px;
+    mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default;
+    accessible-role: none;
+
+    Chevron {
+        x: root.left ? 6 * Size.px : parent.width - self.width - 6 * Size.px;
+        y: (parent.height - self.height) / 2;
+        width: 6 * Size.px;
+        height: 11 * Size.px;
+        left: root.left;
+        opacity: root.enabled ? 1 : 0.25;
+        stroke: root.has-hover ? Theme.error : Theme.white;
     }
 }
 
-/// The groups in one row, which moves so that the shown one is in view where not all of them fit.
+/// The groups in one row, which moves so that the shown one is in view. Where not all of them fit,
+/// an arrow at each end says that there is more and goes there, as the wheel does.
 component GroupChips inherits FocusScope {
     in property <[SettingGroupView]> groups;
     in property <string> shown;
     private property <int> at: -1;
     private property <bool> stepping;
+    private property <length> gap: 6 * Size.px;
+    private property <length> room: root.width - 2 * 24 * Size.px;
+    private property <bool> overflows: row.preferred-width > root.width + 0.5px;
+    private property <length> hidden-width: max(0px, row.preferred-width - box.width);
 
     callback picked(group: SettingGroupView);
 
+    function scroll-to(hidden-left: length) {
+        box.content-x = -clamp(hidden-left, 0px, root.hidden-width);
+    }
+
     enabled: false;
-    height: 30 * Size.px;
+    height: 32 * Size.px;
     key-pressed(event) => {
         if (event.text == Key.RightArrow && self.at >= 0 && self.at < self.groups.length - 1) {
             self.stepping = true;
@@ -1200,45 +1239,90 @@ component GroupChips inherits FocusScope {
         reject
     }
 
-    box := Flickable {
-        x: -6 * Size.px;
-        width: parent.width + 12 * Size.px;
+    if root.overflows: ChipArrow {
+        x: 0;
+        y: 0;
+        left: true;
+        enabled: box.content-x < -0.5px;
+        clicked => {
+            root.scroll-to(-box.content-x - 0.7 * box.width);
+        }
+    }
+
+    // The wheel over the row goes along it.
+    TouchArea {
+        x: root.overflows ? (root.width - root.room) / 2 : 0px;
+        y: 0;
+        width: root.overflows ? root.room : root.width;
         height: 28 * Size.px;
-        content-width: row.preferred-width;
-        content-height: self.height;
-        interactive: self.content-width > self.width;
 
-        row := HorizontalLayout {
+        scroll-event(event) => {
+            if (!root.overflows) {
+                return reject;
+            }
+            root.scroll-to(-box.content-x - event.delta-x - event.delta-y);
+            accept
+        }
+
+        box := Flickable {
             x: 0;
-            width: self.preferred-width;
-            height: 28 * Size.px;
-            accessible-role: tab-list;
-            accessible-label: "Groups";
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            content-width: row.preferred-width;
+            content-height: self.height;
+            // As in the list: a press is the chip's at once.
+            mouse-drag-pan-enabled: false;
 
-            for group[index] in root.groups: GroupChip {
-                name: group.name;
-                shown: group.name == root.shown;
-                changed shown => {
-                    if (self.shown) {
-                        root.at = index;
-                        box.content-x = -clamp(self.x - (box.width - self.width) / 2, 0px,
-                            max(0px, box.content-width - box.width));
-                        if (root.stepping) {
-                            root.stepping = false;
-                            Press.by-pointer = false;
-                            self.take-focus();
+            row := HorizontalLayout {
+                x: 0;
+                y: 0;
+                width: self.preferred-width;
+                height: 28 * Size.px;
+                spacing: root.gap;
+                accessible-role: tab-list;
+                accessible-label: "Groups";
+
+                for group[index] in root.groups: GroupChip {
+                    function show-whole() {
+                        root.scroll-to(self.x - (box.width - self.width) / 2);
+                    }
+
+                    name: group.name;
+                    shown: group.name == root.shown;
+                    changed shown => {
+                        if (self.shown) {
+                            root.at = index;
+                            self.show-whole();
+                            if (root.stepping) {
+                                root.stepping = false;
+                                Press.by-pointer = false;
+                                self.take-focus();
+                            }
                         }
                     }
-                }
-                init => {
-                    if (self.shown) {
-                        root.at = index;
+                    init => {
+                        if (self.shown) {
+                            root.at = index;
+                        }
+                    }
+                    came => {
+                        self.show-whole();
+                    }
+                    activated => {
+                        root.picked(group);
                     }
                 }
-                activated => {
-                    root.picked(group);
-                }
             }
+        }
+    }
+
+    if root.overflows: ChipArrow {
+        x: root.width - self.width;
+        y: 0;
+        enabled: -box.content-x < root.hidden-width - 0.5px;
+        clicked => {
+            root.scroll-to(-box.content-x + 0.7 * box.width);
         }
     }
 
@@ -1311,6 +1395,9 @@ export component GraphicsSection inherits Rectangle {
     callback export-path(text: string);
     callback import-path(text: string);
 
+    /// The keyboard is on the button that saves the changes, which goes with them.
+    private property <bool> saving-focused;
+    private property <bool> savable: self.own-preset && self.has-changes;
     private property <length> ring-room: 6 * Size.px;
     /// The group of the first row in view, which its chip marks; or the one a chip was pressed
     /// for, as long as the list stands where that press left it: the last groups are too short to
@@ -1319,7 +1406,9 @@ export component GraphicsSection inherits Rectangle {
     private property <string> pressed-group;
     private property <length> pressed-at;
     private property <string> shown-group: self.pressed-group != ""
-        && abs(self.pressed-at - list.content-y) < 1px ? self.pressed-group : self.top-group;
+        && abs(self.pressed-at - list.content-y) < 1px ? self.pressed-group
+        : self.top-group != "" ? self.top-group
+        : self.groups.length > 0 ? self.groups[0].name : "";
     /// How wide each chevron takes a click, how far inside that it is drawn, and the gap between a
     /// picker's parts.
     private property <length> arrow-touch: 32 * Size.px;
@@ -1440,9 +1529,7 @@ export component GraphicsSection inherits Rectangle {
             PresetStepper {
                 x: 0;
                 y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-                width: min(Size.at(230, 290), (root.own-preset
-                    ? (root.has-changes ? update-button.x : save-button.x) : save-button.x)
-                    - 8 * Size.px);
+                width: min(Size.at(230, 290), save-button.x - 8 * Size.px);
                 arrow-size: Size.at(26, 28);
                 full-size: Size.at(16, 18);
                 least-size: Size.at(13, 14);
@@ -1456,23 +1543,6 @@ export component GraphicsSection inherits Rectangle {
                 name: "Save as new preset";
                 activated => {
                     root.save-as-preset();
-                }
-            }
-
-            update-button := IconButton {
-                visible: root.own-preset && root.has-changes;
-                enabled: self.visible && !root.locked;
-                x: save-button.x - root.step;
-                y: 0;
-                glyph: Glyphs.save;
-                name: "Save to this preset";
-                activated => {
-                    root.update-preset();
-                }
-                changed visible => {
-                    if (!self.visible && self.has-focus) {
-                        root.hand-back();
-                    }
                 }
             }
 
@@ -1625,6 +1695,43 @@ export component GraphicsSection inherits Rectangle {
         width: parent.width;
         height: self.preferred-height;
         spacing: 3 * Size.px;
+
+        // Apart from the glyph that saves a new preset: this one writes over the open one.
+        if root.own-preset && root.has-changes && !root.form-open: Rectangle {
+            height: 32 * Size.px;
+
+            Glyph {
+                x: 1 * Size.px;
+                size: 14 * Size.px;
+                path: Glyphs.edit;
+                tint: Theme.pink;
+            }
+
+            Line {
+                x: 24 * Size.px;
+                width: parent.width - self.x - save-changes.width - 12 * Size.px;
+                text: "Changes not saved to this preset.";
+                color: Theme.white;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+
+            save-changes := TextButton {
+                x: parent.width - self.width;
+                text: "SAVE";
+                name: "Save to this preset";
+                enabled: !root.locked;
+                came => {
+                    root.saving-focused = true;
+                }
+                keyboard-left => {
+                    root.saving-focused = false;
+                }
+                activated => {
+                    root.update-preset();
+                }
+            }
+        }
 
         if MainView.profile-line != "": Line {
             text: MainView.profile-line;
@@ -1850,6 +1957,13 @@ export component GraphicsSection inherits Rectangle {
         list.ensure-row-visible(row, ScrollBehavior.instant);
         root.pressed-group = name;
         root.pressed-at = list.content-y;
+    }
+
+    changed savable => {
+        if (!self.savable && self.saving-focused) {
+            self.saving-focused = false;
+            root.hand-back();
+        }
     }
 
     changed in-front => {
