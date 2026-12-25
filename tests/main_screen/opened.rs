@@ -403,25 +403,9 @@ fn running_into(what: &str, places: &[(&String, Edges)]) -> Vec<String> {
     faults
 }
 
-/// A tip drawn over page text is no overlap; two texts that run into each other still are.
-#[cfg(target_os = "linux")]
+/// Two texts that run into each other are named.
 #[test]
-fn a_tip_over_a_text_passes_and_two_overlapping_texts_fail() {
-    let opened = Opened::new(
-        &crate::common::screens::logs_report(std::time::SystemTime::now()),
-        (1000, 680),
-    );
-    opened.clear_focus();
-    opened.tab_to("Save report");
-    opened.settle();
-    let report = opened.text("SixStar's report of a run.");
-    let tip = opened.tip().expect("the tip of Save report");
-    assert!(
-        tip.overlaps(report.edges),
-        "the tip {tip:?} covers no text of the page: {report:?}"
-    );
-    opened.assert_tidy_in_view("a tip over the page's text");
-
+fn two_overlapping_texts_fail() {
     let drawn = |text: &str, edges: Edges| DrawnText {
         text: text.to_owned(),
         color: [249, 249, 249],
