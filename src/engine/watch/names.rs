@@ -266,6 +266,7 @@ impl Name {
 /// other's paths, as Wine writes them.
 fn folders(path: &Path) -> Vec<String> {
     let path = path.to_string_lossy();
+    let path = path.strip_prefix(r"\\?\UNC").unwrap_or(&path);
     let names = path.split(['/', '\\']);
     names
         .filter(|name| !matches!(*name, "" | "." | "?") && !name.ends_with(':'))
@@ -298,7 +299,7 @@ fn words_of<'a>(sources: impl IntoIterator<Item = &'a str>) -> Vec<Vec<char>> {
 }
 
 /// The home folder whose first slash stands at `at`: each folder after one or more slashes of
-/// either kind, with the drive letter in front of it.
+/// either kind, with the drive letter in front of it and Windows' `\\?\` or `\\?\UNC` before that.
 fn home_at(letters: &[Letter], at: usize, home: &[Name]) -> Option<(usize, usize)> {
     let is = |index: usize| letters.get(index).map(|letter| letter.is);
     let from = if at >= 2
@@ -306,7 +307,13 @@ fn home_at(letters: &[Letter], at: usize, home: &[Name]) -> Option<(usize, usize
         && is(at - 2).is_some_and(|drive| drive.is_ascii_alphabetic())
         && !(at >= 3 && is_word(letters, at - 3))
     {
-        at - 2
+        verbatim_before(letters, at - 2).unwrap_or(at - 2)
+    } else if let Some(from) = at
+        .checked_sub(3)
+        .filter(|&server| word_at(letters, server, &['u', 'n', 'c']).is_some())
+        .and_then(|server| verbatim_before(letters, server))
+    {
+        from
     } else if at >= 1 && (is_word(letters, at - 1) || is_slash(letters, at - 1)) {
         return None;
     } else {
@@ -321,6 +328,23 @@ fn home_at(letters: &[Letter], at: usize, home: &[Name]) -> Option<(usize, usize
         to = name.at(letters, folder)?;
     }
     Some((from, to))
+}
+
+/// Where the `\\?\` begins that ends in front of `at`: Windows takes the path behind it as it is
+/// written.
+fn verbatim_before(letters: &[Letter], at: usize) -> Option<usize> {
+    let slashes_before = |at: usize| {
+        let before = letters.get(..at).unwrap_or_default();
+        let slashes = before.iter().rev();
+        slashes
+            .take_while(|letter| matches!(letter.is, '/' | '\\'))
+            .count()
+    };
+    let behind = slashes_before(at);
+    let mark = at.checked_sub(behind + 1).filter(|_| behind > 0)?;
+    let is_mark = letters.get(mark).is_some_and(|letter| letter.is == '?');
+    let before = slashes_before(mark);
+    (is_mark && before > 1).then_some(mark - before)
 }
 
 /// The web address of any scheme whose colon stands at `at`, to its end: it can hold brackets,

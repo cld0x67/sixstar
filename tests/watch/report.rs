@@ -685,7 +685,9 @@ fn a_report_made_on_windows_never_names_the_person() {
         (path.replace('\\', "/"), "~/Games/x"),
         (path.replace('\\', r"\\"), r"~\\Games\\x"),
         (path.replace('\\', r"\\\\"), r"~\\\\Games\\\\x"),
-        (format!(r"\\?\{path}"), r"\\?\~\Games\x"),
+        (format!(r"\\?\{path}"), r"~\Games\x"),
+        (format!(r"\\?\{path}").replace('\\', r"\\"), r"~\\Games\\x"),
+        (r"\\?\D:\Games\x".to_owned(), r"\\?\D:\Games\x"),
         (
             path.replace('\\', r"\\").replace("Zebra", r"\u005aebra"),
             r"~\\Games\\x",
@@ -711,6 +713,16 @@ fn a_report_made_on_windows_never_names_the_person() {
     ] {
         for shared in shared(&log, &person) {
             assert_eq!(shared, format!("{wanted}\n"), "{log:?}");
+        }
+    }
+    let on_a_server = Person {
+        home: PathBuf::from(r"\\server\homes\Zebra Stripes"),
+        ..person.clone()
+    };
+    for front in [r"\\", r"\\?\UNC\"] {
+        let log = format!(r"{front}server\homes\Zebra Stripes\Games");
+        for shared in shared(&log, &on_a_server) {
+            assert_eq!(shared, "~\\Games\n", "{log:?}");
         }
     }
     // The same UTF-16 as JSON writes it.

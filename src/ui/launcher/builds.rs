@@ -415,22 +415,22 @@ impl Worker {
 
     /// The name the chosen build is shown by when the list no longer names it: the name it was
     /// installed under, else the name its last run recorded, else its id.
-    fn installed_name(&self, id: &str, recorded: &str) -> String {
-        if recorded != id && !recorded.is_empty() {
-            return recorded.to_owned();
-        }
-        self.history
-            .as_ref()
-            .and_then(|record| {
-                record
-                    .runs()
-                    .iter()
-                    .rev()
-                    .find(|run| run.build.id.as_deref() == Some(id))
-                    .map(|run| run.build.name.clone())
-            })
+    fn installed_name(&self, id: &str) -> String {
+        let installed = self
+            .installed_unlisted(id)
+            .map(|leftover| &*leftover.build.name);
+        let last_run = || {
+            let mut runs = self.history.as_ref()?.runs().iter().rev();
+            runs.find(|run| run.build.id.as_deref() == Some(id))
+                .map(|run| &*run.build.name)
+        };
+        // A record without a name has the id in its place.
+        installed
+            .filter(|name| *name != id && !name.is_empty())
+            .or_else(last_run)
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| id.to_owned())
+            .unwrap_or(id)
+            .to_owned()
     }
 
     /// The sentence beside Play when a start could not be made, naming a chosen build the list
@@ -443,10 +443,7 @@ impl Worker {
         if let builds::StartError::Files(setup::FilesError::BuildNotInstalled { id, name: None }) =
             error
         {
-            let name = self.installed_name(id, id);
-            if name != *id {
-                return words::build_no_longer_offered(&name);
-            }
+            return words::build_no_longer_offered(&self.installed_name(id));
         }
         words::start_files_error(error, maker)
     }
@@ -1423,13 +1420,10 @@ impl Worker {
             } else {
                 None
             };
-            let (name, line) = match (&listed, &installed) {
-                (Some(build), _) => (build.name.clone(), build.line.clone()),
-                (None, Some(leftover)) => {
-                    (self.installed_name(id, &leftover.build.name), String::new())
-                }
-                (None, None) => (self.installed_name(id, id), String::new()),
-            };
+            let (name, line) = listed.map_or_else(
+                || (self.installed_name(id), String::new()),
+                |build| (build.name, build.line),
+            );
             let (version, is_installed, consent) = match &installed {
                 Some(leftover) => (
                     Some(leftover.installed.version.clone()),
