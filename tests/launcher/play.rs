@@ -886,6 +886,8 @@ fn a_part_that_is_installed_shows_as_done_from_the_start() {
         "{proton:?}"
     );
     assert_eq!(*folder, Progress::Waiting);
+    // Proton's 55 of 90 MB are here at most, and larp is none of this setup's work.
+    assert!(getting.share < 600, "{}", getting.share);
     run.until("the game's processes run", |screen| {
         matches!(screen.stage, Stage::Running(_))
     });

@@ -1227,18 +1227,10 @@ impl Gotten {
                     .iter()
                     .map(|planned| (planned.part, planned.download))
                     .collect();
-                // Here from an earlier start, such as one that was cancelled later on.
-                let is_here =
-                    |planned: &setup::Planned| planned.download == 0 && !part_is_made(planned.part);
-                self.done = plan
-                    .iter()
-                    .filter(|planned| is_here(planned))
-                    .map(|planned| (planned.part, PART_DONE - 1))
-                    .collect();
                 self.steps = plan
                     .into_iter()
                     .map(|planned| {
-                        let progress = if is_here(&planned) {
+                        let progress = if part_is_here(planned.part, planned.download) {
                             Progress::Done
                         } else {
                             Progress::Waiting
@@ -1287,25 +1279,36 @@ impl Gotten {
 
     /// How much of the whole work is done, in thousandths and rounded down. A part weighs what it
     /// downloads, and every part a hundredth of all downloads beside that; the Windows folder,
-    /// which is made and not downloaded, four of them. The whole is over only with its last part.
+    /// which is made and not downloaded, four of them. A part that was here before weighs nothing,
+    /// but the whole is over only with the word that every part is there.
     fn share(&self) -> u16 {
         let hundredth = u128::from(self.total.max(1));
         let (mut done, mut whole) = (0_u128, 0_u128);
+        let mut over = !self.planned.is_empty();
         for &(part, bytes) in &self.planned {
-            let beside = if part_is_made(part) { 4 } else { 1 };
-            let weight = 100 * u128::from(bytes) + beside * hundredth;
             let part_done = self
                 .done
                 .iter()
                 .find_map(|(other, done)| (*other == part).then_some(*done))
                 .unwrap_or(0);
+            over &= part_done >= PART_DONE;
+            if part_is_here(part, bytes) {
+                continue;
+            }
+            let beside = if part_is_made(part) { 4 } else { 1 };
+            let weight = 100 * u128::from(bytes) + beside * hundredth;
             whole += weight * u128::from(PART_DONE);
             done += weight * u128::from(part_done.min(PART_DONE));
+        }
+        if over {
+            return Getting::ALL_DONE;
         }
         let share = (done * u128::from(Getting::ALL_DONE))
             .checked_div(whole)
             .unwrap_or(0);
-        u16::try_from(share).unwrap_or(Getting::ALL_DONE)
+        u16::try_from(share).map_or(Getting::ALL_DONE - 1, |share| {
+            share.min(Getting::ALL_DONE - 1)
+        })
     }
 
     fn planned_of(&self, part: setup::Part) -> u64 {
@@ -1364,6 +1367,13 @@ fn part_done(progress: fetch::Progress) -> u64 {
             DOWNLOADED + CHECKED + of(PART_DONE - DOWNLOADED - CHECKED).saturating_sub(1)
         }
     }
+}
+
+/// Whether a part with `download` bytes still to come is here from an earlier start, such as one
+/// that was cancelled later on.
+#[cfg(any(target_os = "linux", windows))]
+fn part_is_here(part: setup::Part, download: u64) -> bool {
+    download == 0 && !part_is_made(part)
 }
 
 /// Whether the part is made on this computer instead of downloaded.
