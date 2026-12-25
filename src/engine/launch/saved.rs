@@ -41,9 +41,6 @@ pub(super) fn typed(settings: &Settings, own: &BTreeSet<OsString>) -> Typed {
     for (name, value) in settings.launch_overrides() {
         match overrides.typed(name, value) {
             list::Typed::Row(setting) => {
-                if setting.is_default() {
-                    continue;
-                }
                 if setting.place() != Place::File && Setting::new(name, value).is_err() {
                     let row = setting.name().to_owned();
                     typed.let_through.variables.push(row);
@@ -75,9 +72,6 @@ pub(crate) fn typed_rows(settings: &Settings) -> impl Iterator<Item = Setting> {
         .filter_map(move |(name, value)| match overrides.typed(name, value) {
             list::Typed::Row(setting) => Some(setting),
             list::Typed::Variable | list::Typed::Taken | list::Typed::Refused(_) => None,
-        })
-        .filter(move |setting| {
-            !setting.is_default() && (overrides.lists_off() || setting.place() != Place::File)
         })
 }
 

@@ -475,7 +475,11 @@ impl<'a> Target<'a> {
             let mark = Mark {
                 free,
                 original: before.and_then(|mark| mark.original),
-                decision: Decision::behind(&value, &state.default, self.settings, name),
+                decision: if free {
+                    Some(Decision::now(self.settings, name))
+                } else {
+                    Decision::behind(&value, &state.default, self.settings, name)
+                },
                 value,
             };
             marks.insert(name.to_owned(), mark);
@@ -622,8 +626,16 @@ fn prepare_inner(
                 if let Action::Launch(place) = state.action {
                     routes.insert(name, place);
                 } else if state.action == Action::Keep {
-                    // Nobody sets it: whatever comes into the line from here on is larp's.
-                    mark.decision = None;
+                    // Nobody sets it: whatever comes into the line from here on is larp's, and what
+                    // stood under a value the person took back stays gone.
+                    if mark
+                        .decision
+                        .take()
+                        .is_some_and(|by| by.is_over(settings, name, false))
+                    {
+                        mark.free = false;
+                        mark.original = None;
+                    }
                 } else {
                     // From here on the value stands by what the person has decided until now, also
                     // where an older launcher recorded it or the settings lost their counts.
@@ -654,7 +666,12 @@ fn prepare_inner(
                 let mark = Mark {
                     free,
                     original,
-                    decision: Decision::behind(&written, &state.default, settings, name),
+                    // A free value stands by a decision even where larp reads it as its default.
+                    decision: if free {
+                        Some(Decision::now(settings, name))
+                    } else {
+                        Decision::behind(&written, &state.default, settings, name)
+                    },
                     value: if state.keep_record {
                         UNANSWERED.to_owned()
                     } else {
@@ -698,6 +715,7 @@ fn prepare_inner(
     // Keys the table lacks that the lists switch let through: written under their section as
     // typed, after any table option, and recorded so a later start with the switch off puts back
     // what stood there.
+    let refused = saved::left_out_changes(settings);
     for state in custom_states(&files, &record, preset) {
         let name = &state.name;
         let slot = Slot::Custom(state.section, &state.key);
@@ -706,7 +724,13 @@ fn prepare_inner(
         match state.action {
             CustomAction::Open | CustomAction::LeftAlone => continue,
             CustomAction::ReleaseUntouched => {
-                marks.remove(name);
+                if refused.iter().any(|entry| entry.name == *name) {
+                    // The entry is still saved: a line changed since SixStar wrote it stays
+                    // unanswered for the start that takes the entry again.
+                    hold(&mut marks, name, UNANSWERED.to_owned());
+                } else {
+                    marks.remove(name);
+                }
                 continue;
             }
             CustomAction::Unchanged | CustomAction::KeepUnanswered => {
@@ -1723,13 +1747,7 @@ fn classify(
                 custom: None,
             };
             (Action::Open, Some(change))
-        } else if !unanswered
-            && free
-            && !in_force
-            && !decided_since
-            && recorded_canonical.as_ref() != Some(&effective_canonical)
-            && goes_back
-        {
+        } else if !unanswered && free && !in_force && !decided_since && !keep_record && goes_back {
             (Action::ReleaseFree, None)
         } else if let Some(recorded) = &recorded_canonical
             && !unanswered

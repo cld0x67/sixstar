@@ -685,6 +685,12 @@ fn file_only_settings_and_default_sentinels_stay_off_the_variables_and_arguments
         &[("LARP_FRAME_RATE", "75"), ("PROTON_LOG", "1")],
     );
     assert_eq!(variables(&start), expected);
+    // What the person typed and the start does not take is named, as the page names it.
+    let left_out: Vec<&str> = start.left_out.iter().map(|entry| &*entry.name).collect();
+    assert_eq!(
+        left_out,
+        ["LARP_FRAME_GENERATION", "LARP_RESOLUTION", "gamma", "style"]
+    );
     assert_eq!(start.larp_arguments, ["--stream-budget", "2400"]);
     assert!(start.batch_text.contains("--execute"));
     assert!(start.batch_text.contains("\"--stream-budget\" \"2400\""));

@@ -2656,16 +2656,21 @@ impl Overrides {
     }
 
     /// The lists' one answer for an entry the person typed on the Proton page. Every caller asks
-    /// it: the start on each system, larp's files and the window's advice.
+    /// it: the start on each system, larp's files and the window's advice. A row larp keeps in its
+    /// files is taken there only with the switch on, and `default`, which sets nothing, never.
     pub(crate) fn typed(self, name: &str, value: &str) -> Typed {
         if !self.lists_off {
-            return match self.setting(name, value, None) {
+            return match Setting::for_launch(name, value) {
                 Ok(setting) => Typed::Row(setting),
                 Err(why) => Typed::Refused(why),
             };
         }
         if let Some(allowed) = row_named(name) {
             return match self.row(allowed, value) {
+                Ok(setting) if setting.is_default() => Typed::Refused(Fault::Value {
+                    name: allowed.name,
+                    value: excerpt(value),
+                }),
                 Ok(setting) => Typed::Row(setting),
                 Err(why) => Typed::Refused(why),
             };

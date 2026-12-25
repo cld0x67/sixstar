@@ -47,14 +47,6 @@ pub(in crate::ui) fn variable_stored_name(
     }
     let overrides = Overrides::from_switch(true);
     match overrides.typed(name, value) {
-        Typed::Row(setting) if setting.is_default() => {
-            let row = setting.allowed().map_or("", |allowed| allowed.name);
-            let fault = Fault::Value {
-                name: row,
-                value: "default".to_owned(),
-            };
-            Err((RefusalField::Value, words::left_out_fault(&fault)))
-        }
         Typed::Row(setting) => Ok(setting.name().to_owned()),
         Typed::Variable | Typed::Taken => Ok(name.to_owned()),
         Typed::Refused(fault) => {
@@ -156,19 +148,6 @@ pub(super) fn variable_rows(settings: &Settings) -> Vec<VariableRow> {
                 };
             }
             match overrides.typed(name, value) {
-                Typed::Row(setting) if setting.is_default() => {
-                    let allowed = setting.allowed().map_or("", |allowed| allowed.name);
-                    let fault = Fault::Value {
-                        name: allowed,
-                        value: "default".to_owned(),
-                    };
-                    row(
-                        name,
-                        value,
-                        format!("{}{}", words::LEFT_OUT, words::left_out_fault(&fault)),
-                        true,
-                    )
-                }
                 Typed::Row(setting) => {
                     let line = if setting.place() == Place::File {
                         words::VARIABLE_FILE.to_owned()
@@ -215,6 +194,18 @@ impl Worker {
             self.more.extra_variables.remove(&name);
             self.changed(Spot::Variables);
         }
+    }
+
+    /// The entry typed on the Proton page that gives the table's row `name` its value, under any of
+    /// larp's names for the row: of two, the one that counts.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) fn typed_entry(&self, name: &str) -> Option<String> {
+        let overrides = Overrides::of(&self.more);
+        let mut entries = self.more.extra_variables.iter().rev();
+        let (key, _) = entries.find(|(key, value)| {
+            matches!(overrides.typed(key, value), Typed::Row(setting) if setting.name() == name)
+        })?;
+        Some(key.clone())
     }
 
     /// Adds a setting of larp's from the Graphics page's form, or sets the row the name names.

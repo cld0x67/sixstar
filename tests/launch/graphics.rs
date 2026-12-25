@@ -1615,6 +1615,44 @@ fn a_kept_value_outside_the_table_outlives_the_switch() {
     }
 }
 
+/// A value larp's menu wrote over one typed with the lists off is unanswered, also where the preset
+/// wants the same value as the lists go back on: no later start writes over it.
+#[test]
+fn a_menu_value_over_a_typed_one_stays_when_the_switch_goes_off() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let saves = fixture.path("data/game/data");
+    let file = saves.join("00000000/controls.ini");
+    fs::create_dir_all(saves.join("00000000")).expect("make the title's folder");
+    fs::write(&file, "sensitivity = 1.37\n").expect("write the person's controls");
+    let mut settings = quiet_settings();
+    let own = launch::graphics::own_defaults(None, &fixture.ready().larp_exe);
+    Target::new(&fixture.data(), &saves, 0, &settings, &[])
+        .with_own(&own)
+        .keep()
+        .expect("keep");
+    settings.lists_off = true;
+    settings
+        .profile_switches
+        .insert("sensitivity".to_owned(), "2.22".to_owned());
+    start_with(&fixture, &saves, &settings);
+    assert_eq!(
+        last_value(&file, "sensitivity").as_deref(),
+        Some("sensitivity = 2.22")
+    );
+
+    fs::write(&file, "sensitivity = 1.50\n").expect("write the menu's value");
+    settings.lists_off = false;
+    let same = [Setting::new("sensitivity", "1.5").expect("on the table")];
+    for preset in [&same[..], &[]] {
+        start_with_preset(&fixture, &saves, &settings, preset);
+        assert_eq!(
+            last_value(&file, "sensitivity").as_deref(),
+            Some("sensitivity = 1.50")
+        );
+    }
+}
+
 /// An old file of the person's holds a letter in a code page, which is no UTF-8. Their line comes
 /// back with its own bytes, its quotes and its comment.
 #[test]
@@ -1762,34 +1800,32 @@ fn a_custom_value_at_its_size_limit_writes_and_reads_back() {
     assert_eq!(fs::read_to_string(&file).expect("settings.ini"), first);
 }
 
-/// A custom line the person changed is theirs when the switch is turned off too: the start leaves
-/// it where they wrote it.
+/// A custom line the person changed is theirs when the switch is turned off too, and once it is on
+/// again: no start writes over it before they answered for it.
 #[test]
-fn a_persons_custom_edit_stays_when_the_switch_is_off() {
+fn a_persons_custom_edit_stays_when_the_switch_goes_off_and_on() {
     let fixture = Fixture::new();
     fixture.umu("exit 0");
     let mut settings = quiet_settings();
     settings.lists_off = true;
-    let overrides = Overrides::of(&settings);
+    settings
+        .profile_switches
+        .insert("picture/foo".to_owned(), "bar".to_owned());
     let saves = fixture.path("data/game/data");
     let title = saves.join("00000000");
     let file = title.join("settings.ini");
     fs::create_dir_all(&title).expect("make the title's folder");
     fs::write(&file, "[picture]\nfoo = old\n").expect("write the person's settings");
-    let preset = [overrides
-        .setting("foo", "bar", Some(Destination::Picture))
-        .expect("a custom picture key")];
-    let start = plan_for(&fixture, &saves, &settings, &preset);
-    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    start_with(&fixture, &saves, &settings);
+    assert_eq!(last_value(&file, "foo").as_deref(), Some("foo = bar"));
     fs::write(&file, "[picture]\nfoo = hello\n").expect("the person's edit");
-    settings.lists_off = false;
-    let start = plan_for(&fixture, &saves, &settings, &[]);
-    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("switch off"));
-    assert!(
-        fs::read_to_string(&file)
-            .expect("settings.ini")
-            .lines()
-            .any(|line| line == "foo = hello"),
-        "the switch-off start overwrote the person's edit"
-    );
+    for (lists_off, start) in [(false, "off"), (true, "on again"), (true, "on, once more")] {
+        settings.lists_off = lists_off;
+        start_with(&fixture, &saves, &settings);
+        assert_eq!(
+            last_value(&file, "foo").as_deref(),
+            Some("foo = hello"),
+            "the start with the switch {start} overwrote the person's edit"
+        );
+    }
 }

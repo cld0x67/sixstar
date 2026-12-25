@@ -1917,7 +1917,7 @@ fn undo_after_a_kept_keyboard_driving_change_puts_back_larps_default() {
 }
 
 /// Plays to the end of a game that starts.
-fn play_once(run: &mut Run) {
+pub(crate) fn play_once(run: &mut Run) -> sixstar::ui::Screen {
     run.saves_read();
     run.handle(Event::Play);
     run.until("the game began", |screen| {
@@ -1925,7 +1925,7 @@ fn play_once(run: &mut Run) {
     });
     run.until("the game ended", |screen| {
         screen.stage == Stage::Closed || screen.stage == Stage::Stopped
-    });
+    })
 }
 
 /// A window after a game on Balanced whose menu chose DittoSR, which the table does not take, over
@@ -2204,7 +2204,7 @@ fn controls_file_last(home: &Home, key: &str) -> Option<String> {
     last_line(home, "controls.ini", key)
 }
 
-fn settings_file_last(home: &Home, key: &str) -> Option<String> {
+pub(crate) fn settings_file_last(home: &Home, key: &str) -> Option<String> {
     last_line(home, "settings.ini", key)
 }
 

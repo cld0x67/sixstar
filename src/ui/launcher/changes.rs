@@ -158,7 +158,12 @@ impl Worker {
             .as_ref()
             .map(|key| key.set.clone())
             .or_else(|| self.current_settings().map(|(key, _)| key.set));
-        let changes = std::mem::take(&mut self.changes.open);
+        let mut changes = std::mem::take(&mut self.changes.open);
+        if changes.is_empty() {
+            // A look that began under the question took its changes away: what the last one found
+            // is what the person closed.
+            changes.clone_from(&self.changes.known);
+        }
         self.changes.put_off = set.map(|set| PutOff {
             set,
             changes: changes
@@ -365,8 +370,13 @@ impl Worker {
                 let answered: BTreeSet<String> = changes.keys().cloned().collect();
                 let before = self.more.clone();
                 for (name, value) in changes {
-                    self.more.decided(&name);
-                    self.more.profile_switches.insert(name, value);
+                    // A typed entry of the row counts over a single change.
+                    if let Some(entry) = self.typed_entry(&name) {
+                        self.more.extra_variables.insert(entry, value);
+                    } else {
+                        self.more.decided(&name);
+                        self.more.profile_switches.insert(name, value);
+                    }
                 }
                 self.changed(Spot::Preset);
                 if self.unsaved {
@@ -412,7 +422,11 @@ impl Worker {
         self.changes.epoch = self.changes.epoch.wrapping_add(1);
         let number = self.changes.epoch;
         self.changes.in_flight = Some(number);
-        self.changes.last_checked = Some(key.clone());
+        let last = self.changes.last_checked.replace(key.clone());
+        if last.is_none_or(|last| last.set != key.set) {
+            // What another save set's files held says nothing of these.
+            self.changes.known.clear();
+        }
         self.changes.pending_key = Some(key.clone());
         self.changes.ask_again = false;
         if !keep_open {

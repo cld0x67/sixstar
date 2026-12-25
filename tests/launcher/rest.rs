@@ -90,6 +90,7 @@ fn the_fix_after_a_crash_changes_one_setting_and_starts_again() {
     wanted
         .profile_switches
         .insert(SCALE.to_owned(), "quality".to_owned());
+    wanted.decided(SCALE);
     assert_eq!(home.settings(), wanted, "another setting changed");
 }
 

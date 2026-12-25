@@ -7,10 +7,13 @@ use std::time::Duration;
 
 use sixstar::engine::hardware::Maker;
 use sixstar::engine::state::Proton;
-use sixstar::ui::{Event, GraphicsForm, GraphicsKind, SettingFile, Source, Stage, Variable};
+use sixstar::ui::{
+    Event, GraphicsForm, GraphicsKind, SettingFile, Source, Stage, Variable, VariableRow,
+};
 
 use crate::more::{STEAM_RUNTIME_3, STEAM_RUNTIME_4, proton};
 use crate::play::{keep, parts, picked, ready, say};
+use crate::presets::{play_once, settings_file_last};
 use crate::{FakeCheck, Home, Run};
 
 fn check() -> FakeCheck {
@@ -45,6 +48,12 @@ fn desktop_graphics_row<'a>(
             matches!(row.kind, GraphicsKind::Option | GraphicsKind::Custom) && row.name == name
         })
         .unwrap_or_else(|| panic!("no row {name}"))
+}
+
+fn variable_row<'a>(screen: &'a sixstar::ui::Screen, name: &str) -> &'a VariableRow {
+    let mut rows = screen.more.proton.variables.iter();
+    rows.find(|row| row.name == name)
+        .unwrap_or_else(|| panic!("no variable row {name}"))
 }
 
 /// The switch turns on only when the window says so, saves, comes back after a restart, and
@@ -153,7 +162,11 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     let larp_file = title_folder(&home).join("settings.ini");
     let with_switch_off_dump = || fs::read_to_string(&env_out).expect("the stand-in's environment");
     let mut run = Run::start_with(&home, &check(), parts());
-    let shown = ready(&mut run);
+    ready(&mut run);
+    let shown = run.until("the installed Protons", |screen| {
+        let mut builds = screen.more.proton.builds.iter();
+        builds.any(|build| build.name == "GE-Proton9-27")
+    });
     assert!(!shown.more.advanced.lists_off);
     let older_build = |screen: &sixstar::ui::Screen| {
         screen
@@ -227,15 +240,7 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     let shown = run.until("the typed entries", |screen| {
         screen.more.proton.variables.len() == 4
     });
-    let var = |name: &str| {
-        shown
-            .more
-            .proton
-            .variables
-            .iter()
-            .find(|row| row.name == name)
-            .unwrap_or_else(|| panic!("no variable row {name}"))
-    };
+    let var = |name: &str| variable_row(&shown, name);
     assert_eq!(
         (var("MANGOHUD").line.as_str(), var("MANGOHUD").dimmed),
         ("", false)
@@ -349,11 +354,7 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     );
 
     // A start with the switch on gives the game all of it, and says so in the run log.
-    run.saves_read();
-    run.handle(Event::Play);
-    let shown = run.until("the first game ended", |screen| {
-        screen.stage == Stage::Closed || screen.stage == Stage::Stopped
-    });
+    let shown = play_once(&mut run);
     assert_eq!(shown.left_out, None, "{:?}", shown.stage);
     let env = with_switch_off_dump();
     assert!(env.contains("MANGOHUD=1"), "{env:?}");
@@ -395,15 +396,7 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
         before.profile_switches,
         "turning the switch off lost or changed a custom setting"
     );
-    let var = |name: &str| {
-        shown
-            .more
-            .proton
-            .variables
-            .iter()
-            .find(|row| row.name == name)
-            .unwrap_or_else(|| panic!("no variable row {name}"))
-    };
+    let var = |name: &str| variable_row(&shown, name);
     for (name, reason) in [
         ("MANGOHUD", "Left out: MANGOHUD isn't an allowed variable."),
         ("HOME", "Left out: HOME isn't an allowed variable."),
@@ -441,11 +434,7 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
         "GE-Proton9-27"
     );
 
-    run.saves_read();
-    run.handle(Event::Play);
-    let shown = run.until("the switch-off game ended", |screen| {
-        screen.stage == Stage::Closed || screen.stage == Stage::Stopped
-    });
+    let shown = play_once(&mut run);
     let env = with_switch_off_dump();
     assert!(env.contains("MANGOHUD=unset"), "{env:?}");
     assert!(!env.contains("LARP_RESOLUTION=1x1"), "{env:?}");
@@ -453,8 +442,9 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     assert!(!file.contains("my_key"), "{file:?}");
     assert!(!file.contains("gamma = 999"), "{file:?}");
     let left_out = shown.left_out.expect("the line on what was left out");
-    for name in ["MANGOHUD", "HOME", "picture/my_key"] {
-        assert!(left_out.contains(name), "{name}: {left_out:?}");
+    // The line names the first three of the seven; the run log names each.
+    for part in ["LARP_FRAME_RATE", "picture/my_key", "HOME", "4 more"] {
+        assert!(left_out.contains(part), "{part}: {left_out:?}");
     }
     let log = fs::read_to_string(home.folders().data.join("logs/sixstar-run-000002.log"))
         .expect("the second run's log");
@@ -467,9 +457,18 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
         .filter_map(|line| line.strip_prefix("sixstar: left out: "))
         .filter_map(|line| line.split_once(": ").map(|(name, _)| name))
         .collect();
-    for name in ["MANGOHUD", "HOME", "picture/my_key"] {
-        assert!(named.contains(&name), "{name}: {named:?}");
-    }
+    assert_eq!(
+        named,
+        [
+            "LARP_FRAME_RATE",
+            "picture/my_key",
+            "HOME",
+            "LARP_RESOLUTION",
+            "MANGOHUD",
+            "gamma",
+            &older.display().to_string(),
+        ]
+    );
 
     // Switch on again: nothing changed; the pages show the entries used again, and so does the
     // next start.
@@ -479,6 +478,7 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     });
     assert_eq!(home.settings().extra_variables, before.extra_variables);
     assert_eq!(home.settings().profile_switches, before.profile_switches);
+    let var = |name: &str| variable_row(&shown, name);
     assert_eq!(var("MANGOHUD").line, "");
     assert!(!var("MANGOHUD").dimmed);
     assert_eq!(
@@ -489,11 +489,7 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     assert!(!custom.dimmed && custom.left_out.is_none());
     assert_eq!(custom.source, Some(Source::Person));
     assert!(custom.tip.contains("Picture"), "its file: {}", custom.tip);
-    run.saves_read();
-    run.handle(Event::Play);
-    run.until("the third game ended", |screen| {
-        screen.stage == Stage::Closed || screen.stage == Stage::Stopped
-    });
+    play_once(&mut run);
     let env = with_switch_off_dump();
     assert!(env.contains("MANGOHUD=1"), "{env:?}");
     let file = fs::read_to_string(&larp_file).expect("larp's settings file");
@@ -627,23 +623,10 @@ fn a_game_changed_custom_setting_is_asked_about_and_kept() {
         .profile_switches
         .insert("picture/foo".to_owned(), "7".to_owned());
     keep(&home, &settings);
-    let settings_file = title_folder(&home).join("settings.ini");
-    fs::create_dir_all(title_folder(&home)).expect("make the title folder");
-    say(
-        &home,
-        "stand-in.sh",
-        &format!(
-            "printf '[picture]\\nfoo = 9\\n' > '{}'\nexit 0",
-            settings_file.display()
-        ),
-    );
+    game_sets(&home, "foo", "9");
     let mut run = Run::start_with(&home, &check(), parts());
     ready(&mut run);
-    run.saves_read();
-    run.handle(Event::Play);
-    run.until("the game ended", |screen| {
-        screen.stage == Stage::Closed || screen.stage == Stage::Stopped
-    });
+    play_once(&mut run);
     let shown = run.until("the question", |screen| {
         screen.changes.showing && screen.changes.rows.len() == 1
     });
@@ -664,8 +647,7 @@ fn a_game_changed_custom_setting_is_asked_about_and_kept() {
     });
     let row = desktop_graphics_row(&shown, "picture/foo");
     assert_eq!(row.value, "9");
-    let text = fs::read_to_string(&settings_file).expect("larp's settings file");
-    assert!(text.lines().any(|line| line == "foo = 9"), "{text:?}");
+    assert_eq!(settings_file_last(&home, "foo").as_deref(), Some("foo = 9"));
 }
 
 /// Risk "what the page says about an entry differs from what the start does with it": going back
@@ -679,23 +661,10 @@ fn a_game_changed_custom_setting_goes_back_to_the_pages_value() {
         .profile_switches
         .insert("picture/foo".to_owned(), "7".to_owned());
     keep(&home, &settings);
-    let settings_file = title_folder(&home).join("settings.ini");
-    fs::create_dir_all(title_folder(&home)).expect("make the title folder");
-    say(
-        &home,
-        "stand-in.sh",
-        &format!(
-            "printf '[picture]\\nfoo = 9\\n' > '{}'\nexit 0",
-            settings_file.display()
-        ),
-    );
+    game_sets(&home, "foo", "9");
     let mut run = Run::start_with(&home, &check(), parts());
     ready(&mut run);
-    run.saves_read();
-    run.handle(Event::Play);
-    run.until("the game ended", |screen| {
-        screen.stage == Stage::Closed || screen.stage == Stage::Stopped
-    });
+    play_once(&mut run);
     run.until("the question", |screen| {
         screen.changes.showing && screen.changes.rows.len() == 1
     });
@@ -710,8 +679,59 @@ fn a_game_changed_custom_setting_goes_back_to_the_pages_value() {
             .map(String::as_str),
         Some("7")
     );
-    let text = fs::read_to_string(&settings_file).expect("larp's settings file");
-    assert!(text.lines().any(|line| line == "foo = 7"), "{text:?}");
+    assert_eq!(settings_file_last(&home, "foo").as_deref(), Some("foo = 7"));
+}
+
+/// The stand-in game sets `key` of larp's settings file to `value` once, as larp's menu does, and
+/// leaves every other line as it is; later games change nothing.
+fn game_sets(home: &Home, key: &str, value: &str) {
+    say(
+        home,
+        "stand-in.sh",
+        &format!(
+            "if [ ! -e '{marker}' ]; then\n  touch '{marker}'\n  while IFS= read -r line; do\n    \
+             case \"$line\" in\n      {key}\\ =*) printf '{key} = {value}\\n' ;;\n      \
+             *) printf '%s\\n' \"$line\" ;;\n    esac\n  done < '{file}' > '{temp}'\n  \
+             mv '{temp}' '{file}'\nfi\nexit 0",
+            marker = home.root.join("game-set").display(),
+            file = title_folder(home).join("settings.ini").display(),
+            temp = title_folder(home).join("settings.ini.new").display(),
+        ),
+    );
+}
+
+/// A setting typed among the variables counts over the Graphics page: a value of larp's menu that
+/// the person keeps over it goes into that entry, so the next start leaves it in the file.
+#[test]
+fn a_value_kept_over_a_typed_entry_outlives_the_next_start() {
+    let home = Home::new("lists-kept-over-typed");
+    let mut settings = picked(&home);
+    settings.lists_off = true;
+    settings
+        .extra_variables
+        .insert("gamma".to_owned(), "999".to_owned());
+    keep(&home, &settings);
+    game_sets(&home, "gamma", "15");
+    let mut run = Run::start_with(&home, &check(), parts());
+    ready(&mut run);
+    run.saves_read();
+    run.handle(Event::Play);
+    run.until("the question", |screen| {
+        screen.changes.showing
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Gamma" && row.sixstar == "999" && row.game == "15")
+    });
+    run.handle(Event::KeepChanges);
+    run.until("kept", |screen| !screen.changes.showing);
+    play_once(&mut run);
+    assert_eq!(
+        settings_file_last(&home, "gamma").as_deref(),
+        Some("gamma = 15"),
+        "the next start wrote the typed entry over the kept value"
+    );
 }
 
 /// The copied report says that the switch is on and what the start let through, independent of
