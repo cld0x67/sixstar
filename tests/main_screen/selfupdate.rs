@@ -156,8 +156,8 @@ fn rows() -> Vec<(&'static str, NewLauncher)> {
 }
 
 const BUTTONS: [&str; 3] = [
-    "Download the new SixStar",
-    "Cancel the download",
+    "Update SixStar to 0.2.0",
+    "Cancel the download of SixStar",
     "Relaunch SixStar",
 ];
 
@@ -225,9 +225,9 @@ fn pictures_of_the_self_update_notices_and_the_play_line() {
             let picture = opened.headless.picture(width, height);
             picture.write(&pictures().join(format!("self-update-{name}-{width}x{height}.ppm")));
             assert_clean(&opened, &picture, &what);
-            opened.text(&notice.news);
+            opened.saying(&notice.news);
             if let Some(line) = &notice.line {
-                opened.text(line);
+                opened.saying(line);
             }
             match button_name(&notice.action) {
                 Some(button) => {
@@ -279,7 +279,10 @@ fn pictures_of_the_self_update_notices_and_the_play_line() {
                 .write(&pictures().join(format!("self-update-play-{name}-{width}x{height}.ppm")));
             assert_clean(&opened, &picture, &what);
             assert!(
-                !opened.words().iter().any(|word| word == &notice.news),
+                !opened
+                    .words()
+                    .iter()
+                    .any(|word| word.contains(&notice.news)),
                 "{what}: the notice on Play"
             );
             assert!(

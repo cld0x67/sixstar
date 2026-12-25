@@ -35,7 +35,11 @@ fn card_edges(opened: &Opened) -> Edges {
         .into_iter()
         .find(|shape| {
             let height = shape.bottom - shape.top;
-            (1.5..=2.5).contains(&height) && shape.right - shape.left > 300.0 && shape.top < 200.0
+            // The page's own title has such a line too, further left.
+            (1.5..=2.5).contains(&height)
+                && shape.right - shape.left > 300.0
+                && shape.top < 200.0
+                && shape.left > 300.0
         })
         .expect("the pink line under the preset title");
     Edges {
@@ -212,7 +216,6 @@ fn an_own_preset_offers_its_actions_and_delete_asks_first() {
         opened.settle();
         let wanted = [
             "Save as new preset",
-            "Save to this preset",
             "Rename preset",
             "Delete preset",
             "Import settings",
@@ -242,6 +245,9 @@ fn an_own_preset_offers_its_actions_and_delete_asks_first() {
                 "{what}: {name} outside the title {title:?}"
             );
         }
+        // The one that writes over the open preset stands apart from them, under the title.
+        let update = opened.control("Save to this preset").edges;
+        assert!(update.top >= title.bottom, "{what}: {update:?}");
         opened.assert_tidy_in_view(&format!("own card at {what}"));
     }
     opened.headless.resize(SIZES[0].0, SIZES[0].1);
@@ -270,7 +276,7 @@ fn an_own_preset_offers_its_actions_and_delete_asks_first() {
     );
     opened.assert_tidy_in_view("own card without single changes");
 
-    // DELETE asks once, names the preset, focuses CANCEL, and Escape keeps it.
+    // DELETE asks once, names the preset, focuses the safe answer, and Escape keeps it.
     opened.display(&screen);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
@@ -282,8 +288,9 @@ fn an_own_preset_offers_its_actions_and_delete_asks_first() {
             .headless
             .click(opened.control("Delete preset").edges.centre());
         opened.settle();
-        opened.text("Delete My Preset? This can't be undone.");
-        assert_eq!(opened.focused().as_deref(), Some("Cancel"), "{what}");
+        opened.saying("Delete My Preset?");
+        opened.saying("can't be undone");
+        assert_eq!(opened.focused().as_deref(), Some("Keep"), "{what}");
         opened
             .headless
             .picture(width, height)
@@ -402,17 +409,10 @@ fn a_refused_preset_name_stays_in_its_field_with_the_reason_beside_it() {
             problem.edges.top >= field.bottom && problem.edges.top - field.bottom < 24.0,
             "{what}: {problem:?} not beside {field:?}"
         );
-        // The field and its refusal stand inside the title row's width, at its left edge.
-        let title = card_edges(&opened);
         assert!(
-            (problem.edges.left - title.left).abs() < 0.75,
-            "{what}: the refusal at {:?} against the title at {:?}",
-            problem.edges,
-            title
-        );
-        assert!(
-            (field.left - title.left).abs() < 0.75 && field.right <= title.right,
-            "{what}: the field at {field:?} against the title at {title:?}"
+            (problem.edges.left - field.left).abs() < 0.75,
+            "{what}: the refusal at {:?} against the field at {field:?}",
+            problem.edges
         );
         opened
             .headless
@@ -534,9 +534,11 @@ fn the_export_and_import_lines_stand_under_the_card() {
             .write(&pictures().join(format!("graphics-export-saved-{what}.ppm")));
         let notice = opened.text("Saved to ~/Downloads.");
         let card = card_edges(&opened);
+        // Above the list, which scrolls under it.
+        let list = opened.text("DISPLAY - OUTPUT").edges;
         assert!(
-            notice.edges.top >= card.bottom && notice.edges.top - card.bottom < 20.0,
-            "{what}: {notice:?} under {card:?}"
+            notice.edges.top >= card.bottom && notice.edges.bottom <= list.top,
+            "{what}: {notice:?} between {card:?} and {list:?}"
         );
         assert_eq!(notice.color, [0xE1, 0xDE, 0xE0], "{what}");
         opened.assert_tidy_in_view(&format!("export line at {what}"));
@@ -909,7 +911,7 @@ fn a_long_own_preset_name_on_the_card_shortens_in_the_middle_and_reads_whole() {
         opened.clear_focus();
         opened.tab_to("Next preset");
         opened.settle();
-        let whole = opened.text(long);
+        let whole = opened.saying(long);
         assert!(
             !whole.is_cut && !whole.is_clipped,
             "{what}: focus: {whole:?}"
@@ -920,14 +922,15 @@ fn a_long_own_preset_name_on_the_card_shortens_in_the_middle_and_reads_whole() {
     }
 }
 
+/// The changed-in-game question, and its answer that takes the game's changes back.
+const ASK_CHANGES: &str = "Keep the settings changed in the game?";
+const PUT_BACK: &str = "Put SixStar's values back";
+
 /// Whether the changed-in-game question stands over the page. Looking at the window also makes and
 /// takes away what a changed screen brought or ended, as its next picture would: without a look
 /// between two screens the question of the one stays for the other.
 fn asks_about_changes(opened: &Opened) -> bool {
-    opened
-        .words()
-        .iter()
-        .any(|word| word.starts_with("Keep the settings the game changed"))
+    opened.words().iter().any(|word| word == ASK_CHANGES)
 }
 
 /// W9-c, graphics.md: the changed-in-game question is a box over the page with KEEP focused each
@@ -946,11 +949,23 @@ fn the_changed_question_lists_its_options_and_focuses_keep() {
         opened.display(&screen);
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
-        opened.text("Keep the settings the game changed, or go back to SixStar's values?");
-        opened.text("Frame-rate cap");
-        opened.text("SixStar: 60   In the game: 30");
-        opened.text("Gamma");
-        opened.text("SixStar: Default   In the game: 12");
+        opened.text(ASK_CHANGES);
+        // Each option with SixStar's value left of the game's.
+        for (label, sixstar, game) in [("Frame-rate cap", "60", "30"), ("Gamma", "Default", "12")] {
+            let [label, sixstar, game] = [label, sixstar, game].map(|text| opened.text(text).edges);
+            assert!(
+                label.right <= sixstar.left && sixstar.right <= game.left,
+                "{what}: {label:?} {sixstar:?} {game:?}"
+            );
+            assert!(
+                label.overlaps(Edges {
+                    left: label.left,
+                    right: label.right,
+                    ..game
+                }),
+                "{what}: not in one row: {label:?} {game:?}"
+            );
+        }
         assert_eq!(
             opened.focused().as_deref(),
             Some("Keep the game's changes"),
@@ -972,7 +987,7 @@ fn the_changed_question_lists_its_options_and_focuses_keep() {
     opened.events();
     opened
         .headless
-        .click(opened.control("Go back to SixStar's values").edges.centre());
+        .click(opened.control(PUT_BACK).edges.centre());
     assert_eq!(opened.events(), [Event::RestoreChanges]);
     opened.events();
     opened.headless.press(Key::Escape);
@@ -983,7 +998,7 @@ fn the_changed_question_lists_its_options_and_focuses_keep() {
     busy.changes.busy = true;
     opened.display(&busy);
     assert!(!opened.control("Keep the game's changes").enabled);
-    assert!(!opened.control("Go back to SixStar's values").enabled);
+    assert!(!opened.control(PUT_BACK).enabled);
     opened.events();
     opened
         .headless
@@ -1019,7 +1034,7 @@ fn thirty_changed_options_scroll_inside_the_question() {
     let opened = Opened::new(&page, SIZES[0]);
     let check_top = |what: &str| {
         let first = opened.text("Change 1");
-        let value = opened.text("SixStar: 61   In the game: 31");
+        let value = opened.text("31");
         assert!(
             !first.is_cut && !first.is_clipped,
             "{what}: the first row's label is cut: {first:?}"
@@ -1062,10 +1077,7 @@ fn thirty_changed_options_scroll_inside_the_question() {
     let first = opened.text("Change 1").edges;
     opened.headless.press(Key::Tab);
     opened.settle();
-    assert_eq!(
-        opened.focused().as_deref(),
-        Some("Go back to SixStar's values")
-    );
+    assert_eq!(opened.focused().as_deref(), Some(PUT_BACK));
     assert!(
         opened.text("Change 1").edges.is_near(first),
         "the list moved when the focus went to GO BACK: {first:?} to {:?}",
@@ -1185,7 +1197,7 @@ fn the_changed_question_leaves_a_crash_panel_in_front() {
         ..crashed
     };
     opened.display(&elsewhere);
-    opened.text("Keep the settings the game changed, or go back to SixStar's values?");
+    opened.text(ASK_CHANGES);
 }
 
 /// graphics.md: the changed-in-game question waits behind another question and takes its turn.
@@ -1194,8 +1206,7 @@ fn the_changed_question_waits_for_another_question() {
     let screen = crate::saves::page();
     let opened = Opened::new(&screen, SIZES[0]);
     let target = "Restore Alpine saves from 2024-02-28 11:23:45 UTC";
-    let question = "Restore Alpine saves from 2024-02-28 11:23:45 UTC? Your current saves will be \
-                    backed up first.";
+    let question = "Restore this backup of Alpine?";
     opened.headless.click(opened.control(target).edges.centre());
     opened.settle();
     opened.text(question);
@@ -1210,8 +1221,8 @@ fn the_changed_question_waits_for_another_question() {
     );
     opened
         .headless
-        .click(opened.control("Cancel").edges.centre());
+        .click(opened.control("Keep as is").edges.centre());
     opened.settle();
-    opened.text("Keep the settings the game changed, or go back to SixStar's values?");
+    opened.text(ASK_CHANGES);
     assert_eq!(opened.focused().as_deref(), Some("Keep the game's changes"));
 }

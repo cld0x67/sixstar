@@ -17,8 +17,10 @@ use crate::common::screens::{self, SIZES};
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
-const INSTALL: &str = "Install larp (official) v1.4.0";
+const UPDATE: &str = "Update larp to v1.4.0";
 const FIX: &str = "Fix and play";
+/// Said once a report is on the clipboard: what was taken out of it, before the person shares it.
+const COPIED: &str = "Copied, with your user name";
 
 /// Every place there is a way to, in the states that fill it.
 fn places_with_a_way() -> Vec<(String, Screen)> {
@@ -235,7 +237,7 @@ fn the_crash_panel_says_what_is_known_and_offers_the_one_change() {
     let opened = Opened::new(&known, SIZES[0]);
     opened.text("larp says: Engine breakpoint / assertion (int3)");
     opened.text("The Series S profile has no room for native 1080p upscaling");
-    opened.text("Changes LARP_UPSCALER_SCALE.");
+    opened.text("Upscaler mode: quality");
     each_way_asks_once(&opened, &known, FIX, &Event::ApplyFix);
 
     let blocked = Screen {
@@ -254,10 +256,7 @@ fn the_crash_panel_says_what_is_known_and_offers_the_one_change() {
     opened.text(title);
     opened.text(rest);
     assert!(
-        opened
-            .controls()
-            .iter()
-            .all(|control| !control.name.starts_with("Change LARP")),
+        opened.controls().iter().all(|control| control.name != FIX),
         "{:?}",
         opened.controls()
     );
@@ -266,8 +265,6 @@ fn the_crash_panel_says_what_is_known_and_offers_the_one_change() {
 /// A report goes on the clipboard once for each press, whole, and the panel says so.
 #[test]
 fn a_copied_report_reaches_the_clipboard_once() {
-    const COPIED: &str = "Copied, with your user name, computer name and home folder removed where \
-                          found. Check it before sharing.";
     let crash = screens::known_crash();
     let opened = Opened::new(&crash, SIZES[0]);
     each_way_asks_once(&opened, &crash, "Copy report", &Event::CopyReport);
@@ -283,13 +280,13 @@ fn a_copied_report_reaches_the_clipboard_once() {
     let report = "larp: v1.3.1\nverdict: crashed\n\u{e9} last line\n";
     opened.display(&copy(1, report));
     assert_eq!(opened.headless.copied().as_deref(), Some(report));
-    opened.text(COPIED);
+    opened.saying(COPIED);
     opened.display(&copy(1, report));
     assert_eq!(opened.headless.copied(), None, "copied again by itself");
     opened.display(&copy(2, report));
     assert_eq!(opened.headless.copied().as_deref(), Some(report));
     opened.display(&crash);
-    assert!(!opened.words().iter().any(|word| word == COPIED));
+    assert!(!opened.words().iter().any(|word| word.contains(COPIED)));
 }
 
 /// What Play says of the preset stands under its name in this order: the line, the dots, the
@@ -324,7 +321,6 @@ fn play_says_what_there_is_to_know_of_the_preset() {
     let tips: Vec<(String, String)> = opened
         .nodes()
         .into_iter()
-        .filter(|node| node.role == i_slint_core::items::AccessibleRole::Image)
         .map(|node| (node.name, node.description))
         .collect();
     assert!(
@@ -368,7 +364,7 @@ fn downloading() -> NewLauncher {
     NewLauncher {
         version: Some("0.2.0".into()),
         news: "It flies.".into(),
-        line: Some("Getting SixStar 0.2.0: 41%.".into()),
+        line: Some("Downloading: 41%".into()),
         failed: false,
         action: LauncherAction::Cancel,
         enabled: true,
@@ -383,16 +379,21 @@ fn a_newer_larp_is_offered_among_the_updates() {
     let offered = screens::offered();
     let notes = offered.more.updates.offers[0].notes.clone();
     let take = Event::TakeOffer(Offered::Larp, "v1.4.0".to_owned());
-    let mut updates = offered.clone();
-    updates.page = Page::Settings(Section::Updates);
+    let mut updates = screens::settings(Section::Updates);
+    updates
+        .more
+        .updates
+        .offers
+        .clone_from(&offered.more.updates.offers);
     let opened = Opened::new(&updates, SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
         opened.settle();
-        opened.text(&notes);
-        opened.text("INSTALL 2.8\u{a0}GB");
+        for words in ["1.3.0", "1.4.0", &notes, "UPDATE 2.8\u{a0}GB"] {
+            opened.text(words);
+        }
     }
-    each_way_asks_once(&opened, &updates, INSTALL, &take);
+    each_way_asks_once(&opened, &updates, UPDATE, &take);
 
     opened.display(&offered);
     assert!(
@@ -404,8 +405,8 @@ fn a_newer_larp_is_offered_among_the_updates() {
     let mut waits = updates;
     waits.more.updates.offers[0].waits = true;
     opened.display(&waits);
-    opened.text("Installs after the game ends.");
-    assert!(opened.controls().iter().all(|node| node.name != INSTALL));
+    opened.saying("after the game ends");
+    assert!(opened.controls().iter().all(|node| node.name != UPDATE));
 }
 
 /// The newer launcher has one button, which starts the download of the very offer it was drawn for
@@ -416,22 +417,22 @@ fn a_newer_launcher_has_one_button_among_the_updates() {
     let mut launcher = downloading();
     screen.more.updates.new_launcher = Some(launcher.clone());
     let opened = Opened::new(&screen, SIZES[0]);
-    opened.text("Getting SixStar 0.2.0: 41%.");
+    opened.saying("Downloading: 41%");
     each_way_asks_once(
         &opened,
         &screen,
-        "Cancel the download",
+        "Cancel the download of SixStar",
         &Event::CancelLauncher,
     );
     launcher.line = None;
     launcher.action = LauncherAction::Get(screens::launcher_offer());
     screen.more.updates.new_launcher = Some(launcher);
     opened.display(&screen);
-    opened.text("DOWNLOAD 12\u{a0}MB");
+    opened.text("UPDATE 12\u{a0}MB");
     each_way_asks_once(
         &opened,
         &screen,
-        "Download the new SixStar",
+        "Update SixStar to 0.2.0",
         &Event::GetLauncher(screens::launcher_offer()),
     );
 }
@@ -603,14 +604,14 @@ fn a_change_that_cannot_be_used_says_so_beside_its_row() {
 /// shortest and the longest crash text.
 #[test]
 fn the_confirmation_after_copy_stands_wholly_in_view() {
-    const COPIED: &str = "Copied, with your user name, computer name and home folder removed where \
-                          found. Check it before sharing.";
     let crashes = [
         ("no sentences", screens::crash()),
         ("the short cause", screens::known_crash()),
         ("the longest step", screens::crash_with_a_step()),
     ];
     let opened = Opened::new(&screens::crash(), SIZES[0]);
+    // A panel with room for all of it has nothing to turn out of view.
+    let mut turned_away = 0;
     for (name, screen) in crashes {
         let mut with_report = screen.clone();
         with_report.crash.report = Some(CopiedReport {
@@ -623,11 +624,11 @@ fn the_confirmation_after_copy_stands_wholly_in_view() {
             opened.display(&screen);
             opened.settle();
             assert!(
-                !opened.words().iter().any(|word| word == COPIED),
+                !opened.words().iter().any(|word| word.contains(COPIED)),
                 "{what}: the confirmation stands before a copy"
             );
             opened.display(&with_report);
-            let confirmation = opened.text(COPIED);
+            let confirmation = opened.saying(COPIED);
             assert!(
                 !confirmation.is_clipped,
                 "{what}: the confirmation is clipped: {confirmation:?}"
@@ -652,20 +653,14 @@ fn the_confirmation_after_copy_stands_wholly_in_view() {
                 .expect("the panel's scrolling box");
             opened.headless.scroll(panel.centre(), 20.0);
             opened.settle();
-            let moved = opened.text(COPIED);
-            if name != "no sentences" {
-                assert!(
-                    moved.is_clipped,
-                    "{what}: the wheel must turn the confirmation out of view: {moved:?}"
-                );
-            }
+            turned_away += usize::from(opened.saying(COPIED).is_clipped);
             let mut again = with_report.clone();
             again.crash.report = Some(CopiedReport {
                 number: 2,
                 text: Arc::from("a report"),
             });
             opened.display(&again);
-            let confirmation = opened.text(COPIED);
+            let confirmation = opened.saying(COPIED);
             assert!(
                 !confirmation.is_clipped,
                 "{what}: the confirmation is clipped after a second copy: {confirmation:?}"
@@ -679,7 +674,7 @@ fn the_confirmation_after_copy_stands_wholly_in_view() {
             if (width, height) == (1000, 680) {
                 opened.headless.resize(760, 560);
                 opened.settle();
-                let shrunk = opened.text(COPIED);
+                let shrunk = opened.saying(COPIED);
                 assert!(
                     !shrunk.is_clipped,
                     "{what}: the confirmation is clipped after shrinking: {shrunk:?}"
@@ -694,6 +689,10 @@ fn the_confirmation_after_copy_stands_wholly_in_view() {
             }
         }
     }
+    assert!(
+        turned_away > 0,
+        "the wheel never turned the confirmation out of view, so no copy brought it back"
+    );
 }
 
 /// The brightest channel sum of a pixel.

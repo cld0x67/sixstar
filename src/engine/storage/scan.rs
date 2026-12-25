@@ -18,8 +18,10 @@ use super::usage::{self, BuildFolder, Layout};
 use super::{BuildSize, Context, Error, Measured, Part, PartSize, Progress};
 use super::{CACHE, GAME, LOGS, PREFIX, TOOLS, UMU};
 
+/// The least time between two reports. Each one is a message in the launcher's queue and a screen
+/// to draw, and a click waits behind them all, so however fast entries are counted does not decide
+/// how many there are.
 const REPORT_EVERY: Duration = Duration::from_millis(100);
-const REPORT_ENTRIES: u64 = 256;
 
 /// A file's identity on its drive, for counting a file with two names once.
 pub(super) type Identity = (u64, u64);
@@ -214,6 +216,17 @@ pub(super) fn measure(
     cancel: &Cancel,
     report: &mut dyn FnMut(Progress),
 ) -> Result<Measured, Error> {
+    measure_every(REPORT_EVERY, folder, context, cancel, report)
+}
+
+/// The same with `every` as the least time between two reports.
+fn measure_every(
+    every: Duration,
+    folder: &Path,
+    context: &Context<'_>,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(Progress),
+) -> Result<Measured, Error> {
     let layout = match usage::layout(context, folder) {
         Ok(layout) => layout,
         Err(_unknown) => Layout::unknown(),
@@ -226,9 +239,10 @@ pub(super) fn measure(
             report,
             sizes: [0; 6],
             seen: HashSet::new(),
-            entries_since: 0,
+            every,
             reported_at: Instant::now(),
-            last_part: None,
+            untold: [false; 6],
+            told: 0,
         };
         scan.run()?
     };
@@ -292,9 +306,12 @@ struct Scan<'a> {
     report: &'a mut dyn FnMut(Progress),
     sizes: [u64; 6],
     seen: HashSet<Identity>,
-    entries_since: u64,
+    /// The least time between two reports.
+    every: Duration,
     reported_at: Instant,
-    last_part: Option<Part>,
+    /// The parts counted further since they were last told, and the slot told last.
+    untold: [bool; 6],
+    told: usize,
 }
 
 impl Scan<'_> {
@@ -342,8 +359,9 @@ impl Scan<'_> {
             stack.extend(subfolders.into_iter().rev());
         }
         self.check_cancel()?;
-        if let Some(part) = self.last_part {
-            self.emit(part)?;
+        // The last figure of each part, whatever the time since the one before.
+        while self.untold.contains(&true) {
+            self.emit()?;
         }
         Ok(self.sizes)
     }
@@ -490,24 +508,35 @@ impl Scan<'_> {
         };
         let index = slot(part);
         self.sizes[index] = self.sizes[index].saturating_add(bytes);
-        self.last_part = Some(part);
-        self.entries_since = self.entries_since.saturating_add(1);
-        if self.entries_since >= REPORT_ENTRIES || self.reported_at.elapsed() >= REPORT_EVERY {
-            self.emit(part)?;
+        self.untold[index] = true;
+        if self.seen.len() % 256 == 0 || self.reported_at.elapsed() >= self.every {
+            self.emit()?;
         }
         Ok(())
     }
 
-    fn emit(&mut self, part: Part) -> Result<(), Error> {
+    /// Tells how far one part is. The parts take turns, so that one whose entries ended soon after
+    /// a report does not keep an old figure until the end.
+    fn emit(&mut self) -> Result<(), Error> {
         self.check_cancel()?;
+        let turns = Part::ALL.iter().cycle().skip(self.told + 1);
+        let Some(&part) = turns
+            .take(Part::ALL.len())
+            .find(|&&part| self.untold[slot(part)])
+        else {
+            return Ok(());
+        };
         let total = self
             .sizes
             .iter()
             .fold(0_u64, |sum, bytes| sum.saturating_add(*bytes));
-        let bytes = self.sizes[slot(part)];
-        let progress = Progress { part, bytes, total };
-        (self.report)(progress);
-        self.entries_since = 0;
+        self.told = slot(part);
+        self.untold[self.told] = false;
+        (self.report)(Progress {
+            part,
+            bytes: self.sizes[self.told],
+            total,
+        });
         self.reported_at = Instant::now();
         self.check_cancel()
     }
@@ -528,5 +557,81 @@ fn slot(part: Part) -> usize {
         Part::ShaderCache => 3,
         Part::DownloadedUpdates => 4,
         Part::Logs => 5,
+    }
+}
+
+/// What happens between two reports, with no least time between them: each entry is told.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::state::Settings;
+
+    /// A data folder with three files of 2 bytes in the game's own folder and in its shader cache,
+    /// and what the measurement of it told and gave back.
+    fn measured(
+        mut told: impl FnMut(&Path, &Cancel, &Progress),
+    ) -> (Vec<Progress>, Result<Measured, Error>) {
+        let data = tempfile::tempdir().expect("a data folder");
+        for folder in ["game/data", "game/cache"] {
+            let folder = data.path().join(folder);
+            fs::create_dir_all(&folder).expect("make the folder");
+            for name in ["a", "b", "c"] {
+                fs::write(folder.join(name), "xx").expect("write the file");
+            }
+        }
+        let settings = Settings::default();
+        let context = Context {
+            updates: None,
+            card: None,
+            settings: &settings,
+        };
+        let cancel = Cancel::default();
+        let mut reports = Vec::new();
+        let result = measure_every(
+            Duration::ZERO,
+            data.path(),
+            &context,
+            &cancel,
+            &mut |progress| {
+                told(data.path(), &cancel, &progress);
+                reports.push(progress);
+            },
+        );
+        (reports, result)
+    }
+
+    #[test]
+    fn the_figures_grow_as_the_entries_are_counted() {
+        let (reports, result) = measured(|_, _, _| {});
+        assert_eq!(result.expect("the measurement").total, 12);
+        let of = |part: Part| -> Vec<u64> {
+            reports
+                .iter()
+                .filter(|progress| progress.part == part)
+                .map(|progress| progress.bytes)
+                .collect()
+        };
+        assert_eq!(of(Part::GameData), [2, 4, 6], "{reports:?}");
+        assert_eq!(of(Part::ShaderCache), [2, 4, 6], "{reports:?}");
+        let totals: Vec<u64> = reports.iter().map(|progress| progress.total).collect();
+        assert_eq!(totals, [2, 4, 6, 8, 10, 12]);
+    }
+
+    #[test]
+    fn a_cancel_between_two_entries_ends_the_measurement() {
+        let (reports, result) = measured(|_, cancel, _| cancel.cancel());
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        assert_eq!(reports.len(), 1, "{reports:?}");
+    }
+
+    /// The last name of a folder is gone before its turn, after the folder was listed.
+    #[test]
+    fn a_file_that_vanishes_while_measured_is_no_error() {
+        let (_, result) = measured(|data, _, progress| {
+            if progress.part == Part::GameData && progress.bytes == 2 {
+                fs::remove_file(data.join("game/data/c")).expect("remove the pending file");
+            }
+        });
+        assert_eq!(result.expect("a vanished file is no error").total, 10);
     }
 }

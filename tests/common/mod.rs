@@ -75,8 +75,22 @@ impl Picture {
 
     /// The area outside which both pictures are equal.
     pub(crate) fn difference(&self, other: &Self) -> Option<Edges> {
+        self.difference_beside(other, None)
+    }
+
+    /// The same without what `tip` covers: a control the keyboard comes to shows its tip at once,
+    /// which is no part of its ring.
+    pub(crate) fn difference_beside(&self, other: &Self, tip: Option<Edges>) -> Option<Edges> {
         assert_eq!((self.width, self.height), (other.width, other.height));
-        let differs = |x, y| self.pixel(x, y) != other.pixel(x, y);
+        let covered = |x: usize, y: usize| {
+            tip.is_some_and(|tip| {
+                tip.left < x as f32 + 1.0
+                    && (x as f32) < tip.right
+                    && tip.top < y as f32 + 1.0
+                    && (y as f32) < tip.bottom
+            })
+        };
+        let differs = |x, y| !covered(x, y) && self.pixel(x, y) != other.pixel(x, y);
         let column = |&x: &usize| (0..self.height).any(|y| differs(x, y));
         let row = |&y: &usize| (0..self.width).any(|x| differs(x, y));
         Some(Edges {

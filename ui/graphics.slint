@@ -100,6 +100,9 @@ export component ListView inherits Rectangle {
         min(self.height, max(24 * Size.px, self.height * self.height / max(1px, self.content-height)));
     private property <int> spot: FocusSpot.serial;
 
+    /// The person moved the list, or the keyboard did as it went to a row out of view.
+    callback moved();
+
     // The compiler supplies the body: it scrolls so that `row` is wholly in view.
     public function ensure-row-visible(row: int, behavior: ScrollBehavior) { }
 
@@ -135,6 +138,7 @@ export component ListView inherits Rectangle {
 
     function scroll-to(hidden-above: length) {
         flick.content-y = -clamp(hidden-above, 0px, self.hidden-height);
+        self.moved();
     }
 
     flick := Flickable {
@@ -142,6 +146,10 @@ export component ListView inherits Rectangle {
         y: 0;
         width: parent.width + 2 * root.ring-room;
         height: parent.height;
+        // The wheel over the rows, or a finger.
+        flicked => {
+            root.moved();
+        }
         // Dragging the rows with a mouse would hold back every press for 100 ms and take a slider
         // out of the hand that wanders 8 px up or down. A finger still drags them.
         mouse-drag-pan-enabled: false;
@@ -1398,15 +1406,14 @@ export component GraphicsSection inherits Rectangle {
     /// The keyboard is on the button that saves the changes, which goes with them.
     private property <bool> saving-focused;
     private property <bool> savable: self.own-preset && self.has-changes;
-    private property <length> ring-room: 6 * Size.px;
+    /// A glyph button at the end of a row reaches 8 px past it, and its ring stands on its edge.
+    private property <length> ring-room: 8 * Size.px;
     /// The group of the first row in view, which its chip marks; or the one a chip was pressed
-    /// for, as long as the list stands where that press left it: the last groups are too short to
-    /// reach the top.
+    /// for, until the list is moved or the keyboard goes to a row of another one: the last groups
+    /// are too short to reach the top.
     private property <string> top-group;
     private property <string> pressed-group;
-    private property <length> pressed-at;
-    private property <string> shown-group: self.pressed-group != ""
-        && abs(self.pressed-at - list.content-y) < 1px ? self.pressed-group
+    private property <string> shown-group: self.pressed-group != "" ? self.pressed-group
         : self.top-group != "" ? self.top-group
         : self.groups.length > 0 ? self.groups[0].name : "";
     /// How wide each chevron takes a click, how far inside that it is drawn, and the gap between a
@@ -1814,6 +1821,9 @@ export component GraphicsSection inherits Rectangle {
             height: parent.height;
             active: root.in-front;
             ring-room: root.ring-room;
+            moved => {
+                root.pressed-group = "";
+            }
 
             for entry[index] in root.rows: GraphicsRow {
                 x: root.ring-room;
@@ -1824,6 +1834,12 @@ export component GraphicsSection inherits Rectangle {
                 property <length> top: self.absolute-position.y - list.absolute-position.y;
                 property <bool> leads: self.top <= 8 * Size.px && self.top + self.height > 8 * Size.px;
                 property <string> group: entry.group;
+                // A row made at the top leads from its start, which is no change.
+                init => {
+                    if (self.leads) {
+                        root.top-group = entry.group;
+                    }
+                }
                 changed leads => {
                     if (self.leads) {
                         root.top-group = entry.group;
@@ -1850,6 +1866,7 @@ export component GraphicsSection inherits Rectangle {
                 row-refusal: entry.kind == GraphicsRowKind.custom
                     && entry.name == root.row-refusal-name ? root.row-refusal-text : "";
                 got-focus => {
+                    root.leave-pressed(entry.group);
                     let by-name = root.handoff-name != "";
                     root.focused-row = index;
                     root.focused-undo = false;
@@ -1865,6 +1882,7 @@ export component GraphicsSection inherits Rectangle {
                     }
                 }
                 got-undo-focus => {
+                    root.leave-pressed(entry.group);
                     let by-name = root.handoff-name != "";
                     root.focused-row = index;
                     root.focused-undo = true;
@@ -1956,7 +1974,13 @@ export component GraphicsSection inherits Rectangle {
         list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
         list.ensure-row-visible(row, ScrollBehavior.instant);
         root.pressed-group = name;
-        root.pressed-at = list.content-y;
+    }
+
+    /// The keyboard came to a row of `group`: a chip pressed for another one counts no more.
+    function leave-pressed(group: string) {
+        if (root.pressed-group != group) {
+            root.pressed-group = "";
+        }
     }
 
     changed savable => {
