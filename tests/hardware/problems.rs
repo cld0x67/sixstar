@@ -246,6 +246,44 @@ fn a_flatpak_sandbox_names_steam_only_for_flathubs_steam() {
 }
 
 #[test]
+fn nixos_and_guix_sound_programs_are_found_in_their_system_folders() {
+    for (id, folder) in [
+        ("nixos", "run/current-system/sw/bin"),
+        ("guix", "run/current-system/profile/bin"),
+    ] {
+        let mut desk = Desk::new();
+        desk.write("etc/os-release", &format!("ID={id}\n"));
+        for program in ["wireplumber", "pipewire-pulse", "pactl", "pacat"] {
+            desk.remove(&format!("usr/bin/{program}"));
+            let file = desk.write(&format!("{folder}/{program}"), "");
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        desk.remove("usr/bin/pipewire");
+        desk.program(
+            &format!("{folder}/pipewire"),
+            "echo pipewire\necho 'Linked with libpipewire 1.6.12'",
+        );
+        desk.remove("usr/bin/python3");
+        desk.program(&format!("{folder}/python3"), "echo 'Python 3.14.10'");
+        assert_eq!(desk.problems(), [], "{id}");
+
+        // Where the sandbox cannot start, the line names that, not a missing program.
+        let message = "bwrap: No permissions to create a new namespace".to_owned();
+        desk.needs.sandbox = Sandbox::NamespacesForbidden {
+            message: message.clone(),
+        };
+        assert_eq!(
+            desk.problems(),
+            [Problem::NamespacesForbidden {
+                message,
+                rule: NamespaceRule::Kernel,
+            }],
+            "{id}"
+        );
+    }
+}
+
+#[test]
 fn the_answer_of_the_sandbox_is_passed_on() {
     let mut desk = Desk::new();
     desk.needs.sandbox = Sandbox::Untried;

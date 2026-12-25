@@ -2563,6 +2563,41 @@ fn the_game_folder_as_the_data_folder_is_refused() {
     assert!(!game.join("instance.lock").exists());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_data_folder_with_a_colon_in_its_path_is_refused() {
+    let root = scratch("colon-data");
+    let data = root.join("disk/a:b");
+    fs::create_dir_all(&data).expect("create the data folder");
+    let mut settings = Settings::default();
+    settings.data_folder = Some(data.clone());
+    let folders = folders_with_game(&root, settings);
+
+    match open_judged(&folders) {
+        Err(StartError::DataFolder(DataFolderError::Colon { path })) => {
+            assert_eq!(path, data);
+        }
+        other => panic!("a data folder with a colon was not refused: {other:?}"),
+    }
+    assert!(
+        entries(&data).is_empty(),
+        "the refused data folder was written in"
+    );
+
+    // A link whose target holds the colon is refused too, naming the target.
+    let link = root.join("shots");
+    symlink(&data, &link).expect("link the data folder");
+    let mut settings = Settings::default();
+    settings.data_folder = Some(link);
+    let folders = folders_with_game(&root, settings);
+    match open_judged(&folders) {
+        Err(StartError::DataFolder(DataFolderError::Colon { path })) => {
+            assert_eq!(path, data);
+        }
+        other => panic!("a linked data folder with a colon was not refused: {other:?}"),
+    }
+}
+
 // A read-only folder is made with Unix modes; Windows gives a folder no mode that stops writes.
 #[cfg(unix)]
 #[test]

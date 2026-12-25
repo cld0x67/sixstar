@@ -27,16 +27,32 @@ pub use controllers::{
     Devices, InputNode, RawNodes, SteamLists, Sysfs, VirtualPad, select as select_controllers,
 };
 pub use error::Error;
-pub use folders::check_extra;
+pub use folders::{check_extra, check_extra_colons};
 pub use hid::RawEntry;
 pub use pad_watch::{Breach, PadWatch, WatchError};
 pub use running::Running;
 
 use crate::engine::list::Overrides;
 
-/// Where distributions install bubblewrap. `PATH` is not searched: the person may have made one of
-/// its folders writable for the game, which could then leave a bubblewrap of its own there.
-const BUBBLEWRAP: [&str; 2] = ["/usr/bin/bwrap", "/usr/local/bin/bwrap"];
+/// Where programs are found, on the computer and inside the sandbox: the distributions' own folders,
+/// and those NixOS and Guix keep a system's programs in.
+pub(crate) const PROGRAM_FOLDERS: [&str; 5] = [
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/run/current-system/sw/bin",
+    "/run/current-system/profile/bin",
+];
+
+/// Where distributions install bubblewrap, including NixOS's and Guix's system folders. `PATH` is
+/// not searched: the person may have made one of its folders writable for the game, which could
+/// then leave a bubblewrap of its own there.
+const BUBBLEWRAP: [&str; 4] = [
+    "/usr/bin/bwrap",
+    "/usr/local/bin/bwrap",
+    "/run/current-system/sw/bin/bwrap",
+    "/run/current-system/profile/bin/bwrap",
+];
 
 /// Namespaces of its own for every run. `--disable-userns` must stay away: Proton starts a container
 /// inside this one.
@@ -203,18 +219,17 @@ pub fn check() -> Result<(), Error> {
 }
 
 fn usable_bubblewrap() -> Result<&'static Path, Error> {
-    let bubblewrap = BUBBLEWRAP
-        .iter()
-        .map(Path::new)
-        .find(|path| path.is_file())
-        .ok_or(Error::BubblewrapMissing)?;
+    let bubblewrap = bubblewrap_path(Path::new("/")).ok_or(Error::BubblewrapMissing)?;
     // One inside the other, as Proton's container will be: Ubuntu's AppArmor rule can allow the
-    // first and still refuse the second.
+    // first and still refuse the second. Bubblewrap itself is the innermost program: a system
+    // such as NixOS or Guix has no `/usr/bin/true`, and its own path is always there.
     let trial = helper(bubblewrap)
         .args(["--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev"])
         .arg(bubblewrap)
         .args(["--unshare-user", "--unshare-pid"])
-        .args(["--ro-bind", "/", "/", "--proc", "/proc", "/usr/bin/true"])
+        .args(["--ro-bind", "/", "/", "--proc", "/proc"])
+        .arg(bubblewrap)
+        .arg("--version")
         .stdin(Stdio::null())
         .output()
         .map_err(Error::Start)?;
@@ -227,6 +242,14 @@ fn usable_bubblewrap() -> Result<&'static Path, Error> {
             "" => trial.status.to_string(),
             words => words.to_owned(),
         },
+    })
+}
+
+/// The bubblewrap first found under `root`, in [`BUBBLEWRAP`]'s order.
+fn bubblewrap_path(root: &Path) -> Option<&'static Path> {
+    BUBBLEWRAP.iter().map(Path::new).find(|path| {
+        path.strip_prefix("/")
+            .is_ok_and(|relative| root.join(relative).is_file())
     })
 }
 
@@ -249,4 +272,37 @@ fn names(folder: &Path) -> io::Result<Vec<OsString>> {
         .collect::<io::Result<Vec<_>>>()?;
     names.sort_unstable();
     Ok(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bubblewrap_path;
+
+    #[test]
+    fn bubblewrap_is_found_in_each_systems_own_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        assert_eq!(bubblewrap_path(&root), None);
+        for (folder, expected) in [
+            (
+                "run/current-system/profile/bin",
+                "/run/current-system/profile/bin/bwrap",
+            ),
+            (
+                "run/current-system/sw/bin",
+                "/run/current-system/sw/bin/bwrap",
+            ),
+            ("usr/local/bin", "/usr/local/bin/bwrap"),
+            ("usr/bin", "/usr/bin/bwrap"),
+        ] {
+            let path = root.join(folder);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("bwrap"), b"").unwrap();
+            assert_eq!(
+                bubblewrap_path(&root),
+                Some(std::path::Path::new(expected)),
+                "{folder}"
+            );
+        }
+    }
 }

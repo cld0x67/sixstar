@@ -751,6 +751,9 @@ struct FolderInputs {
     /// Each extra folder and whether it is writable.
     extra: Vec<(PathBuf, bool)>,
     wayland: Option<PathBuf>,
+    /// With the sandbox off, only the colon rule still applies to the extra folders: Proton's
+    /// container takes its folders as one list split at `:` either way.
+    sandbox_off: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -3505,6 +3508,22 @@ impl Worker {
                     self.viewed_proton = Some(build.path.clone());
                     return;
                 }
+                Some(build) if find::colon(&build.path).is_err() => {
+                    // The listing says why already; a path not yet judged says it beside its row
+                    // now, and the pick is refused all the same.
+                    let path = build.path.clone();
+                    let refused = Some(words::proton_colon(&path));
+                    match self.protons.iter_mut().find(|proton| proton.path == path) {
+                        Some(known) => known.refused = refused,
+                        None => self.protons.push(Build {
+                            path: path.clone(),
+                            refused,
+                            other_runtime: false,
+                        }),
+                    }
+                    self.viewed_proton = Some(path);
+                    return;
+                }
                 Some(build) => Proton::installed(build.path.clone()),
                 None => return,
             },
@@ -4059,11 +4078,11 @@ impl Worker {
         }
     }
 
-    /// What the extra folders are judged on now; `None` where nothing would show them to a game.
+    /// What the extra folders are judged on now; `None` where there are none.
     #[cfg(target_os = "linux")]
     fn folder_inputs(&self) -> Option<FolderInputs> {
         let settings = &self.more;
-        if settings.sandbox_off || settings.extra_folders.is_empty() {
+        if settings.extra_folders.is_empty() {
             return None;
         }
         let installed_proton = match &settings.proton {
@@ -4092,11 +4111,13 @@ impl Worker {
                 .report
                 .as_ref()
                 .and_then(|report| report.wayland.clone()),
+            sandbox_off: settings.sandbox_off,
         })
     }
 
     /// Judges the extra folders beside the window, as the sandbox would at the start, whenever
-    /// what it would be given differs from what they were judged on.
+    /// what it would be given differs from what they were judged on. With the sandbox off only
+    /// the colon rule applies, which is judged at once.
     #[cfg(target_os = "linux")]
     fn judge_extra_folders(&mut self) {
         let inputs = self.folder_inputs();
@@ -4108,12 +4129,28 @@ impl Worker {
             return;
         };
         self.folders_judged = self.folders_judged.wrapping_add(1);
+        if inputs.sandbox_off {
+            let extra: Vec<sandbox::ExtraFolder> = inputs
+                .extra
+                .iter()
+                .map(|(path, writable)| sandbox::ExtraFolder {
+                    path: path.clone(),
+                    writable: *writable,
+                })
+                .collect();
+            let verdicts = sandbox::check_extra_colons(&extra)
+                .into_iter()
+                .map(|verdict| {
+                    let refused = verdict.err()?;
+                    Some(words::extra_folder(&refused, &inputs.home, &inputs.config))
+                })
+                .collect();
+            self.extra_judged = Some((inputs, Some(verdicts)));
+            return;
+        }
+        let judged = self.folders_judged;
         self.extra_judged = Some((inputs.clone(), None));
-        let (judged, sender, log) = (
-            self.folders_judged,
-            self.sender.clone(),
-            Arc::clone(&self.parts.log),
-        );
+        let (sender, log) = (self.sender.clone(), Arc::clone(&self.parts.log));
         self.spawn("extra folders", move || {
             // The person's folders; the launcher's own come after them.
             let verdicts = sandbox::check_extra(&inputs.sandbox())

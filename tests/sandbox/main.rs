@@ -526,7 +526,8 @@ fn nothing_that_the_launcher_holds_crosses() {
         fixture.answers(),
         format!(
             "environment = HOME={game}/home LANG=C.UTF-8 LC_TIME=en_DK.UTF-8 LOGNAME=player \
-             PATH=/usr/local/bin:/usr/bin:/bin PROTON_ENABLE_WAYLAND=1 TZ=:/etc/localtime \
+             PATH=/usr/local/bin:/usr/bin:/bin:/run/current-system/sw/bin:\
+             /run/current-system/profile/bin PROTON_ENABLE_WAYLAND=1 TZ=:/etc/localtime \
              UMU_RUNTIME_UPDATE=0 USER=player WAYLAND_DISPLAY=wayland-0 \
              XDG_RUNTIME_DIR=/run/user/{user}\n\
              environments = no secret in 2\n\
@@ -558,7 +559,12 @@ fn steam_pad_hiding_variables_cross_the_sandbox_and_other_sdl_names_stay_out() {
             ("HOME".to_owned(), format!("{}/home", game.display())),
             ("LANG".to_owned(), "C.UTF-8".to_owned()),
             ("LOGNAME".to_owned(), "player".to_owned()),
-            ("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned()),
+            (
+                "PATH".to_owned(),
+                "/usr/local/bin:/usr/bin:/bin:/run/current-system/sw/bin:\
+                 /run/current-system/profile/bin"
+                    .to_owned(),
+            ),
             ("PROTON_ENABLE_WAYLAND".to_owned(), "1".to_owned()),
             ("UMU_RUNTIME_UPDATE".to_owned(), "0".to_owned()),
             ("USER".to_owned(), "player".to_owned()),
