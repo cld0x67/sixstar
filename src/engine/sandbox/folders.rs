@@ -8,7 +8,8 @@ use std::os::unix::fs::FileTypeExt;
 use std::path::{Component, Path, PathBuf};
 use std::slice;
 
-use super::{Error, Sandbox};
+use super::{Error, ExtraFolder, Sandbox};
+use crate::engine::find::colon;
 
 /// Neither these nor anything in them may be given to the game: the kernel's and the system's own
 /// files, and the sockets of the person's session.
@@ -81,18 +82,18 @@ pub(super) fn wayland_socket(wayland: &Path) -> Result<PathBuf, Error> {
 /// without links.
 pub(super) fn resolve(sandbox: &Sandbox, wayland: Option<&Path>) -> Result<Vec<Mount>, Error> {
     refuse_unclear(&sandbox.program)?;
-    let mut mounts = vec![Mount::new(&sandbox.game, true)?];
+    let mut mounts = vec![mount(&sandbox.game, true)?];
     for path in &sandbox.read_only {
-        mounts.push(Mount::new(path, false)?);
+        mounts.push(mount(path, false)?);
     }
     let fixed = 1..mounts.len();
     for folder in &sandbox.extra {
-        mounts.push(Mount::new(&folder.path, folder.writable)?);
+        mounts.push(mount(&folder.path, folder.writable)?);
     }
 
     refuse_protected(sandbox, wayland, &mounts)?;
     if let Some(path) = &sandbox.saves.private {
-        let active = Mount::new(path, true)?;
+        let active = mount(path, true)?;
         let store = sandbox.game.with_file_name("save-store");
         let shared = sandbox.game.join("data");
         let safe = crate::engine::saves::private_mount(&store, path);
@@ -135,7 +136,7 @@ pub fn check_extra(sandbox: &Sandbox) -> Vec<Result<(), Error>> {
         .extra
         .iter()
         .map(|folder| {
-            let mount = Mount::new(&folder.path, folder.writable)?;
+            let mount = mount(&folder.path, folder.writable)?;
             refuse_protected(sandbox, wayland.as_deref(), slice::from_ref(&mount))?;
             mounts.push(mount);
             Ok(mounts.len().saturating_sub(1))
@@ -247,6 +248,26 @@ fn refuse_unclear(path: &Path) -> Result<(), Error> {
     }
 }
 
+/// A mount of `path`, refused when the path or the target of a link at it holds a colon:
+/// Proton's container takes its folders as one list split at `:`. The path named is the one that
+/// holds the colon.
+fn mount(path: &Path, writable: bool) -> Result<Mount, Error> {
+    colon(path).map_err(|refused| Error::Colon(refused.path))?;
+    let mount = Mount::new(path, writable)?;
+    colon(&mount.real).map_err(|refused| Error::Colon(refused.path))?;
+    Ok(mount)
+}
+
+/// What the start refuses of each extra folder for its path alone, in their order: a path or the
+/// target a link at it leads to holds a colon, which Proton's container cannot be given with the
+/// sandbox on or off, as it takes its folders as one list split at `:`.
+pub fn check_extra_colons(extra: &[ExtraFolder]) -> Vec<Result<(), Error>> {
+    extra
+        .iter()
+        .map(|folder| colon(&folder.path).map_err(|refused| Error::Colon(refused.path)))
+        .collect()
+}
+
 /// Whether `path` lies in the closed folder; a person's drive does not count as a part of `/run`.
 fn lies_in(path: &Path, closed: &Path) -> bool {
     let on_a_drive = path.starts_with(DRIVES) && path != Path::new(DRIVES);
@@ -266,6 +287,46 @@ fn without_links(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_with_a_colon_is_refused_where_it_is_picked() {
+        let made = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(made.path()).unwrap();
+        let mut sandbox = layout(&root, true);
+        let colon = root.join("disk/shots 12:30");
+        fs::create_dir_all(&colon).unwrap();
+        sandbox.extra = vec![folder(colon.clone(), true)];
+
+        let before = check_extra(&sandbox);
+        assert!(
+            matches!(before.as_slice(), [Err(Error::Colon(path))] if *path == colon),
+            "{before:?}"
+        );
+        assert!(
+            matches!(&check_extra_colons(&sandbox.extra).as_slice(), [Err(Error::Colon(path))] if *path == colon)
+        );
+        assert!(matches!(
+            resolve(&sandbox, None),
+            Err(Error::Colon(path)) if path == colon
+        ));
+
+        // A link whose target lies in such a folder is refused as well, with the target's path.
+        let link = root.join("disk/colon-link");
+        std::os::unix::fs::symlink(&colon, &link).unwrap();
+        sandbox.extra = vec![folder(link, true)];
+        let before = check_extra(&sandbox);
+        assert!(
+            matches!(before.as_slice(), [Err(Error::Colon(path))] if *path == colon),
+            "{before:?}"
+        );
+        assert!(
+            matches!(&check_extra_colons(&sandbox.extra).as_slice(), [Err(Error::Colon(path))] if *path == colon)
+        );
+        assert!(matches!(
+            resolve(&sandbox, None),
+            Err(Error::Colon(path)) if path == colon
+        ));
+    }
 
     #[test]
     fn only_a_folder_on_a_drive_escapes_the_closed_run_folder() {

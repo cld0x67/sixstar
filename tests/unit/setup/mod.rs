@@ -1488,6 +1488,70 @@ fn a_proton_that_needs_another_runtime_is_refused_before_any_download() {
 }
 
 #[test]
+fn ge_protons_in_flatpak_steams_folders_are_listed_with_the_native_ones() {
+    let fixture = Fixture::new("flatpak-protons");
+    let folders = [
+        fixture
+            .home
+            .join(".local/share/Steam/compatibilitytools.d/GE-Proton11-17"),
+        fixture.home.join(
+            ".var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d/GE-Proton11-18",
+        ),
+        fixture.home.join(
+            ".var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d/GE-Proton11-19",
+        ),
+    ];
+    for folder in &folders {
+        fs::create_dir_all(folder).expect("make a Steam tools folder");
+        fs::write(folder.join("proton"), b"#!/usr/bin/env python3\n").expect("write proton");
+        fs::write(folder.join("toolmanifest.vdf"), MANIFEST).expect("write the manifest");
+    }
+
+    let found = installed_protons(&fixture.home);
+    let paths: Vec<PathBuf> = found.iter().map(|proton| proton.path.clone()).collect();
+    let expected: Vec<PathBuf> = folders
+        .iter()
+        .rev()
+        .map(|folder| fs::canonicalize(folder).expect("the folder"))
+        .collect();
+    assert_eq!(paths, expected);
+    assert!(found.iter().all(|proton| proton.refused.is_none()));
+}
+
+#[test]
+fn a_proton_whose_path_holds_a_colon_is_refused() {
+    let fixture = Fixture::new("colon-proton");
+    let steam = fixture.home.join(".local/share/Steam/compatibilitytools.d");
+    let folder = steam.join("GE-Proton11-17:bad");
+    fs::create_dir_all(&folder).expect("make a Proton folder");
+    fs::write(folder.join("proton"), b"#!/usr/bin/env python3\n").expect("write proton");
+    fs::write(folder.join("toolmanifest.vdf"), MANIFEST).expect("write the manifest");
+    let real = fs::canonicalize(&folder).expect("the folder");
+
+    let found = installed_protons(&fixture.home);
+    assert_eq!(found.len(), 1);
+    assert!(
+        matches!(&found[0].refused, Some(SetupError::Colon { path }) if *path == real),
+        "{:?}",
+        found[0].refused
+    );
+    assert!(matches!(
+        check_installed_proton(&real),
+        Err(SetupError::Colon { path }) if path == real
+    ));
+
+    // A start with the Proton saved refuses it before downloading anything.
+    let mut files = fixture.files();
+    files.proton = Proton::Installed(real.clone());
+    let result = fixture.prepare(&files, &mut Vec::new());
+    assert!(
+        matches!(&result, Err(SetupError::Colon { path }) if *path == real),
+        "{result:?}"
+    );
+    assert_eq!(fixture.server.requests().len(), 0);
+}
+
+#[test]
 fn with_the_lists_off_an_older_proton_is_tried_as_it_is_and_places_no_runtime() {
     use std::collections::BTreeSet;
 

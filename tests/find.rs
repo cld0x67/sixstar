@@ -1572,6 +1572,35 @@ fn a_picked_path_with_a_line_break_is_refused() {
 #[test]
 #[cfg_attr(
     windows,
+    ignore = "a Windows path holds a colon after its drive letter"
+)]
+fn a_picked_path_with_a_colon_is_refused() {
+    let sandbox = Sandbox::new();
+    let game = sandbox.dir("shots 12:30");
+    let stopped = exe_from_folder(&game, &Cancel::new()).expect_err("a refused pick");
+    let Stop::Refused(refusal) = stopped else {
+        panic!("expected a refusal, got {stopped:?}");
+    };
+    assert_eq!(
+        refusal,
+        Refused {
+            path: game,
+            character: Character::Colon
+        }
+    );
+
+    let exe = sandbox.file("disk/a:b/game.exe", EXE);
+    let stopped = folder_from_exe(&exe, &Cancel::new()).expect_err("a refused pick");
+    let Stop::Refused(refusal) = stopped else {
+        panic!("expected a refusal, got {stopped:?}");
+    };
+    assert_eq!(refusal.character, Character::Colon);
+    assert_eq!(refusal.path, exe);
+}
+
+#[test]
+#[cfg_attr(
+    windows,
     ignore = "the Windows start hands larp the path as wide argv, which passes a percent sign on"
 )]
 fn a_link_whose_target_holds_a_refused_character_is_refused() {
@@ -1813,6 +1842,367 @@ fn an_unpacked_folder_that_is_a_link_is_not_followed() {
 
     let answer = folder_from_exe(&exe, &Cancel::new()).expect("an exe search");
     assert_eq!(answer.found, Vec::new());
+}
+
+#[test]
+fn several_game_folders_inside_an_outer_folder_are_offered() {
+    // A picked folder over a wrapper named like the game: a second copy inside the wrapper is
+    // offered too, never one of the two silently.
+    let sandbox = Sandbox::new();
+    let picked = sandbox.dir("Downloads");
+    let wrapper = sandbox.dir("Downloads/Game");
+    let one = sandbox.dir(wrapper.join("Game"));
+    let two = sandbox.dir(wrapper.join("Game (1)"));
+    sandbox.config(&one, &[("game.exe", false)]);
+    // The second copy spells its config in other letters, as a drive that ignores case writes.
+    sandbox.file(
+        two.join("microsoftgame.config"),
+        &config_bytes(&[("game.exe", false)]),
+    );
+    let answer = exe_from_folder(&picked, &Cancel::new()).expect("a folder search");
+    let (folders, problems) = several_folders(answer);
+    assert_eq!(folders, vec![one, two]);
+    assert_eq!(problems, Vec::new());
+}
+
+#[test]
+fn exes_around_a_picked_folder_over_a_wrapped_game_are_found_only_within_its_places() {
+    let sandbox = Sandbox::new();
+    let picked = sandbox.dir("Downloads");
+    sandbox.dir("Downloads/Game");
+    let game = sandbox.dir("Downloads/Game/Game");
+    sandbox.config(&game, &[("game.exe", false)]);
+    let inside = sandbox.file(game.join("game.exe"), EXE);
+    let two_down = sandbox.file(picked.join("side/two/game.exe"), EXE);
+    let beside = sandbox.file(sandbox.root().join("patch/game.exe"), EXE);
+    let loose_beside = sandbox.file(sandbox.root().join("game.exe"), EXE);
+    // Beyond the places the search may look: three levels down in the picked folder, a level
+    // down in a folder beside it, and loose two levels above it.
+    sandbox.file(picked.join("side/two/three/game.exe"), EXE);
+    sandbox.file(sandbox.root().join("patch/deeper/game.exe"), EXE);
+    sandbox.file(sandbox.root().parent().unwrap().join("game.exe"), EXE);
+
+    let answer = exe_from_folder(&picked, &Cancel::new()).expect("a folder search");
+    let (folder, how, look, problems) = settled(answer);
+    assert_eq!(
+        (folder.as_path(), how),
+        (game.as_path(), GameFolderHow::Below)
+    );
+    assert_eq!(problems, Vec::new());
+    assert_eq!(
+        look.found,
+        vec![
+            FoundExe {
+                path: inside,
+                place: ExePlace::InFolder
+            },
+            FoundExe {
+                path: two_down,
+                place: ExePlace::InOuterFolderTwoLevels
+            },
+            FoundExe {
+                path: beside,
+                place: ExePlace::BesideOuterFolder
+            },
+            FoundExe {
+                path: loose_beside,
+                place: ExePlace::LooseBesideOuterFolder
+            },
+        ]
+    );
+}
+
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "a Windows path holds a colon after its drive letter"
+)]
+fn a_found_game_folder_or_exe_with_a_colon_is_refused_where_it_is_found() {
+    let sandbox = Sandbox::new();
+    let picked = sandbox.dir("Downloads");
+    let bad = sandbox.dir("Downloads/Bad:Dir");
+    sandbox.config(&bad, &[("game.exe", false)]);
+    let stopped = exe_from_folder(&picked, &Cancel::new()).expect_err("a refused pick");
+    let Stop::Refused(refused) = stopped else {
+        panic!("expected a refusal, got {stopped:?}");
+    };
+    assert_eq!(
+        refused,
+        Refused {
+            path: bad,
+            character: Character::Colon
+        }
+    );
+
+    // One level further down inside an outer folder: refused where it is found too.
+    let sandbox = Sandbox::new();
+    let picked = sandbox.dir("Other");
+    let bad = sandbox.dir("Other/Game/Bad:Game");
+    sandbox.config(&bad, &[("game.exe", false)]);
+    let stopped = exe_from_folder(&picked, &Cancel::new()).expect_err("a refused pick");
+    let Stop::Refused(refused) = stopped else {
+        panic!("expected a refusal, got {stopped:?}");
+    };
+    assert_eq!(
+        refused,
+        Refused {
+            path: bad,
+            character: Character::Colon
+        }
+    );
+
+    // A found exe whose own path holds a colon.
+    let sandbox = Sandbox::new();
+    let game = sandbox.dir("game");
+    sandbox.config(&game, &[("game:bad.exe", false)]);
+    let bad = sandbox.file(game.join("game:bad.exe"), EXE);
+    let stopped = exe_from_folder(&game, &Cancel::new()).expect_err("a refused pick");
+    let Stop::Refused(refused) = stopped else {
+        panic!("expected a refusal, got {stopped:?}");
+    };
+    assert_eq!(
+        refused,
+        Refused {
+            path: bad,
+            character: Character::Colon
+        }
+    );
+
+    // A picked link whose target holds the colon: the refusal names the target.
+    let sandbox = Sandbox::new();
+    let target = sandbox.dir("disk:1/shots");
+    let link = sandbox.root().join("shots");
+    make_link(&target, &link);
+    let stopped = exe_from_folder(&link, &Cancel::new()).expect_err("a refused target");
+    let Stop::Refused(refused) = stopped else {
+        panic!("expected a refusal, got {stopped:?}");
+    };
+    assert_eq!(
+        refused,
+        Refused {
+            path: target,
+            character: Character::Colon
+        }
+    );
+}
+
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "a Windows path holds a colon after its drive letter"
+)]
+fn a_found_folder_with_a_colon_is_refused_from_an_exe_pick() {
+    let sandbox = Sandbox::new();
+    let exe = sandbox.file("Downloads/game.exe", EXE);
+    let bad = sandbox.dir("Downloads/Bad:Dir");
+    sandbox.config(&bad, &[("game.exe", false)]);
+    let stopped = folder_from_exe(&exe, &Cancel::new()).expect_err("a refused pick");
+    let Stop::Refused(refused) = stopped else {
+        panic!("expected a refusal, got {stopped:?}");
+    };
+    assert_eq!(
+        refused,
+        Refused {
+            path: bad,
+            character: Character::Colon
+        }
+    );
+}
+
+#[test]
+fn a_picked_folder_finds_a_game_folder_unpacked_two_levels_down() {
+    // The outer folder's name, whether it holds another file, and whether a
+    // file manager wrote beside the inner folder: only a folder of the game's
+    // own name or one that holds nothing else counts as its outer folder.
+    let layouts: [(&str, &[&str], bool); 5] = [
+        ("Game", &[], true),
+        ("Game", &["readme.txt"], true),
+        ("archive", &[], true),
+        ("archive", &[".directory", ".DS_Store", "desktop.ini"], true),
+        ("archive", &["readme.txt"], false),
+    ];
+    for (outer_name, beside, found) in layouts {
+        let sandbox = Sandbox::new();
+        let picked = sandbox.dir("Downloads");
+        let outer = sandbox.dir(picked.join(outer_name));
+        let game = sandbox.dir(outer.join("Game"));
+        sandbox.config(&game, &[("game.exe", false)]);
+        for name in beside {
+            sandbox.file(outer.join(name), b"text");
+        }
+        let exe = sandbox.file(game.join("game.exe"), EXE);
+
+        let case = format!("{outer_name} with {beside:?}");
+        let answer = exe_from_folder(&picked, &Cancel::new()).expect("a folder search");
+        if found {
+            let (folder, how, look, problems) = settled(answer);
+            assert_eq!(folder, game, "picked Downloads, {case}");
+            assert_eq!(how, GameFolderHow::Below, "picked Downloads, {case}");
+            assert_eq!(
+                look.found,
+                vec![FoundExe {
+                    path: exe,
+                    place: ExePlace::InFolder
+                }],
+                "picked Downloads, {case}"
+            );
+            assert_eq!(problems, Vec::new(), "{case}");
+        } else {
+            assert_eq!(answer.outcome, FolderOutcome::NotAGameFolder, "{case}");
+        }
+    }
+}
+
+#[test]
+fn exes_around_a_wrapped_game_two_levels_down_are_found_from_every_pick() {
+    let sandbox = Sandbox::new();
+    let picked = sandbox.dir("Downloads");
+    let outer = sandbox.dir("Downloads/Game");
+    let game = sandbox.dir("Downloads/Game/Game");
+    sandbox.config(&game, &[("game.exe", false)]);
+    let inside = sandbox.file(game.join("game.exe"), EXE);
+    let beside = sandbox.file(outer.join("side/game.exe"), EXE);
+    let loose_in_outer = sandbox.file(outer.join("game.exe"), EXE);
+    let deep_in_outer = sandbox.file(outer.join("side/two/game.exe"), EXE);
+    let beside_outer = sandbox.file(picked.join("patch/game.exe"), EXE);
+    let loose_beside_outer = sandbox.file(picked.join("game.exe"), EXE);
+
+    let answer = exe_from_folder(&picked, &Cancel::new()).expect("a folder search");
+    let (folder, how, look, problems) = settled(answer);
+    assert_eq!(
+        (folder.as_path(), how),
+        (game.as_path(), GameFolderHow::Below)
+    );
+    assert_eq!(problems, Vec::new());
+    assert_eq!(
+        look.found,
+        vec![
+            FoundExe {
+                path: inside.clone(),
+                place: ExePlace::InFolder
+            },
+            FoundExe {
+                path: beside,
+                place: ExePlace::BesideFolder
+            },
+            FoundExe {
+                path: loose_in_outer.clone(),
+                place: ExePlace::LooseBesideFolder
+            },
+            FoundExe {
+                path: deep_in_outer,
+                place: ExePlace::InOuterFolderTwoLevels
+            },
+            FoundExe {
+                path: beside_outer.clone(),
+                place: ExePlace::BesideOuterFolder
+            },
+            FoundExe {
+                path: loose_beside_outer.clone(),
+                place: ExePlace::LooseBesideOuterFolder
+            },
+        ]
+    );
+
+    let found_from_exe = |exe: &Path| {
+        let answer = folder_from_exe(exe, &Cancel::new()).expect("an exe search");
+        answer.found
+    };
+    let expected = |place| {
+        vec![FoundFolder {
+            path: game.clone(),
+            place,
+        }]
+    };
+    assert_eq!(found_from_exe(&inside), expected(FolderPlace::ExeFolder));
+    assert_eq!(
+        found_from_exe(&loose_in_outer),
+        expected(FolderPlace::InSubfolder)
+    );
+    assert_eq!(
+        found_from_exe(&beside_outer),
+        expected(FolderPlace::UnpackedBeside)
+    );
+    assert_eq!(
+        found_from_exe(&loose_beside_outer),
+        expected(FolderPlace::UnpackedInSubfolder)
+    );
+}
+
+#[test]
+fn several_game_folders_two_levels_down_come_back_in_order() {
+    let sandbox = Sandbox::new();
+    let games = sandbox.dir("Games");
+    let flat = sandbox.dir("Games/flat");
+    let wrapped_one = sandbox.dir("Games/one/one");
+    let wrapped_two = sandbox.dir("Games/two/two");
+    for folder in [&flat, &wrapped_one, &wrapped_two] {
+        sandbox.config(folder, &[("game.exe", false)]);
+    }
+    let answer = exe_from_folder(&games, &Cancel::new()).expect("a folder search");
+    let (folders, problems) = several_folders(answer);
+    assert_eq!(folders, vec![flat, wrapped_one, wrapped_two]);
+    assert_eq!(problems, Vec::new());
+
+    let mixed = sandbox.dir("Other");
+    let wrapped = sandbox.dir("Other/Game/Game");
+    let older = sandbox.dir("Other/Older");
+    for folder in [&wrapped, &older] {
+        sandbox.config(folder, &[("game.exe", false)]);
+    }
+    let answer = exe_from_folder(&mixed, &Cancel::new()).expect("a folder search");
+    let (folders, _) = several_folders(answer);
+    assert_eq!(folders, vec![wrapped, older]);
+}
+
+#[test]
+fn the_search_for_a_wrapped_game_stops_at_the_entry_limit() {
+    let sandbox = Sandbox::new();
+    let picked = sandbox.dir("Downloads");
+    let crowded = sandbox.dir("Downloads/a-crowded");
+    let wrapped = sandbox.dir("Downloads/z-game/game");
+    sandbox.config(&wrapped, &[("game.exe", false)]);
+    crowd(&crowded, 20_001);
+
+    let answer = exe_from_folder(&picked, &Cancel::new()).expect("a stopped search");
+    assert_eq!(answer.outcome, FolderOutcome::NotAGameFolder);
+    assert_eq!(answer.stopped, Some(StoppedEarly { folder: crowded }));
+}
+
+#[test]
+fn the_search_for_a_wrapped_game_follows_no_link_out() {
+    let sandbox = Sandbox::new();
+    let outside = sandbox.dir("outside");
+    sandbox.config(&outside, &[("game.exe", false)]);
+    let exe = sandbox.file(outside.join("game.exe"), EXE);
+
+    // A link at the second level, where the game folder would lie.
+    let picked = sandbox.dir("Downloads");
+    sandbox.dir("Downloads/Game");
+    make_link(&outside, picked.join("Game/Game"));
+    let answer = exe_from_folder(&picked, &Cancel::new()).expect("a folder search");
+    assert_eq!(answer.outcome, FolderOutcome::NotAGameFolder);
+    assert_eq!(answer.stopped, None);
+
+    // A link at the first level, where the outer folder would lie.
+    let picked = sandbox.dir("Other");
+    sandbox.dir("Other/archive");
+    make_link(&outside, picked.join("archive/Game"));
+    let answer = exe_from_folder(&picked, &Cancel::new()).expect("a folder search");
+    assert_eq!(answer.outcome, FolderOutcome::NotAGameFolder);
+    assert_eq!(answer.stopped, None);
+
+    // Choosing the game itself still works.
+    let answer = exe_from_folder(&outside, &Cancel::new()).expect("a folder search");
+    let (folder, _, look, _) = settled(answer);
+    assert_eq!(folder, outside);
+    assert_eq!(
+        look.found,
+        vec![FoundExe {
+            path: exe,
+            place: ExePlace::InFolder
+        }]
+    );
 }
 
 #[test]

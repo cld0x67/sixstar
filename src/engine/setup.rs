@@ -38,6 +38,7 @@ use crate::engine::builds;
 use crate::engine::fetch::{
     self, Cancel, Existing, FetchError, Kind, Package, Progress, Sha256, Step,
 };
+use crate::engine::find;
 use crate::engine::launch::GameLock;
 use crate::engine::list::Overrides;
 use crate::engine::mods::{self, Tools};
@@ -62,10 +63,13 @@ const WINECFG: &str = "winecfg";
 const WINECFG_LOG: &str = "sixstar-winecfg.log";
 /// umu's name for a game it knows nothing about; larp's own scripts start it so.
 const GAME_ID: &str = "umu-default";
-/// Where Steam keeps the tools a person installs, below their home; one may lead to the other.
-const STEAM_TOOLS: [&str; 2] = [
+/// Where Steam keeps the tools a person installs: below their home for the native Steam, and under
+/// Flathub Steam's own folder for its sandboxed Steam; one may lead to the other.
+const STEAM_TOOLS: [&str; 4] = [
     ".steam/root/compatibilitytools.d",
     ".local/share/Steam/compatibilitytools.d",
+    ".var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d",
+    ".var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d",
 ];
 /// How the folder of each GE-Proton release is named.
 const GE_PROTON: &str = "GE-Proton";
@@ -304,15 +308,17 @@ pub fn installed_protons_with(home: &Path, overrides: Overrides) -> Vec<Installe
             {
                 continue;
             }
-            match runtime::required(&path, overrides) {
-                Ok(_) => found.push(Installed {
+            match check_installed_proton_with(&path, overrides) {
+                Ok(()) => found.push(Installed {
                     path,
                     refused: None,
                 }),
-                Err(refused @ SetupError::OtherRuntime { .. }) => found.push(Installed {
-                    path,
-                    refused: Some(refused),
-                }),
+                Err(refused @ (SetupError::OtherRuntime { .. } | SetupError::Colon { .. })) => {
+                    found.push(Installed {
+                        path,
+                        refused: Some(refused),
+                    });
+                }
                 // No manifest, or one that cannot be read: a folder unpacked halfway.
                 Err(_) => {}
             }
@@ -342,8 +348,9 @@ fn version_numbers(path: &Path) -> Vec<u64> {
 ///
 /// # Errors
 ///
-/// [`SetupError::ProtonGone`] where it holds no Proton, [`SetupError::OtherRuntime`] where it
-/// needs a runtime SixStar does not bring.
+/// [`SetupError::Colon`] where its path or the target of a link at it holds a colon, a path
+/// Proton's container cannot be given; [`SetupError::ProtonGone`] where it holds no Proton;
+/// [`SetupError::OtherRuntime`] where it needs a runtime SixStar does not bring.
 pub fn check_installed_proton(path: &Path) -> Result<(), SetupError> {
     check_installed_proton_with(path, Overrides::strict())
 }
@@ -353,9 +360,11 @@ pub fn check_installed_proton(path: &Path) -> Result<(), SetupError> {
 ///
 /// # Errors
 ///
+/// [`SetupError::Colon`] where its path or the target of a link at it holds a colon;
 /// [`SetupError::ProtonGone`] where it holds no Proton; [`SetupError::OtherRuntime`] only with
 /// the list on.
 pub fn check_installed_proton_with(path: &Path, overrides: Overrides) -> Result<(), SetupError> {
+    find::colon(path).map_err(|refused| SetupError::Colon { path: refused.path })?;
     runtime::required(path, overrides).map(drop)
 }
 
@@ -604,7 +613,10 @@ fn prepare_parts(
     }
     python::check(&conduct.python)?;
     let installed_runtime = match &files.proton {
-        Proton::Installed(path) => Some(runtime::required(path, files.overrides)?),
+        Proton::Installed(path) => {
+            find::colon(path).map_err(|refused| SetupError::Colon { path: refused.path })?;
+            Some(runtime::required(path, files.overrides)?)
+        }
         Proton::Download(_) => None,
     };
     let downloads = downloads(files, installed_runtime.as_ref());
@@ -1010,6 +1022,8 @@ pub enum SetupError {
     /// The installed Proton the person picked is no longer there.
     #[error("there is no Proton at {}", path.display())]
     ProtonGone { path: PathBuf },
+    #[error("{} holds a colon, which Proton's container cannot be given", path.display())]
+    Colon { path: PathBuf },
     #[error(
         "the Proton at {} needs the runtime {}, which is not brought",
         proton.display(),

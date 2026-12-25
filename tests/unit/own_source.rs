@@ -698,6 +698,55 @@ fn the_lookup_takes_the_newest_stable_file_and_each_bad_release_has_its_reason()
     );
 }
 
+#[test]
+fn a_larp_release_behind_a_full_page_of_test_releases_is_found() {
+    let forge = Forge::start();
+    let tests: Vec<Value> = (0..30)
+        .map(|index| {
+            release_of(
+                &format!("v1.4.0-rc.{index}"),
+                true,
+                &format!("2027-01-{:02}T00:00:00Z", index + 1),
+                &[],
+            )
+        })
+        .collect();
+    forge.put(
+        &larp_releases_path(FORGE),
+        Answer::Body(Value::Array(tests).to_string()),
+    );
+    let stable = json!([release_of(
+        "v1.3.1",
+        false,
+        DATE,
+        &[unserved("larp-v1.3.1-linux-linux-FULL.zip", 9)]
+    )]);
+    forge.put(
+        &format!("{}&page=2", larp_releases_path(FORGE)),
+        Answer::Body(stable.to_string()),
+    );
+    let data = tempfile::tempdir().expect("a test folder");
+    let build = build_larp(FORGE);
+    let found = larp_update_with(
+        &forge.pace(),
+        data.path(),
+        &build,
+        System::Linux,
+        None,
+        &Cancel::default(),
+    )
+    .expect("the lookup")
+    .expect("an offer");
+    assert_eq!(found.to, "v1.3.1");
+    assert_eq!(
+        forge.asked(),
+        [
+            larp_releases_path(FORGE),
+            format!("{}&page=2", larp_releases_path(FORGE)),
+        ]
+    );
+}
+
 /// The lookup of the link's larp goes through a proxy named by its local name, as the signed
 /// list's does.
 #[test]

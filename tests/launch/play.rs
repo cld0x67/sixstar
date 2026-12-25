@@ -1272,7 +1272,10 @@ fn bench_with_and_without_the_sandbox_differs_only_by_the_sandbox() {
     );
     assert_eq!(
         on.get("PATH").map(String::as_str),
-        Some("/usr/local/bin:/usr/bin:/bin")
+        Some(
+            "/usr/local/bin:/usr/bin:/bin:/run/current-system/sw/bin:\
+             /run/current-system/profile/bin"
+        )
     );
     assert_eq!(on.get("USER").map(String::as_str), Some("player"));
     assert_eq!(on.get("LOGNAME").map(String::as_str), Some("player"));

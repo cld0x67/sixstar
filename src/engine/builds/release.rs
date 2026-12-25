@@ -1,6 +1,7 @@
 //! Asks a build's repository for its newest release, as GitHub's and Forgejo's release lists
 //! answer. Select the release before looking for its package: never downgrade on a bad match.
 
+use std::collections::HashSet;
 use std::error::Error;
 use std::time::Duration;
 
@@ -23,6 +24,12 @@ const GITHUB_API: &str = "https://api.github.com/repos";
 const FORGE_API: &str = "api/v1/repos";
 /// A page of releases with their notes stays far below this.
 pub(super) const MAX_ANSWER: usize = 8 << 20;
+/// The releases GitHub and Forgejo put on one page. The larp's list asks for this size; every
+/// other list keeps the host's default, which is the same.
+const PAGE_SIZE: usize = 30;
+/// The most pages one look-up reads: a stable release behind many newer test releases is found,
+/// and a repository that never stops publishing them cannot hold a look-up open forever.
+const MAX_PAGES: u32 = 10;
 /// The largest file a list may name.
 const MAX_SIZE: u64 = 10_000_000_000;
 /// The file of a release that lists the SHA-256 of its other files.
@@ -160,48 +167,72 @@ pub(crate) fn newest_for(
             address: address.clone(),
         });
     }
-    let body = network.get(&address, cancel)?;
-    let releases: Vec<RawRelease> =
-        serde_json::from_slice(&body).map_err(|error| LookupError::Unreadable {
-            address: address.clone(),
-            detail: error.to_string(),
-            refused: false,
-        })?;
+    let mut newest: Option<((u64, String), RawRelease, String)> = None;
+    let mut tied = false;
+    let mut seen = HashSet::new();
+    let mut page = 1;
+    loop {
+        let page_url = page_address(&address, page);
+        let body = network.get(&page_url, cancel)?;
+        let releases: Vec<RawRelease> =
+            serde_json::from_slice(&body).map_err(|error| LookupError::Unreadable {
+                address: page_url.clone(),
+                detail: error.to_string(),
+                refused: false,
+            })?;
+        let count = releases.len();
+        let unreadable = |detail: String| LookupError::Unreadable {
+            address: page_url.clone(),
+            detail,
+            refused: true,
+        };
+        let mut fresh = 0;
+        for release in releases {
+            if !seen.insert(release.tag_name.clone()) {
+                continue;
+            }
+            fresh += 1;
+            if release.draft
+                || release.prerelease
+                || build
+                    .tag_prefix
+                    .as_ref()
+                    .is_some_and(|prefix| !release.tag_name.starts_with(prefix))
+            {
+                continue;
+            }
+            let published = release
+                .published_at
+                .as_deref()
+                .and_then(publication)
+                .ok_or_else(|| {
+                    unreadable(format!("the release {:?} has no date", release.tag_name))
+                })?;
+            match newest.as_ref() {
+                Some((known, _, _)) if published < *known => {}
+                Some((known, _, _)) if published == *known => tied = true,
+                _ => {
+                    newest = Some((published, release, page_url.clone()));
+                    tied = false;
+                }
+            }
+        }
+        // A host that ignores `page` answers the same page again: stop rather than read it
+        // until the bound.
+        if count < PAGE_SIZE || fresh == 0 || page == MAX_PAGES {
+            break;
+        }
+        page += 1;
+    }
+    let Some(((published, fraction), release, address)) = newest else {
+        return Err(LookupError::NoRelease {
+            repository: repository.clone(),
+        });
+    };
     let unreadable = |detail: String| LookupError::Unreadable {
         address: address.clone(),
         detail,
         refused: true,
-    };
-    let mut newest: Option<((u64, String), RawRelease)> = None;
-    let mut tied = false;
-    for release in releases {
-        if release.draft
-            || release.prerelease
-            || build
-                .tag_prefix
-                .as_ref()
-                .is_some_and(|prefix| !release.tag_name.starts_with(prefix))
-        {
-            continue;
-        }
-        let published = release
-            .published_at
-            .as_deref()
-            .and_then(publication)
-            .ok_or_else(|| unreadable(format!("the release {:?} has no date", release.tag_name)))?;
-        match newest.as_ref() {
-            Some((known, _)) if published < *known => {}
-            Some((known, _)) if published == *known => tied = true,
-            _ => {
-                newest = Some((published, release));
-                tied = false;
-            }
-        }
-    }
-    let Some(((published, fraction), release)) = newest else {
-        return Err(LookupError::NoRelease {
-            repository: repository.clone(),
-        });
     };
     if tied {
         return Err(unreadable(
@@ -270,6 +301,18 @@ pub(crate) fn newest_for(
         },
         mark,
     })
+}
+
+/// The address of the repository's release list's `page`; `first` is the address of its first page.
+fn page_address(first: &str, page: u32) -> String {
+    if page == 1 {
+        return first.to_owned();
+    }
+    if first.contains('?') {
+        format!("{first}&page={page}")
+    } else {
+        format!("{first}?page={page}")
+    }
 }
 
 /// The address of the repository's release list: `https://<host>/<owner>/<name>` as the list
@@ -650,6 +693,8 @@ struct Network {
     /// Empty only while the value is dropped.
     runtime: Option<Runtime>,
     answer: Duration,
+    /// When the whole look-up, all its pages included, must be done.
+    deadline: std::time::Instant,
 }
 
 impl Network {
@@ -680,6 +725,7 @@ impl Network {
             client,
             runtime: Some(runtime),
             answer: pace.answer,
+            deadline: std::time::Instant::now() + pace.answer,
         })
     }
 
@@ -721,13 +767,19 @@ impl Network {
         })
     }
 
-    /// Waits for `work`, for at most as long as an answer may take; nothing comes back when that
-    /// time ran out. A cancel ends the wait at once.
+    /// Waits for `work`, for at most as long as the whole look-up has left over all its pages;
+    /// nothing comes back when that time ran out. A cancel ends the wait at once.
     fn wait<T>(
         &self,
         cancel: &Cancel,
         work: impl Future<Output = T>,
     ) -> Result<Option<T>, LookupError> {
+        let left = self
+            .deadline
+            .saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
         let runtime = self
             .runtime
             .as_ref()
@@ -736,7 +788,7 @@ impl Network {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => Err(LookupError::Cancelled),
-                done = tokio::time::timeout(self.answer, work) => Ok(done.ok()),
+                done = tokio::time::timeout(left, work) => Ok(done.ok()),
             }
         })
     }

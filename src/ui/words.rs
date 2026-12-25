@@ -569,11 +569,17 @@ pub(crate) fn stop(stop: &Stop, which: Which) -> Option<String> {
         Which::Exe => "file",
     };
     Some(match stop {
-        Stop::Refused(refused) => format!(
-            "Can't pass a path with {} to larp. Rename that folder, or move the game somewhere \
-             else.",
-            character(refused.character)
-        ),
+        Stop::Refused(refused) => match refused.character {
+            Character::Colon => format!(
+                "{} holds a colon. Rename it, or move the game somewhere else.",
+                shown_path(&refused.path, None)
+            ),
+            other => format!(
+                "Can't pass a path with {} to larp. Rename that folder, or move the game \
+                 somewhere else.",
+                character(other)
+            ),
+        },
         Stop::Missing(_) => format!("{thing} not found."),
         Stop::Unreadable {
             kind: std::io::ErrorKind::PermissionDenied,
@@ -593,6 +599,7 @@ fn character(character: Character) -> &'static str {
         Character::Quote => "a double quote",
         Character::Percent => "a percent sign",
         Character::LineBreak => "a line break",
+        Character::Colon => "a colon",
     }
 }
 
@@ -643,6 +650,7 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
         StartError::DataFolder(Data::Io { .. }) => {
             "Can't open the data folder. Choose a different one in Settings.".to_owned()
         }
+        StartError::DataFolder(Data::Colon { path }) => colon_folder(path, home),
         StartError::ConfigFolder { path, .. } => {
             format!("Can't open the settings folder {}.", shown_path(path, home))
         }
@@ -727,6 +735,15 @@ pub(crate) fn still_using(path: &Path) -> String {
 #[cfg(target_os = "linux")]
 pub(crate) const EXTRA_FOLDER_TO_FIX: &str = "An extra folder needs fixing in Settings.";
 
+/// Why a folder whose path holds a colon is refused: Proton's container takes its folders as one
+/// list split at `:`. Names the path that holds the colon, the target when a link led to it.
+fn colon_folder(path: &Path, home: Option<&Path>) -> String {
+    format!(
+        "{} holds a colon. Choose a different folder.",
+        shown_path(path, home)
+    )
+}
+
 /// Why the sandbox would refuse an extra folder, beside it on the Folders page. `home` and
 /// `config` are the folders the sandbox was told to keep from the game.
 #[cfg(target_os = "linux")]
@@ -737,6 +754,7 @@ pub(crate) fn extra_folder(error: &sandbox::Error, home: &Path, config: &Path) -
         Error::NotAFullPath(path) => {
             format!("{} isn't a full path. It must start with /.", shown(path))
         }
+        Error::Colon(path) => colon_folder(path, None),
         Error::Missing(path) => format!("{} not found.", shown(path)),
         Error::Unreadable { path, .. } => format!("Can't open {}.", shown(path)),
         // PLACEHOLDER(copy): an extra may not expose the backup store, even read-only.
@@ -784,6 +802,7 @@ pub(crate) fn refused_proton(error: &SetupError, name: &str) -> Option<String> {
             name.strip_prefix("GE-Proton").unwrap_or(name)
         )),
         SetupError::ProtonGone { .. } => Some(format!("{name} not found. Pick another version.")),
+        SetupError::Colon { path } => Some(proton_colon(path)),
         SetupError::Mods(_)
         | SetupError::Cancelled
         | SetupError::NoPython { .. }
@@ -796,6 +815,15 @@ pub(crate) fn refused_proton(error: &SetupError, name: &str) -> Option<String> {
         | SetupError::DiskFull { .. }
         | SetupError::File { .. } => None,
     }
+}
+
+/// Why a Proton whose path holds a colon cannot be used; names the path that holds it.
+#[cfg(target_os = "linux")]
+pub(crate) fn proton_colon(path: &Path) -> String {
+    format!(
+        "{} holds a colon. Move it, or pick another Proton.",
+        shown_path(path, None)
+    )
 }
 
 /// A variable the table of settings does not take, beside the field it was typed into.
@@ -1654,15 +1682,15 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
             version,
             source,
         } => fetch_error(*part, version, source),
-        SetupError::ProtonGone { path } | SetupError::OtherRuntime { proton: path, .. } => {
-            refused_proton(
-                error,
-                &path
-                    .file_name()
-                    .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy()),
-            )
-            .unwrap_or_else(|| FAULT.to_owned())
-        }
+        SetupError::ProtonGone { path }
+        | SetupError::OtherRuntime { proton: path, .. }
+        | SetupError::Colon { path } => refused_proton(
+            error,
+            &path
+                .file_name()
+                .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy()),
+        )
+        .unwrap_or_else(|| FAULT.to_owned()),
         SetupError::ProtonFailed { .. } => "Proton didn't start. Open Logs to see why, or pick a \
                                             different Proton in Settings."
             .to_owned(),
@@ -2069,8 +2097,30 @@ pub(crate) fn plan_error(error: &launch::PlanError, known: &Known<'_>) -> String
         launch::PlanError::Refused(refused) => {
             stop(&Stop::Refused(refused.clone()), Which::Folder).unwrap_or_else(|| FAULT.to_owned())
         }
-        launch::PlanError::NotUnicode { .. } | launch::PlanError::Colon { .. } => FAULT.to_owned(),
+        launch::PlanError::Colon { path } if is_extra(path, known.extra) => {
+            colon_folder(path, None)
+        }
+        launch::PlanError::Colon { path } => stop(
+            &Stop::Refused(crate::engine::find::Refused {
+                path: path.clone(),
+                character: Character::Colon,
+            }),
+            Which::Folder,
+        )
+        .unwrap_or_else(|| FAULT.to_owned()),
+        launch::PlanError::NotUnicode { .. } => FAULT.to_owned(),
     }
+}
+
+/// Whether `path` is an extra folder or the target a link at one leads to.
+#[cfg(target_os = "linux")]
+fn is_extra(path: &Path, extra: &[std::path::PathBuf]) -> bool {
+    extra.iter().any(|folder| {
+        path == folder
+            || path.starts_with(folder)
+            || std::fs::canonicalize(folder)
+                .is_ok_and(|real| path == real || path.starts_with(&real))
+    })
 }
 
 /// R15, B1 to B11 and A1 to A4 for a game that did not start.
@@ -2125,6 +2175,7 @@ fn sandbox_error(error: &sandbox::Error, known: &Known<'_>) -> String {
         {
             EXTRA_FOLDER_TO_FIX.to_owned()
         }
+        Error::Colon(path) => colon_folder(path, known.home),
         Error::Protected { folder, .. } if extra(folder) => EXTRA_FOLDER_TO_FIX.to_owned(),
         Error::Overlap { folder, other } if extra(folder) || extra(other) => {
             EXTRA_FOLDER_TO_FIX.to_owned()
@@ -4403,6 +4454,10 @@ mod tests {
                 EXTRA_FOLDER_TO_FIX.to_owned(),
             ),
             (
+                sandboxed(sandbox::Error::Colon(extra[0].clone())),
+                "/mnt/films holds a colon. Choose a different folder.".to_owned(),
+            ),
+            (
                 sandboxed(sandbox::Error::Missing(PathBuf::from("/data/tools"))),
                 FAULT.to_owned(),
             ),
@@ -4497,6 +4552,51 @@ mod tests {
              Settings."
         );
         assert_eq!(
+            data(crate::engine::state::DataFolderError::Colon {
+                path: PathBuf::from("/mnt/a:b"),
+            }),
+            "/mnt/a:b holds a colon. Choose a different folder."
+        );
+        assert_eq!(
+            extra_folder(
+                &sandbox::Error::Colon(PathBuf::from("/mnt/a:b")),
+                Path::new("/home/person"),
+                Path::new("/home/person/.config/sixstar"),
+            ),
+            "/mnt/a:b holds a colon. Choose a different folder."
+        );
+        assert_eq!(character(Character::Colon), "a colon");
+        assert_eq!(
+            stop(
+                &Stop::Refused(Refused {
+                    path: PathBuf::from("/mnt/disk:1/shots"),
+                    character: Character::Colon,
+                }),
+                Which::Folder
+            ),
+            Some(
+                "/mnt/disk:1/shots holds a colon. Rename it, or move the game somewhere else."
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            refused_proton(
+                &SetupError::Colon {
+                    path: PathBuf::from("/mnt/disk:1/GE-Proton11-17"),
+                },
+                "GE-Proton11-17",
+            ),
+            Some(
+                "/mnt/disk:1/GE-Proton11-17 holds a colon. Move it, or pick another Proton."
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            data_folder_character(Character::Colon),
+            "Can't pass a data folder path with a colon to larp. Choose a different data folder in \
+             Settings."
+        );
+        assert_eq!(
             plan_error(&launch::PlanError::NoWaylandSession, &known),
             "The sandbox needs a Wayland session. Log in to one, or turn the sandbox off in \
              Settings > Proton."
@@ -4511,6 +4611,24 @@ mod tests {
             ),
             "Can't pass a path with a percent sign to larp. Rename that folder, or move the game \
              somewhere else."
+        );
+        assert_eq!(
+            plan_error(
+                &launch::PlanError::Colon {
+                    path: extra[0].clone(),
+                },
+                &known
+            ),
+            "/mnt/films holds a colon. Choose a different folder."
+        );
+        assert_eq!(
+            plan_error(
+                &launch::PlanError::Colon {
+                    path: PathBuf::from("/mnt/games/a:b/game.exe"),
+                },
+                &known
+            ),
+            "/mnt/games/a:b/game.exe holds a colon. Rename it, or move the game somewhere else."
         );
         assert_eq!(
             log_error(&LogError::File {

@@ -113,6 +113,7 @@ impl Cause {
             SetupError::Sandbox(error) => Self::of_sandbox(&error),
             SetupError::ProtonGone { .. }
             | SetupError::OtherRuntime { .. }
+            | SetupError::Colon { .. }
             | SetupError::ProtonFailed { .. } => Self::Proton(proton.clone()),
             SetupError::Cancelled
             | SetupError::NoPython { .. }

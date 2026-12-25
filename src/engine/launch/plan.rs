@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::graphics;
@@ -537,11 +536,7 @@ fn folder_list<P: AsRef<Path>>(paths: &[P]) -> Result<OsString, PlanError> {
     let mut list = OsString::new();
     for path in paths {
         let path = path.as_ref();
-        if path.as_os_str().as_bytes().contains(&b':') {
-            return Err(PlanError::Colon {
-                path: path.to_owned(),
-            });
-        }
+        find::colon(path).map_err(|refused| PlanError::Colon { path: refused.path })?;
         if !list.is_empty() {
             list.push(":");
         }

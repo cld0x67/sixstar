@@ -12,7 +12,7 @@ use std::process::Command;
 use command_fds::{CommandFdExt, FdMapping};
 
 use super::folders::Mount;
-use super::{InputNode, RawEntry, Sandbox, Sysfs, VirtualPad, names};
+use super::{InputNode, PROGRAM_FOLDERS, RawEntry, Sandbox, Sysfs, VirtualPad, names};
 
 /// The host name and the user name inside.
 const HOST: &str = "sandbox";
@@ -96,12 +96,35 @@ pub(super) fn add(
     environment: &BTreeMap<OsString, OsString>,
     descriptors: Vec<(RawFd, OwnedFd)>,
 ) -> io::Result<()> {
+    add_at(
+        Path::new("/"),
+        command,
+        sandbox,
+        wayland,
+        mounts,
+        environment,
+        descriptors,
+    )
+}
+
+/// [`add`] with the computer's system files read under `root`: `/` on the computer, or a test's
+/// own folder.
+fn add_at(
+    root: &Path,
+    command: &mut Command,
+    sandbox: &Sandbox,
+    wayland: Option<&Path>,
+    mounts: &[Mount],
+    environment: &BTreeMap<OsString, OsString>,
+    descriptors: Vec<(RawFd, OwnedFd)>,
+) -> io::Result<()> {
     let user = rustix::process::getuid().as_raw();
     let home = sandbox.game.join("home");
     let runtime = PathBuf::from(format!("/run/user/{user}"));
     let mut layout = Layout {
         command,
         files: Vec::new(),
+        root,
     };
 
     layout.command.args(["--new-session", "--hostname", HOST]);
@@ -115,6 +138,8 @@ pub(super) fn add(
     for folder in ["/dev/shm", "/run", "/tmp", "/var/tmp"] {
         layout.command.args(["--tmpfs", folder]);
     }
+    // After `/run` is made: NixOS and Guix keep their system there, and their store beside it.
+    layout.system_programs();
     layout.command.args(["--perms", "0700", "--dir"]);
     layout.command.arg(&runtime);
     if let Some(wayland) = wayland {
@@ -133,7 +158,7 @@ pub(super) fn add(
     layout.command.arg("--clearenv");
     layout.variable("HOME", &home);
     layout.variable("LOGNAME", USER);
-    layout.variable("PATH", "/usr/local/bin:/usr/bin:/bin");
+    layout.variable("PATH", PROGRAM_FOLDERS.join(":"));
     layout.variable("USER", USER);
     if wayland.is_some() {
         layout.variable("WAYLAND_DISPLAY", "wayland-0");
@@ -155,7 +180,9 @@ pub(super) fn add(
     layout.command.arg(&sandbox.program);
     layout.command.args(&sandbox.arguments);
 
-    let Layout { command, mut files } = layout;
+    let Layout {
+        command, mut files, ..
+    } = layout;
     // Below the numbers of the files; a clash is refused below.
     files.extend(
         descriptors
@@ -173,6 +200,8 @@ struct Layout<'a> {
     command: &'a mut Command,
     /// What [`Self::file`] wrote, for bubblewrap to read.
     files: Vec<FdMapping>,
+    /// Where the computer's system files are read from: `/`, or a test's own root.
+    root: &'a Path,
 }
 
 impl Layout<'_> {
@@ -184,19 +213,60 @@ impl Layout<'_> {
         self.command.arg("--setenv").arg(name).arg(value);
     }
 
+    /// The path on this computer a sandbox path names: the same path under `/`, or under a test's
+    /// own root.
+    fn on_host(&self, path: &Path) -> PathBuf {
+        match path.strip_prefix("/") {
+            Ok(rest) => self.root.join(rest),
+            Err(_) => path.to_path_buf(),
+        }
+    }
+
+    /// The sandbox path of a path on this computer found under the root.
+    fn shown(&self, host: &Path) -> PathBuf {
+        Path::new("/").join(host.strip_prefix(self.root).unwrap_or(host))
+    }
+
     /// Shows a path of the host as it is, a link as a link. One that is not there is left out.
     fn same(&mut self, path: &Path) -> io::Result<()> {
-        match fs::symlink_metadata(path) {
+        let source = self.on_host(path);
+        self.same_host(&source, path)
+    }
+
+    /// Shows the host path `source` at `path` as it is, a link as a link.
+    fn same_host(&mut self, source: &Path, path: &Path) -> io::Result<()> {
+        match fs::symlink_metadata(source) {
             Ok(found) if found.is_symlink() => {
-                self.bind("--symlink", &fs::read_link(path)?, path);
+                self.bind("--symlink", &fs::read_link(source)?, path);
                 Ok(())
             }
             Ok(_) => {
-                self.bind("--ro-bind", path, path);
+                self.bind("--ro-bind", source, path);
                 Ok(())
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
+        }
+    }
+
+    /// Shows an optional path when it is there and can be looked at: one that cannot be looked at
+    /// counts as absent, so another user's folder in its way never stops a start. Answers whether
+    /// it was shown.
+    fn optional(&mut self, path: &Path) -> bool {
+        let source = self.on_host(path);
+        match fs::symlink_metadata(&source) {
+            Ok(found) if found.is_symlink() => match fs::read_link(&source) {
+                Ok(target) => {
+                    self.bind("--symlink", &target, path);
+                    true
+                }
+                Err(_) => false,
+            },
+            Ok(_) => {
+                self.bind("--ro-bind", &source, path);
+                true
+            }
+            Err(_) => false,
         }
     }
 
@@ -224,6 +294,23 @@ impl Layout<'_> {
         Ok(())
     }
 
+    /// Shows where NixOS and Guix keep their system profile and the store its programs run from,
+    /// only on a computer whose system runs from one: `/run/current-system` holds that system's
+    /// profile. Another computer's store, if it has one, serves no program the sandbox runs.
+    fn system_programs(&mut self) {
+        if !self.optional(Path::new("/run/current-system")) {
+            return;
+        }
+        for (profile, store) in [
+            ("/run/current-system/sw", "/nix/store"),
+            ("/run/current-system/profile", "/gnu/store"),
+        ] {
+            if fs::symlink_metadata(self.on_host(Path::new(profile))).is_ok() {
+                self.optional(Path::new(store));
+            }
+        }
+    }
+
     fn configuration(&mut self, user: u32, home: &Path) -> io::Result<()> {
         for name in CONFIGURATION {
             self.same(&Path::new("/etc").join(name))?;
@@ -249,11 +336,12 @@ impl Layout<'_> {
         for name in HARDWARE {
             self.same(&sys.join(name))?;
         }
-        for card in cards(sys)? {
-            self.same(&card)?;
+        for card in cards(&self.on_host(sys))? {
+            let shown = self.shown(&card);
+            self.same_host(&card, &shown)?;
         }
         let modules = sys.join(NVIDIA_MODULES);
-        for name in names(&modules)? {
+        for name in names(&self.on_host(&modules))? {
             if name.as_bytes().starts_with(NVIDIA) {
                 self.same(&modules.join(name))?;
             }
@@ -263,8 +351,9 @@ impl Layout<'_> {
 
     fn devices(&mut self, dev: &Path, controllers: &[InputNode]) -> io::Result<()> {
         self.command.arg("--dev").arg(dev);
-        for node in graphics_nodes(dev)? {
-            self.bind("--dev-bind", &node, &node);
+        for node in graphics_nodes(&self.on_host(dev))? {
+            let shown = self.shown(&node);
+            self.bind("--dev-bind", &node, &shown);
         }
         let input = dev.join("input");
         if controllers
@@ -480,6 +569,13 @@ mod tests {
 
     /// A computer with NVIDIA's card, its modules and its persistence daemon's socket, and devices
     /// and modules of others, in folders of the test's own.
+    fn arguments(command: &Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|argument| argument.to_str().unwrap().to_owned())
+            .collect()
+    }
+
     #[test]
     fn nvidia_gets_its_nodes_and_modules_and_nothing_else() {
         let root = tempfile::tempdir().unwrap();
@@ -524,19 +620,17 @@ mod tests {
         let mut layout = Layout {
             command: &mut command,
             files: Vec::new(),
+            root: &root,
         };
-        layout.hardware(&root.join("sys")).unwrap();
-        layout.devices(&root.join("dev"), &[]).unwrap();
+        layout.hardware(Path::new("/sys")).unwrap();
+        layout.devices(Path::new("/dev"), &[]).unwrap();
 
-        let arguments: Vec<String> = command
-            .get_args()
-            .map(|argument| {
-                argument
-                    .to_str()
-                    .unwrap()
-                    .replace(root.to_str().unwrap(), "")
-            })
-            .collect();
+        let source = |path: &str| {
+            root.join(path.trim_start_matches('/'))
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
         let mut expected = Vec::new();
         for shown in [
             "/sys/bus/pci",
@@ -548,9 +642,9 @@ mod tests {
             "/sys/module/nvidia_modeset",
             "/sys/module/nvidia_uvm",
         ] {
-            expected.extend(["--ro-bind", shown, shown]);
+            expected.extend(["--ro-bind".to_owned(), source(shown), shown.to_owned()]);
         }
-        expected.extend(["--dev", "/dev"]);
+        expected.extend(["--dev".to_owned(), "/dev".to_owned()]);
         for node in [
             "/dev/dri",
             "/dev/ntsync",
@@ -561,9 +655,252 @@ mod tests {
             "/dev/nvidia0",
             "/dev/nvidiactl",
         ] {
-            expected.extend(["--dev-bind", node, node]);
+            expected.extend(["--dev-bind".to_owned(), source(node), node.to_owned()]);
         }
-        assert_eq!(arguments, expected);
+        assert_eq!(arguments(&command), expected);
+    }
+
+    #[test]
+    fn nixos_and_guix_program_folders_and_stores_are_shown_inside() {
+        let root = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(root.path()).unwrap();
+        for folder in [
+            "usr",
+            "bin",
+            "nix/store",
+            "gnu/store",
+            "run/current-system/sw/bin",
+        ] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let source = |path: &str| {
+            root.join(path.trim_start_matches('/'))
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+        let mut command = Command::new("bwrap");
+        let mut layout = Layout {
+            command: &mut command,
+            files: Vec::new(),
+            root: &root,
+        };
+        layout.programs().unwrap();
+        layout.system_programs();
+        let mut expected = Vec::new();
+        for shown in ["/usr", "/bin"] {
+            expected.extend(["--ro-bind".to_owned(), source(shown), shown.to_owned()]);
+        }
+        for shown in ["/run/current-system", "/nix/store"] {
+            expected.extend(["--ro-bind".to_owned(), source(shown), shown.to_owned()]);
+        }
+        assert_eq!(arguments(&command), expected);
+
+        // A Guix system: the profile is under /run/current-system, so /gnu/store is the store
+        // shown and the Nix store beside it is not.
+        fs::remove_dir_all(root.join("run/current-system/sw")).unwrap();
+        fs::create_dir_all(root.join("run/current-system/profile/bin")).unwrap();
+        let mut command = Command::new("bwrap");
+        let mut layout = Layout {
+            command: &mut command,
+            files: Vec::new(),
+            root: &root,
+        };
+        layout.programs().unwrap();
+        layout.system_programs();
+        let mut expected = Vec::new();
+        for shown in ["/usr", "/bin"] {
+            expected.extend(["--ro-bind".to_owned(), source(shown), shown.to_owned()]);
+        }
+        for shown in ["/run/current-system", "/gnu/store"] {
+            expected.extend(["--ro-bind".to_owned(), source(shown), shown.to_owned()]);
+        }
+        assert_eq!(arguments(&command), expected);
+
+        // A current-system that is a link stays a link to its store, as NixOS and Guix write it.
+        let root = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(root.path()).unwrap();
+        fs::create_dir_all(root.join("run")).unwrap();
+        fs::create_dir_all(root.join("nix/store/system/sw")).unwrap();
+        symlink("../nix/store/system", root.join("run/current-system")).unwrap();
+        let mut command = Command::new("bwrap");
+        let mut layout = Layout {
+            command: &mut command,
+            files: Vec::new(),
+            root: &root,
+        };
+        layout.system_programs();
+        let mut expected = Vec::new();
+        expected
+            .extend(["--symlink", "../nix/store/system", "/run/current-system"].map(str::to_owned));
+        expected.extend([
+            "--ro-bind".to_owned(),
+            root.join("nix/store").to_str().unwrap().to_owned(),
+            "/nix/store".to_owned(),
+        ]);
+        assert_eq!(arguments(&command), expected);
+    }
+
+    #[test]
+    fn an_unreadable_optional_path_counts_as_absent() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skipped: a root user cannot be refused a permission");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(root.path()).unwrap();
+        fs::create_dir_all(root.join("run/current-system/sw/bin")).unwrap();
+        fs::create_dir_all(root.join("nix/store")).unwrap();
+        // /nix belongs to another user, who does not let this one look into it.
+        fs::set_permissions(root.join("nix"), fs::Permissions::from_mode(0o000)).unwrap();
+        let mut command = Command::new("bwrap");
+        let mut layout = Layout {
+            command: &mut command,
+            files: Vec::new(),
+            root: &root,
+        };
+        layout.system_programs();
+        fs::set_permissions(root.join("nix"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut expected = vec!["--ro-bind".to_owned()];
+        expected.push(root.join("run/current-system").to_str().unwrap().to_owned());
+        expected.push("/run/current-system".to_owned());
+        assert_eq!(arguments(&command), expected);
+
+        // A /run/current-system that cannot be looked at counts as absent too.
+        fs::set_permissions(root.join("run"), fs::Permissions::from_mode(0o000)).unwrap();
+        let mut command = Command::new("bwrap");
+        let mut layout = Layout {
+            command: &mut command,
+            files: Vec::new(),
+            root: &root,
+        };
+        layout.system_programs();
+        fs::set_permissions(root.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(arguments(&command), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_stock_computer_gets_the_base_mount_arguments_in_the_same_order() {
+        let made = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(made.path()).unwrap();
+        for folder in [
+            "usr",
+            "bin",
+            "sbin",
+            "etc/alsa",
+            "sys/bus/pci/devices",
+            "sys/class/drm",
+            "sys/dev/char",
+            "sys/devices/system",
+            "sys/module/nvidia",
+            "sys/module/amdgpu",
+            "dev/dri",
+            "dev/ntsync",
+            // Stores of a package manager another computer may have installed: no system runs
+            // from them here, so the sandbox shows neither.
+            "nix/store",
+            "gnu/store",
+        ] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        fs::write(root.join("etc/ld.so.cache"), b"").unwrap();
+        symlink("usr/lib", root.join("lib")).unwrap();
+        let game = root.join("game");
+        let sandbox = Sandbox {
+            person_home: root.join("home"),
+            config: root.join("config"),
+            game: game.clone(),
+            saves: crate::engine::sandbox::SaveMounts::default(),
+            read_only: Vec::new(),
+            extra: Vec::new(),
+            controllers: Vec::new(),
+            wayland: None,
+            environment: Vec::new(),
+            overrides: crate::engine::list::Overrides::strict(),
+            program: PathBuf::from("/bin/true"),
+            arguments: vec!["arg".into()],
+        };
+        let mut command = Command::new("bwrap");
+        let environment: BTreeMap<OsString, OsString> = BTreeMap::new();
+        add_at(
+            &root,
+            &mut command,
+            &sandbox,
+            None,
+            &[],
+            &environment,
+            Vec::new(),
+        )
+        .unwrap();
+        let source = |path: &str| {
+            root.join(path.trim_start_matches('/'))
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+        let uid = rustix::process::getuid().as_raw();
+        let runtime = format!("/run/user/{uid}");
+        let mut expected: Vec<String> = Vec::new();
+        // The mounts of an ordinary computer, in the order they were made before NixOS and Guix
+        // were added: the programs first, then /etc, sysfs, /proc, /dev and the tmpfs folders.
+        expected.extend(["--new-session", "--hostname", HOST].map(str::to_owned));
+        for shown in ["/usr", "/bin"] {
+            expected.extend(["--ro-bind".to_owned(), source(shown), shown.to_owned()]);
+        }
+        expected.extend(["--symlink", "usr/lib", "/lib"].map(str::to_owned));
+        expected.extend(["--ro-bind".to_owned(), source("/sbin"), "/sbin".to_owned()]);
+        for shown in ["/etc/alsa", "/etc/ld.so.cache"] {
+            expected.extend(["--ro-bind".to_owned(), source(shown), shown.to_owned()]);
+        }
+        for (offset, target) in [
+            (0, "/etc/machine-id"),
+            (1, "/etc/hostname"),
+            (2, "/etc/hosts"),
+            (3, "/etc/group"),
+            (4, "/etc/passwd"),
+        ] {
+            expected.extend([
+                "--perms".to_owned(),
+                "0444".to_owned(),
+                "--file".to_owned(),
+                (FIRST_FILE + offset).to_string(),
+                target.to_owned(),
+            ]);
+        }
+        for shown in [
+            "/sys/bus/pci",
+            "/sys/class/drm",
+            "/sys/dev/char",
+            "/sys/devices/system",
+            "/sys/module/nvidia",
+        ] {
+            expected.extend(["--ro-bind".to_owned(), source(shown), shown.to_owned()]);
+        }
+        expected.extend(["--proc", "/proc"].map(str::to_owned));
+        expected.extend(["--dev", "/dev"].map(str::to_owned));
+        for node in ["/dev/dri", "/dev/ntsync"] {
+            expected.extend(["--dev-bind".to_owned(), source(node), node.to_owned()]);
+        }
+        for folder in ["/dev/shm", "/run", "/tmp", "/var/tmp"] {
+            expected.extend(["--tmpfs", folder].map(str::to_owned));
+        }
+        expected.extend(["--perms", "0700", "--dir"].map(str::to_owned));
+        expected.push(runtime.clone());
+        expected.extend(["--remount-ro", "/"].map(str::to_owned));
+        expected.push("--clearenv".to_owned());
+        for (name, value) in [
+            ("HOME", game.join("home").to_str().unwrap().to_owned()),
+            ("LOGNAME", USER.to_owned()),
+            ("PATH", PROGRAM_FOLDERS.join(":")),
+            ("USER", USER.to_owned()),
+            ("XDG_RUNTIME_DIR", runtime),
+        ] {
+            expected.extend(["--setenv".to_owned(), name.to_owned(), value]);
+        }
+        expected.extend(["--chdir".to_owned(), game.to_str().unwrap().to_owned()]);
+        expected.extend(["--", "/bin/sh", "-c", GATE, "sh", "/bin/true", "arg"].map(str::to_owned));
+        assert_eq!(arguments(&command), expected);
     }
 
     #[test]
