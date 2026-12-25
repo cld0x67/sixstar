@@ -95,12 +95,14 @@ fn appid_in(manifest: &str) -> Option<String> {
 ///
 /// umu writes that mark at every start without network, and pressure-vessel a lock file in the
 /// runtime, so the copy has to be writable; the runtime below `tools/` stays as it was fetched
-/// whatever the game writes into the copy. A copy is complete once it has its name.
+/// whatever the game writes into the copy. A copy is complete once it has its name; `copying` is
+/// called before one is made.
 pub(super) fn place(
     files: &Path,
     known: Known,
     umu_folders: &Folder,
     cancel: &Cancel,
+    copying: &mut dyn FnMut(),
 ) -> Result<PathBuf, SetupError> {
     let root = files.join(known.folder);
     if !root.join(ENTRY).is_file() {
@@ -121,6 +123,7 @@ pub(super) fn place(
     if made_from.as_deref() == Some(root.as_os_str().as_bytes()) {
         return Ok(placed_path);
     }
+    copying();
 
     let work_name = format!(".{}.work", known.variant);
     let on_work = |source| on_disk(&local_path.join(&work_name), source);

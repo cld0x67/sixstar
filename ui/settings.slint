@@ -4,25 +4,23 @@ import {
     Asking, BoxLeaving, Control, Field, FocusSpot, Hairline, Motion, Press, Question, PathEntry,
     SelectedBar, TextBox, TextButton
 } from "controls.slint";
-import { MainView } from "main-page.slint";
+import { Glyph, Glyphs } from "glyphs.slint";
+import { SectionTitle } from "pieces.slint";
+import { MainView } from "main-view.slint";
 import { BuildsView, Scroller } from "builds.slint";
-import {
-    KeyBindingsSection, ReleaseNotesSection
-} from "coming.slint";
 import { SourcesSection, SourcesView } from "sources.slint";
-import { GraphicsRowView, GraphicsSection, PresetFormKind } from "graphics.slint";
+import { GraphicsRowView, GraphicsSection, PresetFormKind, SettingGroupView } from "graphics.slint";
 import { LogsPage } from "logs.slint";
 import { StorageSection, StorageView } from "storage.slint";
-import { AddToSteamSection } from "steam.slint";
+import { SteamSection } from "steam.slint";
 import { Label, Line, Picker, Row, Switch } from "rows.slint";
 
-/// The place of the window that is in front. Logs is a part of Settings.
+/// The place of the window that is in front. Logs is a tab of Settings.
 export enum PageView { main, builds, mods, saves, settings, logs }
 
-/// A part of Settings, in the order its list names them.
+/// A tab of Settings, or a group of rows on one that can be opened by itself.
 export enum SectionView {
-    graphics, proton, folders, updates, sources, advanced, storage, key-bindings, release-notes,
-    add-to-steam, interface-size, start-maximized
+    graphics, proton, safety, storage, folders, updates, sources, launcher
 }
 
 /// A control of Settings.
@@ -41,7 +39,7 @@ export struct ChangedRowView {
 /// The folder of Settings that a box to type a path in is for.
 export enum FolderBoxView { none, data, extra }
 
-/// A part of Settings as its list names it.
+/// A tab of Settings as the inner menu names it.
 export struct PartView {
     name: string,
     section: SectionView,
@@ -72,14 +70,17 @@ export struct LauncherOfferView {
 export global SettingsView {
     in property <PageView> page;
     in property <SectionView> section;
-    /// The places and parts there is a way to: one whose part of the program is still to come has
-    /// none.
+    /// Counts the asks for a section, so that one asked for again scrolls to its place again.
+    out property <int> asks;
+    /// The places and parts that mean something on this system.
     in property <bool> mods-here;
     in property <bool> saves-here;
-    in property <[PartView]> game-parts;
-    in property <[PartView]> window-parts;
+    in property <bool> storage-here;
+    in property <bool> steam-here;
+    /// The tabs before Logs, in their order.
+    in property <[PartView]> tabs;
     in property <bool> sandbox-off;
-    /// The switch over the lists SixStar refuses by, in Advanced.
+    /// The switch over the lists SixStar refuses by.
     in property <bool> lists-off;
 
     in property <[string]> builds;
@@ -143,7 +144,8 @@ export global SettingsView {
     in property <bool> larp-unchecked;
 
     in property <[GraphicsRowView]> graphics-rows;
-    /// Every value a row can show, with its changed mark, for the width of the value column.
+    in property <[SettingGroupView]> graphics-groups;
+    /// Every value a row can show, for the width of the value column.
     in property <[string]> graphics-values;
     in property <bool> graphics-changed;
     in property <bool> graphics-own;
@@ -166,7 +168,7 @@ export global SettingsView {
     /// The box of one of the person's own settings that refused what was typed into it.
     in-out property <string> setting-row-refused-name;
     in-out property <string> setting-row-refused-text;
-    in property <bool> advanced-changed;
+    in property <bool> safety-changed;
 
     /// The question about settings changed in the game.
     in property <bool> changes-showing;
@@ -177,13 +179,14 @@ export global SettingsView {
     /// The interface sizes on offer, each as the person reads it, and the one drawn.
     in property <[string]> interface-sizes;
     in property <int> interface-size;
-    in property <bool> interface-size-changed;
     in property <bool> start-maximized;
-    in property <bool> start-maximized-changed;
+    in property <bool> launcher-changed;
 
     /// Why the last change is not kept, beside the control it was made with.
     in property <string> unsaved;
     in property <SpotView> unsaved-at;
+    /// The section whose reset `unsaved-at` names.
+    in property <SectionView> unsaved-section;
     /// The extra folder whose writable switch, or the picture setting, that `unsaved-at` names.
     in property <int> unsaved-row;
 
@@ -248,6 +251,26 @@ export global SettingsView {
     callback sandbox-off-asked(off: bool);
     callback pick-interface-size(index: int);
     callback start-maximized-switched(on: bool);
+
+    /// Opens the tab that holds `section` and scrolls to it.
+    public function show(section: SectionView) {
+        self.asks += 1;
+        self.show-section(section);
+    }
+
+    /// The tab `section` stands on. Without a Proton tab the lists' switch is the launcher's.
+    public pure function tab-of(section: SectionView) -> SectionView {
+        section == SectionView.safety
+            ? (MainView.sandboxed ? SectionView.proton : SectionView.launcher)
+            : section == SectionView.folders ? SectionView.storage
+            : section == SectionView.sources ? SectionView.updates : section
+    }
+
+    /// Why the last reset of `section` is not kept, under its title.
+    public pure function reset-unsaved(section: SectionView) -> string {
+        self.unsaved-at == SpotView.recommended && self.unsaved-section == section
+            ? self.unsaved : ""
+    }
 
     /// What stands under the row of the control at `spot`, after the row's own `problem`.
     public pure function under(problem: string, spot: SpotView) -> string {
@@ -378,86 +401,83 @@ component VariableForm inherits FocusScope {
     }
 }
 
-/// One entry of a list a page picks from: white and loud while it is the chosen one. Another one
-/// under the pointer shows the same white fade at a lower strength; the chosen one stays as it is.
-component MenuRow inherits Control {
-    in property <string> text;
-    in property <string> line;
-    in property <bool> chosen;
-    in property <bool> last;
-    /// The size of its name, and how far its words stand from its left edge.
-    in property <length> text-size: Size.at(15, 16);
-    in property <length> inset: Size.at(12, 14);
-    /// How much of the chosen row's white it shows.
-    private property <float> strength: self.chosen ? 1 : self.has-hover || self.pressed ? 0.18 : 0;
-    /// Pressed, its words step toward the page they open.
-    private property <length> step: !self.chosen && self.pressed ? 3 * Size.px : 0px;
+/// While SixStar, larp, Proton or the played build has a newer version: the way to it from every
+/// place, at the bottom of the rail.
+export component UpdatePill inherits Control {
+    width: Size.at(28, 32) + label.preferred-width + 12 * Size.px;
+    height: Size.at(28, 32);
+    name: "Update";
+    ring-gap: 2 * Size.px;
 
-    accessible-role: radio-button;
-    accessible-checkable: true;
-    accessible-checked: root.chosen;
-    accessible-description: root.line;
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.pressed ? Theme.white : root.has-hover ? Theme.error : Theme.pink;
 
-    animate strength, step { duration: Motion.duration; easing: Motion.easing; }
-
-    SelectedBar {
-        opacity: root.strength;
+        animate background { duration: Motion.duration; easing: Motion.easing; }
     }
 
-    VerticalLayout {
-        x: root.inset + root.step;
-        width: parent.width - 2 * root.inset;
-        alignment: center;
-        spacing: 1 * Size.px;
-
-        Text {
-            text: root.text;
-            color: root.chosen ? Theme.ink : Theme.white;
-            font-size: root.text-size;
-            font-weight: 600;
-            letter-spacing: Theme.dashes(self.text);
-            overflow: elide;
-            accessible-role: none;
-
-            animate color { duration: Motion.duration; easing: Motion.easing; }
-        }
-
-        if root.line != "": Text {
-            text: root.line;
-            color: root.chosen ? Theme.ink : Theme.body;
-            font-size: Size.at(12, 13);
-            letter-spacing: Theme.dashes(self.text);
-            overflow: elide;
-            accessible-role: none;
-
-            animate color { duration: Motion.duration; easing: Motion.easing; }
-        }
+    Glyph {
+        x: Size.at(10, 11);
+        size: 14 * Size.px;
+        path: Glyphs.updates;
+        tint: Theme.ink;
     }
 
-    Hairline {
-        visible: !root.last;
-        y: parent.height - self.height;
-        opacity: root.chosen ? 0 : 1;
-        strength: 26%;
-
-        animate opacity { duration: Motion.duration; easing: Motion.easing; }
+    label := Text {
+        x: Size.at(28, 32);
+        height: parent.height;
+        text: root.name;
+        color: Theme.ink;
+        font-size: Size.at(12, 13);
+        font-weight: 600;
+        vertical-alignment: center;
+        accessible-role: none;
     }
 }
 
-/// One part of Settings in its list. The chosen one takes the keyboard when Settings opens, so
-/// that Escape has a way in.
-component NavRow inherits MenuRow {
+/// One tab of Settings in the inner menu: white and loud while it is the open one, as in the rail.
+/// The open one takes the keyboard when Settings opens, so that Escape has a way in.
+component NavRow inherits Control {
+    in property <string> glyph;
+    in property <bool> chosen;
     /// Settings is in front, a question over it or not.
     in property <bool> shown;
     /// Counts the asks that the chosen part's row take the keyboard.
     in property <int> asked;
     private property <bool> greets: self.shown && self.chosen;
+    /// How much of the chosen row's white it shows.
+    private property <float> strength: self.chosen ? 1 : self.has-hover || self.pressed ? 0.18 : 0;
+    private property <color> ink: self.chosen ? Theme.ink : Theme.white;
 
-    height: Size.at(23, 29);
-    text: self.name;
-    text-size: Size.at(13, 15);
-    inset: Size.at(10, 12);
-    last: true;
+    height: Size.at(32, 38);
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+
+    animate strength, ink { duration: Motion.duration; easing: Motion.easing; }
+
+    SelectedBar {
+        border-radius: 3 * Size.px;
+        opacity: root.strength;
+    }
+
+    Glyph {
+        x: Size.at(9, 11);
+        path: root.glyph;
+        tint: root.ink;
+    }
+
+    Text {
+        x: Size.at(32, 37);
+        width: parent.width - self.x;
+        text: root.name;
+        color: root.ink;
+        font-size: Size.at(13, 15);
+        font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
+        overflow: elide;
+        accessible-role: none;
+    }
 
     // A row the keyboard chose keeps it as the key left it.
     changed greets => {
@@ -474,27 +494,6 @@ component NavRow inherits MenuRow {
         if (self.chosen) {
             self.take-focus();
         }
-    }
-}
-
-/// The name of a group of parts in the list of Settings, clear of the ring of the part under it.
-component GroupName inherits Rectangle {
-    in property <string> text;
-    in property <bool> first;
-
-    height: Size.at(20, 24) + (self.first ? 0px : Size.at(6, 12));
-
-    Text {
-        x: 0;
-        y: 0;
-        height: parent.height - 3 * Size.px;
-        text: root.text;
-        color: Theme.white;
-        font-family: Theme.display-font;
-        font-size: Size.at(11, 12);
-        font-weight: 500;
-        letter-spacing: 0.12 * self.font-size;
-        vertical-alignment: bottom;
     }
 }
 
@@ -950,7 +949,7 @@ component UpdatesSection inherits VerticalLayout {
     }
 }
 
-component AdvancedSection inherits VerticalLayout {
+component SafetySection inherits VerticalLayout {
     // Linux's alone: elsewhere the game runs without a sandbox.
     if MainView.sandboxed: Row {
         //the sandbox switch's name.
@@ -985,8 +984,7 @@ component AdvancedSection inherits VerticalLayout {
     }
 
     Row {
-        // PLACEHOLDER(copy): the switch over the lists SixStar refuses by, in Advanced.
-        label: "Settings SixStar doesn't know";
+        label: "Unlisted settings";
         // PLACEHOLDER(copy): what the switch lets through while it is off, and while it is on.
         line: SettingsView.lists-off
             ? "SixStar passes on whatever you type. The game may not start."
@@ -997,8 +995,7 @@ component AdvancedSection inherits VerticalLayout {
         last: true;
 
         Switch {
-            // PLACEHOLDER(copy): what a screen reader calls the switch over the lists.
-            name: "Settings SixStar doesn't know";
+            name: "Unlisted settings";
             on: SettingsView.lists-off;
             property <bool> asking: Question.asking == Asking.lists-off;
             // The answer gives the keyboard back here.
@@ -1018,19 +1015,16 @@ component AdvancedSection inherits VerticalLayout {
     }
 }
 
-component InterfaceSizeSection inherits VerticalLayout {
+/// How the window itself is drawn and opened, and the way to it from Steam.
+component LauncherSection inherits VerticalLayout {
     Row {
-        // PLACEHOLDER(copy): the row of the interface size, and what its arrows are called.
         label: "Interface size";
         problem: SettingsView.under("", SpotView.interface-size);
-        least-height: Size.at(44, 52);
         controls-width: size.width + 16 * Size.px;
-        last: true;
 
         size := Picker {
             x: parent.width - self.width;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            arrow-size: Size.at(26, 28);
             value: SettingsView.interface-sizes[SettingsView.interface-size];
             chosen: SettingsView.interface-size;
             count: SettingsView.interface-sizes.length;
@@ -1042,27 +1036,23 @@ component InterfaceSizeSection inherits VerticalLayout {
             }
         }
     }
-}
 
-component StartMaximizedSection inherits VerticalLayout {
     Row {
-        // PLACEHOLDER(copy): the switch that opens the window maximized at each start.
         label: "Start maximized";
         problem: SettingsView.under("", SpotView.start-maximized);
-        least-height: Size.at(40, 47);
         controls-width: 56 * Size.px;
-        last: true;
+        last: !SettingsView.steam-here;
 
         Switch {
-            // PLACEHOLDER(copy): what a screen reader calls the switch; the part's row in the
-            // list has the row's own name.
-            name: "Start the window maximized";
+            name: "Start maximized";
             on: SettingsView.start-maximized;
             activated => {
                 SettingsView.start-maximized-switched(!SettingsView.start-maximized);
             }
         }
     }
+
+    if SettingsView.steam-here: SteamSection { }
 }
 
 /// A question with two answers in place of the page; the safe one has the keyboard, and Escape
@@ -1170,7 +1160,36 @@ export component QuestionBox inherits Rectangle {
     }
 }
 
-/// Settings: its parts in a list on the left, the chosen one's controls beside it.
+/// Why the last reset of a section is not kept, under its title; no room while it is.
+component ResetProblem inherits Line {
+    in property <SectionView> section;
+
+    height: self.text == "" ? 0px : self.preferred-height + 6 * Size.px;
+    text: SettingsView.reset-unsaved(root.section);
+    color: Theme.error;
+    vertical-alignment: bottom;
+}
+
+/// The title of a group inside a tab, with what resets it. It says where it stands, so that a
+/// link can bring it to the top.
+component GroupTitle inherits SectionTitle {
+    in property <SectionView> section;
+    private property <length> place: self.y;
+
+    callback stands(at: length);
+
+    changed place => {
+        root.stands(self.place);
+    }
+    init => {
+        root.stands(self.place);
+    }
+    reset => {
+        SettingsView.recommended(root.section);
+    }
+}
+
+/// Settings: its tabs in a menu on the left, the open one beside it.
 export component SettingsPage inherits Rectangle {
     /// Settings is in front, a question over it or not: the chosen part's row takes the keyboard
     /// when it opens, so that Escape has a way in.
@@ -1180,26 +1199,57 @@ export component SettingsPage inherits Rectangle {
     /// Where the columns end.
     in property <length> right-end;
     in property <length> bottom-edge;
-    private property <length> nav-width: Size.at(150, 184);
-    private property <length> part-x: self.left-x + self.nav-width + Size.at(24, 38);
+    private property <length> nav-width: Size.at(122, 150);
+    private property <length> part-x: self.left-x + self.nav-width + Size.at(20, 32);
     /// Up to 760 of the design's pixels: wider, a row's control stands too far from its words.
     private property <length> part-width:
         min(self.right-end - self.part-x - 4 * Size.px, 760 * Size.px);
     private property <bool> logs: SettingsView.page == PageView.logs;
     private property <SectionView> shown-section: SettingsView.section;
+    private property <SectionView> tab: SettingsView.tab-of(self.shown-section);
+    private property <int> asks: SettingsView.asks;
     /// Counts the asks that the chosen part's row take the keyboard.
     private property <int> keyboard-to-section;
+    /// The tab whose controls scroll in the one box; Graphics and Logs have boxes of their own.
+    private property <bool> scrolls: !self.logs && self.tab != SectionView.graphics;
+    private property <bool> sources-open;
+    /// Where the groups that can be asked for begin in the box, and whether the box is still to
+    /// be scrolled to the one asked for: the group can be made only with this ask.
+    private property <length> safety-top;
+    private property <length> sources-top;
+    private property <bool> to-group;
 
-    // Another part, or Settings opened again, starts at its top without the form for a new
-    // variable.
-    changed shown-section => {
+    // Another tab, or Settings opened again, starts at its top without an open form.
+    changed tab => {
         root.start-over();
     }
     changed shown => {
         root.start-over();
+        self.to-group = self.shown;
     }
-    // Logs is a part of Settings, so `shown` and the chosen section stay as they were: its page
-    // still puts the form for a new variable away.
+    changed shown-section => {
+        self.to-group = true;
+    }
+    changed asks => {
+        self.to-group = true;
+    }
+
+    Timer {
+        interval: 0ms;
+        running: root.to-group;
+        triggered => {
+            // A group that opens here is laid out before the next turn scrolls to it.
+            if (root.shown-section == SectionView.sources && !root.sources-open) {
+                root.sources-open = true;
+                return;
+            }
+            root.to-group = false;
+            body.to(root.shown-section == SectionView.safety ? root.safety-top
+                : root.shown-section == SectionView.sources ? root.sources-top : 0px);
+        }
+    }
+    // Logs is a tab of Settings, so `shown` and the chosen section stay as they were: its page
+    // still puts an open form away.
     changed logs => {
         root.start-over();
     }
@@ -1217,90 +1267,49 @@ export component SettingsPage inherits Rectangle {
         SourcesView.add-refused = "";
         SourcesView.link-refused = "";
         StorageView.asking = false;
+        self.sources-open = false;
+        self.to-group = true;
     }
 
-    /// The part's name over its controls.
-    pure function part-name(section: SectionView) -> string {
-        // PLACEHOLDER(copy): the headings GRAPHICS, SOURCES, STORAGE, KEY BINDINGS, RELEASE NOTES,
-        // ADD TO STEAM, INTERFACE SIZE and START MAXIMIZED.
-        section == SectionView.graphics ? "GRAPHICS"
-            : section == SectionView.proton ? "PROTON"
-            : section == SectionView.folders ? "FOLDERS"
-            : section == SectionView.updates ? "UPDATES"
-            : section == SectionView.sources ? "SOURCES"
-            : section == SectionView.advanced ? "ADVANCED"
-            : section == SectionView.storage ? "STORAGE"
-            : section == SectionView.key-bindings ? "KEY BINDINGS"
-            : section == SectionView.release-notes ? "RELEASE NOTES"
-            : section == SectionView.add-to-steam ? "ADD TO STEAM"
-            : section == SectionView.interface-size ? "INTERFACE SIZE" : "START MAXIMIZED"
-    }
+    /// The section whose recommended values the open tab's own reset button brings back.
+    private property <SectionView> tab-resets:
+        self.tab == SectionView.storage ? SectionView.folders : self.tab;
+    /// It holds other values than those.
+    private property <bool> tab-changed: self.tab == SectionView.proton ? SettingsView.proton-changed
+        : self.tab == SectionView.storage ? SettingsView.folders-changed
+        : self.tab == SectionView.updates ? SettingsView.updates-changed
+        : self.tab == SectionView.launcher ? SettingsView.launcher-changed : false;
 
-    /// The part holds other values than the recommended ones.
-    pure function changed-from-recommended(section: SectionView) -> bool {
-        section == SectionView.graphics ? SettingsView.graphics-changed
-            : section == SectionView.proton ? SettingsView.proton-changed
-            : section == SectionView.folders ? SettingsView.folders-changed
-            : section == SectionView.updates ? SettingsView.updates-changed
-            : section == SectionView.sources ? SettingsView.sources-changed
-            : section == SectionView.advanced ? SettingsView.advanced-changed
-            : section == SectionView.interface-size ? SettingsView.interface-size-changed
-            : section == SectionView.start-maximized ? SettingsView.start-maximized-changed : false
-    }
-
-    /// The part's own engine is there, and with it its "Back to recommended".
-    pure function is-built(section: SectionView) -> bool {
-        section == SectionView.graphics || section == SectionView.proton
-            || section == SectionView.folders || section == SectionView.updates
-            || section == SectionView.sources || section == SectionView.advanced
-            || section == SectionView.interface-size || section == SectionView.start-maximized
+    pure function glyph-of(tab: SectionView) -> string {
+        tab == SectionView.graphics ? Glyphs.graphics
+            : tab == SectionView.proton ? Glyphs.proton
+            : tab == SectionView.storage ? Glyphs.storage
+            : tab == SectionView.updates ? Glyphs.updates : Glyphs.launcher
     }
 
     VerticalLayout {
         x: root.left-x;
-        y: root.top + Size.at(2, 8);
+        y: root.top + Size.at(6, 12);
         width: root.nav-width;
         height: self.preferred-height;
+        spacing: Size.at(3, 4);
         accessible-role: radio-group;
-        //the name a screen reader says for the list of sections.
-        accessible-label: "Sections";
+        accessible-label: "Settings tabs";
 
-        GroupName {
-            first: true;
-            // PLACEHOLDER(copy): the names of the three groups in the list of Settings.
-            text: "GAME";
-        }
-
-        for part in SettingsView.game-parts: NavRow {
+        for part in SettingsView.tabs: NavRow {
             name: part.name;
-            chosen: !root.logs && SettingsView.section == part.section;
+            glyph: root.glyph-of(part.section);
+            chosen: !root.logs && root.tab == part.section;
             shown: root.shown;
             asked: root.keyboard-to-section;
             activated => {
-                SettingsView.show-section(part.section);
+                SettingsView.show(part.section);
             }
-        }
-
-        GroupName {
-            text: "WINDOW";
-        }
-
-        for part in SettingsView.window-parts: NavRow {
-            name: part.name;
-            chosen: !root.logs && SettingsView.section == part.section;
-            shown: root.shown;
-            asked: root.keyboard-to-section;
-            activated => {
-                SettingsView.show-section(part.section);
-            }
-        }
-
-        GroupName {
-            text: "LOGS";
         }
 
         NavRow {
             name: "Logs";
+            glyph: Glyphs.logs;
             chosen: root.logs;
             shown: root.shown;
             asked: root.keyboard-to-section;
@@ -1322,39 +1331,37 @@ export component SettingsPage inherits Rectangle {
         property <length> pad: Size.at(10, 14);
     }
 
-    heading := Text {
+    // Graphics has the preset in its place.
+    heading := SectionTitle {
+        visible: root.logs || root.scrolls;
         x: root.part-x;
-        y: root.top + Size.at(4, 12) + round((24 * Size.px - self.height) / (2 * Size.px)) * Size.px;
-        height: self.preferred-height;
-        text: root.logs ? "LOGS" : root.part-name(SettingsView.section);
-        color: Theme.white;
-        font-family: Theme.display-font;
-        font-size: Size.at(18, 20);
-        font-weight: 600;
-        letter-spacing: 0.09 * self.font-size;
-        vertical-alignment: center;
-    }
-
-    heading-line := Rectangle {
-        x: root.part-x;
-        y: heading.y + heading.height + Size.at(8, 12);
+        y: root.top + Size.at(4, 8);
         width: root.part-width;
-        height: 2 * Size.px;
-        background: Theme.fade(Theme.pink, 100%, 100%);
+        large: true;
+        text: root.logs ? "LOGS" : root.tab == SectionView.proton ? "PROTON"
+            : root.tab == SectionView.storage ? "STORAGE"
+            : root.tab == SectionView.updates ? "UPDATES" : "LAUNCHER";
+        reset-name: "Reset to recommended";
+        resettable: !root.logs && root.tab-changed;
+        reset => {
+            SettingsView.recommended(root.tab-resets);
+        }
+        // It goes under the keyboard once the tab holds the recommended values: the tab's row
+        // takes the keyboard, as when the page opens.
+        hand-back => {
+            root.keyboard-to-section += 1;
+        }
     }
 
     body := Scroller {
-        visible: !root.logs && SettingsView.section != SectionView.graphics
-            && SettingsView.section != SectionView.storage;
+        visible: root.scrolls && !StorageView.asking;
         x: root.part-x;
-        y: heading-line.y + heading-line.height;
+        y: heading.y + heading.height;
         width: root.part-width;
         height: root.height - root.bottom-edge - self.y;
-        active: SettingsView.page == PageView.settings
-            && SettingsView.section != SectionView.graphics
-            && SettingsView.section != SectionView.storage && !root.logs;
+        active: SettingsView.page == PageView.settings && root.scrolls && !StorageView.asking;
         ring-room: 6 * Size.px;
-        content-height: unsaved.y + unsaved.height;
+        content-height: section.height;
 
         section := VerticalLayout {
             x: 0;
@@ -1362,75 +1369,62 @@ export component SettingsPage inherits Rectangle {
             width: body.inner-width;
             height: self.preferred-height;
 
-            if SettingsView.section == SectionView.proton && MainView.sandboxed: ProtonSection { }
-            if SettingsView.section == SectionView.folders: FoldersSection {
-                // Another section leaves an open box, as another page does.
-                shown: root.visible && !root.logs && SettingsView.section == SectionView.folders;
-            }
-            if SettingsView.section == SectionView.updates: UpdatesSection { }
-            if SettingsView.section == SectionView.sources: SourcesSection { }
-            if SettingsView.section == SectionView.advanced: AdvancedSection { }
-            if SettingsView.section == SectionView.key-bindings: KeyBindingsSection { }
-            if SettingsView.section == SectionView.release-notes: ReleaseNotesSection { }
-            if SettingsView.section == SectionView.add-to-steam: AddToSteamSection { }
-            if SettingsView.section == SectionView.interface-size: InterfaceSizeSection { }
-            if SettingsView.section == SectionView.start-maximized: StartMaximizedSection { }
-        }
+            ResetProblem { section: root.tab-resets; }
 
-        recommended := TextButton {
-            visible: root.is-built(SettingsView.section);
-            x: 0;
-            y: section.height + Size.at(14, 24) - 8 * Size.px;
-            height: self.visible ? 24 * Size.px : 0px;
-            text: "BACK TO RECOMMENDED";
-            name: "Back to recommended";
-            enabled: root.changed-from-recommended(SettingsView.section)
-                && !(SettingsView.section == SectionView.sources && SourcesView.locked);
-            // It goes off under the keyboard once the section holds the recommended values: the
-            // section's row takes the keyboard, as when the page opens.
-            changed enabled => {
-                if (!self.enabled && self.has-focus) {
-                    root.keyboard-to-section += 1;
-                }
+            if root.tab == SectionView.proton: ProtonSection { }
+            if root.tab == SectionView.launcher: LauncherSection { }
+            if root.tab == SettingsView.tab-of(SectionView.safety): GroupTitle {
+                section: SectionView.safety;
+                text: "SAFETY";
+                reset-name: "Reset safety";
+                resettable: SettingsView.safety-changed;
+                stands(at) => { root.safety-top = at; }
+                hand-back => { root.keyboard-to-section += 1; }
             }
-            activated => {
-                SettingsView.recommended(SettingsView.section);
+            if root.tab == SettingsView.tab-of(SectionView.safety): ResetProblem {
+                section: SectionView.safety;
             }
-        }
+            if root.tab == SettingsView.tab-of(SectionView.safety): SafetySection { }
 
-        // The section's own Back to recommended is the only one shown.
-        unsaved := Line {
-            x: 0;
-            // Clear of the button's hairline.
-            y: recommended.y + recommended.height + (self.text == "" ? 0px : 6 * Size.px);
-            width: body.inner-width;
-            height: self.text == "" ? 0px : self.preferred-height;
-            text: SettingsView.under("", SpotView.recommended);
-            color: Theme.error;
+            if root.tab == SectionView.storage: FoldersSection {
+                // Another tab leaves an open box, as another page does.
+                shown: root.visible && !root.logs && root.tab == SectionView.storage;
+            }
+            if root.tab == SectionView.storage && SettingsView.storage-here: StorageSection { }
+
+            if root.tab == SectionView.updates: UpdatesSection { }
+            if root.tab == SectionView.updates: GroupTitle {
+                section: SectionView.sources;
+                text: "SOURCES";
+                reset-name: "Reset sources";
+                folds: true;
+                open <=> root.sources-open;
+                resettable: SettingsView.sources-changed;
+                reset-enabled: !SourcesView.locked;
+                stands(at) => { root.sources-top = at; }
+                hand-back => { self.take-focus(); }
+            }
+            if root.tab == SectionView.updates: ResetProblem { section: SectionView.sources; }
+            if root.tab == SectionView.updates && root.sources-open: SourcesSection { }
         }
     }
 
-    // The Graphics page keeps its preset card in place while its own list scrolls under it.
-    if SettingsView.section == SectionView.graphics && !root.logs: GraphicsSection {
+    // The Graphics page keeps its preset in place while its own list scrolls under it.
+    if root.tab == SectionView.graphics && !root.logs: GraphicsSection {
         x: root.part-x;
-        y: heading-line.y + heading-line.height;
+        y: heading.y;
         width: root.part-width;
         height: root.height - root.bottom-edge - self.y;
-        in-front: root.visible && !root.logs && SettingsView.section == SectionView.graphics;
+        in-front: root.visible && !root.logs && root.tab == SectionView.graphics;
         rows: SettingsView.graphics-rows;
+        groups: SettingsView.graphics-groups;
         values: SettingsView.graphics-values;
-        preset: MainView.profiles.length > 0
-            ? MainView.profiles[MainView.profile] + (MainView.profile-chosen ? " *" : "") : "";
-        preset-start: MainView.profile-start;
-        preset-end: MainView.profile-end;
         own-name: SettingsView.own-preset-name;
         own-preset: SettingsView.graphics-own;
         has-changes: SettingsView.graphics-has-changes;
         locked: SettingsView.graphics-locked;
-        reason: MainView.profile-reason;
-        sets: MainView.profile-line;
-        recommended-enabled: SettingsView.graphics-changed;
-        recommended-problem: SettingsView.under("", SpotView.recommended);
+        resettable: SettingsView.graphics-changed;
+        reset-problem: SettingsView.reset-unsaved(SectionView.graphics);
         form: SettingsView.graphics-form;
         form-name: SettingsView.graphics-form-name;
         form-problem: SettingsView.under(SettingsView.graphics-form-problem, SpotView.preset);
@@ -1444,7 +1438,7 @@ export component SettingsPage inherits Rectangle {
         reveal-row: SettingsView.graphics-reveal-row;
         reveal-serial: SettingsView.graphics-reveal-serial;
         add-row: SettingsView.graphics-add-row;
-        recommended => {
+        reset => {
             SettingsView.recommended(SectionView.graphics);
         }
         hand-back => {
@@ -1481,7 +1475,7 @@ export component SettingsPage inherits Rectangle {
             SettingsView.add-setting(file, name, value);
         }
         open-proton => {
-            SettingsView.show-section(SectionView.proton);
+            SettingsView.show(SectionView.proton);
         }
         save-as-preset => {
             SettingsView.save-as-preset();
@@ -1520,24 +1514,16 @@ export component SettingsPage inherits Rectangle {
         y: heading.y;
         width: root.part-width;
         height: root.height - root.bottom-edge - self.y;
-        top-room: heading-line.y + heading-line.height + 6 * Size.px - heading.y;
-        heading-height: heading.height;
+        top-room: heading.height + 6 * Size.px;
+        heading-height: 32 * Size.px;
         shown: root.shown;
     }
 
-    // The Storage page scrolls its own body, and its question stands over it.
-    if SettingsView.section == SectionView.storage && !root.logs: StorageSection {
-        x: root.part-x;
-        y: heading-line.y + heading-line.height;
-        width: root.part-width;
-        height: root.height - root.bottom-edge - self.y;
-        in-front: root.visible && !root.logs && SettingsView.section == SectionView.storage;
-    }
-
-    if SettingsView.section == SectionView.storage && !root.logs && StorageView.asking
+    // Storage's question stands in the place of its rows.
+    if root.tab == SectionView.storage && !root.logs && StorageView.asking
         && StorageView.asked >= 0 && StorageView.asked < StorageView.rows.length: Rectangle {
         x: root.part-x;
-        y: heading-line.y + heading-line.height;
+        y: heading.y + heading.height;
         width: root.part-width;
         height: root.height - root.bottom-edge - self.y;
 
@@ -1564,8 +1550,7 @@ export component SettingsPage inherits Rectangle {
 /// The question that stands over every page while one is asked.
 export component Questions inherits Rectangle {
     if Question.asking == Asking.lists-off: QuestionBox {
-        // PLACEHOLDER(copy): the title of the warning before the lists switch turns on.
-        title: "Turn on settings SixStar doesn't know?";
+        title: "Turn on unlisted settings?";
         // PLACEHOLDER(copy): the warning: what it lets through, the game's risk, an older Proton
         // with the sandbox off, and what stays checked.
         text: "SixStar will pass on variables, larp settings and Proton versions it doesn't know. The game may not start or may run badly. With the sandbox off, an older Proton may download its own runtime. Downloads and the signed list stay checked.";

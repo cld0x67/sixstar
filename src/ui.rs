@@ -1,5 +1,6 @@
 //! The window. Its markup lives in `ui/*.slint`.
 
+mod about;
 #[cfg(not(target_os = "linux"))]
 mod chooser;
 mod history;
@@ -45,15 +46,15 @@ pub use saves::{
 };
 pub use screen::{
     Access, AdvancedSettings, BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds,
-    ChangedOption, ChangesQuestion, Choice, CopiedReport, CrashNews, Elevate, Ending, Event,
-    ExtraFolder, FolderBox, FolderSettings, Game, Getting, GraphicsControl, GraphicsForm,
-    GraphicsKind, GraphicsNotice, GraphicsRow, GraphicsSettings, Group, INTERFACE_SIZES,
+    ChangedOption, ChangesQuestion, Choice, CopiedReport, CrashNews, Elevate, Event, ExtraFolder,
+    FolderBox, FolderSettings, Game, Getting, GraphicsControl, GraphicsForm, GraphicsKind,
+    GraphicsNotice, GraphicsRow, GraphicsSettings, Group, INTERFACE_SIZES, LastGame,
     LauncherAction, LogLines, LogText, Logs, Match, ModAction, ModCard, ModTyping, ModWarning,
     Mods, More, NewLauncher, Offer, Offered, Origin, Page, Phase, Picture, Platform, PlayTime,
-    Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Readiness, Reason, Report, ReportNote,
-    ReportState, ReportView, Running, Screen, Section, SettingFile, Slot, Source, SourceKind,
-    SourceRow, SourceSettings, Spot, Stage, SteamLine, SteamPage, Step, StorageBuild, StorageClear,
-    StorageKind, StorageLine, StoragePage, StoragePart, TO_COME, UntestedCard, UpdateSettings,
+    Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Readiness, Reason, Recommended, Report,
+    ReportNote, ReportState, ReportView, Running, Screen, Section, SettingFile, Slot, Source,
+    SourceKind, SourceRow, SourceSettings, Spot, Stage, SteamLine, SteamPage, Step, StorageBuild,
+    StorageClear, StorageKind, StorageLine, StoragePage, StoragePart, UntestedCard, UpdateSettings,
     Variable, VariableRow, Which, WindowSettings,
 };
 

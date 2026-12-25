@@ -134,6 +134,11 @@ pub enum Event {
         part: Part,
         progress: Progress,
     },
+    /// Its files are here, unpacked: what is left of it is putting them in place, which can wait
+    /// for the other parts.
+    Fetched {
+        part: Part,
+    },
     /// A step without a byte count: larp's folder.
     Preparing {
         part: Part,
@@ -1648,6 +1653,7 @@ impl Fetcher<'_> {
         match result {
             Ok(files) => {
                 self.missing = self.missing.saturating_sub(had);
+                (self.report)(Event::Fetched { part });
                 Ok(files)
             }
             Err(FetchError::Cancelled) => Err(SetupError::Cancelled),

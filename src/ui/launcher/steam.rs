@@ -6,7 +6,7 @@ use std::thread;
 
 use super::{Message, Worker, deliver, words};
 use crate::engine::steam;
-use crate::ui::screen::{Page, Section, SteamLine, SteamPage};
+use crate::ui::screen::{Section, SteamLine, SteamPage};
 
 #[derive(Default)]
 pub(super) struct Work {
@@ -37,11 +37,11 @@ impl Worker {
         Some(places)
     }
 
-    /// While the Add to Steam page shows its command, the Flatpak permission is looked at again
-    /// each screen: a person who ran the command sees the page change when they come back or look
-    /// at the window again.
+    /// While the Launcher tab shows the command for Steam, the Flatpak permission is looked at
+    /// again each screen: a person who ran the command sees the page change when they come back or
+    /// look at the window again.
     pub(super) fn show_steam(&mut self) {
-        if !matches!(self.screen.page, Page::Settings(Section::AddToSteam)) {
+        if !self.screen.page.shows(Section::Launcher) {
             return;
         }
         if !self.steam.working {
@@ -76,7 +76,7 @@ impl Worker {
 
     /// The person pressed Add to Steam: asks the engine on a thread of its own.
     pub(super) fn steam_add(&mut self) {
-        if !matches!(self.screen.page, Page::Settings(Section::AddToSteam)) {
+        if !self.screen.page.shows(Section::Launcher) {
             return;
         }
         if self.steam.working || self.screen.steam.added {

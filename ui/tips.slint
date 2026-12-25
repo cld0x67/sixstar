@@ -1,0 +1,185 @@
+// The one tip of the window: what explains a control or a glyph once the pointer rests on it or the
+// keyboard comes to it.
+
+import { Size, Theme } from "theme.slint";
+
+/// The tip that is asked for, and the part it explains, in window coordinates. The last ask counts.
+export global Tips {
+    out property <string> text;
+    out property <length> x;
+    out property <length> y;
+    out property <length> width;
+    out property <length> height;
+    out property <bool> shown;
+    /// The pointer came to the part and has not rested on it long enough.
+    out property <bool> waiting;
+    /// Counts the asks; the newest one is the only one that can change or end the tip.
+    out property <int> serial;
+
+    public function ask(text: string, x: length, y: length, width: length, height: length,
+        at-once: bool) -> int {
+        self.serial += 1;
+        self.text = text;
+        self.x = x;
+        self.y = y;
+        self.width = width;
+        self.height = height;
+        self.shown = at-once;
+        self.waiting = !at-once;
+        return self.serial;
+    }
+
+    /// The part of the ask `serial` moved, as in a box that scrolls.
+    public function move(serial: int, x: length, y: length) {
+        if (serial == self.serial) {
+            self.x = x;
+            self.y = y;
+        }
+    }
+
+    /// What the ask `serial` explains changed.
+    public function reword(serial: int, text: string) {
+        if (serial == self.serial) {
+            self.text = text;
+        }
+    }
+
+    public function leave(serial: int) {
+        if (serial == self.serial) {
+            self.hide();
+        }
+    }
+
+    public function rested() {
+        if (self.waiting) {
+            self.waiting = false;
+            self.shown = true;
+        }
+    }
+
+    public function hide() {
+        self.shown = false;
+        self.waiting = false;
+    }
+}
+
+/// Asks for a tip on the part it covers: after a rest while `pointed`, at once when `keyed`.
+export component TipAsk inherits Rectangle {
+    in property <string> text;
+    in property <bool> pointed;
+    in property <bool> keyed;
+    /// A press on the part: who acts has read enough.
+    in property <bool> pressed;
+    private property <int> serial: -1;
+    private property <bool> asks: Tips.serial == self.serial && (Tips.shown || Tips.waiting);
+    private property <length> at-x: self.asks ? self.absolute-position.x : 0px;
+    private property <length> at-y: self.asks ? self.absolute-position.y : 0px;
+
+    function ask(at-once: bool) {
+        if (self.text != "") {
+            self.serial = Tips.ask(self.text, self.absolute-position.x, self.absolute-position.y,
+                self.width, self.height, at-once);
+        }
+    }
+
+    changed pointed => {
+        if (self.pointed) {
+            if (!self.keyed) {
+                self.ask(false);
+            }
+        } else if (!self.keyed) {
+            Tips.leave(self.serial);
+        }
+    }
+    changed keyed => {
+        if (self.keyed) {
+            self.ask(true);
+        } else {
+            Tips.leave(self.serial);
+        }
+    }
+    changed pressed => {
+        if (self.pressed) {
+            Tips.leave(self.serial);
+        }
+    }
+    changed text => {
+        if (self.text == "") {
+            Tips.leave(self.serial);
+        } else {
+            Tips.reword(self.serial, self.text);
+        }
+    }
+    changed at-x => {
+        if (self.asks) {
+            Tips.move(self.serial, self.absolute-position.x, self.absolute-position.y);
+        }
+    }
+    changed at-y => {
+        if (self.asks) {
+            Tips.move(self.serial, self.absolute-position.x, self.absolute-position.y);
+        }
+    }
+}
+
+/// Draws the tip over everything else, inside the window and clear of the part it explains: under
+/// it, or over it where the window ends first. It takes no pointer.
+export component TipLayer inherits Rectangle {
+    private property <length> pad: 10 * Size.px;
+    private property <length> gap: 7 * Size.px;
+    private property <length> edge: 8 * Size.px;
+    private property <int> asked: Tips.serial;
+    private property <length> room: min(280 * Size.px, self.width - 2 * self.edge) - 2 * self.pad;
+
+    changed asked => {
+        rest.restart();
+    }
+
+    rest := Timer {
+        interval: 400ms;
+        running: Tips.waiting;
+        triggered => {
+            Tips.rested();
+        }
+    }
+
+    whole := Text {
+        visible: false;
+        text: Tips.text;
+        font-size: words.font-size;
+        letter-spacing: words.letter-spacing;
+        accessible-role: none;
+    }
+
+    Rectangle {
+        private property <length> under: Tips.y + Tips.height + root.gap;
+
+        visible: Tips.shown;
+        width: words.width + 2 * root.pad;
+        height: words.preferred-height + 12 * Size.px;
+        // Under the middle of a glyph, and under the first letter of anything wider.
+        x: clamp(round((Tips.width > 64 * Size.px ? Tips.x
+                : Tips.x + (Tips.width - self.width) / 2) / 1px) * 1px,
+            root.edge, max(root.edge, root.width - self.width - root.edge));
+        y: self.under + self.height + root.edge <= root.height ? self.under
+            : Tips.y - root.gap - self.height;
+        background: Theme.rail;
+        border-width: Size.edge;
+        border-color: Theme.white.with-alpha(34%);
+        border-radius: 3 * Size.px;
+
+        words := Text {
+            x: root.pad;
+            width: min(ceil(whole.preferred-width / 1px) * 1px, root.room);
+            height: self.preferred-height;
+            text: Tips.text;
+            color: Theme.white;
+            font-size: Size.at(12, 13);
+            line-height-factor: 17 / 15.6;
+            letter-spacing: Theme.dashes(self.text);
+            wrap: word-wrap;
+            // The control it explains says it as its description.
+            accessible-role: none;
+        }
+    }
+}

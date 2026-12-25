@@ -179,7 +179,7 @@ fn each_place_opens_and_leaves_the_rest_as_it_was() {
         (Event::OpenBuilds, Page::Builds),
         (Event::OpenMods, Page::Mods),
         (Event::OpenSaves, Page::Saves),
-        (Event::OpenSettings, Page::Settings(Section::Proton)),
+        (Event::OpenSettings, Page::Settings(Section::Graphics)),
         (Event::Back, Page::Main),
         (Event::OpenSaves, Page::Saves),
         (Event::OpenBuilds, Page::Builds),
@@ -226,7 +226,7 @@ fn settings_opens_on_the_part_it_showed_last() {
     for part in [
         Page::Settings(Section::Updates),
         Page::Settings(Section::Storage),
-        Page::Settings(Section::InterfaceSize),
+        Page::Settings(Section::Launcher),
         Page::Logs,
         Page::Settings(Section::Graphics),
     ] {
@@ -268,7 +268,7 @@ fn a_download_goes_on_while_another_place_is_open() {
     );
     for (event, page) in [
         (Event::OpenBuilds, Page::Builds),
-        (Event::OpenSettings, Page::Settings(Section::Proton)),
+        (Event::OpenSettings, Page::Settings(Section::Graphics)),
         (Event::OpenLogs, Page::Logs),
         (Event::Back, Page::Main),
     ] {
@@ -516,8 +516,7 @@ fn interface_size_and_start_maximized_are_kept_and_come_back_at_the_next_start()
             WindowSettings {
                 interface_size: 4,
                 start_maximized: true,
-                size_changed: true,
-                maximized_changed: true,
+                changed: true,
             }
         );
         assert!(!shown.maximize, "the switch maximized the window at once");
@@ -537,8 +536,7 @@ fn interface_size_and_start_maximized_are_kept_and_come_back_at_the_next_start()
             WindowSettings {
                 interface_size: 4,
                 start_maximized: true,
-                size_changed: true,
-                maximized_changed: true,
+                changed: true,
             }
         )
     );
@@ -547,23 +545,22 @@ fn interface_size_and_start_maximized_are_kept_and_come_back_at_the_next_start()
     let later = run.until("Builds", |screen| screen.page == Page::Builds);
     assert!(!later.maximize, "a later screen maximized again");
 
-    run.handle(Event::Recommended(Section::InterfaceSize));
+    // One of the two alone still differs from what is recommended.
+    run.handle(Event::InterfaceSize(2));
     let shown = run.until("the size as designed", |screen| {
-        !screen.more.window.size_changed
+        screen.more.window.interface_size == 2
     });
     assert_eq!(
         shown.more.window,
         WindowSettings {
             interface_size: 2,
             start_maximized: true,
-            size_changed: false,
-            maximized_changed: true,
+            changed: true,
         }
     );
-    run.handle(Event::Recommended(Section::StartMaximized));
-    let shown = run.until("not maximized", |screen| {
-        !screen.more.window.maximized_changed
-    });
+    run.handle(Event::InterfaceSize(4));
+    run.handle(Event::Recommended(Section::Launcher));
+    let shown = run.until("both as recommended", |screen| !screen.more.window.changed);
     assert_eq!(shown.more.window, WindowSettings::default());
     let settings = home.settings();
     assert_eq!(
@@ -605,7 +602,7 @@ fn a_kept_interface_size_between_the_steps_shows_the_nearest_one() {
         assert_eq!(
             (
                 shown.more.window.interface_size,
-                shown.more.window.size_changed
+                shown.more.window.changed
             ),
             (index, kept != 100),
             "{kept}"

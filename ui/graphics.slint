@@ -1,20 +1,30 @@
-// The Graphics page: the preset on its card, which stays in place, and under it larp's settings
-// in larp's own order, drawn only as far as the view reaches.
+// The Graphics tab: the preset as its title, the groups to jump to, and under them larp's settings
+// in larp's own order, one line each, drawn only as far as the view reaches.
 
 import { Size, Theme } from "theme.slint";
 import {
-    Asking, Chevron, Control, Field, FittedText, FocusSpot, Motion, PathEntry, Press, Question,
-    TextButton
+    Asking, Chevron, Control, Field, FittedText, FocusSpot, Hairline, Motion, PathEntry, Press,
+    Question, TextButton
 } from "controls.slint";
-import { Unfolding, WholePath } from "main-page.slint";
-import { Line, Row } from "rows.slint";
-import { AddSettingForm, CustomSettingRow } from "custom-settings.slint";
+import { Glyph, Glyphs } from "glyphs.slint";
+import { IconButton, StateGlyph } from "pieces.slint";
+import { PresetStepper, PresetWarning } from "preset.slint";
+import { MainView } from "main-view.slint";
+import { TipAsk } from "tips.slint";
+import { Line } from "rows.slint";
+import { AddSettingForm, CustomSettingRow, SourceGlyph, SourceView } from "custom-settings.slint";
 
-/// One line of the Graphics page: a group heading, a sentence over an untested group, an option,
-/// one of the person's own settings, or the line that opens the form for one.
-export enum GraphicsRowKind { heading, note, option, custom, custom-add }
+/// One line of the Graphics tab: a heading, an option, one of the person's own settings, or the
+/// row that opens the form for one.
+export enum GraphicsRowKind { heading, option, custom, custom-add }
 
-/// The form that stands in the preset card's place.
+/// A group of larp's settings, and the row its first heading stands in.
+export struct SettingGroupView {
+    name: string,
+    row: int,
+}
+
+/// The form that stands in the title's place.
 export enum PresetFormKind { none, save, rename, export-path, import-path }
 
 /// The control an option's row shows; `none` for a row the Proton page's switches own.
@@ -24,8 +34,14 @@ export enum GraphicsControlKind { none, switch, picker, slider, button }
 export struct GraphicsRowView {
     kind: GraphicsRowKind,
     label: string,
-    /// The quiet line under the label: where its value comes from, and "next start".
-    line: string,
+    /// The group the row stands in.
+    group: string,
+    /// What the option does and where its value comes from; for a heading, what stands beside it.
+    tip: string,
+    /// Where its value comes from, for the glyph beside the label.
+    source: SourceView,
+    /// The game runs, and takes a change of this option only at its next start.
+    next-start: bool,
     /// Why the person's change to this option cannot be used.
     problem: string,
     /// The option's name in the table of settings.
@@ -166,8 +182,7 @@ export component ListView inherits Rectangle {
     }
 }
 
-/// The switch of a Graphics row: the Settings switch, in pink with a mark when the person changed
-/// its value. The row around it takes the click that flips it, so the control itself stays clear of
+/// The switch of a Graphics row: the Settings switch, in pink when the person changed its value. The row around it takes the click that flips it, so the control itself stays clear of
 /// the undo column.
 component GraphicsSwitch inherits Control {
     in property <bool> on;
@@ -179,31 +194,17 @@ component GraphicsSwitch inherits Control {
     private property <bool> lit: root.has-hover || root.row-hover;
     private property <bool> held: root.pressed || root.row-pressed;
 
-    width: 50 * Size.px;
-    height: 30 * Size.px;
+    width: 40 * Size.px;
+    height: 28 * Size.px;
     ring-x: box.x;
     ring-y: box.y;
     ring-width: box.width;
     ring-height: box.height;
+    ring-gap: 2 * Size.px;
     ring-radius: 4 * Size.px;
     accessible-role: switch;
     accessible-checkable: true;
     accessible-checked: root.on;
-
-    if root.changed-row: Text {
-        x: 0px;
-        y: box.y + round((box.height - self.height) / (2 * Size.px)) * Size.px;
-        width: 8 * Size.px;
-        height: 22 * Size.px;
-        // PLACEHOLDER(copy): the mark beside a control whose value the person changed.
-        text: "*";
-        color: Theme.pink;
-        font-size: 14 * Size.px;
-        font-weight: 600;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
 
     box := Rectangle {
         x: parent.width - self.width;
@@ -305,12 +306,12 @@ component GraphicsPicker inherits Control {
 
     width: root.control-width;
     // With its ring, no higher than the lowest row.
-    height: 30 * Size.px;
+    height: 28 * Size.px;
     ring-x: 0px;
-    ring-y: 0px;
+    ring-y: 1 * Size.px;
     ring-width: self.width;
-    ring-height: self.height;
-    ring-gap: 2 * Size.px;
+    ring-height: self.height - 2 * Size.px;
+    ring-gap: 0px;
     accessible-role: combobox;
     accessible-value: root.value;
     accessible-action-increment => { root.step(1); }
@@ -359,7 +360,7 @@ component GraphicsPicker inherits Control {
         y: 0;
         width: parent.width - 2 * self.x;
         height: root.height;
-        text: root.value + (root.changed-row ? " *" : "");
+        text: root.value;
         color: root.changed-row ? Theme.pink : Theme.white;
         animate color { duration: Motion.duration; easing: Motion.easing; }
         full-size: 15 * Size.px;
@@ -441,12 +442,12 @@ component GraphicsSlider inherits Control {
 
     width: root.control-width;
     // With its ring, no higher than the lowest row.
-    height: 30 * Size.px;
+    height: 28 * Size.px;
     ring-x: 0px;
-    ring-y: 0px;
+    ring-y: 1 * Size.px;
     ring-width: self.width;
-    ring-height: self.height;
-    ring-gap: 2 * Size.px;
+    ring-height: self.height - 2 * Size.px;
+    ring-gap: 0px;
     accessible-role: slider;
     accessible-value: root.value;
     accessible-action-increment => { root.step(1); }
@@ -518,7 +519,7 @@ component GraphicsSlider inherits Control {
         y: 0;
         width: root.column;
         height: parent.height;
-        text: root.value + (root.changed-row ? " *" : "");
+        text: root.value;
         color: root.changed-row ? Theme.pink : Theme.white;
         animate color { duration: Motion.duration; easing: Motion.easing; }
         full-size: 15 * Size.px;
@@ -659,47 +660,127 @@ component GraphicsRow inherits Rectangle {
             && x >= root.undo-x && x < root.undo-x + root.arrow-touch;
     }
 
-    // A heading stands closer to its own rows than to the rows above it; the first one starts
-    // just under the card.
-    height: root.item.kind == GraphicsRowKind.option ? option.height
-        : root.item.kind == GraphicsRowKind.custom ? custom-row.height
-        : root.item.kind == GraphicsRowKind.custom-add ? custom-add.height
-        : words-text.y + words-text.preferred-height + 6 * Size.px;
+    private property <bool> heads: self.item.kind == GraphicsRowKind.heading;
+    /// The row's one line, and where what stands under it begins.
+    private property <length> line-height: max(Size.at(30, 32), words.preferred-height + 6 * Size.px);
+    private property <length> words-room: max(0px, self.width - self.control-room - self.marks-room);
+    private property <length> marks-room: (self.item.source == SourceView.none ? 0px : 20 * Size.px)
+        + (self.item.next-start ? 20 * Size.px : 0px);
 
-    words-text := Text {
-        visible: root.item.kind == GraphicsRowKind.heading
-            || root.item.kind == GraphicsRowKind.note;
+    // A heading stands closer to its own rows than to the rows above it; the first one starts
+    // just under the groups.
+    height: root.heads ? heading.y + heading.height + 3 * Size.px
+        : root.item.kind == GraphicsRowKind.custom ? custom-row.height
+        : root.line-height + (problem.visible ? problem.preferred-height + 6 * Size.px : 0px);
+
+    heading := Text {
+        visible: root.heads;
         x: 0;
-        y: root.item.kind == GraphicsRowKind.heading
-            ? (root.index == 0 ? 4 * Size.px : 18 * Size.px) : 0px;
-        width: parent.width;
+        y: root.index == 0 ? 2 * Size.px : 14 * Size.px;
+        width: min(self.preferred-width, parent.width);
+        height: 18 * Size.px;
+        text: root.item.label;
+        color: Theme.pink;
+        font-family: Theme.display-font;
+        font-size: Size.at(11, 12);
+        font-weight: 500;
+        letter-spacing: 0.12 * self.font-size;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    if root.heads && root.item.tip != "": Glyph {
+        x: heading.x + heading.width + 10 * Size.px;
+        y: heading.y + (heading.height - self.height) / 2;
+        size: 12 * Size.px;
+        path: Glyphs.alert;
+        tint: Theme.error;
+    }
+
+    if root.heads && root.item.tip != "": Text {
+        x: heading.x + heading.width + 27 * Size.px;
+        y: heading.y;
+        height: heading.height;
+        text: root.item.tip;
+        color: Theme.body;
+        font-size: Size.at(11, 12);
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+    }
+
+    words := Text {
+        visible: root.item.kind == GraphicsRowKind.option
+            || root.item.kind == GraphicsRowKind.custom-add;
+        x: 0;
+        y: round((root.line-height - self.height) / (2 * Size.px)) * Size.px;
+        width: min(ceil(self.preferred-width / 1px) * 1px, root.words-room);
         height: self.preferred-height;
         text: root.item.label;
-        color: root.item.kind == GraphicsRowKind.heading ? Theme.pink : Theme.body;
-        font-family: root.item.kind == GraphicsRowKind.heading ? Theme.display-font : Theme.text-font;
-        font-size: Size.at(11, 12);
-        font-weight: root.item.kind == GraphicsRowKind.heading ? 500 : 400;
-        letter-spacing: root.item.kind == GraphicsRowKind.heading
-            ? 0.12 * self.font-size : Theme.dashes(self.text);
+        color: Theme.white;
+        font-size: Size.at(13, 14);
+        font-weight: 500;
+        line-height-factor: 17 / 16.8;
+        letter-spacing: Theme.dashes(self.text);
         wrap: word-wrap;
     }
 
-    option := Row {
+    source := SourceGlyph {
+        visible: words.visible && root.item.source != SourceView.none;
+        x: words.width + 7 * Size.px;
+        y: (root.line-height - self.height) / 2;
+        source: root.item.source;
+    }
+
+    if words.visible && root.item.next-start: StateGlyph {
+        x: words.width + 7 * Size.px + (root.item.source == SourceView.none ? 0px : 20 * Size.px);
+        y: (root.line-height - self.height) / 2;
+        size: 13 * Size.px;
+        glyph: Glyphs.restart;
+        tint: Theme.body;
+        name: "Counts from the next start.";
+        tip: self.name;
+    }
+
+    // What the row does and where its value comes from, under its words.
+    words-touch := TouchArea {
+        visible: words.visible;
+        x: 0;
+        y: 0;
+        width: words.width + (root.item.source == SourceView.none ? 0px : 24 * Size.px);
+        height: root.line-height;
+
+        TipAsk {
+            text: root.item.tip;
+            pointed: words-touch.has-hover || root.pointed;
+            pressed: words-touch.pressed;
+        }
+    }
+
+    problem := Line {
+        visible: root.item.kind == GraphicsRowKind.option && self.text != "";
+        x: 0;
+        y: root.line-height;
+        width: parent.width;
+        height: self.visible ? self.preferred-height : 0px;
+        text: root.item.problem;
+        color: Theme.error;
+    }
+
+    Hairline {
+        visible: !root.item.last && !root.heads && root.item.kind != GraphicsRowKind.custom;
+        y: parent.height - self.height;
+        strength: 14%;
+    }
+
+    /// The pointer is on the words of a row that is a switch as a whole.
+    private property <bool> pointed;
+
+    option := Rectangle {
         visible: root.item.kind == GraphicsRowKind.option;
         x: 0;
         y: 0;
         width: parent.width;
-        label: root.item.label;
-        line: root.item.line;
-        problem: root.item.problem;
-        least-height: Size.at(38, 40);
-        pad: 6 * Size.px;
-        words-gap: 1 * Size.px;
-        label-weight: 600;
-        line-size: Size.at(11, 12);
-        snug: true;
-        controls-width: root.control-room;
-        last: root.item.last;
+        height: root.line-height;
 
         if root.item.control == GraphicsControlKind.switch: Rectangle {
             x: 0;
@@ -716,6 +797,10 @@ component GraphicsRow inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 mouse-cursor: pointer;
+                property <bool> on-words: self.has-hover && self.mouse-x < words-touch.width;
+                changed on-words => {
+                    root.pointed = self.on-words;
+                }
                 clicked => {
                     if (!root.in-undo-column(self.mouse-x) && !root.in-undo-column(self.pressed-x)) {
                         Press.by-pointer = true;
@@ -729,6 +814,11 @@ component GraphicsRow inherits Rectangle {
                 x: parent.width - self.width;
                 y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
                 name: root.item.label;
+                tip: root.item.tip;
+                tip-x: -self.x;
+                tip-y: -self.y;
+                tip-width: words-touch.width;
+                tip-height: root.line-height;
                 on: root.item.on;
                 changed-row: root.item.changed;
                 row-hover: row-touch.has-hover && !root.in-undo-column(row-touch.mouse-x);
@@ -751,6 +841,11 @@ component GraphicsRow inherits Rectangle {
             x: parent.width - self.width;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             name: root.item.label;
+            tip: root.item.tip;
+            tip-x: -self.x;
+            tip-y: -self.y;
+            tip-width: words-touch.width;
+            tip-height: root.line-height;
             value: root.item.value;
             changed-row: root.item.changed;
             chosen: root.item.chosen;
@@ -777,6 +872,11 @@ component GraphicsRow inherits Rectangle {
             x: parent.width - self.width;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             name: root.item.label;
+            tip: root.item.tip;
+            tip-x: -self.x;
+            tip-y: -self.y;
+            tip-width: words-touch.width;
+            tip-height: root.line-height;
             value: root.item.value;
             changed-row: root.item.changed;
             pick-table: root.item.pick-table;
@@ -811,14 +911,14 @@ component GraphicsRow inherits Rectangle {
             font-weight: 500;
         }
 
-        proton-link := TextButton {
+        proton-link := IconButton {
             visible: root.item.proton;
-            x: parent.width - self.width;
+            enabled: root.item.proton;
+            x: parent.width - self.width + 8 * Size.px;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            // PLACEHOLDER(copy): the link on a row the Proton page's switches own.
-            text: "PROTON PAGE";
-            // PLACEHOLDER(copy): what a screen reader calls that link.
-            name: "Open the Proton page";
+            height: 28 * Size.px;
+            glyph: Glyphs.proton;
+            name: "Open Proton";
             wanted: (root.wanted || root.wants-control) && root.item.proton;
             activated => {
                 root.open-proton();
@@ -858,15 +958,17 @@ component GraphicsRow inherits Rectangle {
         y: 0;
         width: parent.width;
         label: root.item.label;
-        line: root.item.line;
+        tip: root.item.tip;
+        source: root.item.source;
         left-out: root.item.left_out;
         value: root.item.value;
         dimmed: root.item.dimmed;
         locked: root.locked;
         last: root.item.last;
         refusal: root.row_refusal != "" ? root.row_refusal : root.item.problem;
-        wanted: root.wanted || root.wants-control;
-        secondary-wanted: root.undo-wanted || root.wants-undo;
+        // Hidden on every other row, whose own control the keyboard is meant for.
+        wanted: self.visible && (root.wanted || root.wants-control);
+        secondary-wanted: self.visible && (root.undo-wanted || root.wants-undo);
         submit(value) => {
             root.set-custom-value(root.item.name, value);
         }
@@ -891,39 +993,22 @@ component GraphicsRow inherits Rectangle {
         }
     }
 
-    custom-add := Row {
-        visible: root.item.kind == GraphicsRowKind.custom-add;
-        x: 0;
-        y: 0;
-        width: parent.width;
-        label: root.item.label;
-        line: "";
-        problem: "";
-        least-height: Size.at(38, 40);
-        pad: 6 * Size.px;
-        label-weight: 400;
-        line-size: Size.at(11, 12);
-        snug: true;
-        controls-width: add-setting.width + 16 * Size.px;
-        last: root.item.last;
-
-        add-setting := TextButton {
-            x: parent.width - self.width;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            // PLACEHOLDER(copy): the button that opens the form for a setting of larp's.
-            text: "ADD SETTING";
-            // PLACEHOLDER(copy): what a screen reader calls the button that adds a setting.
-            name: "Add setting";
-            wanted: root.wanted || root.wants-control;
-            activated => {
-                root.open-custom-form();
-            }
-            came => {
-                root.arrived(false);
-            }
-            keyboard-left => {
-                root.focus-left();
-            }
+    if root.item.kind == GraphicsRowKind.custom-add: IconButton {
+        x: parent.width - self.width + 8 * Size.px;
+        y: round((root.line-height - self.height) / (2 * Size.px)) * Size.px;
+        height: 28 * Size.px;
+        glyph: Glyphs.add;
+        name: "Add setting";
+        tip: root.item.tip;
+        wanted: root.wanted || root.wants-control;
+        activated => {
+            root.open-custom-form();
+        }
+        came => {
+            root.arrived(false);
+        }
+        keyboard-left => {
+            root.focus-left();
         }
     }
 }
@@ -938,7 +1023,7 @@ component NameForm inherits FocusScope {
     callback closed();
 
     enabled: false;
-    height: 46 * Size.px
+    height: 36 * Size.px
         + (root.problem != "" ? 4 * Size.px + problems.preferred-height : 0px);
 
     key-pressed(event) => {
@@ -951,15 +1036,14 @@ component NameForm inherits FocusScope {
     }
 
     fields := HorizontalLayout {
-        x: 14 * Size.px;
-        y: 10 * Size.px;
-        width: parent.width - 28 * Size.px;
+        x: 0;
+        y: 4 * Size.px;
+        width: parent.width;
         height: 26 * Size.px;
         spacing: 10 * Size.px;
 
         name := Field {
             horizontal-stretch: 1;
-            // PLACEHOLDER(copy): what a screen reader calls the preset name field.
             name: "Preset name";
             initial: root.initial;
             accepted => {
@@ -972,7 +1056,6 @@ component NameForm inherits FocusScope {
         }
 
         TextButton {
-            // PLACEHOLDER(copy): the button that saves the preset name.
             text: "SAVE";
             name: "Save preset";
             activated => {
@@ -981,7 +1064,6 @@ component NameForm inherits FocusScope {
         }
 
         TextButton {
-            // PLACEHOLDER(copy): the button that closes the preset form without saving.
             text: "CANCEL";
             name: "Cancel";
             activated => {
@@ -991,9 +1073,9 @@ component NameForm inherits FocusScope {
     }
 
     problems := VerticalLayout {
-        x: 14 * Size.px;
+        x: 0;
         y: fields.y + fields.height + 4 * Size.px;
-        width: parent.width - 28 * Size.px;
+        width: parent.width;
         height: self.preferred-height;
 
         if root.problem != "": Line {
@@ -1018,7 +1100,7 @@ component PathForm inherits FocusScope {
     callback closed();
 
     enabled: false;
-    height: 25 * Size.px + Size.at(26, 30) + why-line.preferred-height;
+    height: 12 * Size.px + Size.at(26, 30) + why-line.preferred-height;
 
     key-pressed(event) => {
         if (event.text == Key.Escape) {
@@ -1030,13 +1112,11 @@ component PathForm inherits FocusScope {
     }
 
     entry := PathEntry {
-        x: 14 * Size.px;
-        y: 10 * Size.px;
-        width: parent.width - 28 * Size.px;
+        x: 0;
+        y: 4 * Size.px;
+        width: parent.width;
         height: Size.at(26, 30);
-        // PLACEHOLDER(copy): what a screen reader calls the button that reopens the dialog.
         name: "Choose settings file";
-        // PLACEHOLDER(copy): what a screen reader calls the box to type the path in.
         box-name: "Settings file path";
         empty: true;
         typing: true;
@@ -1055,45 +1135,145 @@ component PathForm inherits FocusScope {
     }
 
     why-line := Line {
-        x: 14 * Size.px;
+        x: 0;
         y: entry.y + entry.height + 5 * Size.px;
-        width: parent.width - 28 * Size.px;
+        width: parent.width;
         height: self.preferred-height;
         text: root.why;
     }
 }
 
-/// Graphics: the preset on its fixed card, and under it larp's settings that scroll.
+/// The name of one group. Only the shown one is a stop of the keyboard, whose arrows then go from
+/// group to group.
+component GroupChip inherits Control {
+    in property <bool> shown;
+
+    width: words.preferred-width + 12 * Size.px;
+    height: 28 * Size.px;
+    ring-gap: 0px;
+    tab-stop: self.shown;
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.shown;
+
+    words := Text {
+        text: root.name;
+        color: root.has-hover ? Theme.error : root.shown ? Theme.white : Theme.body;
+        font-size: Size.at(12, 13);
+        font-weight: root.shown ? 600 : 400;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    Rectangle {
+        visible: root.shown;
+        x: 6 * Size.px;
+        y: parent.height - self.height - 1 * Size.px;
+        width: parent.width - 12 * Size.px;
+        height: 2 * Size.px;
+        background: Theme.pink;
+    }
+}
+
+/// The groups in one row, which moves so that the shown one is in view where not all of them fit.
+component GroupChips inherits FocusScope {
+    in property <[SettingGroupView]> groups;
+    in property <string> shown;
+    private property <int> at: -1;
+    private property <bool> stepping;
+
+    callback picked(group: SettingGroupView);
+
+    enabled: false;
+    height: 30 * Size.px;
+    key-pressed(event) => {
+        if (event.text == Key.RightArrow && self.at >= 0 && self.at < self.groups.length - 1) {
+            self.stepping = true;
+            root.picked(self.groups[self.at + 1]);
+            return accept;
+        }
+        if (event.text == Key.LeftArrow && self.at > 0) {
+            self.stepping = true;
+            root.picked(self.groups[self.at - 1]);
+            return accept;
+        }
+        reject
+    }
+
+    box := Flickable {
+        x: -6 * Size.px;
+        width: parent.width + 12 * Size.px;
+        height: 28 * Size.px;
+        content-width: row.preferred-width;
+        content-height: self.height;
+        interactive: self.content-width > self.width;
+
+        row := HorizontalLayout {
+            x: 0;
+            width: self.preferred-width;
+            height: 28 * Size.px;
+            accessible-role: tab-list;
+            accessible-label: "Groups";
+
+            for group[index] in root.groups: GroupChip {
+                name: group.name;
+                shown: group.name == root.shown;
+                changed shown => {
+                    if (self.shown) {
+                        root.at = index;
+                        box.content-x = -clamp(self.x - (box.width - self.width) / 2, 0px,
+                            max(0px, box.content-width - box.width));
+                        if (root.stepping) {
+                            root.stepping = false;
+                            Press.by-pointer = false;
+                            self.take-focus();
+                        }
+                    }
+                }
+                init => {
+                    if (self.shown) {
+                        root.at = index;
+                    }
+                }
+                activated => {
+                    root.picked(group);
+                }
+            }
+        }
+    }
+
+    Hairline {
+        y: parent.height - self.height;
+        strength: 26%;
+    }
+}
+
+/// Graphics: the preset as the title, and under it larp's settings that scroll.
 export component GraphicsSection inherits Rectangle {
     /// The section is in front: its rows start over at their top when it comes back.
     in property <bool> in-front;
     in property <[GraphicsRowView]> rows;
-    /// Two texts for the widths of the value columns: every value a picker can show, with its
-    /// changed mark, one to a line, and the same for the sliders.
+    in property <[SettingGroupView]> groups;
+    /// Two texts for the widths of the value columns: every value a picker can show, one to a
+    /// line, and the same for the sliders.
     in property <[string]> values;
-    in property <string> preset;
-    /// The shown preset name cut for a line shortened in its middle: its beginning and the end
-    /// that stays whole.
-    in property <string> preset-start;
-    in property <string> preset-end;
     /// The chosen preset is the person's own, by name.
     in property <string> own-name;
     in property <bool> own-preset;
     /// Single changes over the chosen preset are open.
     in property <bool> has-changes;
-    /// The settings cannot be opened now: the card's actions are off.
+    /// The settings cannot be opened now: what changes the preset is off.
     in property <bool> locked;
-    in property <string> reason;
-    in property <string> sets;
-    in property <bool> recommended-enabled;
-    in property <string> recommended-problem;
-    /// The form that stands in the card's place.
+    /// Something differs from what SixStar recommends.
+    in property <bool> resettable;
+    in property <string> reset-problem;
+    /// The form that stands in the title's place.
     in property <PresetFormKind> form;
     in property <string> form-name;
     /// A refusal beside the name field, or why no desktop dialog opened; the unsaved sentence is
     /// added beside it.
     in property <string> form-problem;
-    /// The sentence under the card about the last export or import.
+    /// The sentence under the title about the last export or import.
     in property <string> notice;
     in property <bool> notice-failed;
     /// The form for a setting of larp's is open, and why its boxes refused the last try.
@@ -1108,7 +1288,7 @@ export component GraphicsSection inherits Rectangle {
     /// The ADD SETTING row from the last rows given.
     in property <int> add-row: -1;
 
-    callback recommended();
+    callback reset();
     callback hand-back();
     callback set-graphics(name: string, value: string);
     callback undo-graphics(name: string);
@@ -1132,28 +1312,14 @@ export component GraphicsSection inherits Rectangle {
     callback import-path(text: string);
 
     private property <length> ring-room: 6 * Size.px;
-    /// The name does not fit its line at its size: it is cut in its middle.
-    private property <bool> name-split: root.preset-start != ""
-        && name-measure.preferred-width > root.card-text-width + 0.5px;
-    /// The keyboard is on one of the card's actions.
-    private property <bool> keyed: !root.form-open && (
-        save-button.has-ring || update-button.has-ring || rename-button.has-ring
-        || delete-button.has-ring || back.has-ring || import-button.has-ring
-        || export-button.has-ring);
-    /// The whole preset name while the pointer is on the name or the keyboard is on its card.
-    private property <Unfolding> unfolding: {
-        path: root.name-split && (name-hover.has-hover || root.keyed) ? root.preset : "",
-        note: "",
-        by-pointer: name-hover.has-hover,
-        ring: !name-hover.has-hover,
-        x: 14 * Size.px,
-        y: panel.y + panel.height + 12 * Size.px,
-        width: max(0px, root.width - 28 * Size.px),
-        pad-x: 14 * Size.px,
-        pad-y: 8 * Size.px,
-        keep-top: panel.y + 28 * Size.px,
-        keep-bottom: panel.y + 28 * Size.px + name-measure.preferred-height,
-    };
+    /// The group of the first row in view, which its chip marks; or the one a chip was pressed
+    /// for, as long as the list stands where that press left it: the last groups are too short to
+    /// reach the top.
+    private property <string> top-group;
+    private property <string> pressed-group;
+    private property <length> pressed-at;
+    private property <string> shown-group: self.pressed-group != ""
+        && abs(self.pressed-at - list.content-y) < 1px ? self.pressed-group : self.top-group;
     /// How wide each chevron takes a click, how far inside that it is drawn, and the gap between a
     /// picker's parts.
     private property <length> arrow-touch: 32 * Size.px;
@@ -1203,56 +1369,9 @@ export component GraphicsSection inherits Rectangle {
     private property <bool> pending-undo: false;
     private property <PresetFormKind> last-form: PresetFormKind.none;
     private property <bool> form-open: root.form != PresetFormKind.none;
-    private property <bool> narrow-own: root.own-preset && root.width < 470 * Size.px;
-    /// The boxed actions: 24 px high, at least 8 px from each neighbour, and one gap along and
-    /// between their rows.
-    private property <length> action-gap: 10 * Size.px;
-    private property <length> action-height: 24 * Size.px;
-    private property <length> action-inset: 14 * Size.px;
-    private property <length> own-row1-y:
-        root.narrow-own ? root.text-bottom + root.action-gap : root.action-gap;
-    private property <length> own-row2-y:
-        root.own-row1-y + root.action-height + root.action-gap;
-    private property <length> listed-row1-y: root.action-gap;
-    private property <length> listed-row2-y:
-        root.listed-row1-y + root.action-height + root.action-gap;
-    private property <length> listed-export-y:
-        root.listed-row2-y + root.action-height + root.action-gap;
-    private property <length> actions-bottom: root.own-preset
-        ? root.own-row2-y + root.action-height
-        : root.listed-export-y + root.action-height;
-    private property <length> own-row1-width:
-        save-button.width
-            + (root.has-changes ? root.action-gap + update-button.width : 0px)
-            + root.action-gap + rename-button.width + root.action-gap + delete-button.width;
-    private property <length> own-row2-width:
-        back.width + root.action-gap + import-button.width
-            + root.action-gap + export-button.width;
-    private property <length> action-column: root.own-preset
-        ? max(root.own-row1-width, root.own-row2-width)
-        : max(save-button.width, back.width,
-            import-button.width + root.action-gap + export-button.width);
-    private property <length> card-text-width:
-        max(0px, self.width - 28 * Size.px
-            - (root.narrow-own ? 0px : root.action-column + root.action-gap));
-    /// Where the card's text ends: its reason and what it sets, as Play says them.
-    private property <length> text-bottom: max(name.y + name.height,
-        max(reason-text.y + reason-text.height, sets-text.y + sets-text.height));
-    private property <length> card-height: max(root.text-bottom, root.actions-bottom)
-        + (root.recommended-problem != ""
-            ? 6 * Size.px + problem-line.preferred-height : 0px)
-        + root.action-gap;
-    private property <length> form-height: root.form == PresetFormKind.save
-            || root.form == PresetFormKind.rename
-        ? 46 * Size.px
-            + (root.form-problem != ""
-                ? 4 * Size.px + form-problem-measure.preferred-height : 0px)
-        : 25 * Size.px + Size.at(26, 30)
-            + (root.form-problem != "" ? form-problem-measure.preferred-height : 0px);
-    private property <length> list-top: panel.y + panel.height
-        + (root.notice != "" && !root.form-open
-            ? 4 * Size.px + notice-line.preferred-height : 0px)
-        + Size.at(8, 12);
+    /// The title's buttons stand side by side, 34 px from one to the next.
+    private property <length> step: 34 * Size.px;
+    private property <length> list-top: chips.y + chips.height + Size.at(2, 4);
     private property <int> revealed-serial: 0;
     /// The height the form for a setting of larp's takes under the list.
     private property <length> add-form-height: 80 * Size.px
@@ -1283,31 +1402,6 @@ export component GraphicsSection inherits Rectangle {
         root.aim-stop(root.reveal-row, false);
     }
 
-    // The width and height a form's problem sentence takes, measured and never drawn.
-    form-problem-measure := Text {
-        visible: false;
-        x: 0;
-        y: 0;
-        width: root.width - 28 * Size.px;
-        height: self.preferred-height;
-        text: root.form-problem;
-        font-size: Size.at(12, 13);
-        line-height-factor: 17 / 15.6;
-        letter-spacing: Theme.dashes(self.text);
-        wrap: word-wrap;
-    }
-
-    // The preset name's width and line height at the size it is drawn, measured and never drawn.
-    name-measure := Text {
-        visible: false;
-        text: root.preset;
-        font-size: Size.at(18, 20);
-        font-weight: 500;
-        line-height-factor: 0.99;
-        letter-spacing: Theme.dashes(self.text);
-        accessible-role: none;
-    }
-
     // Every value a control can show, measured and never drawn: the widest line sets the width of
     // its column, so that a column and the arrows stand still while a value changes.
     picker-values := Text {
@@ -1328,158 +1422,50 @@ export component GraphicsSection inherits Rectangle {
         accessible-role: none;
     }
 
-    panel := Rectangle {
+    // The preset is the tab's title. Its buttons end in the reset button, whose place stays free
+    // while it is gone; the ones for a preset of the person's own stand before the others.
+    title := Rectangle {
         x: 0;
-        y: Size.at(8, 12);
+        y: 0;
         width: parent.width;
-        height: root.form-open ? root.form-height : root.card-height;
-        background: Theme.card.with-alpha(86%);
-        border-width: Size.edge;
-        border-color: Theme.white.with-alpha(14%);
-        border-radius: 2 * Size.px;
+        height: root.form-open ? form-box.height : 36 * Size.px;
 
         card-content := Rectangle {
             visible: !root.form-open;
             x: 0;
             y: 0;
             width: parent.width;
-            height: parent.height;
+            height: 32 * Size.px;
 
-            small := Text {
-                x: 14 * Size.px;
-                y: 10 * Size.px;
-                width: root.card-text-width;
-                height: 18 * Size.px;
-                // PLACEHOLDER(copy): the small word over the preset's name on the Graphics card.
-                text: "PRESET";
-                color: Theme.body;
-                font-family: Theme.display-font;
-                font-size: Size.at(11, 12);
-                font-weight: 500;
-                letter-spacing: 0.12 * self.font-size;
+            PresetStepper {
+                x: 0;
+                y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+                width: min(Size.at(230, 290), (root.own-preset
+                    ? (root.has-changes ? update-button.x : save-button.x) : save-button.x)
+                    - 8 * Size.px);
+                arrow-size: Size.at(26, 28);
+                full-size: Size.at(16, 18);
+                least-size: Size.at(13, 14);
             }
 
-            // The preset's name: whole when it fits, otherwise cut in its middle, keeping its end.
-            name := Rectangle {
-                x: 14 * Size.px;
-                y: 28 * Size.px;
-                width: root.card-text-width;
-                height: name-measure.preferred-height;
-                accessible-role: text;
-                accessible-label: root.preset;
-
-                if !root.name-split: Text {
-                    x: 0;
-                    y: 0;
-                    width: parent.width;
-                    height: parent.height;
-                    text: root.preset;
-                    color: Theme.white;
-                    font-size: Size.at(18, 20);
-                    font-weight: 500;
-                    // A text's height is rounded up to a whole pixel, and one of exactly 24
-                    // comes out as 25 at some display scales. This one and those of the two
-                    // lines under it stay just below a whole pixel, or the list would stand
-                    // lower there.
-                    line-height-factor: 0.99;
-                    letter-spacing: Theme.dashes(self.text);
-                    overflow: elide;
-                    accessible-role: none;
-                }
-
-                if root.name-split: HorizontalLayout {
-                    x: 0;
-                    y: 0;
-                    width: parent.width;
-                    height: parent.height;
-                    spacing: 0;
-
-                    Text {
-                        horizontal-stretch: 1;
-                        height: name-measure.preferred-height;
-                        text: root.preset-start;
-                        color: Theme.white;
-                        font-size: Size.at(18, 20);
-                        font-weight: 500;
-                        line-height-factor: 0.99;
-                        letter-spacing: Theme.dashes(self.text);
-                        overflow: elide;
-                        accessible-role: none;
-                    }
-
-                    Text {
-                        horizontal-stretch: 0;
-                        height: name-measure.preferred-height;
-                        text: root.preset-end;
-                        color: Theme.white;
-                        font-size: Size.at(18, 20);
-                        font-weight: 500;
-                        line-height-factor: 0.99;
-                        letter-spacing: Theme.dashes(self.text);
-                        accessible-role: none;
-                    }
-                }
-            }
-
-            name-hover := TouchArea {
-                x: 14 * Size.px;
-                y: 28 * Size.px;
-                width: root.card-text-width;
-                height: name-measure.preferred-height;
-            }
-
-            reason-text := Text {
-                visible: self.text != "";
-                x: 14 * Size.px;
-                y: max(53 * Size.px, name.y + name.height + 2 * Size.px);
-                width: root.card-text-width;
-                height: self.text == "" ? 0px : self.preferred-height;
-                text: root.reason;
-                color: Theme.body;
-                font-size: Size.at(11, 12);
-                line-height-factor: 1.17;
-                letter-spacing: Theme.dashes(self.text);
-                wrap: word-wrap;
-            }
-
-            sets-text := Text {
-                visible: self.text != "";
-                x: 14 * Size.px;
-                y: reason-text.y + reason-text.height + 1 * Size.px;
-                width: root.card-text-width;
-                height: self.text == "" ? 0px : self.preferred-height;
-                text: root.sets;
-                color: Theme.body;
-                font-size: Size.at(11, 12);
-                line-height-factor: 1.17;
-                letter-spacing: Theme.dashes(self.text);
-                wrap: word-wrap;
-            }
-
-            save-button := TextButton {
-                x: root.own-preset
-                    ? (root.has-changes ? update-button.x : rename-button.x)
-                        - root.action-gap - self.width
-                    : parent.width - self.width - root.action-inset;
-                y: root.own-preset ? root.own-row1-y : root.listed-row1-y;
+            save-button := IconButton {
+                x: (root.own-preset ? rename-button.x : import-button.x) - root.step;
+                y: 0;
                 enabled: !root.locked;
-                // PLACEHOLDER(copy): the button that saves the current settings as a preset.
-                text: "SAVE AS PRESET";
-                name: "Save as preset";
+                glyph: Glyphs.save-as;
+                name: "Save as new preset";
                 activated => {
                     root.save-as-preset();
                 }
             }
 
-            update-button := TextButton {
+            update-button := IconButton {
                 visible: root.own-preset && root.has-changes;
-                enabled: !root.locked;
-                x: rename-button.x - root.action-gap - self.width;
-                y: root.own-row1-y;
-                // PLACEHOLDER(copy): the button that saves the current settings into the chosen
-                // preset.
-                text: "UPDATE";
-                name: "Update preset";
+                enabled: self.visible && !root.locked;
+                x: save-button.x - root.step;
+                y: 0;
+                glyph: Glyphs.save;
+                name: "Save to this preset";
                 activated => {
                     root.update-preset();
                 }
@@ -1490,26 +1476,24 @@ export component GraphicsSection inherits Rectangle {
                 }
             }
 
-            rename-button := TextButton {
+            rename-button := IconButton {
                 visible: root.own-preset;
-                enabled: !root.locked;
-                x: delete-button.x - root.action-gap - self.width;
-                y: root.own-row1-y;
-                // PLACEHOLDER(copy): the button that renames the chosen preset.
-                text: "RENAME";
+                enabled: root.own-preset && !root.locked;
+                x: delete-button.x - root.step;
+                y: 0;
+                glyph: Glyphs.edit;
                 name: "Rename preset";
                 activated => {
                     root.open-rename-preset();
                 }
             }
 
-            delete-button := TextButton {
+            delete-button := IconButton {
                 visible: root.own-preset;
                 enabled: root.own-preset && !root.locked;
-                x: parent.width - self.width - root.action-inset;
-                y: root.own-row1-y;
-                // PLACEHOLDER(copy): the button that asks to delete the chosen preset.
-                text: "DELETE";
+                x: import-button.x - root.step;
+                y: 0;
+                glyph: Glyphs.remove;
                 name: "Delete preset";
                 property <bool> asking: Question.asking == Asking.delete-preset;
                 changed asking => {
@@ -1528,16 +1512,37 @@ export component GraphicsSection inherits Rectangle {
                 }
             }
 
-            back := TextButton {
-                x: root.own-preset
-                    ? import-button.x - root.action-gap - self.width
-                    : parent.width - self.width - root.action-inset;
-                y: root.own-preset ? root.own-row2-y : root.listed-row2-y;
-                text: "BACK TO RECOMMENDED";
-                name: "Back to recommended";
-                enabled: root.recommended-enabled && !root.locked;
+            import-button := IconButton {
+                enabled: !root.locked;
+                x: export-button.x - root.step;
+                y: 0;
+                glyph: Glyphs.import;
+                name: "Import settings";
                 activated => {
-                    root.recommended();
+                    root.import-settings();
+                }
+            }
+
+            export-button := IconButton {
+                enabled: !root.locked;
+                x: back.x - root.step;
+                y: 0;
+                glyph: Glyphs.export;
+                name: "Export settings";
+                activated => {
+                    root.export-settings();
+                }
+            }
+
+            back := IconButton {
+                visible: root.resettable;
+                enabled: root.resettable && !root.locked;
+                x: parent.width - self.width;
+                y: 0;
+                glyph: Glyphs.reset;
+                name: "Reset to recommended";
+                activated => {
+                    root.reset();
                 }
                 changed enabled => {
                     if (!self.enabled && self.has-focus) {
@@ -1545,115 +1550,115 @@ export component GraphicsSection inherits Rectangle {
                     }
                 }
             }
-
-            import-button := TextButton {
-                enabled: !root.locked;
-                x: export-button.x - root.action-gap - self.width;
-                y: root.own-preset ? root.own-row2-y : root.listed-export-y;
-                // PLACEHOLDER(copy): the button that imports larp's settings file.
-                text: "IMPORT";
-                name: "Import settings";
-                activated => {
-                    root.import-settings();
-                }
-            }
-
-            export-button := TextButton {
-                enabled: !root.locked;
-                x: parent.width - self.width - root.action-inset;
-                y: root.own-preset ? root.own-row2-y : root.listed-export-y;
-                // PLACEHOLDER(copy): the button that exports larp's settings file.
-                text: "EXPORT";
-                name: "Export settings";
-                activated => {
-                    root.export-settings();
-                }
-            }
-
-            problem-line := Text {
-                visible: root.recommended-problem != "";
-                x: 14 * Size.px;
-                y: max(root.text-bottom, root.actions-bottom) + 6 * Size.px;
-                width: parent.width - 2 * self.x;
-                height: self.preferred-height;
-                text: root.recommended-problem;
-                color: Theme.error;
-                font-size: Size.at(12, 13);
-                line-height-factor: 17 / 15.6;
-                letter-spacing: Theme.dashes(self.text);
-                wrap: word-wrap;
-            }
         }
 
-        if root.form == PresetFormKind.save: NameForm {
+        Rectangle {
+            visible: !root.form-open;
+            y: parent.height - self.height;
+            height: 2 * Size.px;
+            background: Theme.fade(Theme.pink, 100%, 100%);
+        }
+
+        form-box := VerticalLayout {
             x: 0;
             y: 0;
             width: parent.width;
-            initial: "";
-            problem: root.form-problem;
-            submit(name) => {
-                root.submit-preset(name);
-            }
-            edited => {
-                root.preset-edited();
-            }
-            closed => {
-                root.close-preset-form();
-            }
-        }
+            height: self.preferred-height;
 
-        if root.form == PresetFormKind.rename: NameForm {
-            x: 0;
-            y: 0;
-            width: parent.width;
-            initial: root.form-name;
-            problem: root.form-problem;
-            submit(name) => {
-                root.submit-preset(name);
-            }
-            edited => {
-                root.preset-edited();
-            }
-            closed => {
-                root.close-preset-form();
-            }
-        }
-
-        if root.form == PresetFormKind.export-path
-            || root.form == PresetFormKind.import-path: PathForm {
-            x: 0;
-            y: 0;
-            width: parent.width;
-            why: root.form-problem;
-            in-front: root.in-front;
-            submit(text) => {
-                if root.form == PresetFormKind.export-path {
-                    root.export-path(text);
-                } else {
-                    root.import-path(text);
+            if root.form == PresetFormKind.save: NameForm {
+                initial: "";
+                problem: root.form-problem;
+                submit(name) => {
+                    root.submit-preset(name);
+                }
+                edited => {
+                    root.preset-edited();
+                }
+                closed => {
+                    root.close-preset-form();
                 }
             }
-            choose => {
-                if root.form == PresetFormKind.export-path {
-                    root.export-settings();
-                } else {
-                    root.import-settings();
+
+            if root.form == PresetFormKind.rename: NameForm {
+                initial: root.form-name;
+                problem: root.form-problem;
+                submit(name) => {
+                    root.submit-preset(name);
+                }
+                edited => {
+                    root.preset-edited();
+                }
+                closed => {
+                    root.close-preset-form();
                 }
             }
-            closed => {
-                root.close-preset-form();
+
+            if root.form == PresetFormKind.export-path
+                || root.form == PresetFormKind.import-path: PathForm {
+                why: root.form-problem;
+                in-front: root.in-front;
+                submit(text) => {
+                    if (root.form == PresetFormKind.export-path) {
+                        root.export-path(text);
+                    } else {
+                        root.import-path(text);
+                    }
+                }
+                choose => {
+                    if (root.form == PresetFormKind.export-path) {
+                        root.export-settings();
+                    } else {
+                        root.import-settings();
+                    }
+                }
+                closed => {
+                    root.close-preset-form();
+                }
             }
         }
     }
 
-    notice-line := Line {
-        visible: root.notice != "" && !root.form-open;
+    // What the preset looks like, what could go wrong with it, and what the last act said.
+    about := VerticalLayout {
         x: 0;
-        y: panel.y + panel.height + 4 * Size.px;
+        y: title.height + Size.at(4, 6);
         width: parent.width;
         height: self.preferred-height;
-        text: root.notice;
-        color: root.notice-failed ? Theme.error : Theme.body;
+        spacing: 3 * Size.px;
+
+        if MainView.profile-line != "": Line {
+            text: MainView.profile-line;
+        }
+
+        if MainView.profile-reason != "": PresetWarning {
+            text: MainView.profile-reason;
+        }
+
+        if MainView.profile-short != "": PresetWarning {
+            text: MainView.profile-short;
+            loud: true;
+        }
+
+        if root.reset-problem != "": Line {
+            text: root.reset-problem;
+            color: Theme.error;
+        }
+
+        if root.notice != "" && !root.form-open: Line {
+            text: root.notice;
+            color: root.notice-failed ? Theme.error : Theme.body;
+        }
+    }
+
+    chips := GroupChips {
+        x: 0;
+        y: about.y + about.height + (about.height > 0px ? Size.at(2, 4) : 0px);
+        width: parent.width;
+        groups: root.groups;
+        shown: root.shown-group;
+        picked(group) => {
+            root.jump-to(group.row, group.name);
+        }
     }
 
     FocusScope {
@@ -1708,6 +1713,20 @@ export component GraphicsSection inherits Rectangle {
                 width: root.width;
                 item: entry;
                 index: index;
+                // The row the line a little under the list's top goes through names the group.
+                property <length> top: self.absolute-position.y - list.absolute-position.y;
+                property <bool> leads: self.top <= 8 * Size.px && self.top + self.height > 8 * Size.px;
+                property <string> group: entry.group;
+                changed leads => {
+                    if (self.leads) {
+                        root.top-group = entry.group;
+                    }
+                }
+                changed group => {
+                    if (self.leads) {
+                        root.top-group = entry.group;
+                    }
+                }
                 wanted: index == root.wanted-row;
                 undo-wanted: index == root.wanted-undo-row;
                 handoff-name: root.handoff-name;
@@ -1824,18 +1843,20 @@ export component GraphicsSection inherits Rectangle {
         }
     }
 
-    // The whole preset name, under the card, while the pointer is on the name or the keyboard is
-    // on the card's actions.
-    if root.unfolding.path != "": WholePath {
-        unfolding: root.unfolding;
-        room-top: 0px;
-        room-bottom: root.height;
+    /// Brings the heading in `row` to the top of the list, or as near to it as the list's end
+    /// allows: coming from the end, the list stops as soon as all of the heading is in view.
+    function jump-to(row: int, name: string) {
+        list.ensure-row-visible(root.rows.length - 1, ScrollBehavior.instant);
+        list.ensure-row-visible(row, ScrollBehavior.instant);
+        root.pressed-group = name;
+        root.pressed-at = list.content-y;
     }
 
     changed in-front => {
         if (self.in-front) {
             list.to-top();
         }
+        root.pressed-group = "";
         root.wanted-row = -1;
         root.wanted-undo-row = -1;
         root.handoff-name = "";
@@ -1848,6 +1869,7 @@ export component GraphicsSection inherits Rectangle {
     }
 
     init => {
+        root.top-group = root.groups.length > 0 ? root.groups[0].name : "";
         root.maybe-reveal();
     }
 

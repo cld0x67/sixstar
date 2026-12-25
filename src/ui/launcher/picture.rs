@@ -5,7 +5,7 @@ use crate::engine::list::{List, Overrides, Setting};
 use crate::engine::preset::{self, Chosen, Computer, Launch, Picked};
 use crate::engine::state::Settings;
 use crate::engine::update::Updates;
-use crate::ui::screen::{Picture, Reason, Spot};
+use crate::ui::screen::{Picture, Reason, Recommended, Spot};
 use crate::ui::words;
 
 use super::{Worker, play};
@@ -21,6 +21,23 @@ pub(super) fn launch_of(
             .with_lists(|lists| preset::for_start(Some(lists.current()), computer, settings).1),
         None => preset::for_start(None, computer, settings).1,
     }
+}
+
+/// The preset the list recommends for the computer's card, whichever one the person chose; `None`
+/// where the card or its memory is unknown.
+fn recommended(list: &List, computer: &Computer) -> Option<Recommended> {
+    let picked = preset::pick(list, computer, None)?;
+    let preset::Reason::Card { name, video_memory } = &picked.reason else {
+        return None;
+    };
+    Some(Recommended {
+        profile: list
+            .presets
+            .iter()
+            .position(|preset| preset.id == picked.preset.id)?,
+        card: preset::model_name(name).to_owned(),
+        memory_gb: words::whole_gb(*video_memory),
+    })
 }
 
 impl Worker {
@@ -201,11 +218,11 @@ impl Worker {
                 own,
                 chosen: chosen_index,
                 reason,
+                recommended: recommended(list, computer),
                 line,
                 short,
                 frames,
                 advice,
-                computer: words::computer(computer),
             })
         })
         .flatten()

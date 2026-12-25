@@ -13,13 +13,14 @@ use crate::engine::update::LauncherOffer;
 use crate::markup::{
     AppWindow, BuildCardView, BuildsView, ChangedRowView, FolderBoxView, FolderView,
     GraphicsControlKind, GraphicsRowKind, GraphicsRowView, LauncherOfferView, PageView, PartView,
-    PresetFormKind, SectionView, SettingsView, SourcesView, SpotView, VariableView,
+    PresetFormKind, SectionView, SettingGroupView, SettingsView, SourceView, SourcesView, SpotView,
+    VariableView,
 };
 use crate::ui::launcher::lists::{self, RefusalField};
 use crate::ui::screen::{
     BuildCard, BuildRef, BuildSource, BuildWork, Builds, ChangesQuestion, Event, FolderBox,
-    GraphicsControl, GraphicsForm, GraphicsKind, LauncherAction, More, NewLauncher, Page, Platform,
-    Progress, ProtonSwitch, Screen, Section, SettingFile, Spot, Variable,
+    GraphicsControl, GraphicsForm, GraphicsKind, LauncherAction, NewLauncher, Page, Platform,
+    Progress, ProtonSwitch, Screen, Section, SettingFile, Source, Spot, Stage, Variable,
 };
 use crate::ui::view::{printable, printable_lines, replace};
 use crate::ui::words;
@@ -49,7 +50,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
         screen.platform,
     );
     let previous_folder = view.get_data_folder();
-    show_more(&view, &screen.more, screen.platform == Platform::Linux);
+    show_more(&view, screen);
     mods::display(window, screen, view.get_data_folder() != previous_folder);
     show_unsaved(&view, screen);
     show_changes(&view, &screen.changes);
@@ -76,41 +77,27 @@ fn show_changes(view: &SettingsView<'_>, changes: &ChangesQuestion) {
     );
 }
 
-/// The rows of the rail and of the list of Settings: those of the places that are here, on this
-/// system.
+/// The rows of the rail and the tabs of Settings: those that mean something on this system.
 fn show_places(view: &SettingsView<'_>, screen: &Screen) {
+    let linux = screen.platform == Platform::Linux;
+    let macos = screen.platform == Platform::MacOs;
     // Mods load beside the build Linux prepares for each start; no other system prepares one.
-    view.set_mods_here(Page::Mods.is_here() && screen.platform == Platform::Linux);
+    view.set_mods_here(linux);
     // macOS starts no game yet, so there are no saves to look after.
-    view.set_saves_here(Page::Saves.is_here() && screen.platform != Platform::MacOs);
-    let sandboxed = screen.platform == Platform::Linux;
-    let has_controls = |section| match section {
-        // Linux's alone: the Proton page. Advanced holds the lists switch everywhere, and the
-        // sandbox's own switch on Linux alone.
-        Section::Proton => sandboxed,
-        // Their engines are made for Linux and Windows alone.
-        Section::Storage | Section::AddToSteam => screen.platform != Platform::MacOs,
-        _ => true,
-    };
-    let parts = |sections: &[Section]| -> Vec<PartView> {
-        sections
-            .iter()
-            .filter(|&&section| Page::Settings(section).is_here() && has_controls(section))
-            .map(|&section| PartView {
-                name: words::section(section).into(),
-                section: section_view(section),
-            })
-            .collect()
-    };
-    let (window, game): (Vec<Section>, Vec<Section>) = Section::ALL
+    view.set_saves_here(!macos);
+    // Their engines are made for Linux and Windows alone.
+    view.set_storage_here(!macos);
+    view.set_steam_here(!macos);
+    // Proton is Linux's alone.
+    let tabs = Section::ALL
         .into_iter()
-        .partition(|section| section.is_of_the_window());
-    replace(&view.get_game_parts(), parts(&game), |model| {
-        view.set_game_parts(model);
-    });
-    replace(&view.get_window_parts(), parts(&window), |model| {
-        view.set_window_parts(model);
-    });
+        .filter(|&section| section.tab() == section && (linux || section != Section::Proton))
+        .map(|section| PartView {
+            name: words::section(section).into(),
+            section: section_view(section),
+        })
+        .collect();
+    replace(&view.get_tabs(), tabs, |model| view.set_tabs(model));
 }
 
 /// The builds on Play's cards, in the build sheet and on the Builds page. One install or removal
@@ -213,6 +200,8 @@ fn build_card(
         consent: consent.into(),
         name: printable(name).into(),
         line: printable(line).into(),
+        version: text(card.version.as_deref()),
+        checked: card.source == BuildSource::Official,
         state: printable(&state).into(),
         detail: printable(&detail).into(),
         can_choose: card.can_start() && !installing && selectable,
@@ -258,19 +247,16 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
         Some(Spot::Preset) => (SpotView::Preset, 0),
         Some(Spot::InterfaceSize) => (SpotView::InterfaceSize, 0),
         Some(Spot::StartMaximized) => (SpotView::StartMaximized, 0),
-        // Every section has one: the one of the section in front.
-        Some(Spot::Recommended(section)) if screen.page == Page::Settings(section) => {
+        // Each section has one, under its own title.
+        Some(Spot::Recommended(section)) => {
+            view.set_unsaved_section(section_view(section));
             (SpotView::Recommended, 0)
         }
         // A Graphics row's sentence is put beside it with its row, and the Sources page puts its
         // own beside its controls.
         None
         | Some(
-            Spot::Graphics(_)
-            | Spot::Recommended(_)
-            | Spot::LarpSource
-            | Spot::SourcePart(_)
-            | Spot::SourceHosts,
+            Spot::Graphics(_) | Spot::LarpSource | Spot::SourcePart(_) | Spot::SourceHosts,
         ) => (SpotView::None, 0),
     };
     view.set_unsaved(words::NOT_SAVED.into());
@@ -325,8 +311,11 @@ fn pressed_offer(view: &LauncherOfferView) -> Option<LauncherOffer> {
     })
 }
 
-/// `sandboxed` on Linux, the one system whose sandbox shows the game extra folders.
-fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
+fn show_more(view: &SettingsView<'_>, screen: &Screen) {
+    let more = &screen.more;
+    // The one system whose sandbox shows the game extra folders.
+    let sandboxed = screen.platform == Platform::Linux;
+    let runs = matches!(screen.stage, Stage::Running(_));
     let proton = &more.proton;
     replace(
         &view.get_builds(),
@@ -426,12 +415,17 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
         Some(Spot::Graphics(row)) => Some(row),
         _ => None,
     };
+    // Every row belongs to the group of the last heading over it.
+    let mut group = "";
     let rows: Vec<GraphicsRowView> = more
         .graphics
         .rows
         .iter()
         .enumerate()
         .map(|(index, row)| {
+            if row.kind == GraphicsKind::Heading {
+                group = &row.group;
+            }
             let mut problem = row.problem.clone().unwrap_or_default();
             if unsaved_row == Some(index) {
                 problem = if problem.is_empty() {
@@ -450,13 +444,24 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
             GraphicsRowView {
                 kind: match row.kind {
                     GraphicsKind::Heading => GraphicsRowKind::Heading,
-                    GraphicsKind::Note => GraphicsRowKind::Note,
                     GraphicsKind::Option => GraphicsRowKind::Option,
                     GraphicsKind::Custom => GraphicsRowKind::Custom,
                     GraphicsKind::CustomAdd => GraphicsRowKind::CustomAdd,
                 },
                 label: printable(&row.label).into(),
-                line: printable(&row.line).into(),
+                group: printable(group).into(),
+                tip: printable(&row.tip).into(),
+                source: match row.source {
+                    Some(Source::Larp) => SourceView::Larp,
+                    Some(Source::Measured) => SourceView::Measured,
+                    Some(Source::Person) => SourceView::Person,
+                    Some(Source::Own) => SourceView::Own,
+                    None
+                    | Some(
+                        Source::Sixstar | Source::Default | Source::Proton | Source::LarpMenu,
+                    ) => SourceView::None,
+                },
+                next_start: row.next_start && runs,
                 problem: printable_lines(&problem).into(),
                 name: printable(&row.name).into(),
                 control: match row.control {
@@ -502,6 +507,21 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
         .collect();
     replace(&view.get_graphics_rows(), rows, |model| {
         view.set_graphics_rows(model);
+    });
+    // Each group once, at the first of its headings.
+    let mut groups: Vec<SettingGroupView> = Vec::new();
+    for (index, row) in more.graphics.rows.iter().enumerate() {
+        if row.kind == GraphicsKind::Heading
+            && groups.last().is_none_or(|group| group.name != row.group)
+        {
+            groups.push(SettingGroupView {
+                name: printable(&row.group).into(),
+                row: i32::try_from(index).unwrap_or(0),
+            });
+        }
+    }
+    replace(&view.get_graphics_groups(), groups, |model| {
+        view.set_graphics_groups(model);
     });
     // One text for each column, a value to a line: its widest line is the column's width.
     let column = |values: &[String]| -> SharedString {
@@ -565,14 +585,13 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
     let advanced = &more.advanced;
     view.set_sandbox_off(advanced.sandbox_off);
     view.set_lists_off(advanced.lists_off);
-    view.set_advanced_changed(advanced.changed);
+    view.set_safety_changed(advanced.changed);
 
     // The window itself shows the interface sizes on offer and the one drawn: its display has a
     // say in both.
     let window = &more.window;
-    view.set_interface_size_changed(window.size_changed);
     view.set_start_maximized(window.start_maximized);
-    view.set_start_maximized_changed(window.maximized_changed);
+    view.set_launcher_changed(window.changed);
 }
 
 pub(super) fn text(text: Option<&str>) -> SharedString {
@@ -592,16 +611,12 @@ fn section_view(section: Section) -> SectionView {
     match section {
         Section::Graphics => SectionView::Graphics,
         Section::Proton => SectionView::Proton,
+        Section::Safety => SectionView::Safety,
+        Section::Storage => SectionView::Storage,
         Section::Folders => SectionView::Folders,
         Section::Updates => SectionView::Updates,
         Section::Sources => SectionView::Sources,
-        Section::Advanced => SectionView::Advanced,
-        Section::Storage => SectionView::Storage,
-        Section::KeyBindings => SectionView::KeyBindings,
-        Section::ReleaseNotes => SectionView::ReleaseNotes,
-        Section::AddToSteam => SectionView::AddToSteam,
-        Section::InterfaceSize => SectionView::InterfaceSize,
-        Section::StartMaximized => SectionView::StartMaximized,
+        Section::Launcher => SectionView::Launcher,
     }
 }
 
@@ -609,16 +624,12 @@ fn section(view: SectionView) -> Section {
     match view {
         SectionView::Graphics => Section::Graphics,
         SectionView::Proton => Section::Proton,
+        SectionView::Safety => Section::Safety,
+        SectionView::Storage => Section::Storage,
         SectionView::Folders => Section::Folders,
         SectionView::Updates => Section::Updates,
         SectionView::Sources => Section::Sources,
-        SectionView::Advanced => Section::Advanced,
-        SectionView::Storage => Section::Storage,
-        SectionView::KeyBindings => Section::KeyBindings,
-        SectionView::ReleaseNotes => Section::ReleaseNotes,
-        SectionView::AddToSteam => Section::AddToSteam,
-        SectionView::InterfaceSize => Section::InterfaceSize,
-        SectionView::StartMaximized => Section::StartMaximized,
+        SectionView::Launcher => Section::Launcher,
     }
 }
 

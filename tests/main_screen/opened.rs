@@ -54,9 +54,11 @@ impl Opened {
         }
     }
 
-    /// Shows `screen` and lets every animation end.
+    /// Shows `screen` and lets every animation end. A page scrolls to what was asked for in the
+    /// turn after the one that lays it out.
     pub(crate) fn display(&self, screen: &Screen) {
         self.window.display(screen);
+        self.settle();
         self.settle();
     }
 
@@ -219,7 +221,8 @@ impl Opened {
     /// Panics where a text is cut, or where a text or a control leaves the window or runs into
     /// another one.
     pub(crate) fn assert_tidy(&self, what: &str) {
-        self.tidy(what, |edges| edges, &|_| false);
+        let faults = self.tidy(what, |edges| edges, &|_| false);
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
     }
 
     /// The same for a page whose boxes scroll up and down: the part of a text or a control that
@@ -235,6 +238,16 @@ impl Opened {
         what: &str,
         may_be_cut: impl Fn(&DrawnText) -> bool,
     ) {
+        let faults = self.untidy_in_view(what, &may_be_cut);
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    /// What `assert_tidy_in_view` would stop at, all of it, for a walk over many screens.
+    pub(crate) fn untidy(&self, what: &str) -> Vec<String> {
+        self.untidy_in_view(what, &|_| false)
+    }
+
+    fn untidy_in_view(&self, what: &str, may_be_cut: &dyn Fn(&DrawnText) -> bool) -> Vec<String> {
         let boxes = tree::scroll_boxes(&self.window);
         self.tidy(
             what,
@@ -253,8 +266,8 @@ impl Opened {
                         ..edges
                     })
             },
-            &may_be_cut,
-        );
+            may_be_cut,
+        )
     }
 
     fn tidy(
@@ -262,14 +275,17 @@ impl Opened {
         what: &str,
         shown: impl Fn(Edges) -> Edges,
         may_be_cut: &dyn Fn(&DrawnText) -> bool,
-    ) {
+    ) -> Vec<String> {
+        let mut faults = Vec::new();
         let window = self.window.window();
         let size = window.size().to_logical(window.scale_factor());
         let mut controls = self.controls();
         controls.extend(self.places());
         let mut texts = self.texts();
         for text in &texts {
-            assert!(may_be_cut(text) || !text.is_cut, "{what}: cut: {text:?}");
+            if text.is_cut && !may_be_cut(text) {
+                faults.push(format!("{what}: cut: {text:?}"));
+            }
         }
         for text in &mut texts {
             text.edges = shown(text.edges);
@@ -285,18 +301,19 @@ impl Opened {
             control_places.collect(),
         ] {
             for (index, (name, edges)) in places.iter().enumerate() {
-                assert!(
-                    edges.left >= 0.0
-                        && edges.top >= 0.0
-                        && edges.right <= size.width
-                        && edges.bottom <= size.height,
-                    "{what}: outside the window: {name} at {edges:?}"
-                );
+                if edges.left < 0.0
+                    || edges.top < 0.0
+                    || edges.right > size.width
+                    || edges.bottom > size.height
+                {
+                    faults.push(format!("{what}: outside the window: {name} at {edges:?}"));
+                }
                 for (other_name, other) in &places[index + 1..] {
-                    assert!(
-                        !edges.overlaps(*other),
-                        "{what}: {name} at {edges:?} runs into {other_name} at {other:?}"
-                    );
+                    if edges.overlaps(*other) {
+                        faults.push(format!(
+                            "{what}: {name} at {edges:?} runs into {other_name} at {other:?}"
+                        ));
+                    }
                 }
             }
         }
@@ -317,11 +334,11 @@ impl Opened {
             } else {
                 control.edges
             };
-            assert!(
-                drawn.contains(text.edges) || !drawn.overlaps(text.edges),
-                "{what}: {text:?} runs into {control:?}"
-            );
+            if !drawn.contains(text.edges) && drawn.overlaps(text.edges) {
+                faults.push(format!("{what}: {text:?} runs into {control:?}"));
+            }
         }
+        faults
     }
 }
 

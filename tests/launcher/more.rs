@@ -13,16 +13,16 @@ use sixstar::ui::{Access, Event, FolderBox, Portal, ProtonSwitch, Screen, Sectio
 use crate::chooser::{Answer, Asked, Bus, portal};
 use crate::{FakeCheck, Home, Run, Setup};
 
-const D1: &str = "The data folder needs a full path, starting with /. Change it in More settings.";
-const D2: &str = "The data folder is a file. Choose a different one in More settings.";
-const D3: &str = "The data folder can't be in or around the game folder. Choose a different one in More settings.";
+const D1: &str = "The data folder needs a full path, starting with /. Change it in Settings.";
+const D2: &str = "The data folder is a file. Choose a different one in Settings.";
+const D3: &str = "The data folder can't be in or around the game folder. Choose a different one in Settings.";
 const D4: &str = "The data folder can't overlap SixStar's settings folder. Choose a different one \
-                  in More settings.";
+                  in Settings.";
 const D5: &str =
-    "No permission to write to the data folder. Choose a different one in More settings.";
-const D6: &str = "Can't open the data folder. Choose a different one in More settings.";
+    "No permission to write to the data folder. Choose a different one in Settings.";
+const D6: &str = "Can't open the data folder. Choose a different one in Settings.";
 const D11: &str = "Couldn't save changes.";
-const EXTRA_FOLDER_TO_FIX: &str = "An extra folder needs fixing in More settings.";
+const EXTRA_FOLDER_TO_FIX: &str = "An extra folder needs fixing in Settings.";
 const DATA_FOLDER_NOT_SAVED: &str = "Couldn't save the data folder.";
 
 fn checked(run: &mut Run) -> Screen {

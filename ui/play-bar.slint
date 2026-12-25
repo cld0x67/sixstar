@@ -1,0 +1,247 @@
+// Play's bar: the one loud button of the page, which fills from left to right while the game is made
+// ready or its shaders compile, and counts how long the game runs.
+
+import { Size, Theme } from "theme.slint";
+import { Chevron, Control, Motion, SelectedBar } from "controls.slint";
+import { Glyphs, Spinner } from "glyphs.slint";
+import { IconButton } from "pieces.slint";
+
+/// The bar as a button: Play or Stop.
+component BarButton inherits Control {
+    in property <string> text;
+    /// What is under way without a measure; empty while nothing is.
+    in property <string> busy;
+    /// How long the game has run.
+    in property <string> length;
+    private property <length> nudge: self.has-hover ? 4 * Size.px : 0px;
+
+    name: self.text;
+    accessible-description: self.busy;
+
+    animate nudge { duration: Motion.duration; easing: Motion.easing; }
+
+    Rectangle {
+        visible: !root.enabled;
+        background: Theme.fade(Theme.white, 10%, 80%);
+    }
+
+    SelectedBar {
+        visible: root.enabled;
+    }
+
+    Text {
+        x: Size.at(20, 26);
+        text: root.text;
+        color: root.enabled ? Theme.ink : Theme.body;
+        font-size: Size.at3(23, 26, 36);
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    if root.busy != "": Spinner {
+        x: parent.width - self.width - 12 * Size.px;
+        size: Size.at(17, 19);
+        name: root.busy;
+    }
+
+    if root.busy == "" && root.length != "": Text {
+        x: parent.width - self.width - 10 * Size.px;
+        width: self.preferred-width;
+        text: root.length;
+        color: Theme.white;
+        font-size: Size.at(15, 17);
+        font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
+    }
+
+    if root.busy == "" && root.length == "" && root.enabled: Chevron {
+        x: parent.width - self.width - 7 * Size.px + root.nudge;
+        width: 9 * Size.px;
+        height: 16 * Size.px;
+    }
+}
+
+/// The words of a bar that fills, which stand on its filled part in ink and on the rest in white:
+/// each part draws the whole of them and shows only what lies on it.
+component BarWords inherits Rectangle {
+    in property <string> text;
+    in property <string> percent;
+    in property <color> tint;
+    /// Where the bar begins, seen from this part, and how wide it is.
+    in property <length> bar-x;
+    in property <length> bar-width;
+
+    clip: true;
+
+    Text {
+        x: root.bar-x + Size.at(20, 26);
+        text: root.text;
+        color: root.tint;
+        font-size: Size.at3(18, 21, 30);
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    Text {
+        x: root.bar-x + root.bar-width - self.width - 14 * Size.px;
+        text: root.percent;
+        color: root.tint;
+        font-size: Size.at3(18, 21, 30);
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+}
+
+export component PlayBar inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled;
+    /// The game runs, or its shaders compile: the bar and its cross stop it.
+    in property <bool> running;
+    /// How full the bar is, from 0 to 1; under 0 while it is a button.
+    in property <float> share: -1;
+    in property <string> percent;
+    /// The end of the work is unknown: a light runs along the bar instead of filling it.
+    in property <bool> moves;
+    in property <string> busy;
+    /// When the game started, as the launcher counts it; empty while nothing is to be counted.
+    in property <string> since;
+    private property <bool> working: self.share >= 0 || self.moves;
+    private property <length> cross-room: Size.at(46, 54);
+    private property <length> track: self.width - self.cross-room;
+    private property <length> filled: self.track * clamp(self.share, 0, 1);
+    private property <string> length;
+
+    callback activated();
+    callback cancelled();
+    /// How long a game has run that started at `since`.
+    callback run-length(since: string) -> string;
+
+    animate filled { duration: 2 * Motion.duration; easing: Motion.easing; }
+
+    /// Hands the keyboard to what the bar offers now.
+    public function take-focus() {
+        if (root.working) {
+            cross.take-focus();
+        } else {
+            button.take-focus();
+        }
+    }
+
+    // The button the keyboard was on goes: what stands in its place takes the keyboard.
+    changed working => {
+        if (self.working) {
+            if (button.has-focus) {
+                cross.take-focus();
+            }
+        } else if (cross.has-focus) {
+            button.take-focus();
+        }
+    }
+
+    changed since => {
+        self.length = self.since == "" ? "" : root.run-length(self.since);
+    }
+    init => {
+        self.length = self.since == "" ? "" : root.run-length(self.since);
+    }
+    Timer {
+        interval: 1s;
+        running: root.since != "";
+        triggered => {
+            root.length = root.run-length(root.since);
+        }
+    }
+
+    button := BarButton {
+        visible: !root.working;
+        enabled: root.enabled && !root.working;
+        text: root.text;
+        busy: root.busy;
+        length: root.length;
+        activated => {
+            root.activated();
+        }
+    }
+
+    Rectangle {
+        visible: root.working;
+        border-radius: 3 * Size.px;
+        border-width: Size.edge;
+        border-color: Theme.white.with-alpha(24%);
+        clip: true;
+        accessible-role: progress-indicator;
+        accessible-label: root.text;
+        accessible-value-minimum: 0;
+        accessible-value-maximum: 1;
+        accessible-value: max(0, root.share);
+
+        // Behind the cross; the words bring the ground of their own part.
+        Rectangle {
+            x: root.track;
+            width: root.cross-room;
+            background: Theme.rail.with-alpha(56%);
+        }
+
+        if root.moves: Rectangle {
+            property <bool> running;
+            property <float> at: self.running ? 1 : 0;
+
+            x: -self.width + self.at * (root.track + self.width);
+            width: 0.36 * root.track;
+            background: @linear-gradient(90deg, Theme.white.with-alpha(0%) 0%,
+                Theme.white.with-alpha(26%) 50%, Theme.white.with-alpha(0%) 100%);
+
+            animate at {
+                duration: 1.8s;
+                iteration-count: -1;
+                easing: ease-in-out;
+            }
+
+            // Read before it starts, or it would stand at its end at once.
+            init => {
+                if (self.at == 0) {
+                    self.running = true;
+                }
+            }
+        }
+
+        BarWords {
+            x: root.filled;
+            width: root.track - self.x;
+            background: Theme.rail.with-alpha(56%);
+            text: root.text;
+            percent: root.percent;
+            tint: Theme.white;
+            bar-x: -self.x;
+            bar-width: root.track;
+        }
+
+        BarWords {
+            x: 0;
+            width: root.filled;
+            background: Theme.white;
+            text: root.text;
+            percent: root.percent;
+            tint: Theme.ink;
+            bar-x: 0px;
+            bar-width: root.track;
+        }
+    }
+
+    cross := IconButton {
+        visible: root.working;
+        enabled: root.working;
+        x: root.track + (root.cross-room - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 36 * Size.px;
+        height: 36 * Size.px;
+        glyph: Glyphs.close;
+        name: root.running ? "Stop" : "Cancel";
+        activated => {
+            root.cancelled();
+        }
+    }
+}

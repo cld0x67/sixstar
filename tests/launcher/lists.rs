@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sixstar::engine::hardware::Maker;
 use sixstar::engine::state::Proton;
-use sixstar::ui::{Event, GraphicsForm, GraphicsKind, SettingFile, Stage, Variable};
+use sixstar::ui::{Event, GraphicsForm, GraphicsKind, SettingFile, Source, Stage, Variable};
 
 use crate::more::{STEAM_RUNTIME_3, STEAM_RUNTIME_4, proton};
 use crate::play::{keep, parts, picked, ready, say};
@@ -78,7 +78,7 @@ fn the_lists_switch_saves_and_advanced_turns_it_off() {
     run.until("both off", |screen| {
         screen.more.advanced.sandbox_off && screen.more.advanced.lists_off
     });
-    run.handle(Event::Recommended(sixstar::ui::Section::Advanced));
+    run.handle(Event::Recommended(sixstar::ui::Section::Safety));
     let shown = run.until("recommended", |screen| {
         !screen.more.advanced.changed && !screen.more.advanced.lists_off
     });
@@ -288,9 +288,9 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
         (
             custom.label.as_str(),
             custom.value.as_str(),
-            custom.line.as_str()
+            custom.source
         ),
-        ("my_key", "7", "Picture - Set by you")
+        ("my_key", "7", Some(Source::Person))
     );
     assert!(!custom.dimmed && custom.left_out.is_none() && custom.remove);
     run.handle(Event::AddCustomSetting(
@@ -354,7 +354,7 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     let shown = run.until("the first game ended", |screen| {
         screen.stage == Stage::Closed || screen.stage == Stage::Stopped
     });
-    assert_eq!(shown.last_game, None, "{:?}", shown.stage);
+    assert_eq!(shown.left_out, None, "{:?}", shown.stage);
     let env = with_switch_off_dump();
     assert!(env.contains("MANGOHUD=1"), "{env:?}");
     assert!(env.contains("LARP_RESOLUTION=1x1"), "{env:?}");
@@ -425,7 +425,7 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     assert_eq!(
         custom.left_out.as_deref(),
         Some(
-            "Left out: SixStar doesn't know this setting. Turn the switch on in Advanced to use it."
+            "Left out: SixStar doesn't know this setting. Turn on Unlisted settings to use it."
         )
     );
     let frame = desktop_graphics_row(&shown, "LARP_FRAME_RATE");
@@ -452,10 +452,9 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     let file = fs::read_to_string(&larp_file).expect("larp's settings file");
     assert!(!file.contains("my_key"), "{file:?}");
     assert!(!file.contains("gamma = 999"), "{file:?}");
-    let last_game = shown.last_game.expect("the line on what was left out");
-    assert!(last_game.starts_with("Settings left out:"), "{last_game:?}");
+    let left_out = shown.left_out.expect("the line on what was left out");
     for name in ["MANGOHUD", "HOME", "picture/my_key"] {
-        assert!(last_game.contains(name), "{name}: {last_game:?}");
+        assert!(left_out.contains(name), "{name}: {left_out:?}");
     }
     let log = fs::read_to_string(home.folders().data.join("logs/sixstar-run-000002.log"))
         .expect("the second run's log");
@@ -488,7 +487,8 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     );
     let custom = desktop_graphics_row(&shown, "picture/my_key");
     assert!(!custom.dimmed && custom.left_out.is_none());
-    assert_eq!(custom.line, "Picture - Set by you");
+    assert_eq!(custom.source, Some(Source::Person));
+    assert!(custom.tip.contains("Picture"), "its file: {}", custom.tip);
     run.saves_read();
     run.handle(Event::Play);
     run.until("the third game ended", |screen| {
@@ -557,7 +557,7 @@ fn an_import_counts_the_settings_the_page_does_not_know_apart() {
     for key in ["my_foo", "my_bar", "my_baz"] {
         let row = desktop_graphics_row(&shown, &format!("picture/{key}"));
         assert_eq!(row.label, key);
-        assert_eq!(row.line, "Picture - Set by you");
+        assert_eq!(row.source, Some(Source::Person));
         assert!(!row.dimmed && row.remove);
         assert_eq!(
             home.settings()

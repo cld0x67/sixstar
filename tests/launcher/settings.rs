@@ -36,7 +36,7 @@ fn pages_open_and_close_and_leave_the_rest_as_it_was() {
         ..main.clone()
     };
     for (event, page) in [
-        (Event::OpenSettings, Page::Settings(Section::Proton)),
+        (Event::OpenSettings, Page::Settings(Section::Graphics)),
         (
             Event::ShowSection(Section::Updates),
             Page::Settings(Section::Updates),
@@ -230,7 +230,7 @@ fn back_to_recommended_turns_the_sandbox_on_and_asks_after_it_again() {
             .last()
             .is_some_and(|needs| matches!(needs.sandbox, Sandbox::Off))
     });
-    run.handle(Event::Recommended(Section::Advanced));
+    run.handle(Event::Recommended(Section::Safety));
     run.until("on", |screen| !screen.more.advanced.sandbox_off);
     wait_for(|| {
         check

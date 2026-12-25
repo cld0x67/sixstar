@@ -4,7 +4,8 @@ use std::time::SystemTime;
 
 use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{
-    Event, Page, ProtonBuild, ProtonSwitch, Screen, Section, Source, Spot, Variable, VariableRow,
+    Event, Page, ProtonBuild, ProtonSwitch, Screen, Section, Source, Spot, StorageClear,
+    StorageKind, Variable, VariableRow,
 };
 use slint::platform::Key;
 
@@ -13,40 +14,23 @@ use crate::common::tree::{Edges, Node};
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
-/// What stands before a part's own words: the rail with the launcher's version, the title, and
-/// the list of Settings with its three groups. The places that are still to come are not there.
-const HEAD: [&str; 22] = [
-    "SIXSTAR",
-    "Launcher 0.1.0",
-    "Play",
-    "Builds",
-    "Mods",
-    "Saves",
-    "Settings",
-    "SETTINGS",
-    "GAME",
-    "Graphics",
-    "Proton",
-    "Folders",
-    "Updates",
-    "Sources",
-    "Advanced",
-    "Storage",
-    "WINDOW",
-    "Add to Steam",
-    "Interface size",
-    "Start maximized",
-    "LOGS",
-    "Logs",
-];
-/// The parts whose values the engine holds today, with their Back to recommended.
-const BUILT: [Section; 4] = [
+/// The tabs whose rows stand in the one box that scrolls.
+const TABS: [Section; 4] = [
     Section::Proton,
-    Section::Folders,
+    Section::Storage,
     Section::Updates,
-    Section::Advanced,
+    Section::Launcher,
 ];
-const SANDBOX_OFF: &str = "The sandbox is off: the game can read and change all your files.";
+/// What resets each part to what SixStar recommends: its button, and the tab it stands on.
+const RESETS: [(Section, &str); 6] = [
+    (Section::Proton, "Reset to recommended"),
+    (Section::Safety, "Reset safety"),
+    (Section::Folders, "Reset to recommended"),
+    (Section::Updates, "Reset to recommended"),
+    (Section::Sources, "Reset sources"),
+    (Section::Launcher, "Reset to recommended"),
+];
+const SANDBOX_OFF: &str = "Sandbox off: the game can read and change all your files.";
 const ASK_SANDBOX_OFF_TITLE: &str = "Turn the sandbox off?";
 const ASK_SANDBOX_OFF: &str =
     "The game will be able to read and change all your files and reach the programs you run.";
@@ -58,22 +42,16 @@ const FAULT: &str = "Internal error. Send the report from Logs.";
 /// A control's name and what it reports.
 type Reports = Vec<(&'static str, Event)>;
 
-/// The parts the list of Settings names, top to bottom.
-pub(crate) const LISTED: [Section; 10] = [
+/// The tabs before Logs, top to bottom.
+pub(crate) const LISTED: [Section; 5] = [
     Section::Graphics,
     Section::Proton,
-    Section::Folders,
-    Section::Updates,
-    Section::Sources,
-    Section::Advanced,
     Section::Storage,
-    Section::AddToSteam,
-    Section::InterfaceSize,
-    Section::StartMaximized,
+    Section::Updates,
+    Section::Launcher,
 ];
 
-/// The rows of the list of Settings, top to bottom, with what each asks for: every part, then
-/// Logs.
+/// The rows of the inner menu, top to bottom, with what each asks for: every tab, then Logs.
 fn menu() -> Reports {
     LISTED
         .map(|section| (name(section), Event::ShowSection(section)))
@@ -82,31 +60,16 @@ fn menu() -> Reports {
         .collect()
 }
 
-/// Each section's words after the list, and the controls in it, in reading order.
-fn sections() -> [(Section, Vec<&'static str>, Reports); 4] {
+/// The controls of each tab in reading order, the inner menu's first.
+fn tabs() -> [(Section, Reports); 4] {
     let menu = menu();
     let with = |own: &[(&'static str, Event)]| [&menu[..], own].concat();
+    let open = |part| Event::OpenStorage(part);
     [
         (
             Section::Proton,
-            vec![
-                "PROTON",
-                "Proton version",
-                "9.0",
-                "Wayland driver: raw mouse input",
-                "Wayland driver: no window frame",
-                "HDR",
-                "ntsync",
-                "Windows settings",
-                "OPEN WINECFG",
-                "Reset Windows folder but keep saves",
-                "RESET",
-                "Extra variables",
-                "None set.",
-                "ADD VARIABLE",
-                "BACK TO RECOMMENDED",
-            ],
             with(&[
+                ("Reset to recommended", Event::Recommended(Section::Proton)),
                 ("Previous Proton version", Event::PickProton(0)),
                 ("Next Proton version", Event::PickProton(2)),
                 (
@@ -128,26 +91,15 @@ fn sections() -> [(Section, Vec<&'static str>, Reports); 4] {
                         value: "1".into(),
                     }),
                 ),
-                ("Back to recommended", Event::Recommended(Section::Proton)),
+                ("Reset safety", Event::Recommended(Section::Safety)),
+                ("Sandbox", Event::SandboxOff(true)),
+                ("Unlisted settings", Event::ListsOff(true)),
             ]),
         ),
         (
-            Section::Folders,
-            vec![
-                "FOLDERS",
-                "Data folder",
-                "/mnt/games/sixstar",
-                "Extra folders",
-                "ADD FOLDER",
-                "/mnt/games/screenshots",
-                "Writable",
-                "REMOVE",
-                "/mnt/music",
-                "Read-only",
-                "REMOVE",
-                "BACK TO RECOMMENDED",
-            ],
+            Section::Storage,
             with(&[
+                ("Reset to recommended", Event::Recommended(Section::Folders)),
                 ("Change data folder", Event::ChooseDataFolder),
                 ("Add folder", Event::AddExtraFolder),
                 (
@@ -157,82 +109,88 @@ fn sections() -> [(Section, Vec<&'static str>, Reports); 4] {
                 ("Remove /mnt/games/screenshots", Event::RemoveExtraFolder(0)),
                 ("Writable: /mnt/music", Event::ExtraWritable(1, true)),
                 ("Remove /mnt/music", Event::RemoveExtraFolder(1)),
-                ("Back to recommended", Event::Recommended(Section::Folders)),
+                ("Open Game data (larp)", open(StorageKind::GameData)),
+                ("Open Proton", open(StorageKind::Proton)),
+                ("Open Windows folder", open(StorageKind::WindowsFolder)),
+                ("Open Shader cache", open(StorageKind::ShaderCache)),
+                (
+                    "Clear Shader cache",
+                    Event::ClearStorage(StorageClear::ShaderCache),
+                ),
+                (
+                    "Open Downloaded updates",
+                    open(StorageKind::DownloadedUpdates),
+                ),
+                (
+                    "Clear Downloaded updates",
+                    Event::ClearStorage(StorageClear::DownloadedUpdates),
+                ),
+                ("Open Logs", open(StorageKind::Logs)),
+                ("Clear Logs", Event::ClearStorage(StorageClear::Logs)),
             ]),
         ),
         (
             Section::Updates,
-            vec![
-                "UPDATES",
-                "SixStar",
-                "0.1.0",
-                "larp",
-                "1.3.0",
-                "Proton",
-                "9.0",
-                "You're all up to date. Last checked today at 14:02.",
-                "Check for updates",
-                "CHECK NOW",
-                "Check every day",
-                "BACK TO RECOMMENDED",
-            ],
             with(&[
+                ("Reset to recommended", Event::Recommended(Section::Updates)),
                 ("Check now", Event::CheckUpdates),
                 ("Check every day", Event::DailyCheck(true)),
-                ("Back to recommended", Event::Recommended(Section::Updates)),
+                // Folded: what opens it reports nothing.
+                ("SOURCES", Event::ShowSection(Section::Sources)),
             ]),
         ),
         (
-            Section::Advanced,
-            vec![
-                "ADVANCED",
-                "Sandbox",
-                "The game sees only its own folders and the extra folders.",
-                "Settings SixStar doesn't know",
-                "SixStar refuses variables, larp settings and Proton versions it doesn't know.",
-                "BACK TO RECOMMENDED",
-            ],
+            Section::Launcher,
             with(&[
-                ("Sandbox", Event::SandboxOff(true)),
-                ("Settings SixStar doesn't know", Event::ListsOff(true)),
-                ("Back to recommended", Event::Recommended(Section::Advanced)),
+                (
+                    "Reset to recommended",
+                    Event::Recommended(Section::Launcher),
+                ),
+                ("Smaller interface", Event::InterfaceSize(1)),
+                ("Larger interface", Event::InterfaceSize(3)),
+                ("Start maximized", Event::StartMaximized(true)),
+                ("Add to Steam", Event::AddToSteam),
             ]),
         ),
     ]
 }
 
-/// The section's name in the list of Settings.
+/// The tab's name in the inner menu.
 pub(crate) fn name(section: Section) -> &'static str {
-    match section {
+    match section.tab() {
         Section::Graphics => "Graphics",
         Section::Proton => "Proton",
-        Section::Folders => "Folders",
-        Section::Updates => "Updates",
-        Section::Sources => "Sources",
-        Section::Advanced => "Advanced",
         Section::Storage => "Storage",
-        Section::KeyBindings => "Key bindings",
-        Section::ReleaseNotes => "Release notes",
-        Section::AddToSteam => "Add to Steam",
-        Section::InterfaceSize => "Interface size",
-        Section::StartMaximized => "Start maximized",
+        Section::Updates => "Updates",
+        Section::Launcher => "Launcher",
+        Section::Safety | Section::Folders | Section::Sources => unreachable!("groups, no tabs"),
     }
 }
 
-/// Whether the section holds other values than the recommended ones, for one of the parts whose
-/// values the engine holds today.
+/// Whether the section holds other values than the recommended ones.
 fn changed_of(screen: &mut Screen, section: Section) -> &mut bool {
     match section {
         Section::Proton => &mut screen.more.proton.changed,
+        Section::Safety => &mut screen.more.advanced.changed,
         Section::Folders => &mut screen.more.folders.changed,
         Section::Updates => &mut screen.more.updates.changed,
-        Section::Advanced => &mut screen.more.advanced.changed,
-        other => panic!("{other:?} is none of {BUILT:?}"),
+        Section::Sources => &mut screen.more.sources.changed,
+        Section::Launcher => &mut screen.more.window.changed,
+        Section::Graphics | Section::Storage => panic!("{section:?} is none of {RESETS:?}"),
     }
 }
 
-/// The controls of a section that report at once. The ones that ask first or open a form to fill
-/// in are left out; their entries name what they lead to.
+/// The tab of `section` with everything on it as recommended, or all of it changed.
+fn tab(section: Section, changed: bool) -> Screen {
+    let mut screen = screens::settings(section);
+    for (section, _) in RESETS {
+        *changed_of(&mut screen, section) = changed;
+    }
+    screen
+}
+
+/// The controls of a tab that report at once. The ones that ask first, open a form to fill in or
+/// unfold a group are left out; their entries name what they lead to.
 fn reporting(controls: Reports) -> Reports {
     controls
         .into_iter()
@@ -242,8 +200,9 @@ fn reporting(controls: Reports) -> Reports {
                 "Reset Windows folder"
                     | "Add variable"
                     | "Sandbox"
-                    | "Settings SixStar doesn't know"
-            )
+                    | "Unlisted settings"
+                    | "SOURCES"
+            ) && !name.starts_with("Clear ")
         })
         .collect()
 }
@@ -255,56 +214,53 @@ fn pictures() -> PathBuf {
     dir
 }
 
+/// Brings the control of this name into view, as the keyboard does, and says where it stands.
+fn bring(opened: &Opened, name: &str) -> Edges {
+    opened.clear_focus();
+    opened.tab_to(name);
+    opened.settle();
+    opened.control(name).edges
+}
+
+/// A link to a group opens the tab that holds it, with the group in view; the row of the tab is
+/// the chosen one.
 #[test]
-fn settings_shows_each_section_beside_its_list_on_plays_ground_at_both_sizes() {
-    let dir = pictures();
-    let opened = Opened::new(&screens::found(), SIZES[0]);
-    // The page's upper right corner, which neither Play nor Settings draws on.
-    let corner = |width: u16| (usize::from(width) - 32, 25);
-    let on_play = SIZES.map(|(width, height)| {
-        let (x, y) = corner(width);
-        opened.headless.picture(width, height).pixel(x, y)
-    });
-    for (section, words, _) in sections() {
-        opened.display(&screens::settings(section));
-        for ((width, height), ground) in SIZES.into_iter().zip(on_play) {
-            let picture = opened.headless.picture(width, height);
-            picture.write(&dir.join(format!("{}-{width}x{height}.ppm", name(section))));
-            let mut shown = opened.texts();
-            if section == Section::Folders {
-                let field = opened.control("Change data folder").edges;
-                let index = shown
-                    .iter()
-                    .position(|text| text.text == "/mnt/games/sixstar")
-                    .expect("the active path");
-                let note = shown.remove(index + 1);
-                assert!(field.contains(shown[index].edges));
-                assert!(note.edges.top >= field.bottom && !note.is_clipped);
-                assert_eq!(note.edges.left, field.left);
+fn a_link_to_a_group_opens_its_tab_scrolled_to_it() {
+    for (width, height) in SIZES {
+        let opened = Opened::new(&screens::found(), (width, height));
+        for (section, row, control) in [
+            (Section::Safety, "Proton", "Sandbox"),
+            (Section::Sources, "Updates", "Larp repository link"),
+            (Section::Folders, "Storage", "Change data folder"),
+        ] {
+            let what = format!("{section:?} at {width}x{height}");
+            let mut screen = screens::settings(section);
+            // Enough above the group to push it out of view.
+            screen.more.proton.variables = (0..12)
+                .map(|index| VariableRow {
+                    name: format!("LARP_GUARD_HOT_{index}"),
+                    value: "1".into(),
+                    line: String::new(),
+                    dimmed: false,
+                })
+                .collect();
+            for from in [screens::found(), screens::settings(section.tab())] {
+                opened.display(&from);
+                opened.display(&screen);
+                opened.settle();
+                assert_eq!(opened.control(row).checked, Some(true), "{what}");
+                let boxes = crate::common::tree::scroll_boxes(&opened.window);
+                let at = opened
+                    .nodes()
+                    .into_iter()
+                    .find(|node| node.name == control)
+                    .unwrap_or_else(|| panic!("{what}: no {control} in view"))
+                    .edges;
+                assert!(
+                    boxes.iter().any(|body| body.contains(at)),
+                    "{what}: {at:?} outside {boxes:?}"
+                );
             }
-            assert_eq!(
-                shown
-                    .iter()
-                    .map(|text| text.text.as_str())
-                    .collect::<Vec<_>>(),
-                [&HEAD[..], &words].concat(),
-                "{section:?} at {width}x{height}"
-            );
-            // Settings stands on the ground Play stands on: the blue page is gone.
-            let (x, y) = corner(width);
-            assert_eq!(
-                picture.pixel(x, y),
-                ground,
-                "{section:?} at {width}x{height}: not Play's ground"
-            );
-            let [red, green, blue] = picture.pixel(x, y);
-            assert!(
-                !(red.abs_diff(0x28) <= 12
-                    && green.abs_diff(0x3B) <= 40
-                    && blue.abs_diff(0x60) <= 30),
-                "{section:?} at {width}x{height}: blue: {red:02X}{green:02X}{blue:02X}"
-            );
-            opened.assert_tidy_in_view(&format!("{section:?} at {width}x{height}"));
         }
     }
 }
@@ -355,22 +311,22 @@ fn section_shows_the_values_it_is_given() {
 #[test]
 fn every_control_reports_its_event_by_click_and_by_keyboard() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
-    for (section, _, controls) in sections() {
+    for (section, controls) in tabs() {
         let controls = reporting(controls);
-        opened.display(&screens::settings(section));
+        opened.display(&tab(section, true));
         for (name, event) in &controls {
-            opened.headless.click(opened.control(name).edges.centre());
+            opened.headless.click(bring(&opened, name).centre());
             assert_eq!(
                 opened.events(),
                 std::slice::from_ref(event),
                 "{section:?}: click {name}"
             );
         }
-        opened.display(&screens::settings(section));
+        opened.display(&tab(section, true));
         opened.clear_focus();
-        // After the rail, the list of Settings, then the section's own controls.
+        // After the rail, the inner menu, then the tab's own controls.
         let all = [&sections_menu_first()[..], &controls_after_menu(section)].concat();
-        let (first, rest) = all.split_first().expect("the list's first row");
+        let (first, rest) = all.split_first().expect("the menu's first row");
         assert_eq!(
             opened.tab_past_rail().as_deref(),
             Some(*first),
@@ -396,17 +352,17 @@ fn every_control_reports_its_event_by_click_and_by_keyboard() {
     }
 }
 
-/// The names of the rows of the list of Settings, top to bottom.
+/// The names of the rows of the inner menu, top to bottom.
 fn sections_menu_first() -> Vec<&'static str> {
     menu().into_iter().map(|(name, _)| name).collect()
 }
 
-/// Every control after the list, the ones that ask first too, in reading order.
+/// Every control after the menu, the ones that ask first too, in reading order.
 fn controls_after_menu(section: Section) -> Vec<&'static str> {
-    let (_, _, controls) = sections()
+    let (_, controls) = tabs()
         .into_iter()
-        .find(|(of, _, _)| *of == section)
-        .unwrap_or_else(|| panic!("{section:?} is none of {BUILT:?}"));
+        .find(|(of, _)| *of == section)
+        .unwrap_or_else(|| panic!("{section:?} is none of {TABS:?}"));
     controls
         .into_iter()
         .map(|(name, _)| name)
@@ -444,14 +400,24 @@ fn ring_goes_around_each_settings_control_the_keyboard_is_on() {
         "Show the log".to_owned(),
         "Show the report".to_owned(),
     ]);
-    let pages = BUILT
+    let pages = TABS
         .map(|section| {
+            // Those in view without a scroll, which would change more than the ring.
+            opened.display(&tab(section, true));
+            let shown: Vec<String> = opened
+                .controls()
+                .into_iter()
+                .filter(|control| control.edges.bottom + 6.0 < f32::from(SIZES[0].1) - 28.0)
+                .map(|control| control.name)
+                .collect();
             let names: Vec<String> = [&sections_menu_first()[..], &controls_after_menu(section)]
                 .concat()
                 .into_iter()
                 .map(str::to_owned)
+                .take_while(|name| shown.contains(name))
                 .collect();
-            (screens::settings(section), names, SIZES[0])
+            assert!(names.len() > menu().len(), "{section:?}: {names:?}");
+            (tab(section, true), names, SIZES[0])
         })
         .into_iter()
         .chain(SIZES.map(|size| (logs_page.clone(), logs.clone(), size)));
@@ -502,8 +468,8 @@ fn assert_ring_whole(drawn: Option<Edges>, edges: Edges, what: &str) -> Edges {
         with_ring(edges).contains(drawn),
         "{what}: {drawn:?} around {edges:?}"
     );
-    // The ring stands 3 or 4 pixels off the control and is 2 wide; a box around the control cuts
-    // off the sides it reaches past.
+    // The ring stands up to 4 pixels off the control, or along the edge of a glyph button's hit
+    // area, and is 2 wide; a box around the control cuts off the sides it reaches past.
     let reach = [
         edges.left - drawn.left,
         edges.top - drawn.top,
@@ -511,7 +477,7 @@ fn assert_ring_whole(drawn: Option<Edges>, edges: Edges, what: &str) -> Edges {
         drawn.bottom - edges.bottom,
     ];
     assert!(
-        reach.iter().all(|&reach| reach >= 4.0),
+        reach.iter().all(|&reach| reach >= -0.5),
         "{what}: ring {drawn:?} around {edges:?} reaches {reach:?}"
     );
     drawn
@@ -532,7 +498,7 @@ fn back_and_escape_return_to_the_main_screen_as_it_was() {
     let (width, height) = SIZES[0];
     let opened = Opened::new(&screens::crash(), SIZES[0]);
     let before = opened.headless.picture(width, height);
-    for page in [Page::Settings(Section::Advanced), Page::Logs] {
+    for page in [Page::Settings(Section::Proton), Page::Logs] {
         let shown = Screen {
             page,
             ..screens::crash()
@@ -567,40 +533,39 @@ fn back_and_escape_return_to_the_main_screen_as_it_was() {
     }
 }
 
-#[test]
-fn back_to_recommended_is_off_while_the_section_holds_them() {
-    let opened = Opened::new(&screens::found(), SIZES[0]);
-    for section in BUILT {
-        let mut screen = screens::settings(section);
-        for changed in [
-            &mut screen.more.proton.changed,
-            &mut screen.more.folders.changed,
-            &mut screen.more.updates.changed,
-            &mut screen.more.advanced.changed,
-        ] {
-            *changed = false;
-        }
-        opened.display(&screen);
-        let button = opened.control("Back to recommended");
-        assert!(!button.enabled, "{section:?}");
-        opened.headless.click(button.edges.centre());
-        opened.invoke("Back to recommended");
-        assert_eq!(opened.events(), [], "{section:?}");
-        // Dimmer, but its letters still stand out from the page as the body text does.
-        let (width, height) = SIZES[0];
-        opened.headless.point_at((1.0, 1.0));
-        let picture = opened.headless.picture(width, height);
-        let ink = opened.text("BACK TO RECOMMENDED").ink;
-        let brightest = (ink.left as usize..ink.right as usize)
-            .flat_map(|x| (ink.top as usize..ink.bottom as usize).map(move |y| (x, y)))
-            .map(|(x, y)| picture.pixel(x, y)[1])
-            .max();
-        assert!(brightest >= Some(0xC8), "{section:?}: {brightest:?}");
+/// The names of the reset buttons the window has now, in view or not.
+fn resets(opened: &Opened) -> Vec<String> {
+    let mut names = Vec::new();
+    opened.clear_focus();
+    let first = opened.tab_past_rail();
+    let mut at = first.clone();
+    // The keyboard comes around to the rail once it has been everywhere.
+    while at.is_some() && !opened.focus_is_in_rail() {
+        names.extend(at.filter(|name| {
+            RESETS.iter().any(|(_, reset)| reset == name)
+        }));
+        opened.headless.press(Key::Tab);
+        at = opened.focused();
+    }
+    names
+}
 
-        let mut changed = screen;
-        *changed_of(&mut changed, section) = true;
-        opened.display(&changed);
-        opened.invoke("Back to recommended");
+/// P7: a reset button is there only while its own part differs from what SixStar recommends, and
+/// asks for that part alone.
+#[test]
+fn a_reset_button_shows_only_while_its_own_part_differs_and_resets_that_part() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for section in TABS {
+        opened.display(&tab(section, false));
+        assert_eq!(resets(&opened), Vec::<String>::new(), "{section:?}");
+    }
+    for (section, button) in RESETS {
+        let mut screen = tab(section.tab(), false);
+        *changed_of(&mut screen, section) = true;
+        opened.display(&screen);
+        assert_eq!(resets(&opened), [button], "{section:?}");
+        opened.events();
+        opened.headless.click(bring(&opened, button).centre());
         assert_eq!(
             opened.events(),
             [Event::Recommended(section)],
@@ -610,44 +575,37 @@ fn back_to_recommended_is_off_while_the_section_holds_them() {
 }
 
 #[test]
-fn back_to_recommended_hands_the_keyboard_to_its_section() {
+fn a_reset_button_that_goes_hands_the_keyboard_on() {
     let (width, height) = SIZES[0];
     let opened = Opened::new(&screens::found(), SIZES[0]);
-    for section in BUILT {
-        let changed = screens::settings(section);
-        let mut recommended = changed.clone();
-        for changed in [
-            &mut recommended.more.proton.changed,
-            &mut recommended.more.folders.changed,
-            &mut recommended.more.updates.changed,
-            &mut recommended.more.advanced.changed,
-        ] {
-            *changed = false;
-        }
+    for (section, button) in RESETS {
+        // The group that folds takes the keyboard itself; else the row of the tab does.
+        let next = if section == Section::Sources {
+            "SOURCES"
+        } else {
+            name(section)
+        };
         for by_key in [true, false] {
             let what = format!("{section:?}, by key: {by_key}");
-            opened.display(&changed);
+            opened.display(&tab(section.tab(), true));
             opened.headless.point_at((1.0, 1.0));
-            opened.clear_focus();
+            let at = bring(&opened, button);
             if by_key {
-                opened.tab_to("Back to recommended");
                 opened.headless.press(Key::Space);
             } else {
-                opened
-                    .headless
-                    .click(opened.control("Back to recommended").edges.centre());
+                opened.headless.click(at.centre());
                 opened.headless.point_at((1.0, 1.0));
             }
             assert_eq!(opened.events(), [Event::Recommended(section)], "{what}");
-            // The button goes off under the keyboard, which moves to the section's own row.
-            opened.display(&recommended);
-            assert_eq!(opened.focused().as_deref(), Some(name(section)), "{what}");
+            opened.display(&tab(section.tab(), false));
+            assert_eq!(opened.focused().as_deref(), Some(next), "{what}");
+            opened.settle();
             let with = opened.headless.picture(width, height);
             opened.clear_focus();
             opened.settle();
             let ring = with.difference(&opened.headless.picture(width, height));
             if by_key {
-                assert_ring_whole(ring, opened.control(name(section)).edges, &what);
+                assert_ring_whole(ring, opened.control(next).edges, &what);
             } else {
                 assert_eq!(ring, None, "{what}");
             }
@@ -657,7 +615,7 @@ fn back_to_recommended_hands_the_keyboard_to_its_section() {
 
 #[test]
 fn sandbox_off_asks_once_with_the_safe_answer_first() {
-    let opened = Opened::new(&screens::settings(Section::Advanced), SIZES[0]);
+    let opened = Opened::new(&screens::settings(Section::Safety), SIZES[0]);
     for (how, answer, events) in [
         ("keep by Space", Key::Space, vec![]),
         ("keep by Escape", Key::Escape, vec![]),
@@ -706,7 +664,7 @@ fn sandbox_off_asks_once_with_the_safe_answer_first() {
     assert_eq!(opened.events(), [Event::SandboxOff(true)]);
 
     // Turning it back on asks nothing.
-    let mut off = screens::settings(Section::Advanced);
+    let mut off = screens::settings(Section::Safety);
     off.more.advanced.sandbox_off = true;
     opened.display(&off);
     opened.text(SANDBOX_OFF);
@@ -795,9 +753,9 @@ fn answered_question_gives_the_keyboard_back_to_what_asked_it() {
         opened.headless.picture(width, height)
     };
     for (section, asker, answer, events) in [
-        (Section::Advanced, "Sandbox", &[Key::Escape][..], vec![]),
+        (Section::Safety, "Sandbox", &[Key::Escape][..], vec![]),
         (
-            Section::Advanced,
+            Section::Safety,
             "Sandbox",
             &[Key::Tab, Key::Space],
             vec![Event::SandboxOff(true)],
@@ -836,7 +794,7 @@ fn answered_question_gives_the_keyboard_back_to_what_asked_it() {
     }
 
     // Answered by the pointer, it is back as after a click: without a ring.
-    let without = unfocused(Section::Advanced);
+    let without = unfocused(Section::Safety);
     opened
         .headless
         .click(opened.control("Sandbox").edges.centre());
@@ -1012,12 +970,12 @@ fn keyboard_that_opens_a_page_or_picks_a_row_keeps_its_ring() {
             "Proton".to_owned(),
         ),
         (
-            "folders",
+            "storage",
             screens::settings(Section::Proton),
-            "Folders".to_owned(),
-            Event::ShowSection(Section::Folders),
-            screens::settings(Section::Folders),
-            "Folders".to_owned(),
+            "Storage".to_owned(),
+            Event::ShowSection(Section::Storage),
+            screens::settings(Section::Storage),
+            "Storage".to_owned(),
         ),
         (
             "open logs",
@@ -1334,6 +1292,7 @@ fn screen_reader_finds_role_name_and_state_of_every_settings_control() {
         .map(|name| (RadioButton, name, Some(name == "Proton"), true))
         .collect();
     let own = [
+        (Button, "Reset to recommended", None, true),
         (Button, "Previous Proton version", None, true),
         (Button, "Next Proton version", None, true),
         (Switch, "Wayland driver: raw mouse input", Some(true), true),
@@ -1343,10 +1302,11 @@ fn screen_reader_finds_role_name_and_state_of_every_settings_control() {
         (Button, "Open winecfg", None, true),
         (Button, "Reset Windows folder", None, true),
         (Button, "Add variable", None, true),
-        (Button, "Back to recommended", None, true),
     ];
+    let told: Vec<_> = opened.controls().into_iter().map(told).collect();
+    // The rows under these stand out of view.
     assert_eq!(
-        opened.controls().into_iter().map(told).collect::<Vec<_>>(),
+        told[..menu.len() + own.len()].to_vec(),
         [&menu[..], &own]
             .concat()
             .into_iter()
@@ -1365,12 +1325,11 @@ fn screen_reader_finds_every_control_of_every_page_and_question() {
         let names: Vec<&str> = controls.iter().map(|node| node.name.as_str()).collect();
         assert_eq!(names, wanted, "{what}");
         for node in &controls {
-            let waits = node.name == "Back to recommended"
-                || (what == "Logs"
-                    && matches!(
-                        node.name.as_str(),
-                        "Compare games" | "Copy report" | "Save report"
-                    ));
+            let waits = what == "Logs"
+                && matches!(
+                    node.name.as_str(),
+                    "Compare games" | "Copy report" | "Save report"
+                );
             assert!(node.enabled || waits, "{what}: {node:?}");
             let checkable = matches!(node.role, Switch | RadioButton);
             assert_eq!(node.checked.is_some(), checkable, "{what}: {node:?}");
@@ -1380,12 +1339,16 @@ fn screen_reader_finds_every_control_of_every_page_and_question() {
             );
         }
     };
-    for section in BUILT {
-        opened.display(&screens::settings(section));
+    for section in TABS {
+        opened.display(&tab(section, true));
         let names = [&sections_menu_first()[..], &controls_after_menu(section)].concat();
-        check(&format!("{section:?}"), &names);
+        // A box shows as many of them as it has room for.
+        let shown = opened.controls().len().min(names.len());
+        assert!(shown > menu().len(), "{section:?}");
+        check(&format!("{section:?}"), &names[..shown]);
     }
-    let advanced = screens::settings(Section::Advanced);
+    opened.display(&screens::settings(Section::Safety));
+    let advanced = screens::settings(Section::Safety);
     assert_eq!(
         opened
             .controls()
@@ -1457,25 +1420,17 @@ fn screen_reader_finds_every_control_of_every_page_and_question() {
 #[test]
 fn every_settings_text_stands_out_from_what_is_behind_it() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
-    let mut off = screens::settings(Section::Advanced);
+    let mut off = screens::settings(Section::Safety);
     off.more.advanced.sandbox_off = true;
-    // Each section, with Back to recommended on and off, the red line over them, and both
-    // questions.
+    // Each tab, changed and as recommended, the red line over them, and both questions.
     let questions = [
-        (Section::Advanced, "Sandbox"),
+        (Section::Safety, "Sandbox"),
         (Section::Proton, "Reset Windows folder"),
     ]
     .map(|(section, asking)| (screens::settings(section), Some(asking)));
-    let recommended = BUILT.map(|section| {
-        let mut screen = screens::settings(section);
-        screen.more.proton.changed = false;
-        screen.more.folders.changed = false;
-        screen.more.updates.changed = false;
-        screen.more.advanced.changed = false;
-        (screen, None)
-    });
-    let shown = BUILT
-        .map(|section| (screens::settings(section), None))
+    let recommended = TABS.map(|section| (tab(section, false), None));
+    let shown = TABS
+        .map(|section| (tab(section, true), None))
         .into_iter()
         .chain(recommended)
         .chain([(off, None)])
@@ -1510,8 +1465,7 @@ pub(crate) fn long_folders() -> Screen {
     let mut screen = screens::settings(Section::Folders);
     screen.more.folders.data_folder = Some(long.clone().into());
     screen.more.folders.data_folder_problem = Some(
-        "No permission to write to the data folder. Choose a different one in More settings."
-            .into(),
+        "No permission to write to the data folder. Choose a different one in Settings.".into(),
     );
     screen.more.folders.extra[0].path = long.into();
     screen.more.folders.extra[0].problem = Some("/mnt/x not found.".into());
@@ -1598,7 +1552,7 @@ fn long_section_scrolls_and_keeps_the_keyboard_in_view() {
     opened.clear_focus();
     // Each with its ring: what the box cuts off is not drawn.
     for name in [
-        "Back to recommended",
+        "Unlisted settings",
         "Remove LARP_GUARD_HOT_0=1",
         "Previous Proton version",
     ] {
@@ -1625,9 +1579,9 @@ fn long_section_scrolls_and_keeps_the_keyboard_in_view() {
     opened.headless.scroll(body.centre(), -400.0);
     assert!(!shown("Proton version"));
 
-    // Another section as long, and this one again, start at their top.
+    // Another tab as long, and this one again, start at their top.
     let mut folders = Screen {
-        page: Page::Settings(Section::Folders),
+        page: Page::Settings(Section::Storage),
         ..screen.clone()
     };
     folders.more.folders.extra = (0..12)
@@ -1687,13 +1641,18 @@ fn a_change_that_was_not_saved_says_so_beside_its_control_on_its_page() {
         (Spot::DailyCheck, Section::Updates, "Check every day"),
         (
             Spot::Sandbox,
-            Section::Advanced,
+            Section::Safety,
             "The game sees only its own folders and the extra folders.",
         ),
         (
             Spot::Recommended(Section::Updates),
             Section::Updates,
-            "BACK TO RECOMMENDED",
+            "UPDATES",
+        ),
+        (
+            Spot::Recommended(Section::Safety),
+            Section::Safety,
+            "SAFETY",
         ),
     ] {
         let mut screen = screens::settings(section);
@@ -1790,8 +1749,10 @@ fn folders_with_a_refused_extra_folder_and_the_proton_picker_with_an_older_build
     }
 }
 
+/// Where a value comes from is a glyph right behind the option's name, which a screen reader
+/// reads; a default has none.
 #[test]
-fn graphics_rows_name_their_source() {
+fn a_graphics_row_shows_its_source_behind_its_name() {
     let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[0]);
     let first = screens::settings(Section::Graphics);
     let index = first
@@ -1803,29 +1764,32 @@ fn graphics_rows_name_their_source() {
             row.kind == sixstar::ui::GraphicsKind::Option && row.source == Some(Source::Larp)
         })
         .expect("a row from the preset");
-    for (source, words) in [
-        (Source::Larp, "larp's recommendation"),
-        (Source::Measured, "Measured by us"),
-        (Source::Person, "Set by you"),
-        (Source::Sixstar, "SixStar's default"),
-        (Source::Default, "larp's default"),
-        (Source::Proton, "Set on the Proton page"),
-        (Source::LarpMenu, "Set in larp's own menu"),
+    for (source, name) in [
+        (Source::Larp, Some("Recommended by larp")),
+        (Source::Measured, Some("Measured by SixStar")),
+        (Source::Person, Some("Changed by you")),
+        (Source::Own, Some("From your preset")),
+        (Source::Sixstar, None),
+        (Source::Default, None),
+        (Source::LarpMenu, None),
     ] {
         let mut screen = screens::settings(Section::Graphics);
         let label = screen.more.graphics.rows[index].label.clone();
-        let row = &mut screen.more.graphics.rows[index];
-        row.source = Some(source);
-        row.line = words.to_owned();
+        screen.more.graphics.rows[index].source = Some(source);
         opened.display(&screen);
-        // Other rows may say the same words: the line stands under its own row's label.
-        let label_box = opened.text(&label).edges;
-        let under = opened.texts().into_iter().any(|text| {
-            text.text == words
-                && (text.edges.left - label_box.left).abs() <= 0.5
-                && text.edges.top >= label_box.bottom - 0.5
-                && text.edges.top <= label_box.bottom + 12.0
-        });
-        assert!(under, "no {words:?} under {label:?}: {:?}", opened.texts());
+        let label = opened.text(&label).edges;
+        let behind: Vec<String> = opened
+            .nodes()
+            .into_iter()
+            .filter(|node| {
+                node.role == AccessibleRole::Image
+                    && node.edges.left >= label.right
+                    && node.edges.left <= label.right + 12.0
+                    && node.edges.top < label.bottom
+                    && node.edges.bottom > label.top
+            })
+            .map(|node| node.name)
+            .collect();
+        assert_eq!(behind, Vec::from_iter(name), "{source:?}");
     }
 }

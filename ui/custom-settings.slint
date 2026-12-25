@@ -1,15 +1,35 @@
-// The Graphics page's own settings: a row for one setting of larp's that the table lacks, and the
-// form that adds one in place.
+// The Graphics tab's rows for settings of larp's that the table lacks, the form that adds one in
+// place, and the glyph that says where a value comes from.
 
 import { Size, Theme } from "theme.slint";
 import { FocusSpot, Hairline, Motion, Press, TextBox, TextButton } from "controls.slint";
+import { Glyphs } from "glyphs.slint";
+import { IconButton, StateGlyph } from "pieces.slint";
+import { TipAsk } from "tips.slint";
 import { Label, Line, Picker } from "rows.slint";
 
-/// One of the person's own settings: its name, the file it goes into and who set it, its value in
-/// a box that saves on Enter, and REMOVE at the right end.
+/// Where a setting's value comes from; `none` for a default, which says nothing.
+export enum SourceView { none, larp, measured, person, own }
+
+/// That source as a glyph beside the setting's name, whose tip has it in words.
+export component SourceGlyph inherits StateGlyph {
+    in property <SourceView> source;
+
+    size: 13 * Size.px;
+    glyph: self.source == SourceView.larp ? Glyphs.star
+        : self.source == SourceView.measured ? Glyphs.measured : Glyphs.edit;
+    tint: self.source == SourceView.person ? Theme.pink : Theme.muted;
+    name: self.source == SourceView.larp ? "Recommended by larp"
+        : self.source == SourceView.measured ? "Measured by SixStar"
+        : self.source == SourceView.person ? "Changed by you" : "From your preset";
+}
+
+/// One of the person's own settings: its name, its value in a box that saves on Enter, and what
+/// removes it at the right end. The tip has the file it goes into.
 export component CustomSettingRow inherits Rectangle {
     in property <string> label;
-    in property <string> line;
+    in property <string> tip;
+    in property <SourceView> source;
     /// Why the entry is left out of the start; empty while it is used.
     in property <string> left-out;
     in property <string> value;
@@ -29,11 +49,11 @@ export component CustomSettingRow inherits Rectangle {
     callback secondary-focus-left();
     callback edited();
 
-    private property <length> pad: 6 * Size.px;
-    private property <length> row-height: Size.at(38, 40);
+    private property <length> pad: 3 * Size.px;
+    private property <length> row-height: Size.at(30, 32);
     private property <length> box-width:
         min(180 * Size.px, max(110 * Size.px, root.width * 0.34));
-    private property <length> controls-width: root.box-width + 8 * Size.px + remove-button.width;
+    private property <length> controls-width: root.box-width + 32 * Size.px;
     private property <length> base-height: max(root.row-height, words.preferred-height + 2 * root.pad);
     private property <bool> field-focus: field.has-focus;
 
@@ -43,21 +63,16 @@ export component CustomSettingRow inherits Rectangle {
     words := VerticalLayout {
         x: 0;
         y: round((root.base-height - self.height) / (2 * Size.px)) * Size.px;
-        width: max(0px, parent.width - root.controls-width - 8 * Size.px);
+        width: max(0px, parent.width - root.controls-width - 30 * Size.px);
         height: self.preferred-height;
         spacing: 1 * Size.px;
 
-        Label {
+        name := Label {
             text: root.label;
             tone: root.dimmed ? Theme.body : Theme.white;
             wrap: char-wrap;
-            font-weight: 600;
-            line-height-factor: 0.99;
-        }
-
-        if root.line != "": Line {
-            text: root.line;
-            font-size: Size.at(11, 12);
+            font-size: Size.at(13, 14);
+            font-weight: 500;
             line-height-factor: 0.99;
         }
 
@@ -65,6 +80,25 @@ export component CustomSettingRow inherits Rectangle {
             text: root.left-out;
             font-size: Size.at(11, 12);
             line-height-factor: 0.99;
+        }
+    }
+
+    SourceGlyph {
+        x: min(name.preferred-width, words.width) + 7 * Size.px;
+        y: words.y + 2 * Size.px;
+        source: root.source;
+        tip: root.tip;
+    }
+
+    words-touch := TouchArea {
+        x: 0;
+        width: min(name.preferred-width, words.width);
+        height: root.base-height;
+
+        TipAsk {
+            text: root.tip;
+            pointed: words-touch.has-hover;
+            pressed: words-touch.pressed;
         }
     }
 
@@ -84,7 +118,6 @@ export component CustomSettingRow inherits Rectangle {
             x: 8 * Size.px;
             width: parent.width - 2 * self.x;
             height: parent.height;
-            // PLACEHOLDER(copy): what a screen reader calls the value box of an own setting.
             name: "Value of " + root.label;
             enabled: !root.locked && !root.dimmed;
             opacity: root.locked || root.dimmed ? 0.55 : 1;
@@ -121,13 +154,13 @@ export component CustomSettingRow inherits Rectangle {
         }
     }
 
-    remove-button := TextButton {
-        x: parent.width - self.width;
+    IconButton {
+        x: parent.width - self.width + 8 * Size.px;
         y: round((root.base-height - self.height) / (2 * Size.px)) * Size.px;
-        // PLACEHOLDER(copy): the button that removes one of the person's own settings.
-        text: "REMOVE";
-        // PLACEHOLDER(copy): what a screen reader calls the button that removes an own setting.
+        height: 28 * Size.px;
+        glyph: Glyphs.remove;
         name: "Remove " + root.label;
+        tip: "Remove";
         enabled: !root.locked;
         wanted: root.secondary-wanted;
         activated => {

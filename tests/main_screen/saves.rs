@@ -393,8 +393,8 @@ fn saves_and_mods_say_who_holds_the_data_folder() {
             let lock = fs::File::create(data.join("game.lock")).unwrap();
             lock.lock().unwrap();
             game = Some(lock);
-            "The game is running from another program, such as Lutris or Steam. Close it there to \
-             use this window."
+            "The game is running from another SixStar window, Steam or Lutris. Close it there \
+             first."
         } else {
             let mut run = Run::start(&home, &FakeCheck::default());
             run.until("the first window", |screen| screen.stage == Stage::Ready);

@@ -523,6 +523,16 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
     // text's own line can read up to one pixel short of it.
     let is_cut = wanted(Orientation::Vertical, width) > edges.bottom - edges.top + 1.0
         || wrap == TextWrap::NoWrap && wanted_width > width + 0.5;
+    // A word on Play's bar is drawn once on the filled part and once on the rest, each cut off
+    // where its own part ends: only what is left of it is there.
+    let room = room_of(item);
+    let beside = |edges: Edges| {
+        room.map_or(edges, |room| Edges {
+            left: edges.left.max(room.left),
+            right: edges.right.min(room.right),
+            ..edges
+        })
+    };
     let unused = (width - wanted_width).max(0.0);
     let unused_left = match alignment {
         TextHorizontalAlignment::Start | TextHorizontalAlignment::Left => 0.0,
@@ -530,19 +540,23 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
         TextHorizontalAlignment::End | TextHorizontalAlignment::Right => unused,
         other => panic!("{text}: aligned in a new way: {other:?}"),
     };
+    let ink = beside(Edges {
+        left: edges.left + unused_left,
+        right: edges.right - (unused - unused_left),
+        ..edges
+    });
+    if ink.right <= ink.left && wanted_width > 0.0 {
+        return None;
+    }
     Some(DrawnText {
         text: text.to_string(),
         color: [color.red(), color.green(), color.blue()],
         size,
         letter_spacing,
-        edges,
-        ink: Edges {
-            left: edges.left + unused_left,
-            right: edges.right - (unused - unused_left),
-            ..edges
-        },
+        edges: beside(edges),
+        ink,
         is_cut,
-        is_clipped: room_of(item).is_some_and(|room| !room.contains(edges)),
+        is_clipped: room.is_some_and(|room| !room.contains(edges)),
     })
 }
 

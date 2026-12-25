@@ -10,7 +10,7 @@ use crate::engine::fetch::Cancel;
 use crate::engine::launch::{self, Holder};
 use crate::engine::storage::{self, Clearable, Context, Measured, Part, Progress};
 use crate::ui::screen::{
-    Page, Section, Stage, StorageBuild, StorageClear, StorageKind, StorageLine, StoragePage,
+    Section, Stage, StorageBuild, StorageClear, StorageKind, StorageLine, StoragePage,
     StoragePart,
 };
 
@@ -116,7 +116,7 @@ impl Worker {
     /// a count when the page opened anew, the folder changed or a clear ended.
     pub(super) fn show_storage(&mut self) {
         self.show_steam();
-        if self.screen.page != Page::Settings(Section::Storage) {
+        if !self.screen.page.shows(Section::Storage) {
             return;
         }
         let folder = self.storage_folder();
@@ -331,7 +331,7 @@ impl Worker {
 
     /// The person confirmed the CLEAR of this part: clears it on a thread of its own.
     pub(super) fn storage_clear(&mut self, part: StorageClear) {
-        if self.screen.page != Page::Settings(Section::Storage) {
+        if !self.screen.page.shows(Section::Storage) {
             return;
         }
         if self.storage.clearing.is_some()
@@ -468,7 +468,7 @@ impl Worker {
 
     /// The person clicked a row: opens its folder in the file manager on a thread of its own.
     pub(super) fn storage_open(&mut self, part: StorageKind) {
-        if self.screen.page != Page::Settings(Section::Storage) {
+        if !self.screen.page.shows(Section::Storage) {
             return;
         }
         let Some(folder) = self

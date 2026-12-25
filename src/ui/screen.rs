@@ -53,8 +53,10 @@ pub struct Screen {
     pub elevate: Elevate,
     /// What the panel after a crash says beside the log's lines and offers.
     pub crash: CrashNews,
-    /// How the last game ran, in one sentence, until the next one starts.
-    pub last_game: Option<String>,
+    /// The figures of the newest run, as long as larp's log gave them.
+    pub last_game: Option<LastGame>,
+    /// What the last start left out of what the person saved, in one sentence, until the next one.
+    pub left_out: Option<String>,
     /// All play time and the newest run, as the data folder's record holds them; `None` while it
     /// has no run or cannot be read.
     pub play_time: Option<PlayTime>,
@@ -90,6 +92,7 @@ impl Default for Screen {
             elevate: Elevate::default(),
             crash: CrashNews::default(),
             last_game: None,
+            left_out: None,
             play_time: None,
             no_backup: None,
             changes: Box::default(),
@@ -536,77 +539,52 @@ pub enum Page {
     Logs,
 }
 
-/// A part of Settings.
+/// A part of Settings: a tab, or a group of rows on one. Each has a way back to its recommended
+/// values of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Graphics,
     Proton,
+    /// The sandbox and the lists SixStar refuses by, on the Proton tab.
+    Safety,
+    Storage,
+    /// The data folder and the extra folders, on the Storage tab.
     Folders,
     Updates,
+    /// Where the downloads come from, on the Updates tab.
     Sources,
-    Advanced,
-    Storage,
-    KeyBindings,
-    ReleaseNotes,
-    AddToSteam,
-    InterfaceSize,
-    StartMaximized,
+    Launcher,
 }
 
 impl Section {
-    /// In the order the window lists them.
-    pub const ALL: [Self; 12] = [
+    /// Every tab with its groups under it, in the order the window lists them.
+    pub const ALL: [Self; 8] = [
         Self::Graphics,
         Self::Proton,
+        Self::Safety,
+        Self::Storage,
         Self::Folders,
         Self::Updates,
         Self::Sources,
-        Self::Advanced,
-        Self::Storage,
-        Self::KeyBindings,
-        Self::ReleaseNotes,
-        Self::AddToSteam,
-        Self::InterfaceSize,
-        Self::StartMaximized,
+        Self::Launcher,
     ];
 
-    /// Whether it is about the window; every other one is about the game.
-    pub(crate) fn is_of_the_window(self) -> bool {
+    /// The tab it stands on: itself, for one that is a tab.
+    #[must_use]
+    pub fn tab(self) -> Self {
         match self {
-            Self::KeyBindings
-            | Self::ReleaseNotes
-            | Self::AddToSteam
-            | Self::InterfaceSize
-            | Self::StartMaximized => true,
-            Self::Graphics
-            | Self::Proton
-            | Self::Folders
-            | Self::Updates
-            | Self::Sources
-            | Self::Advanced
-            | Self::Storage => false,
+            Self::Safety => Self::Proton,
+            Self::Folders => Self::Storage,
+            Self::Sources => Self::Updates,
+            Self::Graphics | Self::Proton | Self::Storage | Self::Updates | Self::Launcher => self,
         }
     }
 }
 
-/// The places whose part of the program is still to come, each with what it waits for. The window
-/// leaves out every way to them; a place comes back once it leaves this list.
-pub const TO_COME: [(Page, &str); 2] = [
-    (
-        Page::Settings(Section::KeyBindings),
-        "driving the window with keys and pads of the person's choice",
-    ),
-    (
-        Page::Settings(Section::ReleaseNotes),
-        "the notes of each version of the launcher",
-    ),
-];
-
 impl Page {
-    /// Whether the window shows a way to it.
-    #[must_use]
-    pub fn is_here(self) -> bool {
-        TO_COME.iter().all(|(page, _)| *page != self)
+    /// Whether the tab of `section` is in front, on that section or on another of its groups.
+    pub(crate) fn shows(self, section: Section) -> bool {
+        matches!(self, Self::Settings(shown) if shown.tab() == section.tab())
     }
 }
 
@@ -662,10 +640,8 @@ pub struct WindowSettings {
     /// one its display has room for where that is smaller.
     pub interface_size: usize,
     pub start_maximized: bool,
-    /// The interface size is another than the recommended one.
-    pub size_changed: bool,
-    /// Start maximized is another than recommended.
-    pub maximized_changed: bool,
+    /// The interface size or the start is another than the recommended one.
+    pub changed: bool,
 }
 
 impl Default for WindowSettings {
@@ -674,8 +650,7 @@ impl Default for WindowSettings {
         Self {
             interface_size: RECOMMENDED_INTERFACE_SIZE,
             start_maximized: false,
-            size_changed: false,
-            maximized_changed: false,
+            changed: false,
         }
     }
 }
@@ -1017,16 +992,15 @@ pub struct GraphicsNotice {
     pub failed: bool,
 }
 
-/// One line of the Graphics page: a group heading, a sentence over an untested group, an option,
-/// one of the person's own settings, or the line that opens the form for one.
+/// One line of the Graphics page: a heading, an option, one of the person's own settings, or the
+/// row that opens the form for one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphicsKind {
     Heading,
-    Note,
     Option,
-    /// One setting of larp's that the table lacks, with its value in a box and REMOVE.
+    /// One setting of larp's that the table lacks, with its value in a box, which can be removed.
     Custom,
-    /// The quiet line that opens the form for one, with ADD SETTING at its right end.
+    /// The row that opens the form for one.
     CustomAdd,
 }
 
@@ -1051,9 +1025,10 @@ pub enum GraphicsControl {
 pub struct GraphicsRow {
     pub kind: GraphicsKind,
     pub label: String,
-    /// The quiet line under the label: where its value comes from, the preset's value beside the
-    /// person's, and "next start".
-    pub line: String,
+    /// The group a heading belongs to, which the page jumps to; empty for every other row.
+    pub group: String,
+    /// What the row does and where its value comes from; for a heading, what stands beside it.
+    pub tip: String,
     /// Why the person's change to this option cannot be used.
     pub problem: Option<String>,
     /// The option's name in the table of settings; empty for a heading or a note.
@@ -1157,13 +1132,11 @@ impl GraphicsSettings {
             }
             let heading = row.option.heading;
             if previous != Some(heading) {
-                rows.push(text_row(GraphicsKind::Heading, heading_label(heading)));
+                let mut title = heading_row(heading.group(), heading_label(heading));
                 if is_untested(heading) {
-                    rows.push(text_row(
-                        GraphicsKind::Note,
-                        words::graphics_untested().to_owned(),
-                    ));
+                    words::UNTESTED_BY_LARP.clone_into(&mut title.tip);
                 }
+                rows.push(title);
                 previous = Some(heading);
             }
             names.insert(row.name);
@@ -1190,7 +1163,7 @@ impl GraphicsSettings {
             } else {
                 Source::Own
             };
-            words::source(source).clone_into(&mut extra.line);
+            extra.tip = words::source(source, None);
             extra.problem = Some(words::unusable_change(&change.name));
             extra.name.clone_from(&change.name);
             extra.value = changes.get(&change.name).cloned().unwrap_or_default();
@@ -1215,9 +1188,9 @@ impl GraphicsSettings {
             }
         }
         if settings.lists_off || !custom_names.is_empty() {
-            rows.push(text_row(
-                GraphicsKind::Heading,
-                words::YOUR_OWN_SETTINGS.to_owned(),
+            rows.push(heading_row(
+                words::OWN_SETTINGS,
+                words::OWN_SETTINGS.to_uppercase(),
             ));
             for name in &custom_names {
                 let Some((section, key)) = split_custom(name) else {
@@ -1250,7 +1223,7 @@ impl GraphicsSettings {
                         )
                     });
                 let mut row = text_row(GraphicsKind::Custom, key.to_owned());
-                row.line = words::custom_setting_line(section, source);
+                row.tip = words::custom_setting_tip(section, source);
                 row.name.clone_from(name);
                 row.value = value;
                 row.dimmed = left_out.is_some();
@@ -1260,10 +1233,8 @@ impl GraphicsSettings {
                 row.source = Some(source);
                 rows.push(row);
             }
-            let mut add = text_row(
-                GraphicsKind::CustomAdd,
-                words::add_setting_line().to_owned(),
-            );
+            let mut add = text_row(GraphicsKind::CustomAdd, words::OTHER_SETTING.to_owned());
+            words::OTHER_SETTING_TIP.clone_into(&mut add.tip);
             add.control = GraphicsControl::Button;
             "add-setting".clone_into(&mut add.name);
             rows.push(add);
@@ -1276,7 +1247,7 @@ impl GraphicsSettings {
                     row.control != GraphicsControl::None || row.proton || row.undo
                 }
                 GraphicsKind::Custom | GraphicsKind::CustomAdd => true,
-                GraphicsKind::Heading | GraphicsKind::Note => false,
+                GraphicsKind::Heading => false,
             })
             .map(|(index, _)| index)
             .collect();
@@ -1309,7 +1280,7 @@ impl GraphicsSettings {
     }
 }
 
-/// Every value the rows with this control can show, each once and with its changed mark.
+/// Every value the rows with this control can show, each once.
 fn column_values(rows: &[GraphicsRow], control: GraphicsControl) -> Vec<String> {
     let values: BTreeSet<String> = rows
         .iter()
@@ -1320,17 +1291,22 @@ fn column_values(rows: &[GraphicsRow], control: GraphicsControl) -> Vec<String> 
                 .map(|choice| display_value(choice))
                 .chain([row.value.clone()])
         })
-        // PLACEHOLDER(copy): the mark after a changed value, measured with the values.
-        .map(|value| format!("{value} *"))
         .collect();
     values.into_iter().collect()
+}
+
+fn heading_row(group: &str, label: String) -> GraphicsRow {
+    let mut row = text_row(GraphicsKind::Heading, label);
+    group.clone_into(&mut row.group);
+    row
 }
 
 fn text_row(kind: GraphicsKind, label: String) -> GraphicsRow {
     GraphicsRow {
         kind,
         label,
-        line: String::new(),
+        group: String::new(),
+        tip: String::new(),
         problem: None,
         name: String::new(),
         control: GraphicsControl::None,
@@ -1440,7 +1416,6 @@ fn option_row(
     } else {
         (String::new(), String::new())
     };
-    let line = words::graphics_line(words::source(source), beside.as_deref(), next_start);
     let problem = if row.switch_decided {
         None
     } else {
@@ -1452,7 +1427,8 @@ fn option_row(
     GraphicsRow {
         kind: GraphicsKind::Option,
         label: row.option.label.to_owned(),
-        line,
+        group: String::new(),
+        tip: words::setting_tip(row.option.key, source, beside.as_deref()),
         problem,
         name: row.name.to_owned(),
         control,
@@ -1612,7 +1588,30 @@ pub enum Source {
     LarpMenu,
 }
 
-/// The play-time line over Play's stars: all play time and the newest run.
+/// How the newest run went, as larp's log told it, without generated frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastGame {
+    /// Frames a second, on average and at the lowest.
+    pub average: u32,
+    pub lowest: u32,
+    /// The most video memory it used, as the person reads it.
+    pub video_memory: Option<String>,
+}
+
+impl LastGame {
+    /// The figures of `run`; `None` for one that never reached its world.
+    pub(crate) fn of(run: &history::Run) -> Option<Self> {
+        Some(Self {
+            average: run.average?.round() as u32,
+            lowest: run.lowest?.round() as u32,
+            video_memory: run
+                .video_memory
+                .map(|mebibytes| words::amount(mebibytes.saturating_mul(1 << 20))),
+        })
+    }
+}
+
+/// Play's first figure: all play time and the newest run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlayTime {
     /// All play time in seconds.
@@ -1644,17 +1643,6 @@ pub struct Game {
     pub has_log: bool,
     /// Its record is kept, so its report can be shown.
     pub recorded: bool,
-}
-
-/// How a start of the game ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ending {
-    /// The person stopped the game.
-    Stopped,
-    /// The game ended by itself without an error.
-    Closed,
-    /// The game ended by itself with an error.
-    Crashed,
 }
 
 /// One group of sessions of one build and one preset, as the comparison lists it.
@@ -1947,11 +1935,19 @@ pub enum Stage {
 /// What is brought before the start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Getting {
-    /// On a first start, how much is downloaded and how long it takes, above the list.
-    pub about: Option<String>,
-    /// Beside the list, how long is left once the rate says it.
-    pub eta: Option<String>,
+    /// How much of the whole work is done, in thousandths. It never goes back, and is under
+    /// [`ALL_DONE`](Self::ALL_DONE) while anything is left.
+    pub share: u16,
+    /// Where something is downloaded, how long it takes until the game shows: the downloads and
+    /// the shaders after them, in one sentence.
+    pub left: Option<String>,
+    /// Every part of the work, in its order.
     pub steps: Vec<Step>,
+}
+
+impl Getting {
+    /// The share of work that is over.
+    pub const ALL_DONE: u16 = 1000;
 }
 
 /// One thing that is fetched or built before the first start.
@@ -1985,7 +1981,9 @@ pub enum Progress {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Running {
     pub phase: Phase,
-    /// One sentence each, under the line beside Play, for as long as it holds.
+    /// When the game's process started, from which the window counts how long it runs.
+    pub since: Option<SystemTime>,
+    /// One sentence each, under Play's bar, for as long as it holds.
     pub lines: Vec<String>,
 }
 
@@ -1993,8 +1991,12 @@ pub struct Running {
 pub enum Phase {
     /// The process started, and larp has said nothing yet.
     Starting,
-    /// larp prepares shaders: the share done in percent, rounded down.
-    Shaders(u8),
+    /// larp prepares shaders: how many are left, and how many there are where larp says so. On a
+    /// first start it does not.
+    Shaders {
+        left: u64,
+        all: Option<u64>,
+    },
     /// The game shows pictures.
     Playing,
     /// Stop was pressed, and the game's processes are ending.
@@ -2028,6 +2030,8 @@ pub struct Picture {
     /// Index into `profiles`; one past the end stands for the last.
     pub chosen: usize,
     pub reason: Reason,
+    /// The profile SixStar recommends for the card it found, whichever one is chosen.
+    pub recommended: Option<Recommended>,
     /// The chosen profile's own line, under its name.
     pub line: Option<String>,
     /// The warning that the card has less video memory than the profile needs.
@@ -2036,8 +2040,15 @@ pub struct Picture {
     pub frames: Option<String>,
     /// What the computer lacks for busy scenes, and a chosen profile that is gone.
     pub advice: Vec<String>,
-    /// The computer the profile is picked for.
-    pub computer: Option<String>,
+}
+
+/// The profile SixStar recommends, and the card it is recommended for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recommended {
+    /// Index into [`Picture::profiles`].
+    pub profile: usize,
+    pub card: String,
+    pub memory_gb: u32,
 }
 
 /// Why the profile was chosen.
@@ -2313,7 +2324,7 @@ mod tests {
         assert!(row.proton);
         assert_eq!(row.source, Some(Source::Proton));
         assert_eq!(row.value, "on");
-        assert_eq!(row.line, "Set on the Proton page - next start");
+        assert!(row.tip.contains("Proton"), "{}", row.tip);
 
         let without = GraphicsSettings::from_engine_on(&graphics, false, &BTreeMap::new(), false);
         let row = without
@@ -2325,8 +2336,7 @@ mod tests {
         assert_eq!(row.control, GraphicsControl::None);
         assert_eq!(row.source, Some(Source::LarpMenu));
         assert_eq!(row.value, "");
-        assert_eq!(row.line, "Set in larp's own menu - next start");
-        assert!(!row.line.contains("Proton"));
+        assert!(!row.tip.contains("Proton"), "{}", row.tip);
     }
 
     /// graphics.md: the undo button marks a person's single change to an offered option; a

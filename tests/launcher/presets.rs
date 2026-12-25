@@ -114,7 +114,7 @@ fn own_presets_save_refuse_update_rename_delete_and_start() {
         .find(|row| row.name == "LARP_RESOLUTION")
         .expect("the resolution row");
     assert_eq!(resolution.source, Some(Source::Own));
-    assert_eq!(resolution.line, "Set by your preset - next start");
+    assert!(resolution.next_start, "larp takes a size at its start");
     assert_eq!(
         shown.picture.profiles.last().map(String::as_str),
         Some("Mine")
@@ -153,15 +153,9 @@ fn own_presets_save_refuse_update_rename_delete_and_start() {
                 .iter()
                 .any(|row| row.name == "stretch" && row.source == Some(Source::Person))
     });
-    assert_eq!(
-        shown
-            .more
-            .graphics
-            .rows
-            .iter()
-            .find(|row| row.name == "stretch")
-            .map(|row| row.line.as_str()),
-        Some("Set by you - next start")
+    assert!(
+        !graphics_row(&shown, "stretch").tip.contains("Preset:"),
+        "the preset sets no value to name"
     );
     run.handle(Event::UpdatePreset);
     let shown = run.until("updated", |screen| {
@@ -195,16 +189,8 @@ fn own_presets_save_refuse_update_rename_delete_and_start() {
             .iter()
             .any(|row| row.name == "stretch" && row.source == Some(Source::Person))
     });
-    assert_eq!(
-        shown
-            .more
-            .graphics
-            .rows
-            .iter()
-            .find(|row| row.name == "stretch")
-            .map(|row| row.line.as_str()),
-        Some("Set by you - preset 1 - next start")
-    );
+    let tip = &graphics_row(&shown, "stretch").tip;
+    assert!(tip.contains("Preset: 1."), "the preset's value: {tip}");
     run.handle(Event::SetGraphics("stretch".into(), "1".into()));
     run.until("the own value again", |screen| {
         !screen.more.graphics.has_changes
@@ -1468,7 +1454,10 @@ fn after_escape_the_memory_warning_speaks_of_the_files_resolution() {
     let shown = run.until("the warning", |screen| screen.picture.short.is_some());
     assert_eq!(
         shown.picture.short.as_deref(),
-        Some("Only 7.8\u{a0}GB of video memory; 8.4\u{a0}GB is recommended.")
+        Some(
+            "7.8\u{a0}GB of video memory, 8.4\u{a0}GB needed. The game may run poorly or not at \
+             all."
+        )
     );
 }
 
@@ -1660,10 +1649,8 @@ fn undo_puts_one_row_back_and_leaves_the_other_rows_and_the_preset() {
         let stretch = graphics_row(screen, "stretch");
         stretch.value == "0" && stretch.undo
     });
-    assert_eq!(
-        graphics_row(&shown, "stretch").line,
-        "Set by you - preset 1 - next start"
-    );
+    let tip = &graphics_row(&shown, "stretch").tip;
+    assert!(tip.contains("Preset: 1."), "the preset's value: {tip}");
     assert_eq!(shown.picture.reason, Reason::ChosenByPerson);
     run.handle(Event::UndoGraphics("stretch".into()));
     let shown = run.until("the own preset's value back", |screen| {

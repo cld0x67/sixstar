@@ -23,7 +23,7 @@ use crate::engine::hardware::Report;
 use crate::engine::host_environment;
 use crate::engine::launch::{self, Game, Inputs, Outcome, Stopper};
 #[cfg(target_os = "linux")]
-use crate::engine::launch::{Desktop, Isolation, Switch};
+use crate::engine::launch::{Desktop, Switch};
 use crate::engine::list::{Setting, Size};
 #[cfg(target_os = "linux")]
 use crate::engine::mods;
@@ -187,9 +187,6 @@ pub(super) struct Started {
     pub(super) plain_window: bool,
     #[cfg(target_os = "linux")]
     pub(super) withheld: Vec<Switch>,
-    /// The sandbox shows the game the controllers plugged in at the start, and no other.
-    #[cfg(target_os = "linux")]
-    pub(super) fenced_controllers: bool,
     /// The game went without controllers because they could not be watched.
     #[cfg(target_os = "linux")]
     pub(super) pads_unwatched: bool,
@@ -424,9 +421,6 @@ impl Job {
                 .then(|| crate::ui::words::report_lists(&start.let_through)),
             plain_window: matches!(game.window(), Some(WindowConnection::Plain(_))),
             withheld: start.withheld.clone(),
-            fenced_controllers: matches!(start.isolation, Isolation::Sandbox(_))
-                && self.settings.controllers
-                && game.pads_withheld().is_none(),
             pads_unwatched: game.pads_withheld().is_some(),
         }));
         Ok(self.watch(game, session))

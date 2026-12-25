@@ -3,6 +3,8 @@
 
 import { Size, Theme } from "theme.slint";
 import { ArrowButton, Control, FittedText, Hairline, Motion, SwitchBox } from "controls.slint";
+import { Glyph } from "glyphs.slint";
+import { TipAsk } from "tips.slint";
 
 export component Label inherits Text {
     /// The word's tone: white as a row's own name, the body colour where the row is dimmed.
@@ -26,10 +28,17 @@ export component Line inherits Text {
 /// A row with its words on the left and room for controls on the right, which its children fill.
 export component Row inherits Rectangle {
     in property <string> label;
+    /// A second line, only for something the person typed or chose.
     in property <string> line;
     /// Why the row's value cannot be used, under its line.
     in property <string> problem;
-    in property <length> least-height: 47 * Size.px;
+    /// What the row is about, at its left end.
+    in property <string> glyph;
+    in property <color> glyph-tint: Theme.body;
+    /// Explains the label under the pointer. A control that takes the whole row, as `Switch` does,
+    /// has the tip itself instead.
+    in property <string> tip;
+    in property <length> least-height: Size.at(36, 40);
     /// What the controls on the right take, with the gap before them.
     in property <length> controls-width;
     in property <bool> last;
@@ -45,7 +54,8 @@ export component Row inherits Rectangle {
     /// The two lines stand close together, for a long list of low rows, and their letters stand
     /// in the middle between the hairlines.
     in property <bool> snug;
-    private property <length> words-width: self.width - self.controls-width;
+    private property <length> words-x: self.glyph == "" ? 0px : 28 * Size.px;
+    private property <length> words-width: self.width - self.controls-width - self.words-x;
     // Under 1: a text's height is rounded up to a whole pixel, and a line of exactly 18 comes out
     // as 18 at one display scale and as 19 at another.
     private property <float> snug-factor: 0.99;
@@ -56,8 +66,29 @@ export component Row inherits Rectangle {
 
     height: self.needed-height;
 
-    words := VerticalLayout {
+    if root.glyph != "": Glyph {
+        x: 1 * Size.px;
+        path: root.glyph;
+        tint: root.glyph-tint;
+    }
+
+    if root.tip != "": TouchArea {
         x: 0;
+        width: root.words-x + root.words-width;
+
+        TipAsk {
+            x: root.words-x;
+            y: words.y;
+            width: root.words-width;
+            height: words.height;
+            text: root.tip;
+            pointed: parent.has-hover;
+            pressed: parent.pressed;
+        }
+    }
+
+    words := VerticalLayout {
+        x: root.words-x;
         // Letters hang low in the box of their line: a snug pair takes the pixel above the middle.
         y: root.snug
             ? floor((parent.height - hairline.height - self.height) / 2px) * 1px
@@ -97,6 +128,8 @@ export component Row inherits Rectangle {
     }
 }
 
+/// The switch at the right end of a row, all of which flips it. Its tip stands under the row's
+/// words.
 export component Switch inherits Control {
     in property <bool> on;
     in property <length> trailing;
@@ -105,6 +138,10 @@ export component Switch inherits Control {
     y: 0;
     width: 100%;
     height: 100%;
+    tip-x: 0px;
+    tip-y: 0px;
+    tip-width: self.width - self.trailing;
+    tip-height: self.height;
     ring-x: box.x;
     ring-y: box.y;
     ring-width: box.width;
@@ -130,7 +167,9 @@ export component Picker inherits Rectangle {
     in property <int> count;
     in property <string> previous-name;
     in property <string> next-name;
-    in property <length> arrow-size;
+    /// Explains the value while the pointer or the keyboard is on an arrow.
+    in property <string> tip;
+    in property <length> arrow-size: Size.at(26, 28);
     /// The values have a first and a last one: an arrow at an end leads nowhere.
     in property <bool> ends;
     /// The widest value of the pickers it stands in one column with; 0 for one that stands alone.
@@ -152,6 +191,7 @@ export component Picker inherits Rectangle {
         height: root.arrow-size;
         left: true;
         name: root.previous-name;
+        tip: root.tip;
         enabled: !root.ends || root.chosen > 0;
         opacity: self.enabled ? 1 : 0.4;
         activated => {
@@ -179,6 +219,7 @@ export component Picker inherits Rectangle {
         width: root.arrow-size;
         height: root.arrow-size;
         name: root.next-name;
+        tip: root.tip;
         enabled: !root.ends || root.chosen < root.count - 1;
         opacity: self.enabled ? 1 : 0.4;
         activated => {

@@ -651,7 +651,7 @@ mod windows {
         let screen = run.until("Settings in front", |screen| {
             matches!(screen.page, Page::Settings(_))
         });
-        assert_eq!(screen.page, Page::Settings(Section::Folders));
+        assert_eq!(screen.page, Page::Settings(Section::Graphics));
     }
 
     #[test]

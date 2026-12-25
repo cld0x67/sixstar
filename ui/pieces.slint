@@ -1,0 +1,336 @@
+// The pieces every page is put together from beside its rows: the glyph button, the badge, the title
+// of a section, the tile that is a switch, and what makes any part explain itself.
+
+import { Size, Theme } from "theme.slint";
+import { Control, Hairline, Motion } from "controls.slint";
+import { Glyph, Glyphs } from "glyphs.slint";
+import { TipAsk } from "tips.slint";
+
+/// An act with a known glyph. Its name is what a screen reader calls it and, unless `tip` says
+/// more, its tip.
+export component IconButton inherits Control {
+    in property <string> glyph;
+    in property <length> glyph-size: Size.at(15, 16);
+    in property <color> tint: Theme.white;
+
+    width: 32 * Size.px;
+    height: 32 * Size.px;
+    tip: self.name;
+    ring-x: 2 * Size.px;
+    ring-y: 2 * Size.px;
+    ring-width: self.width - 4 * Size.px;
+    ring-height: self.height - 4 * Size.px;
+    ring-gap: 0px;
+    opacity: self.usable ? 1 : 0.4;
+
+    Rectangle {
+        x: root.ring-x;
+        y: root.ring-y;
+        width: root.ring-width;
+        height: root.ring-height;
+        border-radius: 3 * Size.px;
+        background: root.pressed ? Theme.ink : Theme.arrow;
+        opacity: root.has-hover || root.pressed || root.has-ring ? 1 : 0;
+
+        animate opacity, background { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    Glyph {
+        path: root.glyph;
+        size: root.glyph-size;
+        tint: root.has-hover || root.pressed ? Theme.error : root.tint;
+
+        animate tint { duration: Motion.duration; easing: Motion.easing; }
+    }
+}
+
+/// A part that is no control and still explains itself under the pointer, such as a glyph that
+/// stands for a state. `name` is what a screen reader says for it. Where it lies on a control, a
+/// click on it is the control's: `clicked` hands it on.
+export component TipSpot inherits Rectangle {
+    in property <string> tip;
+    in property <string> name: self.tip;
+    out property <bool> has-hover: touch.has-hover;
+
+    callback clicked();
+
+    accessible-role: image;
+    accessible-label: root.name;
+    accessible-description: root.tip == root.name ? "" : root.tip;
+
+    @children
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    TipAsk {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.tip;
+        pointed: touch.has-hover;
+        pressed: touch.pressed;
+    }
+}
+
+/// A state as a glyph alone.
+export component StateGlyph inherits TipSpot {
+    in property <string> glyph;
+    in property <color> tint: Theme.white;
+    in property <length> size: Size.at(15, 16);
+    in property <bool> filled;
+
+    width: self.size;
+    height: self.size;
+
+    Glyph {
+        path: root.glyph;
+        size: root.size;
+        tint: root.tint;
+        filled: root.filled;
+    }
+}
+
+/// A glyph and at most two words in a thin outline.
+export component Badge inherits TipSpot {
+    in property <string> glyph;
+    in property <string> text;
+    in property <color> tint: Theme.white;
+    in property <bool> filled;
+
+    width: self.text == "" ? 26 * Size.px : label.x + label.preferred-width + 8 * Size.px;
+    height: 20 * Size.px;
+    name: self.text;
+
+    Rectangle {
+        border-width: Size.edge;
+        border-color: root.tint.with-alpha(50%);
+        border-radius: 3 * Size.px;
+        background: Theme.rail.with-alpha(30%);
+    }
+
+    Glyph {
+        x: 7 * Size.px;
+        size: 12 * Size.px;
+        path: root.glyph;
+        tint: root.tint;
+        filled: root.filled;
+    }
+
+    label := Text {
+        visible: root.text != "";
+        x: 24 * Size.px;
+        height: parent.height;
+        text: root.text;
+        color: root.tint;
+        font-size: Size.at(11, 12);
+        font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+/// A sentence that stands over every page as long as it holds, with nothing to close it.
+export component Notice inherits Rectangle {
+    in property <string> glyph;
+    in property <string> text;
+    in property <color> ground;
+
+    height: words.preferred-height + 8 * Size.px;
+    background: root.ground;
+    border-radius: 3 * Size.px;
+
+    Glyph {
+        x: 10 * Size.px;
+        path: root.glyph;
+    }
+
+    words := Text {
+        x: 35 * Size.px;
+        y: 4 * Size.px;
+        width: parent.width - self.x - 10 * Size.px;
+        height: self.preferred-height;
+        text: root.text;
+        color: Theme.white;
+        font-size: Size.at(13, 14);
+        font-weight: 600;
+        line-height-factor: 18 / 16.8;
+        letter-spacing: Theme.dashes(self.text);
+        wrap: word-wrap;
+    }
+}
+
+/// The name of a section over its rows. Its children stand at the right end as glyph buttons; the
+/// reset button comes after them, and only while something in the section differs from what SixStar
+/// recommends. A section that folds has its name as the control that opens it.
+export component SectionTitle inherits Rectangle {
+    in property <string> text;
+    /// The title of a whole tab: larger, over the pink line.
+    in property <bool> large;
+    in property <bool> resettable;
+    in property <bool> reset-enabled: true;
+    /// What a screen reader calls the reset button, and its tip.
+    in property <string> reset-name: "Reset " + self.text;
+    in property <bool> folds;
+    in-out property <bool> open;
+    /// How far under the title its own part begins.
+    in property <length> space-above: self.large ? 0px : Size.at(10, 14);
+    private property <bool> reset-focused;
+
+    callback reset();
+    /// The reset button went while the keyboard was on it.
+    callback hand-back();
+
+    changed resettable => {
+        if (!self.resettable && self.reset-focused) {
+            self.reset-focused = false;
+            root.hand-back();
+        }
+    }
+
+    height: self.space-above + 32 * Size.px + (self.large ? 4 * Size.px : 1 * Size.px);
+
+    /// The keyboard goes to the title itself, where it folds.
+    public function take-focus() {
+        if (root.folds) {
+            fold.take-focus();
+        }
+    }
+
+    fold := Control {
+        visible: root.folds;
+        enabled: root.folds;
+        x: 0;
+        y: root.space-above + 2 * Size.px;
+        width: words.x + words.width + 8 * Size.px;
+        height: 28 * Size.px;
+        ring-gap: 0px;
+        name: root.text;
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        activated => {
+            root.open = !root.open;
+        }
+    }
+
+    if root.folds: Glyph {
+        x: 0;
+        y: root.space-above + (32 * Size.px - self.height) / 2;
+        size: 13 * Size.px;
+        path: root.open ? Glyphs.down : Glyphs.right;
+        tint: fold.has-hover ? Theme.error : Theme.white;
+    }
+
+    words := Text {
+        x: root.folds ? 20 * Size.px : 0px;
+        y: root.space-above;
+        width: min(self.preferred-width, max(0px, buttons.x - self.x - 8 * Size.px));
+        height: 32 * Size.px;
+        text: root.text;
+        color: fold.has-hover ? Theme.error : Theme.white;
+        font-family: Theme.display-font;
+        font-size: root.large ? Size.at(18, 20) : Size.at(13, 14);
+        font-weight: root.large ? 600 : 500;
+        letter-spacing: 0.09 * self.font-size;
+        vertical-alignment: center;
+        overflow: elide;
+
+        animate color { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    // The reset button's place stays free while it is gone, so that no other button moves away
+    // under the pointer when it comes.
+    buttons := HorizontalLayout {
+        x: parent.width - self.width - 34 * Size.px;
+        y: root.space-above;
+        width: self.preferred-width;
+        height: 32 * Size.px;
+        spacing: 2 * Size.px;
+
+        @children
+    }
+
+    if root.resettable: IconButton {
+        x: root.width - self.width;
+        y: root.space-above;
+        glyph: Glyphs.reset;
+        name: root.reset-name;
+        enabled: root.reset-enabled;
+        came => {
+            root.reset-focused = true;
+        }
+        keyboard-left => {
+            root.reset-focused = false;
+        }
+        activated => {
+            root.reset();
+        }
+    }
+
+    if root.large: Rectangle {
+        y: parent.height - self.height;
+        height: 2 * Size.px;
+        background: Theme.fade(Theme.pink, 100%, 100%);
+    }
+
+    if !root.large: Hairline {
+        y: parent.height - self.height;
+        strength: 26%;
+    }
+}
+
+/// A switch as a tile, for what the game may use: filled like the white bar while on, an outline
+/// with its glyph struck through while off.
+export component ToggleTile inherits Control {
+    in property <string> glyph;
+    in property <bool> on;
+    private property <color> ink: self.on ? Theme.ink : Theme.body;
+
+    height: Size.at(50, 58);
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+
+    Rectangle {
+        border-radius: 3 * Size.px;
+        border-width: Size.edge;
+        border-color: root.on ? Theme.white : Theme.white.with-alpha(root.has-hover ? 80% : 40%);
+        background: root.on ? Theme.white.with-alpha(root.has-hover ? 88% : 100%)
+            : Theme.rail.with-alpha(root.has-hover ? 60% : 30%);
+
+        animate background, border-color { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        spacing: Size.at(3, 5);
+
+        Rectangle {
+            height: Size.at(17, 19);
+
+            Glyph {
+                size: parent.height;
+                path: root.on ? root.glyph : root.glyph + " " + Glyphs.slash;
+                tint: root.ink;
+            }
+        }
+
+        Text {
+            text: root.name;
+            color: root.ink;
+            font-size: Size.at(11, 13);
+            font-weight: 600;
+            letter-spacing: Theme.dashes(self.text);
+            horizontal-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+
+            animate color { duration: Motion.duration; easing: Motion.easing; }
+        }
+    }
+}

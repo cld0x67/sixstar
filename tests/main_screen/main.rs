@@ -68,6 +68,8 @@ mod steam;
 mod storage;
 mod systems;
 #[cfg(target_os = "linux")]
+mod tour;
+#[cfg(target_os = "linux")]
 mod typing;
 #[cfg(target_os = "linux")]
 mod words;

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use slint::winit_030::WinitWindowAccessor;
 use slint::{
@@ -11,30 +11,25 @@ use slint::{
     VecModel,
 };
 
+use crate::engine::watch;
 use crate::markup::{
-    AppWindow, Asking, BoxLeaving, Elevation, MainView, MatchView, OfferView, Panel, PathView,
-    Question, SettingsView, Size, SlotView, StepState, StepView, SwitchView,
+    AccessView, AppWindow, Asking, BoxLeaving, Elevation, MainView, MatchView, OfferView, Panel,
+    PathView, Question, SettingsView, Size, SlotState, SlotView, StepState, StepView, SwitchView,
 };
 use crate::ui::screen::{
-    Access, CrashNews, Elevate, Ending, Event, Getting, INTERFACE_SIZES, Offer, Offered, Origin,
-    Phase, Picture, Platform, Progress, Readiness, Reason, Running, Screen, Slot, Stage, Step,
-    Which,
+    Access, CrashNews, Elevate, Event, Getting, INTERFACE_SIZES, Offer, Offered, Origin, Phase,
+    Picture, Platform, Progress, Readiness, Reason, Running, Screen, Slot, Stage, Step, Which,
 };
 use crate::ui::{pages, words};
 
-/// The lines and steps the panels have room for in the smallest window.
+/// The last lines of the log that the panel after a crash shows.
 const LOG_LINES: usize = 3;
-const STEPS: usize = 5;
-/// The steps there is room for under the line of a first start, which takes about two of them.
-const STEPS_UNDER_ABOUT: usize = 3;
 /// Letters of a file name that stay readable however little room there is.
 const NAME_END: usize = 14;
 /// Letters of a preset name that stay readable in the narrowest preset picker.
 const PRESET_NAME_END: usize = 12;
 /// Letters of a session's first line that stay readable when the line is cut in its middle.
 pub(super) const TITLE_END: usize = 14;
-
-const NO_BREAK_SPACE: char = '\u{a0}';
 
 /// What the window offers a switch for. The game gets no network in this version, so that one has
 /// none.
@@ -97,7 +92,7 @@ impl AppWindow {
         let slots = [&screen.folder, &screen.exe];
         view.set_game_stands(slots.iter().all(|slot| slot.beneath().path().is_some()));
 
-        view.set_play_text(play_text(&screen.stage).into());
+        show_bar(&view, &screen.stage);
         view.set_running(matches!(screen.stage, Stage::Running(_)));
         view.set_play_enabled(
             match &screen.stage {
@@ -118,17 +113,23 @@ impl AppWindow {
             Slot::Typing { sentence, .. } => Some(sentence.as_str()),
             _ => None,
         });
-        let mut said = status(&screen.stage, typing.or(missing), screen.platform);
-        if let Some(why) = typing.filter(|why| *why != said.as_str()) {
-            said = slint::format!("{said}\n{why}");
-        }
-        // The panel after a crash has a line of its own for it.
+        // The panel after a crash has a line of its own for a backup that failed.
         let crashed = matches!(screen.stage, Stage::Crashed(_));
         let no_backup = screen.no_backup.as_deref();
-        if let Some(why) = no_backup.filter(|_| !crashed && missing.is_none()) {
-            said = slint::format!("{said}\n{why}");
+        let mut said = status(&screen.stage, typing.or(missing));
+        for why in [
+            typing,
+            no_backup.filter(|_| !crashed && missing.is_none()),
+            screen.left_out.as_deref().filter(|_| missing.is_none()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !said.iter().any(|line| line == why) {
+                said.push(why.to_owned());
+            }
         }
-        view.set_status(said);
+        view.set_status(said.join("\n").into());
         view.set_crash_no_backup(pages::text(no_backup.filter(|_| crashed)));
         view.set_status_is_problem(matches!(screen.stage, Stage::Blocked(_) | Stage::Failed(_)));
 
@@ -149,11 +150,11 @@ impl AppWindow {
             own,
             chosen,
             reason,
+            recommended,
             line,
             short,
             frames,
             advice,
-            computer,
         } = &screen.picture;
         replace(
             &view.get_profiles(),
@@ -165,65 +166,43 @@ impl AppWindow {
         });
         let chosen = (*chosen).min(profiles.len().saturating_sub(1));
         view.set_profile(i32::try_from(chosen).unwrap_or(0));
+        // The star on the preset says why it was picked; a card nobody could tell has no such one.
         view.set_profile_reason(match reason {
-            Reason::ChosenByPerson => SharedString::new(),
-            Reason::PickedFor { card, memory_gb } => {
-                let card = printable(card);
-                slint::format!("Recommended for your {card}, {memory_gb}{NO_BREAK_SPACE}GB.")
-            }
+            Reason::ChosenByPerson | Reason::PickedFor { .. } => SharedString::new(),
             Reason::Unknown { card } => printable(&words::unknown_card(card.as_deref())).into(),
         });
-        view.set_profile_chosen(matches!(reason, Reason::ChosenByPerson));
-        let mut shown_name = profiles
+        let recommended = recommended
+            .as_ref()
+            .filter(|recommended| recommended.profile == chosen && !profiles.is_empty());
+        view.set_recommended_for(recommended.map_or_else(SharedString::new, |recommended| {
+            words::recommended_for(&printable(&recommended.card), recommended.memory_gb).into()
+        }));
+        view.set_profile_edited(screen.more.graphics.has_changes);
+        let shown_name = profiles
             .get(chosen)
             .map_or_else(String::new, |name| printable(name));
-        if matches!(reason, Reason::ChosenByPerson) {
-            shown_name.push_str(" *");
-        }
         let (start, end) = preset_name_parts(&shown_name);
         view.set_profile_start(start.into());
         view.set_profile_end(end.into());
         view.set_profile_line(pages::text(line.as_deref()));
         view.set_profile_short(pages::text(short.as_deref()));
+        view.set_profile_frames(pages::text(frames.as_deref()));
         replace(
-            &view.get_profile_facts(),
-            frames
-                .iter()
-                .chain(advice)
-                .chain(computer)
-                .map(|fact| printable(fact).into())
-                .collect(),
-            |model| view.set_profile_facts(model),
+            &view.get_profile_advice(),
+            advice.iter().map(|fact| printable(fact).into()).collect(),
+            |model| view.set_profile_advice(model),
         );
         replace(
             &view.get_offers(),
             screen.more.updates.offers.iter().map(offer_view).collect(),
             |model| view.set_offers(model),
         );
-        view.set_last_game(pages::text(screen.last_game.as_deref()));
-        view.set_play_time(
-            screen
-                .play_time
-                .as_ref()
-                .map_or_else(SharedString::new, |play| {
-                    words::play_time(play.total, play.last, SystemTime::now()).into()
-                }),
-        );
+        view.set_has_update(has_update(screen));
+        show_figures(&view, screen);
         self.show_crash(&screen.crash);
 
         let (panel, steps, log) = match &screen.stage {
-            Stage::Getting(getting) => {
-                let room = if getting.about.is_some() {
-                    STEPS_UNDER_ABOUT
-                } else {
-                    STEPS
-                };
-                (
-                    Panel::Getting,
-                    shown_steps(&getting.steps, room),
-                    [].as_slice(),
-                )
-            }
+            Stage::Getting(getting) => (Panel::Getting, getting.steps.as_slice(), [].as_slice()),
             Stage::Crashed(log) => (
                 Panel::Crash,
                 [].as_slice(),
@@ -239,29 +218,11 @@ impl AppWindow {
             | Stage::Stopped
             | Stage::Closed => (Panel::None, [].as_slice(), [].as_slice()),
         };
-        view.set_getting_about(match &screen.stage {
-            Stage::Getting(Getting {
-                about: Some(about), ..
-            }) => printable(about).into(),
-            _ => SharedString::new(),
-        });
-        view.set_getting_eta(match &screen.stage {
-            Stage::Getting(Getting { eta: Some(eta), .. }) => printable(eta).into(),
-            _ => SharedString::new(),
-        });
         replace(
             &view.get_steps(),
             steps.iter().map(step_view).collect(),
             |model| view.set_steps(model),
         );
-        view.set_progress(active_step(steps).map_or(0.0, |step| match step.progress {
-            Progress::Active { done, total } => share(done, total),
-            Progress::Checking | Progress::Unpacking => 1.0,
-            Progress::Waiting
-            | Progress::Reconnecting { .. }
-            | Progress::Preparing
-            | Progress::Done => 0.0,
-        }));
         replace(
             &view.get_log(),
             log.iter().map(|line| log_line(line).into()).collect(),
@@ -308,18 +269,24 @@ impl AppWindow {
     /// once.
     fn show_crash(&self, crash: &CrashNews) {
         let view = self.global::<MainView<'_>>();
+        // The first sentence of a known cause is the panel's title, and the rest stands under it.
+        let (title, rest) = match crash.cause.as_deref() {
+            None => (words::CRASHED, ""),
+            Some(cause) => cause
+                .split_once(". ")
+                .map_or((cause, ""), |(first, rest)| (first, rest)),
+        };
+        view.set_crash_title(printable(title.trim_end_matches('.')).into());
+        view.set_crash_cause(printable(rest).into());
         view.set_crash_meaning(pages::text(crash.meaning.as_deref()));
-        view.set_crash_cause(pages::text(crash.cause.as_deref()));
-        let fix = |words: fn(&str) -> String| {
+        view.set_fix_changes(
             crash
                 .fix
                 .as_deref()
                 .map_or_else(SharedString::new, |setting| {
-                    printable(&words(setting)).into()
-                })
-        };
-        view.set_fix_text(fix(words::fix_button));
-        view.set_fix_name(fix(words::fix_name));
+                    printable(&words::fix_changes(setting)).into()
+                }),
+        );
         let copied = crash.report.as_ref().map(|_| words::REPORT_COPIED);
         view.set_report_copied(pages::text(copied));
         if let Some(report) = &crash.report
@@ -390,6 +357,19 @@ impl AppWindow {
                 None => CloseRequestResponse::HideWindow,
             }
         });
+        view.on_run_length(|since| {
+            since
+                .parse()
+                .ok()
+                .and_then(|since| {
+                    let since = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
+                    SystemTime::now().duration_since(since).ok()
+                })
+                .map_or_else(SharedString::new, |run| {
+                    words::running_for(run.as_secs()).into()
+                })
+        });
+        view.on_open_logs(always(Event::OpenLogs));
         view.on_cancel(always(Event::CancelGetting));
         view.on_take_offer({
             let report = Rc::clone(&report);
@@ -613,9 +593,6 @@ fn slot_view(slot: &Slot, which: Which, shown: &ModelRc<MatchView>) -> SlotView 
         .iter()
         .map(|found| MatchView {
             path: path_view(&found.path),
-            note: found
-                .origin
-                .map_or_else(SharedString::new, |origin| origin_note(origin).into()),
         })
         .collect();
     let same = shown.row_count() == matches.len()
@@ -628,6 +605,18 @@ fn slot_view(slot: &Slot, which: Which, shown: &ModelRc<MatchView>) -> SlotView 
     SlotView {
         path,
         note: slot_note(slot, which).into(),
+        state: match slot {
+            Slot::Empty | Slot::Typing { .. } => SlotState::Quiet,
+            Slot::Filled {
+                origin: Origin::Chosen,
+                ..
+            } => SlotState::Good,
+            Slot::Filled { .. } => SlotState::Found,
+            Slot::Told { .. } => SlotState::Good,
+            Slot::Searching { .. } => SlotState::Searching,
+            Slot::Several { .. } => SlotState::Quiet,
+            Slot::NotFound | Slot::Refused { .. } => SlotState::Problem,
+        },
         is_problem: matches!(slot.beneath(), Slot::NotFound | Slot::Refused { .. }),
         empty: matches!(slot, Slot::Empty),
         typing,
@@ -640,14 +629,10 @@ fn slot_note(slot: &Slot, which: Which) -> String {
     match (slot, which) {
         (Slot::Empty, Which::Folder) => "The folder with game files (~208GB).".to_owned(),
         (Slot::Empty, Which::Exe) => "The game executable (game_scarlett_master.exe).".to_owned(),
-        (Slot::Filled { origin, .. }, _) => origin_note(*origin).to_owned(),
-        (Slot::NotFound, Which::Folder) => "No game folder detected.".to_owned(),
-        (Slot::NotFound, Which::Exe) => "No exe found.".to_owned(),
-        (Slot::Searching { slow: true, .. }, Which::Folder) => "Searching for the exe.".to_owned(),
-        (Slot::Searching { slow: true, .. }, Which::Exe) => {
-            "Searching for the game folder.".to_owned()
-        }
-        (Slot::Searching { slow: false, .. }, _) => String::new(),
+        (Slot::NotFound, Which::Folder) => "No game folder found.".to_owned(),
+        (Slot::NotFound, Which::Exe) => "No game exe found.".to_owned(),
+        // The check and the spinner in the field say these.
+        (Slot::Filled { .. } | Slot::Searching { .. }, _) => String::new(),
         (
             Slot::Refused {
                 sentence,
@@ -710,16 +695,6 @@ fn offer_view(offer: &Offer) -> OfferView {
         install,
         install_name,
         problem: pages::text(problem.as_deref()),
-    }
-}
-
-/// How a path was found.
-fn origin_note(origin: Origin) -> &'static str {
-    match origin {
-        Origin::Chosen => "",
-        Origin::FoundInside | Origin::FoundBeside | Origin::FoundAbove | Origin::FoundBelow => {
-            "Auto-detected."
-        }
     }
 }
 
@@ -824,30 +799,139 @@ fn stars_value(stars: [u16; 6]) -> SharedString {
     }
 }
 
-fn play_text(stage: &Stage) -> &'static str {
+/// What Play's bar and the line of its work show.
+#[derive(Default)]
+struct Bar {
+    text: &'static str,
+    /// How full the bar is, from 0 to 1, and in percent; `None` for a bar that is a button alone.
+    share: Option<(f32, u8)>,
+    /// The bar shows work whose end nobody knows: it moves, and says no percentage.
+    moves: bool,
+    /// Something is under way beside the button.
+    busy: &'static str,
+    /// The part the work is at, how far it is there, and how long it takes until the game shows.
+    part: String,
+    amount: String,
+    left: String,
+}
+
+/// Puts the bar of `stage` into the window: its word, how full it is, how long the game runs, and
+/// the line of the work under way.
+fn show_bar(view: &MainView<'_>, stage: &Stage) {
+    let bar = bar(stage);
+    view.set_play_text(bar.text.into());
+    let (share, percent) = bar.share.map_or((-1.0, SharedString::new()), |(share, of)| {
+        (share, slint::format!("{of}%"))
+    });
+    view.set_bar_share(share);
+    view.set_bar_moves(bar.moves);
+    view.set_bar_percent(percent);
+    view.set_bar_busy(bar.busy.into());
+    view.set_work_part(printable(&bar.part).into());
+    view.set_work_amount(bar.amount.into());
+    view.set_work_left(bar.left.into());
+    // Whole seconds since 1970, which the markup hands back to count from.
+    let since = match stage {
+        Stage::Running(Running {
+            phase: Phase::Playing,
+            since: Some(since),
+            ..
+        }) => since
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or_else(|_| SharedString::new(), |since| slint::format!("{}", since.as_secs())),
+        _ => SharedString::new(),
+    };
+    view.set_running_since(since);
+}
+
+fn bar(stage: &Stage) -> Bar {
     match stage {
         Stage::Ready
         | Stage::Advised(_)
         | Stage::Checking
         | Stage::CheckingSaves
         | Stage::Blocked(_)
-        | Stage::Getting(_)
         | Stage::Failed(_)
         | Stage::Stopped
-        | Stage::Closed => "Play",
-        Stage::Running(_) => "Stop",
-        Stage::Crashed(_) => "Play again",
+        | Stage::Closed
+        | Stage::Crashed(_) => Bar {
+            text: "Play",
+            ..Bar::default()
+        },
+        Stage::Getting(getting) => {
+            let (part, amount) = active_step(&getting.steps).map_or_else(Default::default, work);
+            Bar {
+                text: "Getting ready",
+                share: Some((
+                    f32::from(getting.share) / f32::from(Getting::ALL_DONE),
+                    words::share_percent(getting.share.into(), Getting::ALL_DONE.into()),
+                )),
+                part,
+                amount,
+                left: getting.left.clone().unwrap_or_default(),
+                ..Bar::default()
+            }
+        }
+        Stage::Running(running) => match running.phase {
+            Phase::Shaders {
+                left,
+                all: Some(all),
+            } => {
+                let done = all.saturating_sub(left);
+                Bar {
+                    text: "Compiling shaders",
+                    share: Some((share(done, all), words::share_percent(done, all))),
+                    amount: format!("{} of {} shaders", words::count(done), words::count(all)),
+                    ..Bar::default()
+                }
+            }
+            Phase::Shaders { left, all: None } => Bar {
+                text: "Compiling shaders",
+                moves: true,
+                amount: format!("{} shaders left", words::count(left)),
+                ..Bar::default()
+            },
+            Phase::Starting => Bar {
+                text: "Stop",
+                busy: "Starting the game",
+                ..Bar::default()
+            },
+            Phase::Playing => Bar {
+                text: "Stop",
+                ..Bar::default()
+            },
+            Phase::Stopping => Bar {
+                text: "Stopping",
+                busy: "Stopping the game",
+                ..Bar::default()
+            },
+        },
     }
 }
 
+/// The step under way: its name, and how far it is.
+fn work(step: &Step) -> (String, String) {
+    let amount = match step.progress {
+        Progress::Active { total: 0, .. } | Progress::Waiting | Progress::Done => String::new(),
+        Progress::Active { done, total } => words::amount_of(done, total),
+        Progress::Reconnecting { .. } => "Connection lost. Retrying.".to_owned(),
+        Progress::Checking => "Checking".to_owned(),
+        Progress::Unpacking => "Unpacking".to_owned(),
+        Progress::Preparing => "Setting up".to_owned(),
+    };
+    (step.name.clone(), amount)
+}
+
+/// What stands under Play's bar, a sentence a line; nothing while everything is as it should be.
 /// What stops the game comes before the file still to choose: choosing it would not let the game
-/// start. The slot lines name that file all the same.
-fn status(stage: &Stage, missing: Option<&str>, platform: Platform) -> SharedString {
+/// start.
+fn status(stage: &Stage, missing: Option<&str>) -> Vec<String> {
     match (stage, missing) {
-        (Stage::Running(running), _) => running_status(running).into(),
-        (Stage::Getting(getting), _) => getting_status(&getting.steps, platform).into(),
+        (Stage::Running(running), _) => running.lines.iter().map(|line| printable(line)).collect(),
+        // The line of the work says it all.
+        (Stage::Getting(_), _) => Vec::new(),
         (Stage::Blocked(sentence) | Stage::Failed(sentence), _)
-        | (Stage::Advised(sentence), None) => sentence.into(),
+        | (Stage::Advised(sentence), None) => vec![sentence.clone()],
         (
             Stage::Ready
             | Stage::Advised(_)
@@ -857,106 +941,87 @@ fn status(stage: &Stage, missing: Option<&str>, platform: Platform) -> SharedStr
             | Stage::Closed
             | Stage::Crashed(_),
             Some(missing),
-        ) => missing.into(),
-        (Stage::Ready, None) => "Ready to play!".into(),
-        (Stage::Checking, None) => "Checking your system.".into(),
-        // PLACEHOLDER(copy): beside Play while a save operation reads the store.
-        (Stage::CheckingSaves, None) => "Checking your saves.".into(),
-        // R8, R9, R10, as the Logs page says how each run ended.
-        (Stage::Stopped, None) => words::ending(Ending::Stopped).into(),
-        (Stage::Closed, None) => words::ending(Ending::Closed).into(),
-        (Stage::Crashed(_), None) => words::ending(Ending::Crashed).into(),
+        ) => vec![missing.to_owned()],
+        (Stage::Checking, None) => vec!["Checking your system.".to_owned()],
+        (Stage::CheckingSaves, None) => vec!["Checking your saves.".to_owned()],
+        (Stage::Ready | Stage::Stopped | Stage::Closed | Stage::Crashed(_), None) => Vec::new(),
     }
 }
 
-/// R1, R2, R4 and R7, with each sentence that holds while the game runs on a line of its own under
-/// it.
-fn running_status(running: &Running) -> String {
-    let status = match running.phase {
-        Phase::Starting => "Starting the game!".to_owned(),
-        Phase::Shaders(percent) => format!("Compiling shaders: {percent}%."),
-        Phase::Playing => "The game is running!".to_owned(),
-        Phase::Stopping => "Stopping the game.".to_owned(),
-    };
-    std::iter::once(status)
-        .chain(running.lines.iter().map(|line| printable(line)))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// Play's three figures: all play time, and the newest run's average frames and video memory.
+fn show_figures(view: &MainView<'_>, screen: &Screen) {
+    let play = screen.play_time.as_ref();
+    view.set_play_time(play.map_or_else(SharedString::new, |play| {
+        watch::play_time(play.total).into()
+    }));
+    view.set_play_time_tip(play.map_or_else(SharedString::new, |play| {
+        words::last_played(play.last, SystemTime::now()).into()
+    }));
+    let last = screen.last_game.as_ref();
+    view.set_last_frames(last.map_or_else(SharedString::new, |last| {
+        slint::format!("{} FPS", last.average)
+    }));
+    view.set_last_frames_tip(last.map_or_else(SharedString::new, |last| {
+        words::last_frames(last.lowest).into()
+    }));
+    view.set_last_memory(pages::text(
+        last.and_then(|last| last.video_memory.as_deref()),
+    ));
+    view.set_last_memory_tip(words::LAST_MEMORY.into());
 }
 
-/// For the step under way. A step without a byte count is the game's Windows
-/// folder on Linux, and larp's own folder on Windows.
-fn getting_status(steps: &[Step], platform: Platform) -> String {
-    let Some(step) = active_step(steps) else {
-        return "Getting everything ready...".to_owned();
-    };
-    let name = printable(&step.name);
-    match step.progress {
-        Progress::Active { total: 0, .. } => format!("Getting {name}."),
-        Progress::Active { done, total } => format!("Getting {name}: {}.", percent(done, total)),
-        Progress::Reconnecting { done } => format!(
-            "Connection lost. Retrying, keeping the {} already downloaded.",
-            words::amount(done)
-        ),
-        Progress::Checking => format!("Checking {name}."),
-        Progress::Unpacking => format!("Unpacking {name}."),
-        Progress::Preparing if platform == Platform::Linux => {
-            "Setting up the game's Windows folder.".to_owned()
-        }
-        // PLACEHOLDER(copy): what the window says while larp's folder is set up on Windows.
-        Progress::Preparing => format!("Setting up {name}."),
-        Progress::Waiting | Progress::Done => "Getting everything ready...".to_owned(),
-    }
+/// Whether SixStar, larp, Proton or the build Play starts has a newer version to take.
+fn has_update(screen: &Screen) -> bool {
+    let updates = &screen.more.updates;
+    let builds = &screen.builds;
+    let played = builds
+        .cards
+        .get(builds.chosen.min(builds.cards.len().saturating_sub(1)));
+    updates.new_launcher.is_some()
+        || !updates.offers.is_empty()
+        || played.is_some_and(|build| build.installed && build.offer.is_some())
 }
 
 fn switch_view(access: Access, allowed: &std::collections::BTreeSet<Access>) -> SwitchView {
     let on = allowed.contains(&access);
-    let name = match access {
-        Access::Sound => "Sound",
-        Access::Controller => "Controller",
-        Access::Network => "Network",
-        Access::Microphone => "Microphone",
-    };
-    let line = match (access, on) {
-        (Access::Sound | Access::Controller, _) => "",
-        (Access::Network, true) => "Allow the game to go online.",
-        (Access::Network, false) => "Don't allow the game to go online.",
-        (Access::Microphone, true) => "Allow the game to access your microphone.",
-        (Access::Microphone, false) => "Don't allow the game to access your microphone.",
+    let (name, tip) = match (access, on) {
+        (Access::Sound, true) => ("Sound", "The game plays sound."),
+        (Access::Sound, false) => ("Sound", "The game stays silent."),
+        (Access::Controller, true) => (
+            "Controller",
+            "The game sees controllers plugged in before Play, no later ones.",
+        ),
+        (Access::Controller, false) => ("Controller", "The game sees no controllers."),
+        (Access::Network, true) => ("Network", "The game can go online."),
+        (Access::Network, false) => ("Network", "The game can't go online."),
+        (Access::Microphone, true) => ("Microphone", "The game can hear your microphone."),
+        (Access::Microphone, false) => ("Microphone", "The game can't hear your microphone."),
     };
     SwitchView {
+        access: match access {
+            Access::Sound => AccessView::Sound,
+            Access::Controller => AccessView::Controller,
+            Access::Network => AccessView::Network,
+            Access::Microphone => AccessView::Microphone,
+        },
         name: name.into(),
-        line: line.into(),
+        tip: tip.into(),
         on,
     }
 }
 
-/// The `room` steps the panel has room for, with the active one among them.
-fn shown_steps(steps: &[Step], room: usize) -> &[Step] {
-    let reached = steps
-        .iter()
-        .rposition(|step| step.progress != Progress::Waiting)
-        .unwrap_or(0);
-    let end = (reached + 2).clamp(room.min(steps.len()), steps.len());
-    &steps[end.saturating_sub(room)..end]
-}
-
 fn step_view(step: &Step) -> StepView {
-    let (state, amount) = match step.progress {
-        Progress::Waiting => (StepState::Waiting, SharedString::new()),
-        Progress::Active { total: 0, .. } | Progress::Preparing => {
-            (StepState::Active, SharedString::new())
-        }
-        Progress::Active { done, total } => (StepState::Active, percent(done, total)),
-        Progress::Reconnecting { .. } => (StepState::Active, "Waiting for the connection".into()),
-        Progress::Checking => (StepState::Active, "Checking".into()),
-        Progress::Unpacking => (StepState::Active, "Unpacking".into()),
-        Progress::Done => (StepState::Done, "Done".into()),
-    };
     StepView {
         name: printable(&step.name).into(),
-        amount,
-        state,
+        state: match step.progress {
+            Progress::Waiting => StepState::Waiting,
+            Progress::Active { .. }
+            | Progress::Reconnecting { .. }
+            | Progress::Checking
+            | Progress::Unpacking
+            | Progress::Preparing => StepState::Active,
+            Progress::Done => StepState::Done,
+        },
     }
 }
 
@@ -970,11 +1035,6 @@ fn active_step(steps: &[Step]) -> Option<&Step> {
         | Progress::Preparing => true,
         Progress::Waiting | Progress::Done => false,
     })
-}
-
-/// "41%" of a known total. Rounded down, so 100% shows only once every byte is in.
-fn percent(done: u64, total: u64) -> SharedString {
-    slint::format!("{}%", words::share_percent(done, total))
 }
 
 fn share(done: u64, total: u64) -> f32 {

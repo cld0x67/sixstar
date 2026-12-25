@@ -1,7 +1,14 @@
 import { Size, Theme } from "theme.slint";
 import { Asking, BoxLeaving, PageTitle, Question, RailRow } from "controls.slint";
-import { MainPage, MainView, Panel, Unfolding, WholePath } from "main-page.slint";
-import { ChangedQuestion, FolderBoxView, PageView, Questions, SettingsPage, SettingsView } from "settings.slint";
+import { Glyphs } from "glyphs.slint";
+import { Notice } from "pieces.slint";
+import { TipLayer, Tips } from "tips.slint";
+import { MainPage, WholePath } from "main-page.slint";
+import { MainView, Panel } from "main-view.slint";
+import {
+    ChangedQuestion, FolderBoxView, PageView, Questions, SectionView, SettingsPage, SettingsView,
+    UpdatePill
+} from "settings.slint";
 import { SavesPage, SavesView } from "saves.slint";
 import { ModsPage, ModQuestions, ModsView } from "mods.slint";
 import { BuildsPage } from "builds.slint";
@@ -10,9 +17,10 @@ import { Opening, StarRow } from "stars.slint";
 export { Opening } from "stars.slint";
 
 export {
-    Elevation, MainView, MatchView, OfferView, Panel, PathView, SlotView, StepState, StepView,
-    SwitchView
-} from "main-page.slint";
+    AccessView, Elevation, MainView, MatchView, OfferView, Panel, PathView, SlotState, SlotView,
+    StepState, StepView, SwitchView
+} from "main-view.slint";
+export { Tips } from "tips.slint";
 export { Asking, BoxLeaving, Question } from "controls.slint";
 export { BuildCardView, BuildsView } from "builds.slint";
 export { BackupView, SavesView, SetCardView } from "saves.slint";
@@ -23,8 +31,9 @@ export {
 } from "settings.slint";
 export { GameView, GroupView, LogsView } from "logs.slint";
 export {
-    GraphicsControlKind, GraphicsRowKind, GraphicsRowView, PresetFormKind
+    GraphicsControlKind, GraphicsRowKind, GraphicsRowView, PresetFormKind, SettingGroupView
 } from "graphics.slint";
+export { SourceView } from "custom-settings.slint";
 export {
     StorageBuildView, StorageKindView, StorageNote, StorageRowView, StorageSegment, StorageView
 } from "storage.slint";
@@ -68,10 +77,17 @@ export component AppWindow inherits Window {
     /// waits is no longer theirs.
     callback question-opened();
     changed asking => {
+        Tips.hide();
         if (self.asking) {
             root.question-opened();
         }
     }
+    // What a tip explains goes with its page; nothing tells the tip.
+    private property <SectionView> section: SettingsView.section;
+    private property <Panel> panel: MainView.panel;
+    changed page => { Tips.hide(); }
+    changed section => { Tips.hide(); }
+    changed panel => { Tips.hide(); }
 
     private property <bool> opening-started;
     private property <bool> opening-skipped;
@@ -249,6 +265,14 @@ export component AppWindow inherits Window {
         x: 0;
         enabled: false;
         visible: root.show-page;
+        // Before whatever else Escape does: it takes the tip away that stands over the page.
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape && Tips.shown) {
+                Tips.hide();
+                return accept;
+            }
+            reject
+        }
         key-pressed(event) => {
             if (event.text == Key.Escape && root.page != PageView.main && !root.asking) {
                 SettingsView.back();
@@ -299,21 +323,18 @@ export component AppWindow inherits Window {
                     letter-spacing: 0.015 * self.font-size;
                 }
 
-                Text {
+                version := Text {
                     x: Size.at(16, 20);
-                    y: Size.at(48, 61);
-                    // PLACEHOLDER(copy): the launcher's version under its name in the rail.
-                    text: "Launcher " + SettingsView.launcher-version;
-                    color: Theme.body;
+                    y: parent.height - self.height - Size.at(10, 16);
+                    text: SettingsView.launcher-version;
+                    color: Theme.muted;
                     font-size: Size.at(11, 12);
                     letter-spacing: Theme.dashes(self.text);
                 }
 
-                // PLACEHOLDER(copy): the names of the places, in the rail and over their
-                // pages, and what a screen reader calls the rail.
                 VerticalLayout {
                     x: Size.at(10, 12);
-                    y: Size.at(86, 110);
+                    y: Size.at(70, 92);
                     width: parent.width - self.x - Size.at(12, 14);
                     height: self.preferred-height;
                     spacing: Size.at(6, 6);
@@ -324,7 +345,7 @@ export component AppWindow inherits Window {
                         height: Size.at(34, 42);
                         text: "Play";
                         name: "Play";
-                        icon: "M 4 2.5 L 13 8 L 4 13.5 Z";
+                        icon: Glyphs.play;
                         icon-filled: true;
                         chosen: root.page == PageView.main;
                         enabled: !root.asking;
@@ -337,7 +358,7 @@ export component AppWindow inherits Window {
                         height: Size.at(34, 42);
                         text: "Builds";
                         name: "Builds";
-                        icon: "M 8 1.5 L 14 4.8 L 14 11.2 L 8 14.5 L 2 11.2 L 2 4.8 Z M 2 4.8 L 8 8 L 14 4.8 M 8 8 L 8 14.5";
+                        icon: Glyphs.builds;
                         chosen: root.page == PageView.builds;
                         enabled: !root.asking;
                         activated => {
@@ -349,7 +370,7 @@ export component AppWindow inherits Window {
                         height: Size.at(34, 42);
                         text: "Mods";
                         name: "Mods";
-                        icon: "M 2.5 2.5 L 13.5 2.5 L 13.5 13.5 L 2.5 13.5 Z M 8 5 L 8 11 M 5 8 L 11 8";
+                        icon: Glyphs.mods;
                         chosen: root.page == PageView.mods;
                         enabled: !root.asking;
                         activated => {
@@ -367,7 +388,7 @@ export component AppWindow inherits Window {
                         height: Size.at(34, 42);
                         text: "Saves";
                         name: "Saves";
-                        icon: "M 4 2 L 12 2 L 12 14 L 8 11 L 4 14 Z";
+                        icon: Glyphs.saves;
                         chosen: root.page == PageView.saves;
                         enabled: !root.asking;
                         activated => {
@@ -379,7 +400,7 @@ export component AppWindow inherits Window {
                         height: Size.at(34, 42);
                         text: "Settings";
                         name: "Settings";
-                        icon: "M 2 4.5 L 14 4.5 M 2 8 L 14 8 M 2 11.5 L 14 11.5 M 5 3 L 5 6 M 10.5 6.5 L 10.5 9.5 M 6.5 10 L 6.5 13";
+                        icon: Glyphs.settings;
                         chosen: root.in-settings;
                         enabled: !root.asking;
                         activated => {
@@ -387,98 +408,52 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+
+                if MainView.has-update: UpdatePill {
+                    x: Size.at(10, 12);
+                    y: version.y - self.height - Size.at(8, 10);
+                    enabled: !root.asking;
+                    activated => {
+                        SettingsView.show(SectionView.updates);
+                    }
+                }
             }
 
             // Stays as long as the sandbox is off, on every place, and has nothing to close it.
-            off := Rectangle {
+            off := Notice {
                 visible: SettingsView.sandbox-off && MainView.sandboxed;
                 x: root.left-x;
                 y: Size.at(8, 10);
                 width: root.right-end - root.left-x;
-                height: off-line.height + 8 * Size.px;
-                background: Theme.danger;
-                border-radius: 2 * Size.px;
-
-                off-line := Text {
-                    x: 10 * Size.px;
-                    y: 4 * Size.px;
-                    width: parent.width - 2 * self.x;
-                    height: self.preferred-height;
-                    text: "The sandbox is off: the game can read and change all your files.";
-                    color: Theme.white;
-                    font-size: Size.at(13, 14);
-                    font-weight: 600;
-                    line-height-factor: 16 / 16.8;
-                    wrap: word-wrap;
-                }
+                ground: Theme.danger;
+                glyph: Glyphs.shield-slash;
+                text: "Sandbox off: the game can read and change all your files.";
             }
 
             // On a system without the sandbox, on every place: that the game can reach the
             // person's files there, and that nobody played it there through SixStar.
-            bare := Rectangle {
+            bare := Notice {
                 visible: MainView.no-sandbox-line != "";
                 x: root.left-x;
                 y: Size.at(8, 10);
                 width: root.right-end - root.left-x;
-                height: untested.y + untested.height + 4 * Size.px;
-                background: Theme.card;
-                border-radius: 2 * Size.px;
-
-                no-sandbox := Text {
-                    x: 10 * Size.px;
-                    y: 4 * Size.px;
-                    width: parent.width - 2 * self.x;
-                    height: self.preferred-height;
-                    text: MainView.no-sandbox-line;
-                    color: Theme.white;
-                    font-size: Size.at(13, 14);
-                    font-weight: 600;
-                    line-height-factor: 16 / 16.8;
-                    letter-spacing: Theme.dashes(self.text);
-                    wrap: word-wrap;
-                }
-
-                untested := Text {
-                    x: no-sandbox.x;
-                    y: no-sandbox.y + no-sandbox.height + (self.text == "" ? 0px : 2 * Size.px);
-                    width: no-sandbox.width;
-                    height: self.text == "" ? 0px : self.preferred-height;
-                    text: MainView.untested-line;
-                    color: Theme.body;
-                    font-size: Size.at(13, 14);
-                    line-height-factor: 16 / 16.8;
-                    letter-spacing: Theme.dashes(self.text);
-                    wrap: word-wrap;
-                }
+                ground: Theme.card;
+                glyph: Glyphs.shield-slash;
+                text: MainView.untested-line == "" ? MainView.no-sandbox-line
+                    : MainView.no-sandbox-line + " " + MainView.untested-line;
             }
 
             // While a larp repository link is set, on every place, under the sandbox's own lines:
             // the game's larp comes from a source SixStar does not check, and nothing closes it.
-            unchecked-larp := Rectangle {
+            unchecked-larp := Notice {
                 visible: SettingsView.larp-unchecked;
                 x: root.left-x;
                 y: off.visible ? off.y + off.height + 4 * Size.px
                     : bare.visible ? bare.y + bare.height + 4 * Size.px : Size.at(8, 10);
                 width: root.right-end - root.left-x;
-                height: larp-line.height + 8 * Size.px;
-                background: Theme.danger;
-                border-radius: 2 * Size.px;
-
-                larp-line := Text {
-                    x: 10 * Size.px;
-                    y: 4 * Size.px;
-                    width: parent.width - 2 * self.x;
-                    height: self.preferred-height;
-                    // PLACEHOLDER(copy): the permanent line over every page while a larp source is
-                    // set.
-                    text: "The game's larp comes from a source SixStar doesn't check.";
-                    color: Theme.white;
-                    font-size: Size.at(13, 14);
-                    font-weight: 600;
-                    line-height-factor: 16 / 16.8;
-                    letter-spacing: Theme.dashes(self.text);
-                    wrap: word-wrap;
-                }
+                ground: Theme.danger;
+                glyph: Glyphs.shield-alert;
+                text: "This larp comes from a source SixStar doesn't check.";
             }
 
             title := PageTitle {
@@ -596,6 +571,13 @@ export component AppWindow inherits Window {
         unfolding: play.unfolding;
         room-top: play.top;
         room-bottom: root.height - root.bottom-edge;
+    }
+
+    if root.opened: TipLayer {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
     }
 
     // While the window opens, a click or a key only ends the opening.

@@ -376,10 +376,6 @@ impl Worker {
             .map(str::to_owned)
             .or_else(|| self.stale())
             .or_else(|| self.taken())
-            .or_else(|| {
-                let notice = self.own.notice.as_ref();
-                notice.map(|notice| notice.sentence.clone())
-            })
     }
 
     /// What the next Play brings because the person took its offer. larp's official release comes

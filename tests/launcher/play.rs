@@ -37,13 +37,12 @@ use crate::trees::{Kind, Trees};
 use crate::{FakeCheck, Home, Run, Setup as Parts};
 
 const R15: &str = "The game is already running. Stop it first.";
-const D9: &str = "The game is running from another program, such as Lutris or Steam. Close it \
-                  there to use this window.";
+const D9: &str = "The game is running from another SixStar window, Steam or Lutris. Close it there \
+                  first.";
 const G7: &str = "Stopped. Press Play to resume.";
 const A5: &str = "Game sound can't reach your speakers.";
 const B12: &str = "Your desktop can't restrict the game's window, so the game can read the \
                    clipboard or record the screen.";
-const B16: &str = "The game won't detect controllers plugged in after Play.";
 const BREACH_TAKEN: &str = "The game was stopped because a keyboard, mouse or \
                             other new device took a controller's place.";
 const PADS_UNWATCHED: &str = "The game started without controllers because \
@@ -55,14 +54,14 @@ const KEYBOARD_DEVICE: &str = "pci0000:00/usb1/1-3/1-3:1.0/input/input31";
 const KEYBOARD_ID: (&str, &str) = ("046d", "c31c");
 const R21: &str = "Can't give the game the network in this version yet.";
 const D3: &str = "The data folder can't be in or around the game folder. Choose a different one \
-                  in More settings.";
+                  in Settings.";
 const J5: &str = "The game files are inside SixStar's data folder. Move the game somewhere else, \
-                  or choose a different data folder in More settings.";
+                  or choose a different data folder in Settings.";
 const D12: &str = "Can't write the game's log. Free some space, or choose a different data folder \
-                   in More settings.";
+                   in Settings.";
 const WINECFG_OPEN: &str = "winecfg is open. Close it to play.";
 const C12: &str = "The sandbox needs a Wayland session. Log in to one, or turn the sandbox off in \
-                   More settings, Advanced.";
+                   Settings > Proton.";
 const A6: &str = "Can't open your microphone, so the game can't hear you.";
 const FAULT: &str = "Internal error. Send the report from Logs.";
 const DATA_FOLDER_FILE: &str = "The data folder is a file. Choose a different one in More \
@@ -454,6 +453,14 @@ pub(crate) fn ready(run: &mut Run) -> Screen {
     run.until("ready to play", |screen| screen.stage == Stage::Ready)
 }
 
+/// What a running game's screen says, without the moment it started.
+fn now(screen: &Screen) -> (Phase, Vec<String>) {
+    match &screen.stage {
+        Stage::Running(running) => (running.phase, running.lines.clone()),
+        other => panic!("no game runs: {other:?}"),
+    }
+}
+
 pub(crate) fn running(run: &mut Run, phase: Phase) -> Screen {
     run.until(
         &format!("running, {phase:?}"),
@@ -660,32 +667,163 @@ fn play_gets_each_part_ready_with_its_version_and_share() {
         name: name.to_owned(),
         progress,
     };
+    let Stage::Getting(Getting { share, left, steps }) = &shown.stage else {
+        panic!("{:?}", shown.stage);
+    };
     assert_eq!(
-        shown.stage,
-        Stage::Getting(Getting {
-            about: Some(
-                "A 3\u{a0}MB download and shader compilation (10-30min) are required on first \
-                 launch."
-                    .to_owned()
+        *steps,
+        [
+            step(
+                "larp v1.3.1",
+                Progress::Active {
+                    done: 820_000,
+                    total: 2_000_000
+                }
             ),
-            eta: None,
-            steps: vec![
-                step(
-                    "larp v1.3.1",
-                    Progress::Active {
-                        done: 820_000,
-                        total: 2_000_000
-                    }
-                ),
-                step("Proton GE-Proton11-17", Progress::Waiting),
-                step("Windows folder", Progress::Waiting),
-            ],
-        })
+            step("Proton GE-Proton11-17", Progress::Waiting),
+            step("Windows folder", Progress::Waiting),
+        ]
     );
+    // 0.82 of the 3 MB are there.
+    assert!((150..300).contains(share), "{share}");
+    assert!(left.is_some(), "how long it takes until the game shows");
     run.handle(Event::CancelGetting);
     run.until("stopped", |screen| {
         screen.stage == Stage::Failed(G7.to_owned())
     });
+}
+
+/// A first setup in the order the engine works: each part is fetched on its own, larp's folder is
+/// only finished once `SDL3.dll` is there, and the Windows folder comes last.
+fn prepared_part_by_part(
+    data: &DataFolder,
+    _files: &Files,
+    host: &Host,
+    _cancel: &Cancel,
+    report: &mut dyn FnMut(Setup),
+) -> Result<Ready, SetupError> {
+    const PARTS: [(Part, u64); 3] = [
+        (Part::Larp, 2_000_000),
+        (Part::Proton, 90_000_000),
+        (Part::ControllerSupport, 1_000_000),
+    ];
+    let planned = |part, download| Planned {
+        part,
+        version: "1".to_owned(),
+        download,
+    };
+    report(Setup::Plan(
+        PARTS
+            .into_iter()
+            .chain([(Part::WindowsFolder, 0)])
+            .map(|(part, bytes)| planned(part, bytes))
+            .collect(),
+    ));
+    // Slow enough for the window to show every one of them.
+    let pause = || thread::sleep(Duration::from_millis(60));
+    for (part, bytes) in PARTS {
+        for (step, done, total) in [
+            (FetchStep::Downloading, bytes / 2, bytes),
+            (FetchStep::Downloading, bytes, bytes),
+            (FetchStep::Checking, bytes, bytes),
+            (FetchStep::Unpacking, bytes, 3 * bytes),
+            (FetchStep::Unpacking, 3 * bytes, 3 * bytes),
+        ] {
+            report(Setup::Fetching {
+                part,
+                progress: Fetched { step, done, total },
+            });
+            pause();
+        }
+        report(Setup::Fetched { part });
+        pause();
+    }
+    for part in [Part::Larp, Part::Proton, Part::ControllerSupport] {
+        report(Setup::Done { part });
+        pause();
+    }
+    report(Setup::Preparing {
+        part: Part::WindowsFolder,
+    });
+    pause();
+    report(Setup::Done {
+        part: Part::WindowsFolder,
+    });
+    pause();
+    Ok(lay_out(data.path(), host))
+}
+
+/// The bar shows the whole work: over several downloads it only grows and is full only once
+/// nothing is left. The one part under way is the one that is worked on, never one that waits for
+/// the others with its files in place.
+#[test]
+fn the_bar_fills_once_and_names_the_part_that_is_worked_on() {
+    let home = Home::new("play-whole-share");
+    keep(&home, &picked(&home));
+    let setup = Parts {
+        prepare: prepared_part_by_part,
+        ..parts()
+    };
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    ready(&mut run);
+    let seen = std::cell::RefCell::new(Vec::<Getting>::new());
+    run.handle(Event::Play);
+    run.until("the game's processes run", |screen| {
+        if let Stage::Getting(getting) = &screen.stage {
+            seen.borrow_mut().push(getting.clone());
+        }
+        matches!(screen.stage, Stage::Running(_))
+    });
+    let seen = seen.into_inner();
+
+    let mut last = 0;
+    let mut worked_on: Vec<String> = Vec::new();
+    for getting in &seen {
+        assert!(getting.share >= last, "{} after {last}", getting.share);
+        last = getting.share;
+        let something_left = getting
+            .steps
+            .iter()
+            .any(|step| step.progress != Progress::Done);
+        assert!(
+            !something_left || getting.share < Getting::ALL_DONE,
+            "full with work left: {getting:?}"
+        );
+        let under_way: Vec<&Step> = getting
+            .steps
+            .iter()
+            .filter(|step| !matches!(step.progress, Progress::Waiting | Progress::Done))
+            .collect();
+        assert!(under_way.len() <= 1, "{:?}", getting.steps);
+        if let [step] = under_way.as_slice()
+            && worked_on.last() != Some(&step.name)
+        {
+            worked_on.push(step.name.clone());
+        }
+    }
+    assert_eq!(
+        worked_on,
+        [
+            "larp 1",
+            "Proton 1",
+            "Controller support",
+            "Windows folder"
+        ]
+    );
+    assert_eq!(last, Getting::ALL_DONE);
+    // Proton is nearly all of it: its download alone moves the bar most of the way.
+    let share_at = |part: &str| {
+        seen.iter()
+            .find(|getting| {
+                getting
+                    .steps
+                    .iter()
+                    .any(|step| step.name == part && step.progress != Progress::Waiting)
+            })
+            .map(|getting| getting.share)
+            .expect("the part was worked on")
+    };
+    assert!(share_at("Proton 1") < 600 && share_at("Controller support") > 850);
 }
 
 /// C3-b: Cancel ends the downloads within a second and Play goes on; each failure says its
@@ -777,7 +915,7 @@ fn play_starts_the_game_and_stop_ends_it() {
         matches!(
             &shown.stage,
             Stage::Running(Running {
-                phase: Phase::Starting | Phase::Shaders(_),
+                phase: Phase::Starting | Phase::Shaders { .. },
                 ..
             })
         ),
@@ -789,20 +927,31 @@ fn play_starts_the_game_and_stop_ends_it() {
         matches!(
             &screen.stage,
             Stage::Running(Running {
-                phase: Phase::Shaders(0),
+                phase: Phase::Shaders {
+                    left: 200,
+                    all: Some(200)
+                },
                 ..
             })
         )
     });
     fs::write(home.root.join("seen"), "").expect("let the making count be written");
-    // 200 queued, then 118 left: 82 of 200 made.
-    let shown = running(&mut run, Phase::Shaders(41));
+    // 200 queued, then 118 left.
+    let making = Phase::Shaders {
+        left: 118,
+        all: Some(200),
+    };
+    let shown = running(&mut run, making);
+    // The setup downloaded something, so this start compiles everything and says how long.
     assert_eq!(
-        shown.stage,
-        Stage::Running(Running {
-            phase: Phase::Shaders(41),
-            lines: vec![A5.to_owned()],
-        })
+        now(&shown),
+        (
+            making,
+            vec![
+                "The first start takes 10 to 30 minutes.".to_owned(),
+                A5.to_owned()
+            ]
+        )
     );
     // As `--play` does: the versions that started are the ones kept.
     let record = home.folders().config.join("updates.json");
@@ -811,13 +960,19 @@ fn play_starts_the_game_and_stop_ends_it() {
     say(&home, "reach.txt", "back");
     fs::write(home.root.join("go"), "").expect("let the pictures come");
     let shown = run.until("pictures, and the sound back", |screen| {
-        screen.stage
-            == Stage::Running(Running {
-                phase: Phase::Playing,
-                lines: Vec::new(),
-            })
+        matches!(&screen.stage, Stage::Running(running)
+            if running.phase == Phase::Playing && running.lines.is_empty())
     });
-    assert!(matches!(shown.stage, Stage::Running(_)));
+    let Stage::Running(running_now) = &shown.stage else {
+        unreachable!("the screen waited for")
+    };
+    assert!(
+        running_now
+            .since
+            .is_some_and(|since| since.elapsed().is_ok()),
+        "the window counts from the game's start: {:?}",
+        running_now.since
+    );
     let settings_ini =
         fs::read_to_string(home.folders().data.join("game/data/00000000/settings.ini"))
             .expect("read settings.ini");
@@ -1003,8 +1158,10 @@ fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 /// stand-in receives.
 #[test]
 fn play_and_its_warning_use_the_final_output() {
-    let short_1440 = "Only 7.3\u{a0}GB of video memory; 7.4\u{a0}GB is recommended.";
-    let short_4k = "Only 8.3\u{a0}GB of video memory; 8.4\u{a0}GB is recommended.";
+    let short_1440 = "7.3\u{a0}GB of video memory, 7.4\u{a0}GB needed. The game may run poorly or \
+                      not at all.";
+    let short_4k = "8.3\u{a0}GB of video memory, 8.4\u{a0}GB needed. The game may run poorly or \
+                    not at all.";
     let cases: [ResolutionCase; 21] = [
         ("automatic-4k", 24_576, &[], &[], &[], "3840x2160", None),
         ("automatic-1440", 8192, &[], &[], &[], "2560x1440", None),
@@ -1207,7 +1364,8 @@ fn play_and_its_warning_use_the_final_output() {
 /// named among what was left out, and reaches no environment when the game starts.
 #[test]
 fn an_invalid_stored_resolution_is_left_out_of_the_warning_and_the_start() {
-    let short = "Only 7.3\u{a0}GB of video memory; 7.4\u{a0}GB is recommended.";
+    let short = "7.3\u{a0}GB of video memory, 7.4\u{a0}GB needed. The game may run poorly or not \
+                 at all.";
     for (label, wayland) in [("extra", false), ("wayland", true)] {
         let home = Home::new(&format!("play-invalid-resolution-{label}"));
         let mut settings = picked(&home);
@@ -1275,9 +1433,9 @@ fn plays_and_resets_of_the_window_follow_the_lists_switch() {
     run.handle(Event::Play);
     let shown = run.until("closed", |screen| screen.stage == Stage::Closed);
     assert!(has_the_line(), "the window's start left the setting out");
-    assert_eq!(shown.last_game, None);
+    assert_eq!(shown.left_out, None);
 
-    run.handle(Event::Recommended(sixstar::ui::Section::Advanced));
+    run.handle(Event::Recommended(sixstar::ui::Section::Safety));
     run.until("recommended", |screen| !screen.more.advanced.changed);
     assert!(!home.settings().lists_off, "the switch is still saved");
 
@@ -1294,7 +1452,7 @@ fn plays_and_resets_of_the_window_follow_the_lists_switch() {
     let shown = run.until("closed again", |screen| screen.stage == Stage::Closed);
     assert!(!has_the_line(), "the setting still reaches larp");
     assert_eq!(
-        shown.last_game.as_deref(),
+        shown.left_out.as_deref(),
         Some("Settings left out: picture/my_key, MY_FLAG, GE-Proton9-27.")
     );
     let log = fs::read_to_string(home.folders().data.join("logs/sixstar-run-000002.log"))
@@ -1832,11 +1990,8 @@ fn running_in_the_sandbox_says_what_holds_under_the_line() {
     run.handle(Event::Play);
     let shown = running(&mut run, Phase::Starting);
     assert_eq!(
-        shown.stage,
-        Stage::Running(Running {
-            phase: Phase::Starting,
-            lines: vec![B12.to_owned(), B16.to_owned(), R21.to_owned()],
-        })
+        now(&shown),
+        (Phase::Starting, vec![B12.to_owned(), R21.to_owned()])
     );
     run.handle(Event::Stop);
     run.until("stopped", |screen| screen.stage == Stage::Stopped);
@@ -1870,13 +2025,7 @@ fn a_stop_by_the_controller_watch_says_why_in_the_window() {
     ready(&mut run);
     run.handle(Event::Play);
     let shown = running(&mut run, Phase::Starting);
-    assert_eq!(
-        shown.stage,
-        Stage::Running(Running {
-            phase: Phase::Starting,
-            lines: vec![B12.to_owned(), B16.to_owned()],
-        })
-    );
+    assert_eq!(now(&shown), (Phase::Starting, vec![B12.to_owned()]));
     trees.leave("event20", 80);
     trees.arrive("event20", 80, KEYBOARD_DEVICE, KEYBOARD_ID, Kind::Keyboard);
     let shown = run.until("stopped by the watch", |screen| {
@@ -1917,11 +2066,11 @@ fn pads_withheld_because_the_watch_cannot_begin_are_said_in_the_window() {
     run.handle(Event::Play);
     let shown = running(&mut run, Phase::Starting);
     assert_eq!(
-        shown.stage,
-        Stage::Running(Running {
-            phase: Phase::Starting,
-            lines: vec![B12.to_owned(), PADS_UNWATCHED.to_owned()],
-        })
+        now(&shown),
+        (
+            Phase::Starting,
+            vec![B12.to_owned(), PADS_UNWATCHED.to_owned()]
+        )
     );
     run.handle(Event::Stop);
     run.until("stopped", |screen| screen.stage == Stage::Stopped);
@@ -2063,25 +2212,13 @@ fn the_microphone_line_shows_until_the_microphone_is_back() {
     let shown = run.until("the microphone lost", |screen| {
         matches!(&screen.stage, Stage::Running(running) if running.lines == [A6.to_owned()])
     });
-    assert_eq!(
-        shown.stage,
-        Stage::Running(Running {
-            phase: Phase::Starting,
-            lines: vec![A6.to_owned()],
-        })
-    );
+    assert_eq!(now(&shown), (Phase::Starting, vec![A6.to_owned()]));
     say(&home, "reach.txt", "mic-back");
     let shown = run.until(
         "the microphone back",
         |screen| matches!(&screen.stage, Stage::Running(running) if running.lines.is_empty()),
     );
-    assert_eq!(
-        shown.stage,
-        Stage::Running(Running {
-            phase: Phase::Starting,
-            lines: Vec::new(),
-        })
-    );
+    assert_eq!(now(&shown), (Phase::Starting, Vec::new()));
     run.handle(Event::Stop);
     run.until("stopped", |screen| screen.stage == Stage::Stopped);
 }

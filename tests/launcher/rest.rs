@@ -13,7 +13,8 @@ use sixstar::engine::list::{Lists, Refused, Size};
 use sixstar::engine::state::{Profile, SourcePart};
 use sixstar::engine::update::{self, Checked, News, Refusal, Unanswered, Updates};
 use sixstar::ui::{
-    Check, CrashNews, Event, LogText, Page, Phase, Picture, Reason, Screen, Section, Source, Stage,
+    Check, CrashNews, Event, LastGame, LogText, Page, Phase, Picture, Reason, Recommended, Screen,
+    Section, Source, Stage,
 };
 
 use crate::harness::card;
@@ -429,7 +430,11 @@ fn the_window_says_one_preset_for_one_computer() {
         !screen.picture.profiles.is_empty() && screen.stage == Stage::Ready
     });
     let few_threads = "With 8 CPU threads, busy scenes can stutter.".to_owned();
-    let computer = "Your PC: A graphics card, 6\u{a0}GB VRAM, 8 threads, 3840x2160.".to_owned();
+    let recommended = Recommended {
+        profile: 1,
+        card: "A graphics card".into(),
+        memory_gb: 6,
+    };
     assert_eq!(
         shown.picture,
         Picture {
@@ -442,11 +447,11 @@ fn the_window_says_one_preset_for_one_computer() {
                 card: "A graphics card".into(),
                 memory_gb: 6,
             },
+            recommended: Some(recommended.clone()),
             line: Some("1080p, textures much softer. Made for 6 GB cards.".into()),
             short: None,
             frames: None,
             advice: vec![few_threads.clone()],
-            computer: Some(computer.clone()),
         }
     );
     assert_eq!(shown.stage, Stage::Ready, "advice stops nothing");
@@ -458,11 +463,15 @@ fn the_window_says_one_preset_for_one_computer() {
     });
     assert_eq!(
         shown.picture.short.as_deref(),
-        Some("Only 6.0\u{a0}GB of video memory; 7.4\u{a0}GB is recommended.")
+        Some(
+            "6.0\u{a0}GB of video memory, 7.4\u{a0}GB needed. The game may run poorly or not at \
+             all."
+        )
     );
+    // The star stays on the preset picked for the card, whichever one is chosen.
     assert_eq!(
-        (shown.picture.advice, shown.picture.computer),
-        (vec![few_threads], Some(computer))
+        (shown.picture.advice, shown.picture.recommended),
+        (vec![few_threads], Some(recommended))
     );
     assert_eq!(
         shown.stage,
@@ -506,16 +515,13 @@ fn a_new_check_shows_the_computer_it_found() {
     };
     let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
     let shown = run.until("the first check", |screen| {
-        screen.picture.computer.is_some()
+        !screen.picture.profiles.is_empty()
     });
     assert_eq!(
         (shown.picture.chosen, shown.picture.reason),
         (0, Reason::Unknown { card: None })
     );
-    assert_eq!(
-        shown.picture.computer.as_deref(),
-        Some("Your PC: 24 threads, 1920x1080.")
-    );
+    assert_eq!(shown.picture.recommended, None, "no card to recommend for");
     {
         let mut report = found.lock().expect("the report");
         report.card = Some(card(Maker::Amd));
@@ -528,8 +534,12 @@ fn a_new_check_shows_the_computer_it_found() {
     run.launcher.came_to_front();
     let shown = run.until("the second check", |screen| screen.picture.chosen == 4);
     assert_eq!(
-        shown.picture.computer.as_deref(),
-        Some("Your PC: A graphics card, 16\u{a0}GB VRAM, 16\u{a0}GB RAM, 24 threads, 3840x2160.")
+        shown.picture.recommended,
+        Some(Recommended {
+            profile: 4,
+            card: "A graphics card".into(),
+            memory_gb: 16,
+        })
     );
     assert_eq!(
         shown.picture.advice,
@@ -861,11 +871,11 @@ const IN_THE_WORLD: &str = "cat <<'LINE'
 [larp exited with code 0]
 LINE";
 
-/// C7-a to C7-c: a game that reached its world says how it ran, from its own log; the line leaves
-/// when the next game starts, one that never got there has none, and nothing but larp's own log
-/// keeps the numbers.
+/// C7-a to C7-c: a game that reached its world says how it ran, from its own log, also at the next
+/// start of the window; one that never got there has no figures, and nothing but larp's own log
+/// and the record keeps the numbers.
 #[test]
-fn a_finished_game_says_how_it_ran_and_the_next_one_starts_anew() {
+fn a_finished_game_says_how_it_ran_at_every_later_start() {
     let home = Home::new("rest-ran");
     keep(&home, &picked(&home));
     say(&home, "stand-in.sh", IN_THE_WORLD);
@@ -873,13 +883,20 @@ fn a_finished_game_says_how_it_ran_and_the_next_one_starts_anew() {
     assert_eq!(ready(&mut run).last_game, None);
     run.handle(Event::Play);
     let shown = run.until("closed", |screen| screen.stage == Stage::Closed);
-    assert_eq!(
-        shown.last_game.as_deref(),
-        Some(
-            "less than a minute. Last game: 50 FPS average, 40 FPS lowest, 9.4\u{a0}GB of video \
-             memory. Generated frames excluded."
-        )
-    );
+    let figures = Some(LastGame {
+        average: 50,
+        lowest: 40,
+        video_memory: Some("9.4\u{a0}GB".to_owned()),
+    });
+    assert_eq!(shown.last_game, figures);
+    assert!(shown.play_time.is_some(), "all play time");
+
+    // They are still there at the next start of SixStar.
+    drop(run);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    let shown = ready(&mut run);
+    assert_eq!(shown.last_game, figures);
+    assert!(shown.play_time.is_some(), "all play time");
     let mut logs: Vec<_> = fs::read_dir(home.folders().data.join("logs"))
         .expect("the logs")
         .map(|entry| entry.expect("a log").file_name())
@@ -902,17 +919,18 @@ fn a_finished_game_says_how_it_ran_and_the_next_one_starts_anew() {
     say(&home, "stand-in.sh", &title);
     run.saves_read();
     run.handle(Event::Play);
-    let shown = running(&mut run, Phase::Starting);
-    assert_eq!(shown.last_game, None, "the game before");
+    running(&mut run, Phase::Starting);
     run.handle(Event::Stop);
-    let shown = run.until("stopped", |screen| screen.stage == Stage::Stopped);
-    assert_eq!(shown.last_game, None);
+    let shown = run.until("stopped", |screen| {
+        screen.stage == Stage::Stopped && screen.last_game.is_none()
+    });
+    assert!(shown.play_time.is_some(), "all play time");
 }
 
-/// The after-game line when the game reached its world and its start left a saved setting out:
-/// the length and how it ran come first, then the setting the start left out.
+/// A game that reached its world and whose start left a saved setting out: the window has its
+/// figures and names the setting.
 #[test]
-fn a_finished_game_names_its_length_how_it_ran_and_the_setting_left_out() {
+fn a_finished_game_says_how_it_ran_and_names_the_setting_left_out() {
     let home = Home::new("rest-ran-left-out");
     let mut settings = picked(&home);
     settings
@@ -924,12 +942,10 @@ fn a_finished_game_names_its_length_how_it_ran_and_the_setting_left_out() {
     ready(&mut run);
     run.handle(Event::Play);
     let shown = run.until("closed", |screen| screen.stage == Stage::Closed);
+    assert_eq!(shown.last_game.map(|last| last.average), Some(50));
     assert_eq!(
-        shown.last_game.as_deref(),
-        Some(
-            "less than a minute. Last game: 50 FPS average, 40 FPS lowest, 9.4\u{a0}GB of video \
-             memory. Generated frames excluded. Settings left out: LARP_RESOLUTION."
-        )
+        shown.left_out.as_deref(),
+        Some("Settings left out: LARP_RESOLUTION.")
     );
 }
 
@@ -993,7 +1009,11 @@ fn graphics_rows_come_from_the_list_the_card_and_the_persons_changes() {
         .expect("the frame-rate row");
     assert_eq!(rate.value, "75");
     assert_eq!(rate.source, Some(Source::Person));
-    assert_eq!(rate.line, "Set by you - preset 60");
+    assert!(
+        rate.tip.contains("Preset: 60."),
+        "the preset's value: {}",
+        rate.tip
+    );
     assert!(rate.choices.iter().any(|choice| choice == "75"));
     assert_eq!(
         home.settings()

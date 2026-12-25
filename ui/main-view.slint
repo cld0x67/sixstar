@@ -1,0 +1,226 @@
+// What Play shows and reports.
+
+/// A path cut into the pieces its short form is put together from.
+export struct PathView {
+    whole: string,
+    folder: string,
+    name: string,
+    name-start: string,
+    name-end: string,
+}
+
+/// One path of a list to pick from.
+export struct MatchView {
+    path: PathView,
+}
+
+/// How the path of a slot stands, which a glyph in its field says.
+export enum SlotState {
+    /// Nothing to say: no path yet, or a list or a box to fill it from.
+    quiet,
+    good,
+    /// Good, and found by SixStar.
+    found,
+    searching,
+    problem
+}
+
+export struct SlotView {
+    /// Holds nothing while there is no file to show.
+    path: PathView,
+    /// What belongs into an empty field, or the sentence under a field.
+    note: string,
+    state: SlotState,
+    is-problem: bool,
+    /// Nothing is chosen yet: the note says what belongs in the field, and stands inside it.
+    empty: bool,
+    /// Asks for the path to be typed instead of chosen.
+    typing: bool,
+    /// The path the box to type in starts with: the one the slot held before.
+    typed-from: string,
+    matches: [MatchView],
+}
+
+/// What the game may use, for the glyph on its tile.
+export enum AccessView { sound, controller, network, microphone }
+
+export struct SwitchView {
+    access: AccessView,
+    name: string,
+    tip: string,
+    on: bool,
+}
+
+export enum StepState { waiting, active, done }
+
+/// One part of the work before a start.
+export struct StepView {
+    name: string,
+    state: StepState,
+}
+
+export enum Panel { none, getting, crash }
+
+/// The button beside the advice that runs its fix with administrator rights.
+export enum Elevation { none, offered, running }
+
+/// A newer larp or Proton that the person can take.
+export struct OfferView {
+    /// larp's official release; else Proton.
+    larp: bool,
+    version: string,
+    sentence: string,
+    /// What else to know before taking it, or that it waits for the game's end.
+    notes: string,
+    /// INSTALL with what it downloads; empty once it was taken.
+    install: string,
+    /// What a screen reader calls that button.
+    install-name: string,
+    /// Why the last press did not take it.
+    problem: string,
+}
+
+export global MainView {
+    /// The game runs in the sandbox, as on Linux. Elsewhere the sandbox's switches and pages are
+    /// left out.
+    in property <bool> sandboxed: true;
+    /// The permanent lines of a system where the game runs without a sandbox and that nobody played
+    /// it on through SixStar; empty on Linux.
+    in property <string> no-sandbox-line;
+    in property <string> untested-line;
+    /// The mark of a graphics card nobody played the game with; empty for a tested one.
+    in property <string> untested-card;
+    in property <Elevation> elevation;
+
+    in property <SlotView> folder;
+    in property <SlotView> exe;
+    /// Both slots hold a path of the game, whether a box to type in stands over one or not.
+    in property <bool> game-stands;
+
+    /// The word on Play's bar.
+    in property <string> play-text;
+    in property <bool> play-enabled;
+    /// Makes the bar ask for a stop instead of a start.
+    in property <bool> running;
+    /// How full the bar is, from 0 to 1, and in percent; under 0 while it is a button.
+    in property <float> bar-share: -1;
+    in property <string> bar-percent;
+    /// The bar shows work whose end nobody knows: it moves, and says no percentage.
+    in property <bool> bar-moves;
+    /// What is under way beside the button, for a screen reader; empty while nothing is.
+    in property <string> bar-busy;
+    /// When the running game started, which `run-length` counts from; empty while it shows nothing.
+    in property <string> running-since;
+    /// The part the work is at, how far it is there, and how long it takes until the game shows.
+    in property <string> work-part;
+    in property <string> work-amount;
+    in property <string> work-left;
+    in property <[StepView]> steps;
+
+    /// What stands under the bar, a sentence a line; empty while everything is as it should be.
+    in property <string> status;
+    /// The status names what stops the game.
+    in property <bool> status-is-problem;
+
+    in property <[SwitchView]> switches;
+
+    in property <[string]> profiles;
+    /// The shown preset name cut for a line shortened in its middle: its beginning and the end
+    /// that stays whole.
+    in property <string> profile-start;
+    in property <string> profile-end;
+    /// Which of the profiles the person saved themselves, in the same order.
+    in property <[bool]> profile-owns;
+    in property <int> profile;
+    /// Why the lightest preset was picked, where nobody could tell the card.
+    in property <string> profile-reason;
+    /// What the star on the shown preset says: the card SixStar recommends it for. Empty on
+    /// another preset.
+    in property <string> recommended-for;
+    /// The person changed single settings of the preset shown.
+    in property <bool> profile-edited;
+    /// The preset's own line, under its name.
+    in property <string> profile-line;
+    /// The card has less video memory than the preset needs.
+    in property <string> profile-short;
+    /// The frames measured for the preset.
+    in property <string> profile-frames;
+    /// What the computer lacks for busy scenes, one sentence each.
+    in property <[string]> profile-advice;
+
+    /// Whether the profile at `index` is one the person saved.
+    public pure function profile-own-at(index: int) -> bool {
+        index >= 0 && index < self.profile-owns.length ? self.profile-owns[index] : false
+    }
+
+    /// The newer versions of larp and Proton to take.
+    in property <[OfferView]> offers;
+    /// SixStar, larp, Proton or the played build has a newer version.
+    in property <bool> has-update;
+
+    /// Play's three figures and what each means; empty while there is nothing to show.
+    in property <string> play-time;
+    in property <string> play-time-tip;
+    in property <string> last-frames;
+    in property <string> last-frames-tip;
+    in property <string> last-memory;
+    in property <string> last-memory-tip;
+
+    in property <Panel> panel;
+    in property <[string]> log;
+    /// The known cause of a crash, else that the game crashed; the rest of what is known of the
+    /// cause, and what larp documents for the crash.
+    in property <string> crash-title;
+    in property <string> crash-cause;
+    in property <string> crash-meaning;
+    /// Why the backup after that game failed.
+    in property <string> crash-no-backup;
+    /// What the button changes that ends the crash and plays again; empty without such a fix.
+    in property <string> fix-changes;
+    /// Counts the reports put on the clipboard.
+    in-out property <int> report-number;
+    /// Said once the crash's report is on the clipboard.
+    in property <string> report-copied;
+
+    /// The filled part of each of the six stars, 0 to 1.
+    in property <[float]> stars;
+    /// All six are full.
+    in property <bool> stars-ready;
+    /// What a screen reader says for the stars: their name and how many are full.
+    in property <string> stars-name;
+    in property <string> stars-value;
+
+    callback choose-folder();
+    callback choose-exe();
+    /// `slot` is 0 for the game folder and 1 for the game exe.
+    callback typed(slot: int, text: string);
+    /// The box to type in closes without a new path.
+    callback stop-typing(slot: int);
+    callback pick-match(slot: int, index: int);
+    callback play();
+    callback stop();
+    /// The person asked to close the window while the game runs, and to stop it.
+    callback stop-and-close();
+    callback cancel();
+    /// How long the game has run that started at `since`.
+    callback run-length(since: string) -> string;
+    callback switch-access(index: int, on: bool);
+    callback pick-profile(index: int);
+    /// To Settings > Graphics, one click from the preset.
+    callback open-graphics();
+    /// To Settings > Logs, from one of the figures.
+    callback open-logs();
+    /// The person takes the offer of this version, as [`OfferView`] names it.
+    callback take-offer(larp: bool, version: string);
+    callback apply-fix();
+    callback copy-report();
+    callback open-full-log();
+    callback elevate();
+
+    /// The preset `delta` places on from the shown one, around the end.
+    public function step-profile(delta: int) {
+        if (self.profiles.length > 0) {
+            self.pick-profile(mod(self.profile + self.profiles.length + delta, self.profiles.length));
+        }
+    }
+}

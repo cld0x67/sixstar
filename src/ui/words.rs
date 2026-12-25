@@ -53,7 +53,7 @@ use crate::engine::watch;
 #[cfg(target_os = "linux")]
 use crate::engine::{audio, sandbox};
 use crate::ui::screen::{
-    BuildOffer, BuildWork, Ending, Offered, Platform, Progress, Section, Source, SourceKind,
+    BuildOffer, BuildWork, Offered, Platform, Progress, Section, Source, SourceKind,
     SteamLine, StorageClear, StorageKind, UntestedCard, Which,
 };
 use crate::ui::view::printable;
@@ -86,7 +86,7 @@ pub(crate) fn stopped_without_match(other: Which) -> String {
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
 const NO_BREAK_SPACE: char = '\u{a0}';
-const TURN_SANDBOX_OFF: &str = "or turn the sandbox off in More settings, Advanced.";
+const TURN_SANDBOX_OFF: &str = "or turn the sandbox off in Settings > Proton.";
 
 /// Which way an amount that falls between two shown values goes.
 #[derive(Clone, Copy)]
@@ -102,20 +102,18 @@ enum Round {
 pub(crate) fn no_sandbox(platform: Platform) -> Option<String> {
     let system = system_name(platform)?;
     Some(format!(
-        "On {system} the game runs without a sandbox and can reach your files."
+        "No sandbox on {system}: the game can read and change all your files."
     ))
 }
 
 /// The permanent mark of a system nobody played the game on through SixStar; `None` on Linux.
-// PLACEHOLDER(copy): the mark on a system nobody played the game on through SixStar.
 pub(crate) fn untested_system(platform: Platform) -> Option<String> {
     system_name(platform).map(|system| format!("Untested on {system}."))
 }
 
 /// The mark beside a graphics card nobody played the game with on Linux.
-// PLACEHOLDER(copy): the mark beside every detected graphics card but the tested one.
 pub(crate) fn untested_card(_card: UntestedCard) -> String {
-    "Untested on this graphics card.".to_owned()
+    "Untested card".to_owned()
 }
 
 fn system_name(platform: Platform) -> Option<&'static str> {
@@ -285,7 +283,7 @@ pub(crate) fn problem(problem: &Problem) -> String {
             needed, missing, ..
         } => format!(
             "{} free space is required. Free at least {}, or choose a different data folder in \
-             More settings.",
+             Settings.",
             size(*needed, Up),
             size(*missing, Up)
         ),
@@ -601,16 +599,16 @@ fn character(character: Character) -> &'static str {
 /// Why the launcher's folders cannot be opened.
 pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
     use crate::engine::state::DataFolderError as Data;
-    let choose = "Choose a different one in More settings.";
+    let choose = "Choose a different one in Settings.";
     match error {
         // PLACEHOLDER(copy): with the start of a full path as the system writes it.
         StartError::DataFolder(Data::NotAbsolute { .. }) if cfg!(windows) => {
             "The data folder needs a full path, starting with a drive such as \
-             C:\\. Choose it again in More settings."
+             C:\\. Choose it again in Settings."
                 .to_owned()
         }
         StartError::DataFolder(Data::NotAbsolute { .. }) => {
-            "The data folder needs a full path, starting with /. Change it in More settings."
+            "The data folder needs a full path, starting with /. Change it in Settings."
                 .to_owned()
         }
         StartError::DataFolder(Data::NotAFolder { .. }) => {
@@ -634,17 +632,17 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
         }
         StartError::DataFolder(Data::NotWritable { .. }) => "No permission to write to the data \
                                                               folder. Choose a different one in \
-                                                              More settings."
+                                                              Settings."
             .to_owned(),
         // PLACEHOLDER(copy): the line when the data folder's drive can't make links.
         StartError::DataFolder(Data::NoLinks { path }) => format!(
             "The data folder {} is on a drive that can't make links, such as a \
-             FAT or exFAT drive: downloads can't unpack there. Choose another data folder in More \
-             settings.",
+             FAT or exFAT drive: downloads can't unpack there. Choose another data folder in \
+             Settings.",
             shown_path(path, home)
         ),
         StartError::DataFolder(Data::Io { .. }) => {
-            "Can't open the data folder. Choose a different one in More settings.".to_owned()
+            "Can't open the data folder. Choose a different one in Settings.".to_owned()
         }
         StartError::ConfigFolder { path, .. } => {
             format!("Can't open the settings folder {}.", shown_path(path, home))
@@ -664,7 +662,7 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
 /// J5: the game's files lie inside the data folder.
 pub(crate) const GAME_IN_DATA_FOLDER: &str = "The game files are inside SixStar's data folder. \
                                               Move the game somewhere else, or choose a different \
-                                              data folder in More settings.";
+                                              data folder in Settings.";
 
 pub(crate) fn folder_error(error: &FolderError) -> String {
     match error {
@@ -728,7 +726,7 @@ pub(crate) fn still_using(path: &Path) -> String {
 
 /// Beside Play while an extra folder says why the sandbox would refuse it.
 #[cfg(target_os = "linux")]
-pub(crate) const EXTRA_FOLDER_TO_FIX: &str = "An extra folder needs fixing in More settings.";
+pub(crate) const EXTRA_FOLDER_TO_FIX: &str = "An extra folder needs fixing in Settings.";
 
 /// Why the sandbox would refuse an extra folder, beside it on the Folders page. `home` and
 /// `config` are the folders the sandbox was told to keep from the game.
@@ -809,15 +807,12 @@ pub(crate) fn refused_variable(name: &str) -> String {
 /// R15: a start beside a game of the same data folder.
 pub(crate) const ALREADY_RUNNING: &str = "The game is already running. Stop it first.";
 /// D9: the window opened while a start from outside it runs the game.
-pub(crate) const RUNNING_ELSEWHERE: &str = "The game is running from another program, such as \
-                                            Lutris or Steam. Close it there to use this window.";
+pub(crate) const RUNNING_ELSEWHERE: &str = "The game is running from another SixStar window, \
+                                            Steam or Lutris. Close it there first.";
 /// B12: the desktop gave the game's window the plain connection.
 #[cfg(target_os = "linux")]
 pub(crate) const PLAIN_WINDOW: &str = "Your desktop can't restrict the game's window, so the \
                                        game can read the clipboard or record the screen.";
-/// B16, while the Controllers switch is on in the sandbox.
-#[cfg(target_os = "linux")]
-pub(crate) const PLUG_IN_FIRST: &str = "The game won't detect controllers plugged in after Play.";
 /// A5.
 #[cfg(target_os = "linux")]
 pub(crate) const NO_SPEAKERS: &str = "Game sound can't reach your speakers.";
@@ -1529,17 +1524,62 @@ pub(crate) const BUILD_BUSY: &str =
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILDS_WHILE_CLEARING: &str = "Builds wait while files are cleared.";
 
-/// G0, above the Getting ready list of a first start.
-pub(crate) fn first_start(total: u64) -> String {
-    format!(
-        "A {} download and shader compilation (10-30min) are required on first launch.",
-        size(total, Round::Up)
-    )
+/// Under Play's bar while something is downloaded: the time until the game shows, as one sum so
+/// that no two times stand beside each other. `downloads` is what is left of them at the rate seen.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn time_to_game(downloads: Option<std::time::Duration>) -> String {
+    match downloads {
+        Some(left) => format!(
+            "~{} min to download, then 10 to 30 min for shaders.",
+            left.as_secs().div_ceil(60).max(1)
+        ),
+        None => "Then 10 to 30 min for shaders.".to_owned(),
+    }
 }
 
-/// G0-eta, beside the Getting ready list: the minutes left at the rate seen.
-pub(crate) fn eta_left(left: std::time::Duration) -> String {
-    format!("~{} min left.", left.as_secs().div_ceil(60).max(1))
+/// Under Play's bar while every shader compiles.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const FIRST_START: &str = "The first start takes 10 to 30 minutes.";
+
+/// Under Play's bar, as "312 of 760 MB": the bytes that are there, in the unit of all of them.
+pub(crate) fn amount_of(done: u64, total: u64) -> String {
+    let whole = size(total, Round::Up);
+    let (Some((_, unit)), Some((part, part_unit))) = (
+        whole.split_once(NO_BREAK_SPACE),
+        amount(done.min(total))
+            .split_once(NO_BREAK_SPACE)
+            .map(|(part, unit)| (part.to_owned(), unit.to_owned())),
+    ) else {
+        return whole;
+    };
+    if part_unit == unit {
+        format!("{part} of {whole}")
+    } else {
+        format!("{part}{NO_BREAK_SPACE}{part_unit} of {whole}")
+    }
+}
+
+/// A count with its thousands set apart: "12,480".
+pub(crate) fn count(number: u64) -> String {
+    let digits = number.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+/// How long the running game has run, at the end of Play's bar: "4:07", "1:02:14".
+pub(crate) fn running_for(seconds: u64) -> String {
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
 }
 
 /// R18: the Windows folder was made anew, and these were kept.
@@ -1654,7 +1694,7 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
             .unwrap_or_else(|| FAULT.to_owned())
         }
         SetupError::ProtonFailed { .. } => "Proton didn't start. Open Logs to see why, or pick a \
-                                            different Proton in More settings."
+                                            different Proton in Settings."
             .to_owned(),
         SetupError::Sandbox(error) => sandbox_error(error, known),
         SetupError::NoPython { .. }
@@ -1840,7 +1880,7 @@ fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
                     format!("{host} is busy and not sending {label}. Try again in a few minutes.")
                 }
                 _ => {
-                    format!("{host} no longer offers {named}. Check for updates in More settings.")
+                    format!("{host} no longer offers {named}. Check for updates in Settings.")
                 }
             },
         ),
@@ -1858,7 +1898,7 @@ fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
         }
         FetchError::NoSpace { missing, .. } => format!(
             "Not enough space for {label}. Free at least {}, or choose a different data folder \
-             in More settings.",
+             in Settings.",
             size(*missing, Round::Up)
         ),
         FetchError::DiskFull { .. } => disk_full(label),
@@ -1871,7 +1911,7 @@ fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
             disk_full(label)
         }
         FetchError::Archive { .. } => format!(
-            "Can't unpack {named}. Check for updates in More settings, and send a report if it \
+            "Can't unpack {named}. Check for updates in Settings, and send a report if it \
              keeps happening."
         ),
         FetchError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
@@ -1892,7 +1932,7 @@ fn disk_full(label: &str) -> String {
 
 /// G18 and J8.
 const DATA_FOLDER_UNWRITABLE: &str = "Can't write to the data folder. Choose a different one in \
-                                      More settings.";
+                                      Settings.";
 
 /// J1 to J8: the game folder and the exe could not be joined for larp.
 #[cfg(any(target_os = "linux", windows))]
@@ -1974,8 +2014,8 @@ pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_
 #[cfg(any(target_os = "linux", windows))]
 fn data_folder_character(found: Character) -> String {
     format!(
-        "Can't pass a data folder path with {} to larp. Choose a different data folder in More \
-         settings.",
+        "Can't pass a data folder path with {} to larp. Choose a different data folder in \
+         Settings.",
         character(found)
     )
 }
@@ -2010,7 +2050,7 @@ pub(crate) fn log_error(error: &LogError) -> String {
     match error {
         LogError::Folder { .. } | LogError::File { .. } => {
             "Can't write the game's log. Free some space, or choose a different data folder in \
-             More settings."
+             Settings."
                 .to_owned()
         }
         LogError::Remove { .. } => FAULT.to_owned(),
@@ -2238,71 +2278,35 @@ fn no_larp_for(maker: Maker) -> String {
     )
 }
 
-/// How a start of the game ended.
-pub(crate) fn ending(ending: Ending) -> &'static str {
-    match ending {
-        Ending::Stopped => "The game was stopped.",
-        Ending::Closed => "The game closed normally.",
-        Ending::Crashed => "The game crashed.",
-    }
-}
+/// The title of the panel after a crash nobody knows the cause of.
+pub(crate) const CRASHED: &str = "The game crashed";
 
 /// R11: larp's own words for how it ended.
 pub(crate) fn meaning(known: watch::Known) -> String {
     format!("larp says: {}", known.larp_words())
 }
 
-/// R12: the name of the button that changes the setting of this name, as Settings names it, and
-/// starts again.
-pub(crate) fn fix_name(setting: &str) -> String {
-    format!("Change {setting} and play again")
-}
-
-/// The same in a button's capitals, which leave the setting's name as it is.
-pub(crate) fn fix_button(setting: &str) -> String {
-    format!("CHANGE {setting} AND PLAY AGAIN")
+/// Beside the button that changes the one setting of this name, as Settings names it, and starts
+/// again.
+pub(crate) fn fix_changes(setting: &str) -> String {
+    format!("Changes {setting}.")
 }
 
 /// R14, once the report of a crash is on the clipboard.
 pub(crate) const REPORT_COPIED: &str = "Copied, with your user name, computer name and home \
                                         folder removed where found. Check it before sharing.";
 
-/// R16, or as much of it as larp's log told.
-fn last_game(ran: &watch::Summary) -> String {
-    let watch::Summary {
-        average, lowest, ..
-    } = ran;
-    match ran.video_memory {
-        Some(mebibytes) => format!(
-            "Last game: {average:.0} FPS average, {lowest:.0} FPS lowest, {} of video memory. \
-             Generated frames excluded.",
-            amount(mebibytes.saturating_mul(MIB))
-        ),
-        // PLACEHOLDER(copy): the last game's frames where larp's log names no video memory.
-        None => format!(
-            "Last game: {average:.0} FPS average, {lowest:.0} FPS lowest. Generated frames \
-             excluded."
-        ),
-    }
+/// The tip of the last game's average frames, which stand beside it.
+pub(crate) fn last_frames(lowest: u32) -> String {
+    format!("Last game's average. Lowest: {lowest} FPS. Generated frames excluded.")
 }
 
-/// How the last game ran, as far as larp's log told, and what its start left out of what the
-/// person saved; `None` where there is nothing to say.
-pub(crate) fn last_start(
-    length: Option<u64>,
-    ran: Option<&watch::Summary>,
-    left_out: &[String],
-) -> Option<String> {
-    let said: Vec<String> = ran
-        .map(|ran| after_game(length, ran))
-        .into_iter()
-        .chain(settings_left_out(left_out))
-        .collect();
-    (!said.is_empty()).then(|| said.join(" "))
-}
+/// The tip of the last game's video memory, which stands beside it.
+pub(crate) const LAST_MEMORY: &str = "Most video memory the last game used.";
 
-/// Names the first few: the line stands between the status and the stars.
-fn settings_left_out(names: &[String]) -> Option<String> {
+/// What the last start left out of what the person saved, `None` where that is nothing. Names the
+/// first few: the line stands between Play's bar and the stars.
+pub(crate) fn settings_left_out(names: &[String]) -> Option<String> {
     const NAMED: usize = 3;
     const LONGEST: usize = 40;
     let mut shown: Vec<String> = Vec::new();
@@ -2325,7 +2329,6 @@ fn settings_left_out(names: &[String]) -> Option<String> {
     let more = shown.len().saturating_sub(NAMED);
     shown.truncate(NAMED);
     let shown = shown.join(", ");
-    // PLACEHOLDER(copy): under how the last game ran, the saved settings its start left out.
     match (shown.is_empty(), more) {
         (true, _) => None,
         (false, 0) => Some(format!("Settings left out: {shown}.")),
@@ -2382,9 +2385,13 @@ pub(crate) fn own_preset_gone(gone: &str, new: &str) -> String {
     format!("{gone} is no longer available. {new} was picked for your card.")
 }
 
+/// The tip of the star on the preset SixStar recommends.
+pub(crate) fn recommended_for(card: &str, memory_gb: u32) -> String {
+    format!("Recommended for your {card}, {memory_gb}{NO_BREAK_SPACE}GB.")
+}
+
 /// Under the preset's name where no card decided it.
 pub(crate) fn unknown_card(card: Option<&str>) -> String {
-    // PLACEHOLDER(copy): why the lightest preset was picked.
     match card {
         Some(card) => format!("{card} of unknown memory: lightest preset."),
         None => "Unknown card: lightest preset.".to_owned(),
@@ -2409,34 +2416,11 @@ pub(crate) fn frames(frames: &preset::Frames) -> String {
 
 /// The low-memory box under the preset.
 pub(crate) fn low_memory(short: &Short) -> String {
-    // PLACEHOLDER(copy): the box for a card with less video memory than the preset needs.
     format!(
-        "Only {} of video memory; {} is recommended.",
+        "{} of video memory, {} needed. The game may run poorly or not at all.",
         size(short.found, Round::Down),
         size(u64::from(short.needed) << 20, Round::Up)
     )
-}
-
-/// The computer the preset is picked for, as far as the check could read it; `None` when it read
-/// nothing.
-pub(crate) fn computer(computer: &preset::Computer) -> Option<String> {
-    // PLACEHOLDER(copy): the computer's card, its video memory, the RAM, the processor's threads
-    // and the display.
-    let card = computer.card.as_ref();
-    let facts: Vec<String> = [
-        card.map(|card| card.name.clone()),
-        card.and_then(|card| card.video_memory)
-            .map(|memory| format!("{} VRAM", memory_sold(memory))),
-        computer.ram.map(|ram| format!("{} RAM", memory_sold(ram))),
-        computer.threads.map(|threads| format!("{threads} threads")),
-        computer
-            .display
-            .map(|display| format!("{}x{}", display.width, display.height)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    (!facts.is_empty()).then(|| format!("Your PC: {}.", facts.join(", ")))
 }
 
 /// P4.
@@ -3034,21 +3018,15 @@ pub(crate) fn relaunch_error(error: &RelaunchError, home: Option<&Path>) -> Fail
 
 /// The name of a part of Settings in its list.
 pub(crate) fn section(section: Section) -> &'static str {
-    // PLACEHOLDER(copy): the names Graphics, Sources, Storage and those of the parts about the
-    // window.
     match section {
         Section::Graphics => "Graphics",
         Section::Proton => "Proton",
+        Section::Safety => "Safety",
+        Section::Storage => "Storage",
         Section::Folders => "Folders",
         Section::Updates => "Updates",
         Section::Sources => "Sources",
-        Section::Advanced => "Advanced",
-        Section::Storage => "Storage",
-        Section::KeyBindings => "Key bindings",
-        Section::ReleaseNotes => "Release notes",
-        Section::AddToSteam => "Add to Steam",
-        Section::InterfaceSize => "Interface size",
-        Section::StartMaximized => "Start maximized",
+        Section::Launcher => "Launcher",
     }
 }
 
@@ -3121,24 +3099,22 @@ pub(crate) fn launcher_error(error: &LauncherError, home: Option<&Path>) -> Opti
     })
 }
 
-/// Who says that a setting's value is right.
-pub(crate) fn source(source: Source) -> &'static str {
-    match source {
-        Source::Larp => "larp's recommendation",
-        Source::Measured => "Measured by us",
-        Source::Person => "Set by you",
-        // PLACEHOLDER(copy): the line under a setting whose value comes from the person's own preset.
-        Source::Own => "Set by your preset",
-        // PLACEHOLDER(copy): the line under a setting SixStar's own default gives larp.
-        Source::Sixstar => "SixStar's default",
-        // PLACEHOLDER(copy): the line under a setting neither the preset nor the person sets.
-        Source::Default => "larp's default",
-        // PLACEHOLDER(copy): the line under a setting the Proton page's switches decide.
-        Source::Proton => "Set on the Proton page",
-        // PLACEHOLDER(copy): the line under a setting left to larp's own menu where there is no
-        // Proton page.
-        Source::LarpMenu => "Set in larp's own menu",
-    }
+/// Who says that a setting's value is right, and the `preset`'s value beside the person's.
+pub(crate) fn source(source: Source, preset: Option<&str>) -> String {
+    let said = match source {
+        Source::Larp => "Recommended by larp.",
+        Source::Measured => "Measured by SixStar.",
+        Source::Person => match preset {
+            Some(value) => return format!("Changed by you. Preset: {value}."),
+            None => "Changed by you.",
+        },
+        Source::Own => "From your preset.",
+        Source::Sixstar => "SixStar's default.",
+        Source::Default => "larp's default.",
+        Source::Proton => "Set in Settings > Proton.",
+        Source::LarpMenu => "Set in larp's own menu.",
+    };
+    said.to_owned()
 }
 
 /// Why an own preset's name or operation was refused, beside the name field.
@@ -3381,20 +3357,14 @@ pub(crate) fn graphics_file_refusal(path: &Path, source: &io::Error) -> Option<S
     Some(GRAPHICS_UNREADABLE.to_owned())
 }
 
-/// The quiet line under an option's label on the Graphics page: where its value comes from, the
-/// preset's value beside the person's, and the next-start mark where larp takes it at a start.
-pub(crate) fn graphics_line(source: &str, preset: Option<&str>, next_start: bool) -> String {
-    let mut line = source.to_owned();
-    // PLACEHOLDER(copy): the preset's value named on a row the person changed.
-    if let Some(value) = preset {
-        line.push_str(" - preset ");
-        line.push_str(value);
+/// The tip of an option of larp's: what it does, where its label leaves that open, then who says
+/// that its value is right.
+pub(crate) fn setting_tip(key: &str, by: Source, preset: Option<&str>) -> String {
+    let source = source(by, preset);
+    match super::about::option(key) {
+        "" => source,
+        about => format!("{about} {source}"),
     }
-    // PLACEHOLDER(copy): the mark on a row larp takes only at the next start.
-    if next_start {
-        line.push_str(" - next start");
-    }
-    line
 }
 
 /// The value shown for larp's own default marker.
@@ -3403,24 +3373,17 @@ pub(crate) fn graphics_default_value() -> &'static str {
     "Default"
 }
 
-/// The quiet sentence that opens each group larp has not tested.
-// PLACEHOLDER(copy): the sentence that opens each untested group on the Graphics page.
-pub(crate) fn graphics_untested() -> &'static str {
-    "Untested by larp."
-}
+/// Beside the heading of each group larp has not tested.
+pub(crate) const UNTESTED_BY_LARP: &str = "Untested by larp";
 
-/// The heading over the person's own settings of larp's that the table lacks.
-// PLACEHOLDER(copy): the heading over the person's own settings on the Graphics page.
-pub(crate) const YOUR_OWN_SETTINGS: &str = "YOUR OWN SETTINGS";
+/// The group of the person's own settings of larp's that the table lacks.
+pub(crate) const OWN_SETTINGS: &str = "Yours";
 
-/// The quiet line that opens the form for a setting of larp's that isn't on the page.
-// PLACEHOLDER(copy): the quiet line before ADD SETTING on the Graphics page.
-pub(crate) fn add_setting_line() -> &'static str {
-    "A setting of larp's that isn't on this page."
-}
+/// The row that opens the form for a setting of larp's that isn't on the page, and its tip.
+pub(crate) const OTHER_SETTING: &str = "Other setting";
+pub(crate) const OTHER_SETTING_TIP: &str = "Adds a larp setting this page doesn't have.";
 
 /// The file a custom setting goes into, as the person picks and reads it.
-// PLACEHOLDER(copy): the four files a custom setting's quiet line and form picker name.
 pub(crate) fn setting_file(destination: Destination) -> &'static str {
     match destination {
         Destination::Picture => "Picture",
@@ -3431,10 +3394,9 @@ pub(crate) fn setting_file(destination: Destination) -> &'static str {
     }
 }
 
-/// The quiet line under one of the person's own settings: the file it goes into and who set it.
-// PLACEHOLDER(copy): the quiet line under one of the person's own settings, with its file.
-pub(crate) fn custom_setting_line(destination: Destination, by: Source) -> String {
-    format!("{} - {}", setting_file(destination), source(by))
+/// The tip of one of the person's own settings: the file it goes into and who set it.
+pub(crate) fn custom_setting_tip(destination: Destination, by: Source) -> String {
+    format!("In larp's {} settings. {}", setting_file(destination), source(by, None))
 }
 
 /// What a start or the page says of an entry one of the lists still refuses.
@@ -3479,7 +3441,7 @@ pub(crate) fn setting_left_out(fault: &Fault) -> String {
     match fault {
         Fault::UnknownSetting(_) => {
             // PLACEHOLDER(copy): the reason a saved setting of the person's is left out.
-            "SixStar doesn't know this setting. Turn the switch on in Advanced to use it."
+            "SixStar doesn't know this setting. Turn on Unlisted settings to use it."
                 .to_owned()
         }
         other => left_out_fault(other),
@@ -3491,7 +3453,7 @@ pub(crate) fn setting_refused(fault: &Fault) -> String {
     match fault {
         Fault::UnknownSetting(_) => {
             // PLACEHOLDER(copy): the reason the form refuses a setting name the table lacks.
-            "SixStar doesn't know this setting. Turn the switch on in Advanced to add it."
+            "SixStar doesn't know this setting. Turn on Unlisted settings to add it."
                 .to_owned()
         }
         other => left_out_fault(other),
@@ -3953,14 +3915,9 @@ fn steam_problem(failure: &steam::Failure) -> String {
 
 // Run history: Play's strip, the Logs page's sessions and the report's save line.
 
-/// The play-time line over Play's stars: all play time and when the newest run was played.
-// PLACEHOLDER(copy): the play-time line above the stars on Play.
-pub(crate) fn play_time(total: u64, last: SystemTime, now: SystemTime) -> String {
-    format!(
-        "Play time: {}. Last played {}.",
-        watch::play_time(total),
-        ago_lower(last, now)
-    )
+/// The tip of all play time, which stands beside it.
+pub(crate) fn last_played(last: SystemTime, now: SystemTime) -> String {
+    format!("Time played in all. Last played {}.", ago_lower(last, now))
 }
 
 /// How long ago `then` was, with its first letter in small letters for the middle of a sentence.
@@ -3970,15 +3927,6 @@ fn ago_lower(then: SystemTime, now: SystemTime) -> String {
     letters.next().map_or_else(String::new, |first| {
         first.to_lowercase().chain(letters).collect()
     })
-}
-
-/// How the last game ran, with how long it ran in front when the record gave its length.
-// PLACEHOLDER(copy): the length in front of the after-game line.
-pub(crate) fn after_game(length: Option<u64>, ran: &watch::Summary) -> String {
-    match length {
-        Some(length) => format!("{}. {}", watch::play_time(length), last_game(ran)),
-        None => last_game(ran),
-    }
 }
 
 /// How a recorded run ended, in a word or two, as its row on the Logs page says it.
@@ -4195,8 +4143,8 @@ mod tests {
                     address: address(),
                     status: 404,
                 }),
-                "github.com no longer offers Proton GE-Proton11-17. Check for updates in More \
-                 settings.",
+                "github.com no longer offers Proton GE-Proton11-17. Check for updates in \
+                 Settings.",
             ),
             (
                 fetched(FetchError::WrongSize {
@@ -4220,7 +4168,7 @@ mod tests {
                     missing: 2 * GIB + GIB / 2,
                 }),
                 "Not enough space for Proton. Free at least 2.5\u{a0}GB, or choose a different \
-                 data folder in More settings.",
+                 data folder in Settings.",
             ),
             (
                 fetched(FetchError::DiskFull {
@@ -4235,7 +4183,7 @@ mod tests {
                     version: "GE-Proton11-17".to_owned(),
                     reason: crate::engine::fetch::ArchiveError::Empty,
                 }),
-                "Can't unpack Proton GE-Proton11-17. Check for updates in More settings, and send \
+                "Can't unpack Proton GE-Proton11-17. Check for updates in Settings, and send \
                  a report if it keeps happening.",
             ),
             (
@@ -4243,7 +4191,7 @@ mod tests {
                     path: PathBuf::from("/data"),
                     source: std::io::ErrorKind::PermissionDenied.into(),
                 }),
-                "Can't write to the data folder. Choose a different one in More settings.",
+                "Can't write to the data folder. Choose a different one in Settings.",
             ),
             (
                 SetupError::Offline {
@@ -4261,8 +4209,8 @@ mod tests {
                     status: Some(1),
                     last_lines: Vec::new(),
                 },
-                "Proton didn't start. Open Logs to see why, or pick a different Proton in More \
-                 settings.",
+                "Proton didn't start. Open Logs to see why, or pick a different Proton in \
+                 Settings.",
             ),
             (
                 SetupError::OtherRuntime {
@@ -4312,7 +4260,7 @@ mod tests {
                     character: Character::Percent,
                 }),
                 "Can't pass a data folder path with a percent sign to larp. Choose a different \
-                 data folder in More settings."
+                 data folder in Settings."
                     .to_owned(),
             ),
             (
@@ -4545,12 +4493,12 @@ mod tests {
                 path: PathBuf::from("/games/game"),
             }),
             "The data folder can't be in or around the game folder. Choose a different one in \
-             More settings."
+             Settings."
         );
         assert_eq!(
             plan_error(&launch::PlanError::NoWaylandSession, &known),
-            "The sandbox needs a Wayland session. Log in to one, or turn the sandbox off in More \
-             settings, Advanced."
+            "The sandbox needs a Wayland session. Log in to one, or turn the sandbox off in \
+             Settings > Proton."
         );
         assert_eq!(
             plan_error(
@@ -4569,7 +4517,7 @@ mod tests {
                 source: std::io::ErrorKind::StorageFull.into(),
             }),
             "Can't write the game's log. Free some space, or choose a different data folder in \
-             More settings."
+             Settings."
         );
         assert_eq!(
             files_error(&setup::FilesError::NoLarpForCard, Some(Maker::Intel)),
@@ -4585,17 +4533,34 @@ mod tests {
     #[test]
     fn the_first_start_a_reset_and_a_withheld_switch_say_their_sentences() {
         assert_eq!(
-            first_start(919_731_090),
-            "A 878\u{a0}MB download and shader compilation (10-30min) are required on first \
-             launch."
+            [
+                amount_of(327_155_712, 796_917_760),
+                amount_of(512 * MIB, 3 * GIB),
+                amount_of(3 * GIB, 3 * GIB),
+            ],
+            [
+                "312 of 760\u{a0}MB",
+                "512\u{a0}MB of 3.0\u{a0}GB",
+                "3.0 of 3.0\u{a0}GB"
+            ]
         );
         assert_eq!(
-            first_start(3 * GIB),
-            "A 3.0\u{a0}GB download and shader compilation (10-30min) are required on first \
-             launch."
+            [running_for(7), running_for(247), running_for(3734)],
+            ["0:07", "4:07", "1:02:14"]
         );
-        assert_eq!(eta_left(Duration::from_secs(61)), "~2 min left.");
-        assert_eq!(eta_left(Duration::from_secs(30)), "~1 min left.");
+        assert_eq!(
+            [count(7), count(999), count(12_480)],
+            ["7", "999", "12,480"]
+        );
+        assert_eq!(
+            [Some(61), Some(30), None]
+                .map(|seconds| time_to_game(seconds.map(Duration::from_secs))),
+            [
+                "~2 min to download, then 10 to 30 min for shaders.",
+                "~1 min to download, then 10 to 30 min for shaders.",
+                "Then 10 to 30 min for shaders.",
+            ]
+        );
         assert_eq!(
             reset_done(&[setup::Kept::Saves]),
             "Windows folder reset. Kept: saves."
@@ -4809,7 +4774,7 @@ mod tests {
             (
                 Problem::NoWaylandSession,
                 "The sandbox needs a Wayland session. Log in to one, or turn the sandbox off in \
-                 More settings, Advanced.",
+                 Settings > Proton.",
             ),
             (
                 Problem::FlatpakSandbox { steam: true },
@@ -4885,14 +4850,14 @@ mod tests {
                     package: Some("pipewire"),
                 },
                 "The sandbox needs PipeWire 0.3.52 or newer (0.3.48 installed). Update PipeWire, \
-                 or turn the sandbox off in More settings, Advanced.",
+                 or turn the sandbox off in Settings > Proton.",
             ),
             (
                 Problem::PlainPulseAudio {
                     package: Some("pipewire-pulse"),
                 },
                 "The sandbox needs PipeWire 0.3.52 or newer, not PulseAudio. Replace PulseAudio \
-                 with pipewire-pulse, or turn the sandbox off in More settings, Advanced.",
+                 with pipewire-pulse, or turn the sandbox off in Settings > Proton.",
             ),
             (
                 Problem::NamespacesForbidden {
@@ -4909,7 +4874,7 @@ mod tests {
                     missing: 3 * GIB,
                 },
                 "15.0\u{a0}GB free space is required. Free at least 3.0\u{a0}GB, or choose a \
-                 different data folder in More settings.",
+                 different data folder in Settings.",
             ),
             (
                 Problem::CardsUnknown {
@@ -4955,15 +4920,15 @@ mod tests {
                 Problem::NvidiaModesetOff,
                 "The sandbox needs NVIDIA's kernel mode setting, which is off. \
                  Add nvidia-drm.modeset=1 to the kernel's command line and restart, or turn the \
-                 sandbox off in More settings, Advanced.",
+                 sandbox off in Settings > Proton.",
             ),
             (
                 Problem::NvidiaDeviceMissing {
                     node: PathBuf::from("/dev/nvidia-uvm"),
                 },
                 "The sandbox needs NVIDIA's device /dev/nvidia-uvm, which is \
-                 missing. Restart the computer, or turn the sandbox off in More settings, \
-                 Advanced.",
+                 missing. Restart the computer, or turn the sandbox off in \
+                 Settings > Proton.",
             ),
             (
                 Problem::NvidiaDeviceLocked {
@@ -4971,7 +4936,7 @@ mod tests {
                 },
                 "The sandbox can't open NVIDIA's device /dev/nvidia0, which only \
                  a group of users may open. Set the nvidia module's NVreg_DeviceFileMode to 0666 \
-                 and restart, or turn the sandbox off in More settings, Advanced.",
+                 and restart, or turn the sandbox off in Settings > Proton.",
             ),
             (
                 Problem::FaultyNvidiaDriver {
@@ -5087,8 +5052,8 @@ mod tests {
         assert_eq!(
             start_error(&error, Some(home)),
             "The data folder ~/data is on a drive that can't make links, such as \
-             a FAT or exFAT drive: downloads can't unpack there. Choose another data folder in More \
-             settings."
+             a FAT or exFAT drive: downloads can't unpack there. Choose another data folder in \
+             Settings."
         );
         assert_eq!(
             folder_error(&FolderError::WindowsVariable {
@@ -5157,31 +5122,9 @@ mod tests {
         }
     }
 
-    /// What the preset's lines and the last game's say where a fact is missing, or was measured on
-    /// this very card.
+    /// What the preset's lines say where a fact is missing, or was measured on this very card.
     #[test]
     fn missing_facts_are_left_out() {
-        let ran = watch::Summary {
-            seconds: 10.0,
-            average: 59.6,
-            lowest: 41.2,
-            one_percent_low: None,
-            frames: None,
-            video_memory: None,
-        };
-        assert_eq!(
-            last_game(&ran),
-            "Last game: 60 FPS average, 41 FPS lowest. Generated frames excluded."
-        );
-        assert_eq!(computer(&preset::Computer::default()), None);
-        let ram_alone = preset::Computer {
-            ram: Some(15 * GIB + (GIB / 2)),
-            ..preset::Computer::default()
-        };
-        assert_eq!(
-            computer(&ram_alone).as_deref(),
-            Some("Your PC: 16\u{a0}GB RAM.")
-        );
         assert_eq!(
             preset_advice(preset::Advice::LittleRam(512 << 20)),
             "With 1\u{a0}GB of RAM, busy scenes can stutter. Close other programs while playing."

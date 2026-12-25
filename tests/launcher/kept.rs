@@ -116,7 +116,7 @@ fn a_used_data_folder_that_is_gone_is_not_made_anew() {
     assert_eq!(
         screen.stage,
         Stage::Blocked(
-            "Can't open the data folder. Choose a different one in More settings.".to_owned()
+            "Can't open the data folder. Choose a different one in Settings.".to_owned()
         )
     );
     assert!(!drive.exists(), "the data folder was made anew");
@@ -142,7 +142,7 @@ fn a_chosen_data_folder_counts_as_used_after_a_start_that_changed_nothing() {
     assert_eq!(
         screen.stage,
         Stage::Blocked(
-            "Can't open the data folder. Choose a different one in More settings.".to_owned()
+            "Can't open the data folder. Choose a different one in Settings.".to_owned()
         )
     );
     assert!(!drive.exists(), "the data folder was made anew");

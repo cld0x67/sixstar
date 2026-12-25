@@ -49,10 +49,10 @@ fn press(run: &mut Run) -> Screen {
         }
         run.handle(Event::AddToSteam);
         run.until("the press started", |screen| {
-            screen.page == Page::Settings(Section::AddToSteam) && screen.steam.working
+            screen.page == Page::Settings(Section::Launcher) && screen.steam.working
         });
         let done = run.until("the press ended", |screen| {
-            screen.page == Page::Settings(Section::AddToSteam) && !screen.steam.working
+            screen.page == Page::Settings(Section::Launcher) && !screen.steam.working
         });
         let transient =
             !done.steam.added && done.steam.lines.len() == 1 && done.steam.lines[0].error;
@@ -65,9 +65,9 @@ fn press(run: &mut Run) -> Screen {
 }
 
 fn open_add_to_steam(run: &mut Run) {
-    run.handle(Event::ShowSection(Section::AddToSteam));
+    run.handle(Event::ShowSection(Section::Launcher));
     run.until("Add to Steam", |screen| {
-        screen.page == Page::Settings(Section::AddToSteam)
+        screen.page == Page::Settings(Section::Launcher)
     });
 }
 
@@ -277,10 +277,10 @@ fn one_account_that_is_not_steams_keeps_its_own_outcome() {
     // The button tries again for the account that failed.
     run.handle(Event::AddToSteam);
     run.until("trying again", |screen| {
-        screen.page == Page::Settings(Section::AddToSteam) && screen.steam.working
+        screen.page == Page::Settings(Section::Launcher) && screen.steam.working
     });
     let again = run.until("tried again", |screen| {
-        screen.page == Page::Settings(Section::AddToSteam) && !screen.steam.working
+        screen.page == Page::Settings(Section::Launcher) && !screen.steam.working
     });
     assert!(again.steam.lines.iter().any(|line| line.error));
     assert_eq!(fs::read(&damaged).unwrap(), original);
@@ -344,9 +344,9 @@ fn coming_back_to_the_page_looks_again_at_the_flatpak_permission() {
             .join(".local/share/flatpak/overrides/com.valvesoftware.Steam"),
         b"[Session Bus Policy]\norg.freedesktop.Flatpak=talk\n",
     );
-    run.handle(Event::ShowSection(Section::AddToSteam));
+    run.handle(Event::ShowSection(Section::Launcher));
     let again = run.until("the page looked again", |screen| {
-        screen.page == Page::Settings(Section::AddToSteam)
+        screen.page == Page::Settings(Section::Launcher)
             && screen.steam.command.is_empty()
             && screen.steam.lines.iter().all(|line| !line.error)
     });

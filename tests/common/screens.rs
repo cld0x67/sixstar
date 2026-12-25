@@ -10,9 +10,9 @@ use sixstar::engine::state::history;
 use sixstar::engine::update::LauncherOffer;
 use sixstar::ui::{
     AdvancedSettings, CrashNews, ExtraFolder, FolderSettings, Game, Getting, GraphicsSettings,
-    Group, LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture, Platform,
-    PlayTime, Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Report, ReportState,
-    ReportView, Running, Screen, Section, Slot, SourceKind, SourceRow, SourceSettings, Stage,
+    Group, LastGame, LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture,
+    Platform, PlayTime, Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Recommended,
+    Report, ReportState, ReportView, Running, Screen, Section, Slot, SourceKind, SourceRow, SourceSettings, Stage,
     SteamLine, SteamPage, Step, StorageBuild, StorageKind, StorageLine, StoragePage, StoragePart,
     UpdateSettings, WindowSettings,
 };
@@ -64,9 +64,20 @@ pub(crate) fn empty() -> Screen {
                 card: "Radeon RX 7900 XTX".into(),
                 memory_gb: 24,
             },
+            recommended: Some(recommended(1)),
+            line: Some("1080p, softer shadows. For cards with 8 to 11 GB.".into()),
             ..Picture::default()
         },
         ..Screen::default()
+    }
+}
+
+/// The preset at `profile`, recommended for the sample's card.
+pub(crate) fn recommended(profile: usize) -> Recommended {
+    Recommended {
+        profile,
+        card: "Radeon RX 7900 XTX".into(),
+        memory_gb: 24,
     }
 }
 
@@ -89,10 +100,10 @@ pub(crate) fn getting() -> Screen {
     };
     Screen {
         stage: Stage::Getting(Getting {
-            about: None,
-            eta: None,
+            share: 412,
+            left: Some("~4 min to download, then 10 to 30 min for shaders.".into()),
             steps: vec![
-                step("Launcher 1.3.0", Progress::Done),
+                step("larp 1.3.0", Progress::Done),
                 step("Proton 9.0", proton),
                 step("Proton runtime", Progress::Waiting),
                 step("Controller support", Progress::Waiting),
@@ -103,11 +114,11 @@ pub(crate) fn getting() -> Screen {
     }
 }
 
-/// Getting ready with these steps and no line above them.
+/// Getting ready with these steps, a quarter of the work done, and no time left known.
 pub(crate) fn getting_of(steps: Vec<Step>) -> Stage {
     Stage::Getting(Getting {
-        about: None,
-        eta: None,
+        share: 250,
+        left: None,
         steps,
     })
 }
@@ -184,8 +195,10 @@ pub(crate) fn full_picture(screen: Screen) -> Screen {
                  textures. Made for cards with 16 GB and more."
                     .into(),
             ),
+            recommended: Some(recommended(4)),
             short: Some(format!(
-                "Only 6.0{gigabytes} of video memory; 8.4{gigabytes} is recommended."
+                "6.0{gigabytes} of video memory, 8.4{gigabytes} needed. The game may run poorly \
+                 or not at all."
             )),
             frames: Some("Estimate: 87 FPS average, measured on AMD Radeon RX 7900 XTX.".into()),
             advice: vec![
@@ -195,10 +208,6 @@ pub(crate) fn full_picture(screen: Screen) -> Screen {
                 ),
                 "With 8 CPU threads, busy scenes can stutter.".into(),
             ],
-            computer: Some(format!(
-                "Your PC: AMD Radeon RX 7900 XTX, 24{gigabytes} VRAM, 64{gigabytes} RAM, 24 \
-                 threads, 3840x2160."
-            )),
         },
         ..screen
     }
@@ -218,18 +227,27 @@ pub(crate) fn offered() -> Screen {
         source_larp: false,
         problem: None,
     }];
-    screen.last_game = Some(
-        "14 min. Last game: 87 FPS average, 52 FPS lowest, 9.4\u{a0}GB of video memory. Generated \
-         frames excluded."
-            .into(),
-    );
+    screen.last_game = Some(last_game());
     screen
 }
 
+pub(crate) fn last_game() -> LastGame {
+    LastGame {
+        average: 87,
+        lowest: 52,
+        video_memory: Some("9.4\u{a0}GB".into()),
+    }
+}
+
 pub(crate) fn running() -> Screen {
+    running_at(Phase::Playing)
+}
+
+pub(crate) fn running_at(phase: Phase) -> Screen {
     Screen {
         stage: Stage::Running(Running {
-            phase: Phase::Playing,
+            phase,
+            since: None,
             lines: Vec::new(),
         }),
         ..found()
@@ -409,11 +427,11 @@ pub(crate) fn settings(section: Section) -> Screen {
         ..found()
     };
     match section {
-        Section::Storage => {
+        Section::Storage | Section::Folders => {
             screen.storage = Box::new(storage_filled());
             screen
         }
-        Section::AddToSteam => {
+        Section::Launcher => {
             screen.steam = Box::new(steam_ready());
             screen
         }
@@ -428,6 +446,7 @@ pub(crate) fn settings(section: Section) -> Screen {
                     card: "Radeon RX 7900 XTX".into(),
                     memory_gb: 24,
                 },
+                recommended: Some(recommended(4)),
                 line: Some("1440p on a 16:9 screen of 1440p or more, full textures.".into()),
                 ..Picture::default()
             },
@@ -703,11 +722,7 @@ pub(crate) fn long_total(now: SystemTime) -> Screen {
 /// Play after a game: the long total and the after-game line with the run's length in front.
 pub(crate) fn after_game(now: SystemTime) -> Screen {
     Screen {
-        last_game: Some(
-            "14 min. Last game: 87 FPS average, 52 FPS lowest, 9.4\u{a0}GB of video memory. \
-             Generated frames excluded."
-                .into(),
-        ),
+        last_game: Some(last_game()),
         ..long_total(now)
     }
 }

@@ -95,8 +95,9 @@ use crate::engine::watch::{Status, Verdict};
 #[cfg(windows)]
 use crate::ui::screen::Elevate;
 use crate::ui::screen::{
-    self as shown, Access, Choice, Event, FolderBox, LogLines, LogText, Match, More, Origin, Page,
-    Platform, ProtonSwitch, Readiness, Screen, Section, Slot, Spot, Stage, Variable, Which,
+    self as shown, Access, Choice, Event, FolderBox, LastGame, LogLines, LogText, Match, More,
+    Origin, Page, Platform, ProtonSwitch, Readiness, Screen, Section, Slot, Spot, Stage, Variable,
+    Which,
 };
 #[cfg(any(target_os = "linux", windows))]
 use crate::ui::screen::{Getting, Phase, Progress, Running, Step};
@@ -1159,13 +1160,11 @@ struct Underway {
     getting: Gotten,
     /// What a game was started with; `None` for the tools.
     run: Option<crash::Run>,
-    /// The game's processes, once they run.
+    /// The game's processes, once they run, and since when.
     started: Option<Started>,
+    running_since: Option<SystemTime>,
     stopping: bool,
     status: Status,
-    /// The largest count of shaders left seen since the start: it counts as 100% while larp names
-    /// no total.
-    most_shaders: u64,
     /// The game's sound does not reach the desktop, or the desktop's microphone the game.
     #[cfg(target_os = "linux")]
     lost: BTreeSet<Lost>,
@@ -1194,9 +1193,24 @@ struct Gotten {
     total: u64,
     planned: Vec<(setup::Part, u64)>,
     received: Vec<(setup::Part, u64)>,
-    /// When the first byte came in.
-    since: Option<Instant>,
+    /// When the first byte came in, and the bytes that were there then, as from an earlier try.
+    since: Option<(Instant, u64)>,
+    /// How much of its own work each part has done, in thousandths.
+    done: Vec<(setup::Part, u64)>,
+    /// The largest share of the whole work shown so far: a download that starts over takes nothing
+    /// back.
+    furthest: u16,
 }
+
+/// Of a part that is downloaded, in thousandths: what the download is worth, and what checking it
+/// adds. Unpacking takes the rest.
+#[cfg(any(target_os = "linux", windows))]
+const DOWNLOADED: u64 = 850;
+#[cfg(any(target_os = "linux", windows))]
+const CHECKED: u64 = 50;
+/// All of a part's work, in the same thousandths.
+#[cfg(any(target_os = "linux", windows))]
+const PART_DONE: u64 = Getting::ALL_DONE as u64;
 
 /// A rate measured over less than this says nothing about the minutes left.
 #[cfg(any(target_os = "linux", windows))]
@@ -1234,21 +1248,54 @@ impl Gotten {
                     fetch::Step::Downloading | fetch::Step::Waiting => progress.done,
                     fetch::Step::Checking | fetch::Step::Unpacking => self.planned_of(part),
                 };
+                let received = received.min(self.planned_of(part));
+                put(&mut self.received, part, received);
                 if received > 0 && self.since.is_none() {
-                    self.since = Some(Instant::now());
+                    self.since = Some((Instant::now(), received));
                 }
-                self.received.retain(|(other, _)| *other != part);
-                self.received
-                    .push((part, received.min(self.planned_of(part))));
+                put(&mut self.done, part, part_done(progress));
                 self.set(part, shown);
+            }
+            // What is left of it is a moment's work at the end, beside the parts still to come: the
+            // window names the part it works on now.
+            Event::Fetched { part } => {
+                let planned = self.planned_of(part);
+                put(&mut self.received, part, planned);
+                put(&mut self.done, part, PART_DONE - 1);
+                self.set(part, Progress::Done);
             }
             Event::Preparing { part } => self.set(part, Progress::Preparing),
             Event::Done { part } => {
-                self.received.retain(|(other, _)| *other != part);
-                self.received.push((part, self.planned_of(part)));
+                let planned = self.planned_of(part);
+                put(&mut self.received, part, planned);
+                put(&mut self.done, part, PART_DONE);
                 self.set(part, Progress::Done);
             }
         }
+        self.furthest = self.furthest.max(self.share());
+    }
+
+    /// How much of the whole work is done, in thousandths and rounded down. A part weighs what it
+    /// downloads, and every part a hundredth of all downloads beside that; the Windows folder,
+    /// which is made and not downloaded, four of them. The whole is over only with its last part.
+    fn share(&self) -> u16 {
+        let hundredth = u128::from(self.total.max(1));
+        let (mut done, mut whole) = (0_u128, 0_u128);
+        for &(part, bytes) in &self.planned {
+            let beside = if part_is_made(part) { 4 } else { 1 };
+            let weight = 100 * u128::from(bytes) + beside * hundredth;
+            let part_done = self
+                .done
+                .iter()
+                .find_map(|(other, done)| (*other == part).then_some(*done))
+                .unwrap_or(0);
+            whole += weight * u128::from(PART_DONE);
+            done += weight * u128::from(part_done.min(PART_DONE));
+        }
+        let share = (done * u128::from(Getting::ALL_DONE))
+            .checked_div(whole)
+            .unwrap_or(0);
+        u16::try_from(share).unwrap_or(Getting::ALL_DONE)
     }
 
     fn planned_of(&self, part: setup::Part) -> u64 {
@@ -1264,19 +1311,61 @@ impl Gotten {
         }
     }
 
-    /// G0 above the list while anything is to be downloaded, with G0-eta once the rate says the
-    /// minutes left.
+    /// What the window shows of it: the share of the whole work, and the time until the game shows,
+    /// the downloads' own minutes in it once the rate says them.
     fn shown(&self) -> Getting {
         let received: u64 = self.received.iter().map(|(_, bytes)| bytes).sum();
-        let left = self
-            .since
-            .and_then(|since| time_left(self.total, received, since.elapsed()));
+        let left = self.since.and_then(|(since, before)| {
+            time_left(
+                self.total.saturating_sub(before),
+                received.saturating_sub(before),
+                since.elapsed(),
+            )
+        });
         Getting {
-            about: (self.total > 0).then(|| words::first_start(self.total)),
-            eta: left.map(words::eta_left),
+            share: self.furthest,
+            left: (self.total > 0).then(|| words::time_to_game(left)),
             steps: self.steps.iter().map(|(_, step)| step.clone()).collect(),
         }
     }
+}
+
+/// Puts `value` beside `part`, in place of what stood there.
+#[cfg(any(target_os = "linux", windows))]
+fn put(values: &mut Vec<(setup::Part, u64)>, part: setup::Part, value: u64) {
+    values.retain(|(other, _)| *other != part);
+    values.push((part, value));
+}
+
+/// How much of its own work a part has done, in thousandths: its download, its check and its
+/// unpacking one after the other. Its last thousandth comes with the word that it is there.
+#[cfg(any(target_os = "linux", windows))]
+fn part_done(progress: fetch::Progress) -> u64 {
+    let of = |worth: u64| {
+        let done = u128::from(progress.done.min(progress.total)) * u128::from(worth);
+        done.checked_div(progress.total.into())
+            .and_then(|done| u64::try_from(done).ok())
+            .unwrap_or(0)
+    };
+    match progress.step {
+        fetch::Step::Downloading | fetch::Step::Waiting => of(DOWNLOADED),
+        fetch::Step::Checking => DOWNLOADED + of(CHECKED),
+        fetch::Step::Unpacking => {
+            DOWNLOADED + CHECKED + of(PART_DONE - DOWNLOADED - CHECKED).saturating_sub(1)
+        }
+    }
+}
+
+/// Whether the part is made on this computer instead of downloaded.
+#[cfg(target_os = "linux")]
+fn part_is_made(part: setup::Part) -> bool {
+    part == setup::Part::WindowsFolder
+}
+
+/// Whether the part is made on this computer instead of downloaded: Windows needs none.
+#[cfg(windows)]
+fn part_is_made(_part: setup::Part) -> bool {
+    false
 }
 
 /// The time left at the rate `received` of `total` bytes took over `elapsed`, once there is
@@ -1371,12 +1460,7 @@ impl Worker {
             report: None,
             more: Settings::default(),
             on_file: Settings::default(),
-            // The first section with controls of its own on this system.
-            settings_part: Page::Settings(if Platform::THIS == Platform::Linux {
-                Section::Proton
-            } else {
-                Section::Folders
-            }),
+            settings_part: Page::Settings(Section::Graphics),
             #[cfg(any(target_os = "linux", windows))]
             downloads: None,
             #[cfg(any(target_os = "linux", windows))]
@@ -2291,20 +2375,14 @@ impl Worker {
             Event::Recommended(section) => {
                 let spot = Spot::Recommended(section);
                 match section {
-                    Section::InterfaceSize => {
+                    Section::Launcher => {
                         self.more.reset(Part::InterfaceSize);
-                        self.changed(spot);
-                    }
-                    Section::StartMaximized => {
                         self.more.reset(Part::StartMaximized);
                         self.changed(spot);
                     }
                     Section::Sources => self.reset_sources(),
-                    // Later rows bring these parts, and with them what they recommend.
-                    Section::Storage
-                    | Section::KeyBindings
-                    | Section::ReleaseNotes
-                    | Section::AddToSteam => {}
+                    // What a folder takes up has no recommended value.
+                    Section::Storage => {}
                     Section::Graphics => {
                         self.more.reset(Part::Graphics);
                         self.changed(spot);
@@ -2338,7 +2416,7 @@ impl Worker {
                         self.more.reset(Part::Updates);
                         self.changed(spot);
                     }
-                    Section::Advanced => {
+                    Section::Safety => {
                         self.more.reset(Part::Advanced);
                         self.changed(spot);
                     }
@@ -2539,7 +2617,7 @@ impl Worker {
             self.graphics_form = None;
         }
         #[cfg(any(target_os = "linux", windows))]
-        if page == Page::Settings(Section::Storage) {
+        if page.shows(Section::Storage) {
             self.storage_opened_page();
         }
         self.screen.page = page;
@@ -2570,7 +2648,9 @@ impl Worker {
                 }
                 return;
             }
-            setup::Event::Plan(_) | setup::Event::Preparing { .. } => return,
+            setup::Event::Plan(_)
+            | setup::Event::Fetched { .. }
+            | setup::Event::Preparing { .. } => return,
         };
         self.held.retain(|(other, _)| *other != part);
         self.held.push((part, bytes));
@@ -2831,9 +2911,9 @@ impl Worker {
             getting,
             run,
             started: None,
+            running_since: None,
             stopping: false,
             status: Status::default(),
-            most_shaders: 0,
             #[cfg(target_os = "linux")]
             lost: BTreeSet::new(),
             #[cfg(target_os = "linux")]
@@ -3163,7 +3243,8 @@ impl Worker {
             }
             Told::Started(started) => {
                 job.started = Some(started);
-                self.screen.last_game = None;
+                job.running_since = Some(SystemTime::now());
+                self.screen.left_out = None;
             }
             // Its sentence follows.
             Told::Unready => {}
@@ -3179,12 +3260,7 @@ impl Worker {
                     job.lost.insert(lost);
                 }
             }
-            Told::Status(status) => {
-                if let Some(shaders) = status.shaders {
-                    job.most_shaders = job.most_shaders.max(shaders.left);
-                }
-                job.status = status;
-            }
+            Told::Status(status) => job.status = status,
             Told::Ended(outcome, backup) => {
                 let run = job.run.take();
                 let (left_out, lists) = match job.started.as_mut() {
@@ -3215,17 +3291,11 @@ impl Worker {
                     no_backup: backup.as_ref().err().cloned(),
                 };
                 self.ended(ending, backup.unwrap_or_else(Some));
-                // The run's entry is ended on disk now: the strip takes the new total and the
-                // length in front of how the game ran, while the ending is kept.
+                // The run's entry is ended on disk now: Play's figures take the new total and how
+                // this game ran.
                 self.refresh_history();
                 if self.after.is_some() {
-                    let length = self
-                        .history
-                        .as_ref()
-                        .and_then(state::history::Record::last)
-                        .map(|run| run.length);
-                    self.screen.last_game =
-                        words::last_start(length, outcome.ran.as_ref(), &left_out);
+                    self.screen.left_out = words::settings_left_out(&left_out);
                 }
             }
             Told::Failed(Refusal { sentence, cause }) => {
@@ -3262,9 +3332,9 @@ impl Worker {
             }
             saves::GameEnd::Dropped => {}
         }
-        // How that game ran goes with how it ended.
+        // What its start left out goes with how it ended.
         if self.after.is_none() {
-            self.screen.last_game = None;
+            self.screen.left_out = None;
         }
         self.finish();
     }
@@ -3849,8 +3919,7 @@ impl Worker {
             window: shown::WindowSettings {
                 interface_size: shown::interface_size_near(settings.interface_size),
                 start_maximized: settings.start_maximized,
-                size_changed: !recommended(Part::InterfaceSize),
-                maximized_changed: !recommended(Part::StartMaximized),
+                changed: !recommended(Part::InterfaceSize) || !recommended(Part::StartMaximized),
             },
             unsaved: self.unsaved_spot,
         }
@@ -4949,6 +5018,11 @@ impl Worker {
             let ending = ending.filter(|after| after.stage == self.screen.stage);
             self.screen.no_backup = ending.and_then(|after| after.no_backup.clone());
         }
+        self.screen.last_game = self
+            .history
+            .as_ref()
+            .and_then(state::history::Record::last)
+            .and_then(LastGame::of);
         self.screen.more = self.more_shown();
         self.clear_graphics_reveal();
         #[cfg(any(target_os = "linux", windows))]
@@ -4981,10 +5055,18 @@ impl Worker {
 fn job_stage(job: &Underway) -> Stage {
     match (job.kind, &job.started) {
         (Kind::Game, Some(started)) => {
+            let mut lines = running_lines(job, started);
             let phase = if job.stopping {
                 Phase::Stopping
             } else if let Some(shaders) = job.status.shaders {
-                Phase::Shaders(shader_phase(shaders.left, shaders.all, job.most_shaders))
+                // Something new was brought for this start, so every shader compiles.
+                if job.getting.total > 0 {
+                    lines.insert(0, words::FIRST_START.to_owned());
+                }
+                Phase::Shaders {
+                    left: shaders.left,
+                    all: shaders.all,
+                }
             } else if job.status.pictures {
                 Phase::Playing
             } else {
@@ -4992,7 +5074,8 @@ fn job_stage(job: &Underway) -> Stage {
             };
             Stage::Running(Running {
                 phase,
-                lines: running_lines(job, started),
+                since: job.running_since,
+                lines,
             })
         }
         #[cfg(target_os = "linux")]
@@ -5016,9 +5099,6 @@ fn running_lines(job: &Underway, started: &Started) -> Vec<String> {
     if started.plain_window {
         lines.push(words::PLAIN_WINDOW.to_owned());
     }
-    if started.fenced_controllers {
-        lines.push(words::PLUG_IN_FIRST.to_owned());
-    }
     if started.pads_unwatched {
         lines.push(words::PADS_UNWATCHED.to_owned());
     }
@@ -5036,14 +5116,6 @@ fn running_lines(job: &Underway, started: &Started) -> Vec<String> {
 #[cfg(windows)]
 fn running_lines(_job: &Underway, _started: &Started) -> Vec<String> {
     Vec::new()
-}
-
-/// How far a shader batch is: against the total larp named, or else the largest count seen since
-/// this start counting as all.
-#[cfg(any(target_os = "linux", windows))]
-fn shader_phase(left: u64, all: Option<u64>, most: u64) -> u8 {
-    let all = all.unwrap_or(most);
-    words::share_percent(all.saturating_sub(left), all)
 }
 
 /// The last part of a path, as a build is named by its folder.
@@ -5392,33 +5464,76 @@ mod tests {
         );
 
         let mut gotten = Gotten::default();
-        assert_eq!(gotten.shown().about, None);
-        assert_eq!(gotten.shown().eta, None);
+        assert_eq!(gotten.shown().left, None);
         gotten.take(setup::Event::Plan(vec![setup::Planned {
             part: setup::Part::Larp,
             version: "v1.3.1".to_owned(),
             download: 1_000_000,
         }]));
-        assert_eq!(
-            gotten.shown().about.as_deref(),
-            Some(
-                "A 1\u{a0}MB download and shader compilation (10-30min) are required on first \
-                 launch."
-            )
-        );
-        assert_eq!(gotten.shown().eta, None);
+        let in_minutes = |minutes| {
+            let left = Duration::from_mins(minutes);
+            Some(words::time_to_game((minutes > 0).then_some(left)))
+        };
+        assert_eq!(gotten.shown().left, in_minutes(0));
         gotten.received.push((setup::Part::Larp, 500_000));
-        gotten.since = Some(Instant::now().checked_sub(Duration::from_secs(2)).unwrap());
-        assert_eq!(gotten.shown().eta.as_deref(), Some("~1 min left."));
+        let since = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        gotten.since = Some((since, 0));
+        assert_eq!(gotten.shown().left, in_minutes(1));
+        // Bytes that were there from an earlier try took none of that time: 1,000 bytes in 2 s
+        // leave more than 16 minutes.
+        gotten.since = Some((since, 499_000));
+        assert_eq!(gotten.shown().left, in_minutes(17));
     }
 
-    /// C3-d: a shader batch's share is against the total larp named, else the most seen.
+    /// The bar over several downloads runs to its end once: it stands under it while a part is
+    /// left, whatever that part does, and a download that starts over takes nothing back.
     #[test]
-    fn the_shader_share_follows_the_total_or_the_most_seen() {
-        assert_eq!(shader_phase(118, Some(200), 300), 41);
-        assert_eq!(shader_phase(100, Some(200), 400), 50);
-        assert_eq!(shader_phase(100, None, 200), 50);
-        assert_eq!(shader_phase(200, None, 200), 0);
+    fn the_whole_work_is_one_share_that_only_grows() {
+        use fetch::Step::{Checking, Downloading, Unpacking, Waiting};
+        const LARP: setup::Part = setup::Part::Larp;
+        const SDL: setup::Part = setup::Part::ControllerSupport;
+        const COMPILER: setup::Part = setup::Part::ShaderCompiler;
+        let planned = |part, download| setup::Planned {
+            part,
+            version: String::new(),
+            download,
+        };
+        let fetching = |part, step, done, total| setup::Event::Fetching {
+            part,
+            progress: fetch::Progress { step, done, total },
+        };
+        let mut gotten = Gotten::default();
+        let mut last = 0;
+        let events = [
+            setup::Event::Plan(vec![
+                planned(LARP, 1000),
+                planned(SDL, 10_000),
+                planned(COMPILER, 0),
+            ]),
+            fetching(LARP, Downloading, 500, 1000),
+            fetching(LARP, Downloading, 1000, 1000),
+            fetching(LARP, Checking, 1000, 1000),
+            fetching(LARP, Unpacking, 3000, 3000),
+            fetching(SDL, Downloading, 6000, 10_000),
+            fetching(SDL, Waiting, 6000, 10_000),
+            fetching(SDL, Downloading, 0, 10_000),
+            fetching(SDL, Downloading, 10_000, 10_000),
+            fetching(SDL, Unpacking, 20_000, 20_000),
+            setup::Event::Done { part: LARP },
+            setup::Event::Done { part: SDL },
+        ];
+        for event in events {
+            let what = format!("{event:?}");
+            gotten.take(event);
+            let share = gotten.shown().share;
+            assert!(share >= last, "{what}: {share} after {last}");
+            assert!(share < Getting::ALL_DONE, "{what}: {share}");
+            last = share;
+        }
+        // The large download is most of it.
+        assert!(last > 950, "{last}");
+        gotten.take(setup::Event::Done { part: COMPILER });
+        assert_eq!(gotten.shown().share, Getting::ALL_DONE);
     }
 
     /// C3-c: the preset's facts come from the report's card and memory, the display and threads.
@@ -7253,10 +7368,10 @@ mod tests {
                 getting: Gotten::default(),
                 run: None,
                 started: None,
+                running_since: None,
                 stopping: false,
                 status: Status::default(),
-                most_shaders: 0,
-                lost: BTreeSet::new(),
+                    lost: BTreeSet::new(),
                 open: false,
                 close_after: false,
             });
@@ -7303,9 +7418,9 @@ mod tests {
             getting: Gotten::default(),
             run: None,
             started: None,
+            running_since: None,
             stopping: false,
             status: Status::default(),
-            most_shaders: 0,
             lost: BTreeSet::new(),
             open: false,
             close_after: false,
@@ -7331,9 +7446,9 @@ mod tests {
             getting: Gotten::default(),
             run: None,
             started: None,
+            running_since: None,
             stopping: false,
             status: Status::default(),
-            most_shaders: 0,
             lost: BTreeSet::new(),
             open: false,
             close_after: false,

@@ -1,5 +1,7 @@
 import { Size, Theme } from "theme.slint";
 import { Opening } from "stars.slint";
+import { TipAsk } from "tips.slint";
+import { Glyph } from "glyphs.slint";
 
 /// How Play's switches move between their looks, and with them every other control of the
 /// window.
@@ -7,15 +9,6 @@ export global Motion {
     // The opening shows one picture of the page, which must not catch a look halfway.
     out property <duration> duration: Opening.finished ? 120ms : 0ms;
     out property <easing> easing: ease-out;
-}
-
-/// What stands in for a part of the program that is still to come: every control that waits for
-/// such a part shows this mark and says this reason to a screen reader.
-export global Unbuilt {
-    // PLACEHOLDER(copy): the mark on a control whose part of SixStar is still to come.
-    out property <string> mark: "NOT BUILT";
-    // PLACEHOLDER(copy): what a screen reader says about such a control.
-    out property <string> reason: "Not built yet.";
 }
 
 export component Hairline inherits Rectangle {
@@ -178,34 +171,14 @@ export global FocusSpot {
     }
 }
 
-/// The mark of a control whose part of the program is still to come: a dark chip, with its own
-/// fill all around its letters whatever page lies behind it.
-export component UnbuiltMark inherits Rectangle {
-    width: label.preferred-width + 10 * Size.px;
-    height: 24 * Size.px;
-    border-radius: 2 * Size.px;
-    background: Theme.rail;
-
-    label := Text {
-        text: Unbuilt.mark;
-        color: Theme.error;
-        font-family: Theme.display-font;
-        font-size: 11 * Size.px;
-        font-weight: 500;
-        letter-spacing: 0.06 * self.font-size;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-}
-
-/// What every control shares: the pointer, the keyboard, the white ring and the name a screen
-/// reader says.
+/// What every control shares: the pointer, the keyboard, the white ring, the name a screen reader
+/// says and the tip that explains it.
 export component Control {
     in property <bool> enabled: true;
-    /// Its part of the program is still to come: it stands in its place and does nothing.
-    in property <bool> not-built;
     in property <string> name;
+    /// What a person needs to decide, at most 15 words: shown once the pointer rests on the
+    /// control or the keyboard comes to it. Empty for a control whose words say everything.
+    in property <string> tip;
     in property <length> ring-gap: 3 * Size.px;
     in property <length> ring-radius: 4 * Size.px;
     /// The part the ring goes around.
@@ -213,12 +186,19 @@ export component Control {
     in property <length> ring-y: 0px;
     in property <length> ring-width: self.width;
     in property <length> ring-height: self.height;
+    /// The part the tip explains and never covers.
+    in property <length> tip-x: self.ring-x;
+    in property <length> tip-y: self.ring-y;
+    in property <length> tip-width: self.ring-width;
+    in property <length> tip-height: self.ring-height;
     /// The box the keyboard's focus stands for, around `focus-box-margin`: a box that scrolls
     /// brings all of it into view. Zero stands for the control's own origin, as every control
     /// did before.
     in property <length> focus-box-width: 0px;
     in property <length> focus-box-height: 0px;
     in property <length> focus-box-margin: 0px;
+    /// Tab comes to it. A row of controls that the arrow keys go through has one such stop.
+    in property <bool> tab-stop: true;
     out property <bool> has-hover: touch.has-hover;
     /// A pointer's button is held down on it.
     out property <bool> pressed: touch.pressed;
@@ -226,7 +206,7 @@ export component Control {
     out property <bool> has-focus: focus.has-focus;
     out property <bool> has-ring: self.usable && focus.has-focus && !self.by-pointer;
     /// It takes the pointer and the keyboard.
-    out property <bool> usable: self.enabled && !self.not-built;
+    out property <bool> usable: self.enabled;
     private property <bool> by-pointer;
     private property <length> ring-border: 2 * Size.px;
     /// How far the ring reaches past the part it goes around.
@@ -277,7 +257,8 @@ export component Control {
     forward-focus: focus;
     accessible-role: button;
     accessible-label: root.name;
-    accessible-description: root.not-built ? Unbuilt.reason : "";
+    // A tip that only spells out a glyph's name says nothing new.
+    accessible-description: root.tip == root.name ? "" : root.tip;
     accessible-enabled: root.usable;
     accessible-action-default => {
         if (root.usable) {
@@ -305,6 +286,17 @@ export component Control {
 
     @children
 
+    TipAsk {
+        x: root.tip-x;
+        y: root.tip-y;
+        width: root.tip-width;
+        height: root.tip-height;
+        text: root.tip;
+        pointed: touch.has-hover;
+        pressed: touch.pressed;
+        keyed: root.has-ring;
+    }
+
     focus := FocusScope {
         x: -root.focus-box-margin;
         y: -root.focus-box-margin;
@@ -312,7 +304,7 @@ export component Control {
         height: root.focus-box-height + 2 * root.focus-box-margin;
         // It lies over the control: a click it took for itself would never reach `touch`.
         focus-on-click: false;
-        enabled: root.usable;
+        enabled: root.usable && root.tab-stop;
         focus-lost(reason) => {
             if (reason != FocusReason.window-activation) {
                 root.by-pointer = false;
@@ -502,8 +494,12 @@ export component PathField inherits Control {
     in property <bool> problem;
     in property <bool> typing;
     in property <bool> editing;
-    out property <length> inset: 8 * Size.px;
-    out property <length> room: self.width - self.inset - 28 * Size.px;
+    /// What the path leads to, at the field's left end; the path follows it.
+    in property <string> glyph;
+    /// Kept free before the chevron, for a glyph that says how the path stands.
+    in property <length> state-room: 0px;
+    out property <length> inset: self.glyph == "" ? 8 * Size.px : 36 * Size.px;
+    out property <length> room: self.width - self.inset - 28 * Size.px - self.state-room;
     private property <bool> lit: self.has-hover || self.has-ring;
 
     ring-gap: 2 * Size.px;
@@ -521,6 +517,12 @@ export component PathField inherits Control {
             : (root.lit ? Theme.field.mix(Theme.white, 0.93) : Theme.field)
                 .with-alpha(root.empty ? 70% : 100%);
         animate border-color, background { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    if root.glyph != "": Glyph {
+        x: 11 * Size.px;
+        path: root.glyph;
+        tint: root.empty ? Theme.body : Theme.white;
     }
 
     @children
@@ -667,23 +669,17 @@ export component PathEntry inherits PathField {
 
 export component TextButton inherits Control {
     in property <string> text;
-    /// Shows the mark of a part still to come; a control that is `not-built` always does.
-    in property <bool> marked: self.not-built;
-    /// The mark stands after the word instead of before it.
-    in property <bool> mark-after;
-    /// Pressed, the word sinks a pixel into the page and the line under it comes out whole.
+    /// Pressed, the word sinks a pixel into the page.
     private property <length> sink: self.pressed ? 1 * Size.px : 0px;
-    private property <float> line: self.pressed ? 1 : 0.6;
-    private property <length> mark-room: self.marked ? mark.width + 8 * Size.px : 0px;
+    private property <length> pad: 8 * Size.px;
 
-    private property <length> pad: root.marked ? 0px : 8 * Size.px;
-    width: label.preferred-width + self.mark-room + 2 * self.pad;
+    width: label.preferred-width + 2 * self.pad;
     height: 24 * Size.px;
     ring-gap: 4 * Size.px;
 
-    animate sink, line { duration: Motion.duration; easing: Motion.easing; }
+    animate sink { duration: Motion.duration; easing: Motion.easing; }
 
-    if !root.marked: Rectangle {
+    Rectangle {
         border-radius: 3 * Size.px;
         border-width: Size.edge;
         border-color: !root.usable ? Theme.white.with-alpha(14%)
@@ -693,18 +689,12 @@ export component TextButton inherits Control {
         animate border-color, background { duration: Motion.duration; easing: Motion.easing; }
     }
 
-    mark := UnbuiltMark {
-        visible: root.marked;
-        x: root.mark-after ? parent.width - self.width : 0;
-        y: (parent.height - self.height) / 2;
-    }
-
     label := Text {
-        x: root.pad + (root.mark-after ? 0px : root.mark-room);
-        y: root.pad > 0px ? Size.edge + root.sink : root.sink;
-        height: root.pad > 0px ? parent.height - 2 * Size.edge : 22 * Size.px;
+        x: root.pad;
+        y: Size.edge + root.sink;
+        height: parent.height - 2 * Size.edge;
         text: root.text;
-        // Disabled: a dimmer white that still reads, and no line under it.
+        // Disabled: a dimmer white that still reads.
         color: !root.usable ? Theme.body
             : root.has-hover || root.pressed ? Theme.error : Theme.white;
         font-family: Theme.display-font;
@@ -716,16 +706,44 @@ export component TextButton inherits Control {
 
         animate color { duration: Motion.duration; easing: Motion.easing; }
     }
+}
 
-    Hairline {
-        x: label.x;
-        y: parent.height - self.height;
-        width: label.width;
-        opacity: root.usable && root.marked ? 1 : 0;
-        line-color: @linear-gradient(90deg,
-            label.color.with-alpha(root.line) 0%, label.color.with-alpha(root.line / 5) 100%);
+/// A button that is one filled bar, for the one thing a panel or a card offers first.
+export component FilledButton inherits Control {
+    in property <string> text;
+    /// The most it may take: a longer word gets smaller letters.
+    in property <length> room: 10000px;
+    private property <bool> tight: full.preferred-width + 24 * Size.px > self.room;
 
-        animate opacity { duration: Motion.duration; easing: Motion.easing; }
+    width: label.preferred-width + 24 * Size.px;
+    height: 26 * Size.px;
+
+    full := Text {
+        visible: false;
+        text: root.text;
+        font-family: Theme.display-font;
+        font-size: 14 * Size.px;
+        font-weight: 500;
+        letter-spacing: 0.09 * self.font-size;
+        accessible-role: none;
+    }
+
+    Rectangle {
+        border-radius: 3 * Size.px;
+        background: !root.usable ? Theme.muted
+            : root.pressed ? Theme.white : root.has-hover ? Theme.error : Theme.pink;
+
+        animate background { duration: Motion.duration; easing: Motion.easing; }
+
+        label := Text {
+            text: root.text;
+            color: Theme.ink;
+            font-family: Theme.display-font;
+            font-size: (root.tight ? 12 : 14) * Size.px;
+            font-weight: 500;
+            letter-spacing: root.tight ? 0px : 0.09 * self.font-size;
+            accessible-role: none;
+        }
     }
 }
 

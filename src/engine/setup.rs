@@ -147,6 +147,11 @@ pub enum Event {
         part: Part,
         progress: Progress,
     },
+    /// Its files are here, unpacked: what is left of it is putting them in place, which can wait
+    /// for the other parts.
+    Fetched {
+        part: Part,
+    },
     /// A step without a byte count: larp's folder, the runtime's place, the prefix.
     Preparing {
         part: Part,
@@ -742,7 +747,11 @@ fn prepare_parts(
     };
     let umu_folders = game_folder(&game, UMU_FOLDERS)?;
     if let (runtime::Runtime::Brought(known), Some(runtime_files)) = (known, runtime_files) {
-        runtime::place(&runtime_files, known, &umu_folders, cancel)?;
+        runtime::place(&runtime_files, known, &umu_folders, cancel, &mut || {
+            report(Event::Preparing {
+                part: Part::ProtonRuntime,
+            });
+        })?;
     }
     report(Event::Done {
         part: Part::ProtonRuntime,
@@ -930,6 +939,7 @@ impl Fetcher<'_> {
         match result {
             Ok(files) => {
                 self.missing = self.missing.saturating_sub(had);
+                (self.report)(Event::Fetched { part });
                 Ok(files)
             }
             Err(FetchError::Cancelled) => Err(SetupError::Cancelled),

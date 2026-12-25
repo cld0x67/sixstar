@@ -18,8 +18,8 @@ const LINK: &str = "https://forge.invalid/maker/larp";
 const UNREACHABLE: &str = "forge.invalid is unreachable. Check your network, then try again.";
 const NOT_INSTALLED: &str =
     "The larp from forge.invalid/maker/larp isn't installed yet. Install it on the Builds page.";
-const RUNNING_ELSEWHERE: &str = "The game is running from another program, such as Lutris or \
-                                 Steam. Close it there to use this window.";
+const RUNNING_ELSEWHERE: &str = "The game is running from another SixStar window, Steam or \
+                                 Lutris. Close it there first.";
 const LINK_LABEL: &str = "larp (forge.invalid/maker)";
 
 /// Puts the link's larp on disk as a finished download leaves it.

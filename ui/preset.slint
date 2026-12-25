@@ -1,0 +1,173 @@
+// The preset's name between its two arrows, as Play and the Graphics tab show it.
+
+import { Size, Theme } from "theme.slint";
+import { ArrowButton } from "controls.slint";
+import { Glyph, Glyphs } from "glyphs.slint";
+import { StateGlyph, TipSpot } from "pieces.slint";
+import { MainView } from "main-view.slint";
+
+/// One line of the name, cut in its middle where it has to be: its beginning gives way and its
+/// end stays whole.
+component NameText inherits Text {
+    color: Theme.white;
+    font-weight: 500;
+    letter-spacing: Theme.dashes(self.text);
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+/// A warning under the preset: its glyph, and what can happen.
+export component PresetWarning inherits Rectangle {
+    in property <string> text;
+    /// In a box of its own, for the one that can keep the game from running.
+    in property <bool> loud;
+    private property <length> pad: self.loud ? 7 * Size.px : 0px;
+
+    height: words.preferred-height + 2 * self.pad;
+    background: self.loud ? Theme.card.with-alpha(86%) : Theme.card.with-alpha(0%);
+    border-radius: 2 * Size.px;
+
+    Rectangle {
+        visible: root.loud;
+        x: 0;
+        width: 2 * Size.px;
+        background: Theme.error;
+    }
+
+    Glyph {
+        x: root.pad + 1 * Size.px;
+        y: words.y + 1 * Size.px;
+        size: 14 * Size.px;
+        path: Glyphs.alert;
+        tint: Theme.error;
+    }
+
+    words := Text {
+        x: root.pad + 23 * Size.px;
+        y: root.pad;
+        width: parent.width - self.x - root.pad;
+        height: self.preferred-height;
+        text: root.text;
+        color: root.loud ? Theme.error : Theme.body;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        wrap: word-wrap;
+    }
+}
+
+/// The shown preset. A star left of its name marks the one SixStar recommends and a bookmark one
+/// the person saved; a pencil right of it says that single settings were changed.
+export component PresetStepper inherits Rectangle {
+    in property <length> arrow-size: Size.at(30, 36);
+    in property <length> full-size: Size.at(19, 21);
+    in property <length> least-size: Size.at(14, 15);
+    private property <bool> several: MainView.profiles.length > 1;
+    private property <bool> own: MainView.profile-own-at(MainView.profile);
+    private property <string> whole: MainView.profile-start + MainView.profile-end;
+    private property <length> mark-room: 24 * Size.px;
+    private property <length> name-x: self.arrow-size + self.mark-room;
+    private property <length> name-width: max(0px, self.width - 2 * self.name-x);
+    private property <bool> small: at-full.preferred-width > self.name-width;
+    /// The name does not fit its line even at its smaller size: its middle is cut.
+    private property <bool> split: MainView.profile-start != ""
+        && at-least.preferred-width > self.name-width + 0.5px;
+    private property <length> text-size: self.small ? self.least-size : self.full-size;
+    private property <length> shown-width: min(self.name-width,
+        self.small ? at-least.preferred-width : at-full.preferred-width);
+
+    height: self.arrow-size;
+
+    at-full := NameText {
+        visible: false;
+        text: root.whole;
+        font-size: root.full-size;
+    }
+
+    at-least := NameText {
+        visible: false;
+        text: root.whole;
+        font-size: root.least-size;
+    }
+
+    ArrowButton {
+        visible: root.several;
+        enabled: root.several;
+        x: 0;
+        width: root.arrow-size;
+        height: root.arrow-size;
+        left: true;
+        name: "Previous preset";
+        tip: root.split ? root.whole : "";
+        activated => {
+            MainView.step-profile(-1);
+        }
+    }
+
+    TipSpot {
+        x: root.name-x;
+        width: root.name-width;
+        height: parent.height;
+        accessible-role: text;
+        name: root.whole;
+        tip: root.split && MainView.profile-frames != ""
+            ? root.whole + ". " + MainView.profile-frames
+            : root.split ? root.whole : MainView.profile-frames;
+
+        if !root.split: NameText {
+            width: parent.width;
+            height: parent.height;
+            text: root.whole;
+            font-size: root.text-size;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+
+        if root.split: HorizontalLayout {
+            width: parent.width;
+            height: parent.height;
+
+            NameText {
+                horizontal-stretch: 1;
+                text: MainView.profile-start;
+                font-size: root.text-size;
+                overflow: elide;
+            }
+
+            NameText {
+                horizontal-stretch: 0;
+                text: MainView.profile-end;
+                font-size: root.text-size;
+            }
+        }
+    }
+
+    if MainView.recommended-for != "" || root.own: StateGlyph {
+        x: (root.width - root.shown-width) / 2 - self.width - 7 * Size.px;
+        glyph: root.own ? Glyphs.saves : Glyphs.star;
+        filled: !root.own;
+        tint: root.own ? Theme.body : Theme.pink;
+        name: root.own ? "Your preset" : "Recommended";
+        tip: root.own ? self.name : MainView.recommended-for;
+    }
+
+    if MainView.profile-edited: StateGlyph {
+        x: (root.width + root.shown-width) / 2 + 7 * Size.px;
+        glyph: Glyphs.edit;
+        tint: Theme.pink;
+        name: "Changed by you";
+        tip: "You changed single settings of this preset.";
+    }
+
+    ArrowButton {
+        visible: root.several;
+        enabled: root.several;
+        x: parent.width - self.width;
+        width: root.arrow-size;
+        height: root.arrow-size;
+        name: "Next preset";
+        tip: root.split ? root.whole : "";
+        activated => {
+            MainView.step-profile(1);
+        }
+    }
+}
