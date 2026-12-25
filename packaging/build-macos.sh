@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the files for macOS into target/package/release: one zip holding SixStar.app for both
-# processors, with its SHA-256 sum. What another build script put there from the same commit stays.
+# processors, with its SHA-256 sum. What another build script put there from the same commit and a
+# clean tree stays.
 # Needs a Mac with an Apple processor and its command line tools (clang, codesign, ditto, iconutil,
 # lipo, plutil), Rust with both apple-darwin targets, curl, unzip and git. Installs nothing.
 set -euo pipefail # a step that failed must never end in a release
@@ -82,6 +83,7 @@ check_plist NSHighResolutionCapable true
 # shellcheck source=packaging/release.sh
 . packaging/release.sh
 
+lock_release
 clear_release 'sixstar-*-macos-universal.zip'
 rm -rf "${stage:?}"
 mkdir -p "$stage/release"

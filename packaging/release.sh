@@ -1,15 +1,31 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # `out` and `stage` are set by the script that sources this file
 # Sourced by the build scripts, after fetch.sh: they all put their files into $out/release, one
-# after the other and in any order. The folder holds files of one commit alone, with one SHA256SUMS
-# over all of them.
+# after the other and in any order. The folder holds files of one commit alone, built without
+# uncommitted files, with one SHA256SUMS over all of them.
+
+# Takes the release folder for this build alone and gives it back on every exit, also after
+# Ctrl+C: two builds at once in one checkout would each empty the other's stage folder.
+lock_release() {
+    mkdir -p "$out"
+    if ! mkdir "$out/lock" 2>/dev/null; then
+        die "another build holds $out/lock; if no build is running, remove it with: rm -rf -- $(printf '%q' "$out/lock")"
+    fi
+    trap 'rm -rf -- "${out:?}/lock"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+}
 
 # Empties the release folder for a new build: of the files that match a pattern given, which are
-# this system's, or of everything when it was built from another commit.
+# this system's, or of everything when it was built from another commit or with files no commit
+# holds.
 clear_release() {
-    local commit pattern file
+    local commit changed pattern file
     commit=$(git rev-parse HEAD) || die "git does not name the commit"
-    if [[ ! -f $out/release-commit ]] || [[ $(<"$out/release-commit") != "$commit" ]]; then
+    changed=$(git status --porcelain) || die "git does not name the changed files"
+    [[ -z $changed ]] || commit="$commit and files that no commit holds"
+    if [[ -n $changed || ! -f $out/release-commit || $(<"$out/release-commit") != "$commit" ]]; then
         rm -rf "${out:?}/release"
         mkdir -p "$out"
         printf '%s\n' "$commit" >"$out/release-commit"

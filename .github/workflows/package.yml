@@ -113,8 +113,6 @@ jobs:
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: build the macOS package
         run: ./packaging/build-macos.sh
-      - name: package tests
-        run: cargo test --locked --release --test package
       - uses: actions/upload-artifact@v7
         with:
           name: sixstar-macos

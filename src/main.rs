@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
-// Without a console window of its own: a person starts SixStar from Explorer or its icon. The
-// lines of `--play` and the hidden commands still reach the shell that called them, through
-// `attach_parent_console`; redirected handles keep working as they are.
+// Without a console window of its own: a person starts SixStar from Explorer or its icon. A
+// command line still reaches the shell that called it, through `attach_parent_console`, while the
+// window joins no console, so Ctrl+C there leaves it running; a window that fails to open joins
+// the console to report why. Redirected handles keep working as they are.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(target_os = "linux")]
@@ -49,13 +50,21 @@ enum Command {
 
 fn main() -> ExitCode {
     #[cfg(windows)]
-    sixstar::attach_parent_console();
+    {
+        if joins_console(&std::env::args_os().collect::<Vec<_>>()) {
+            sixstar::attach_parent_console();
+        }
+    }
     let cli = Cli::parse();
     match cli.command {
         None if cli.play => play::play(),
         None => match run_window() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
+                // The window joined no console; an error that keeps it from opening joins the
+                // shell's now, to reach the person as it did before.
+                #[cfg(windows)]
+                sixstar::attach_parent_console();
                 // A window started without a console has nowhere to print: the exit code tells.
                 drop(writeln!(io::stderr(), "error: {error}"));
                 ExitCode::FAILURE
@@ -68,6 +77,13 @@ fn main() -> ExitCode {
         #[cfg(any(target_os = "linux", windows))]
         Some(Command::Ask) => print(&hardware::answer()),
     }
+}
+
+/// Whether this start prints to the console that started it: the window, started without an
+/// argument, joins no console, and every command line does.
+#[cfg(any(windows, test))]
+fn joins_console(arguments: &[std::ffi::OsString]) -> bool {
+    arguments.len() > 1
 }
 
 /// The window, connected to the engine; engine text goes to the terminal, and a window started
@@ -107,10 +123,24 @@ fn print(text: &str) -> ExitCode {
 mod tests {
     use clap::CommandFactory;
 
-    use super::Cli;
+    use super::{Cli, joins_console};
 
     #[test]
     fn command_line_has_no_conflicting_definitions() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn only_a_command_line_joins_the_console() {
+        let name = std::ffi::OsString::from("sixstar");
+        assert!(!joins_console(std::slice::from_ref(&name)));
+        assert!(joins_console(&[
+            name,
+            std::ffi::OsString::from("--version")
+        ]));
+        assert!(joins_console(&[
+            std::ffi::OsString::from("sixstar"),
+            std::ffi::OsString::from("--play"),
+        ]));
     }
 }

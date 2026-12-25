@@ -8,7 +8,7 @@ use std::fs;
 use std::io::Read as _;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 const APP_ID: &str = "io.github.uwuclxdy.sixstar";
 
@@ -212,6 +212,67 @@ fn zip_entries(path: &Path) -> BTreeMap<String, Vec<u8>> {
     entries
 }
 
+/// Every entry of a zip archive with its stored date and time, as year, month, day, hour, minute
+/// and second.
+fn zip_times(path: &Path) -> BTreeMap<String, [u16; 6]> {
+    let file = fs::File::open(path).expect("open the zip");
+    let mut archive = zip::ZipArchive::new(file).expect("read the zip");
+    let mut times = BTreeMap::new();
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).expect("read an entry");
+        let time = entry.last_modified().expect("the entry's time");
+        times.insert(
+            entry.name().expect("a UTF-8 entry name").into_owned(),
+            [
+                time.year(),
+                u16::from(time.month()),
+                u16::from(time.day()),
+                u16::from(time.hour()),
+                u16::from(time.minute()),
+                u16::from(time.second()),
+            ],
+        );
+    }
+    times
+}
+
+/// Writes an `ar` archive with one member `member` holding `content`, as GNU ar lays it out.
+fn write_ar(path: &Path, member: &str, content: &[u8]) {
+    let mut archive = b"!<arch>\n".to_vec();
+    let mut header = [b' '; 60];
+    let mut put = |at: usize, width: usize, text: &str| {
+        let bytes = text.as_bytes();
+        assert!(bytes.len() <= width, "{text} does not fit in {width} bytes");
+        header[at..at + bytes.len()].copy_from_slice(bytes);
+    };
+    put(0, 16, &format!("{member}/"));
+    put(16, 12, "0");
+    put(28, 6, "0");
+    put(34, 6, "0");
+    put(40, 8, "100644");
+    put(48, 10, &content.len().to_string());
+    header[58..60].copy_from_slice(b"`\n");
+    archive.extend_from_slice(&header);
+    archive.extend_from_slice(content);
+    if content.len() % 2 == 1 {
+        archive.push(b'\n');
+    }
+    fs::write(path, archive).expect("write the ar archive");
+}
+
+/// The gzip bytes of `text`, with no name or time in the header.
+fn gzip_of(folder: &Path, name: &str, text: &str) -> Vec<u8> {
+    let plain = folder.join(name);
+    write(&plain, text);
+    let status = Command::new("gzip")
+        .arg("-n")
+        .arg(&plain)
+        .status()
+        .expect("start gzip");
+    assert!(status.success(), "{status}");
+    fs::read(folder.join(format!("{name}.gz"))).expect("read the gzip file")
+}
+
 /// Writes a stand-in program with `@ROOT@` replaced by the tree it runs for.
 fn stub_program(path: &Path, text: &str, root: &Path) {
     write_program(path, &text.replace("@ROOT@", &root.display().to_string()));
@@ -386,6 +447,7 @@ fn windows_stand(test: &str) -> WindowsStand {
          case \"$*\" in\n\
            'rev-parse HEAD') echo 0123456789abcdef0123456789abcdef01234567 ;;\n\
            'status --porcelain') : ;;\n\
+           'log -1 --format=%ct') echo 1700000000 ;;\n\
            *) exit 1 ;;\n\
          esac\n",
         &root,
@@ -926,6 +988,70 @@ fn search_that_cannot_run_does_not_pass() {
     }
 }
 
+/// Protects whoever builds a package: archives of kinds the search cannot open and folders with
+/// nothing to search stop it, while an archive holding an empty folder still passes.
+#[test]
+fn search_refuses_archives_it_cannot_open_and_empty_folders() {
+    let folder = empty_folder("cannot-search");
+    // An lzma stream of "made by somebody", so its text is found only by decompressing it.
+    let lzma = folder.join("stream.bin");
+    fs::write(
+        &lzma,
+        [
+            0x5d, 0x00, 0x00, 0x80, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00,
+            0x36, 0x98, 0x48, 0xbe, 0x4b, 0x99, 0x40, 0x4f, 0x15, 0xd2, 0x37, 0x9d, 0x56, 0xc4,
+            0xa5, 0x22, 0x31, 0xfd, 0xf2, 0x87, 0xff, 0xff, 0xb0, 0xa4, 0x00, 0x00,
+        ],
+    )
+    .expect("write the lzma file");
+    let gz = gzip_of(&folder, "member", "made by somebody");
+    let deb = folder.join("package.deb");
+    write_ar(&deb, "data.tar.gz", &gz);
+    let ar = folder.join("members.a");
+    write_ar(&ar, "member.gz", &gz);
+
+    for (kind, path) in [("lzma", &lzma), ("deb", &deb), ("ar", &ar)] {
+        let (passed, message) = search(&folder, "somebody", path);
+        assert!(!passed, "{kind} passed");
+        assert!(
+            message.contains("cannot unpack") && message.contains("no program"),
+            "{kind}: {message}"
+        );
+    }
+
+    // A folder given on the command line must hold something to search; a pipe cannot be read.
+    let empty = folder.join("empty");
+    fs::create_dir_all(&empty).expect("make the empty folder");
+    let (passed, message) = search(&folder, "somebody", &empty);
+    assert!(!passed && message.contains("is empty"), "{message}");
+
+    let pipes = folder.join("only-a-pipe");
+    fs::create_dir_all(&pipes).expect("make the folder");
+    let status = Command::new("mkfifo")
+        .arg(pipes.join("channel"))
+        .status()
+        .expect("start mkfifo");
+    assert!(status.success(), "{status}");
+    let (passed, message) = search(&folder, "somebody", &pipes);
+    assert!(!passed && message.contains("channel"), "{message}");
+
+    // An archive that holds an empty folder is still searched, and passes when it names nobody.
+    let content = folder.join("clean-content");
+    fs::create_dir_all(content.join("empty-folder")).expect("make the empty folder");
+    let clean = folder.join("clean.tar.gz");
+    let status = Command::new("tar")
+        .args(["--create", "--gzip", "--owner=nobody:0", "--group=nobody:0"])
+        .arg("--file")
+        .arg(&clean)
+        .arg("--directory")
+        .arg(&content)
+        .arg("empty-folder")
+        .status()
+        .expect("start tar");
+    assert!(status.success(), "{status}");
+    assert_eq!(search(&folder, "somebody", &clean), (true, String::new()));
+}
+
 #[test]
 fn download_with_another_hash_is_never_used() {
     let folder = empty_folder("another-hash");
@@ -957,6 +1083,7 @@ fn download_with_another_hash_is_never_used() {
         .collect();
     assert_eq!(left, ["zig.tar.xz.part"], "a file that nothing uses");
     assert!(!folder.join("target/package/release").exists());
+    assert!(!folder.join("target/package/lock").exists());
 }
 
 /// Writes the notice of the repository in `root`, with `cargo_about` as the program that lists
@@ -1582,10 +1709,19 @@ fn files_under_another_licence_bring_its_text() {
 fn builds_of_one_commit_share_the_release_folder() {
     let folder = empty_folder("shared-release");
     let release = folder.join("out/release");
-    let build = |commit: &str, pattern: &str, file: &str| {
+    let status = folder.join("status");
+    let build = |commit: &str, changed: &str, pattern: &str, file: &str| {
+        write(&status, changed);
         write_program(
             &folder.join("programs/git"),
-            &format!("#!/bin/sh\necho {commit}\n"),
+            &format!(
+                "#!/bin/sh\n\
+                 case \"$*\" in\n\
+                   'status --porcelain') cat {} ;;\n\
+                   *) echo {commit} ;;\n\
+                 esac\n",
+                shell_quoted(&status)
+            ),
         );
         write(&folder.join("stage/release").join(file), commit);
         let (passed, message) = run(
@@ -1626,17 +1762,25 @@ fn builds_of_one_commit_share_the_release_folder() {
         assert_eq!(summed, found);
         found
     };
-    assert_eq!(build("one", "*.zip", "win-1.zip"), ["win-1.zip"]);
+    assert_eq!(build("one", "", "*.zip", "win-1.zip"), ["win-1.zip"]);
     assert_eq!(
-        build("one", "*.AppImage", "lin-1.AppImage"),
+        build("one", "", "*.AppImage", "lin-1.AppImage"),
         ["lin-1.AppImage", "win-1.zip"]
     );
     // The same system again: its older file goes, the other system's stays.
     assert_eq!(
-        build("one", "*.zip", "win-2.zip"),
+        build("one", "", "*.zip", "win-2.zip"),
         ["lin-1.AppImage", "win-2.zip"]
     );
-    assert_eq!(build("two", "*.zip", "win-2.zip"), ["win-2.zip"]);
+    assert_eq!(build("two", "", "*.zip", "win-2.zip"), ["win-2.zip"]);
+    // Files that no commit holds: the build starts the release folder over, so what the clean
+    // commit left does not stay beside it.
+    assert_eq!(
+        build("two", " M Cargo.toml", "*.AppImage", "lin-2.AppImage"),
+        ["lin-2.AppImage"]
+    );
+    // The clean commit again: the uncommitted build's file goes too.
+    assert_eq!(build("two", "", "*.zip", "win-2.zip"), ["win-2.zip"]);
 }
 
 #[test]
@@ -1894,10 +2038,9 @@ fn notice_lists_the_macos_slices_once_each() {
 #[test]
 fn windows_build_packages_and_checks_the_program() {
     let stand = windows_stand("windows-build");
-    let (passed, message) = run(
-        &mut Command::new(stand.root.join("packaging/build-windows.sh")),
-        &stand.programs,
-    );
+    let mut build = Command::new(stand.root.join("packaging/build-windows.sh"));
+    build.env("TZ", "XXX-05").env_remove("SOURCE_DATE_EPOCH");
+    let (passed, message) = run(&mut build, &stand.programs);
     assert!(passed, "{message}");
     let version = env!("CARGO_PKG_VERSION");
     let release = stand.root.join("target/package/release");
@@ -1938,6 +2081,13 @@ fn windows_build_packages_and_checks_the_program() {
         entries[&format!("{prefix}sixstar.exe")],
         fs::read(&exe).expect("read the exe")
     );
+    // The zip holds the commit's time in UTC (1700000000 is 2023-11-14 22:13:20 UTC), though
+    // this computer's TZ is five hours ahead, so the times tell no time zone.
+    let times = zip_times(&zip);
+    assert_eq!(times.len(), entries.len(), "entries without a time");
+    for (name, time) in &times {
+        assert_eq!(*time, [2023, 11, 14, 22, 13, 20], "{name}");
+    }
     let notice = String::from_utf8(entries[&format!("{prefix}THIRD-PARTY-NOTICES.txt")].clone())
         .expect("UTF-8 notice");
     for text in [
@@ -1998,6 +2148,10 @@ fn windows_build_refuses_a_program_that_misses_a_property() {
             !stand.root.join("target/package/release").exists(),
             "{case}: kept a release"
         );
+        assert!(
+            !stand.root.join("target/package/lock").exists(),
+            "{case}: kept the lock"
+        );
     }
 }
 
@@ -2026,6 +2180,21 @@ fn windows_build_refuses_without_the_licence_of_the_runtime() {
 
 #[test]
 fn windows_build_never_uses_a_download_with_another_hash() {
+    // Other bytes where a kept download lies: a good build replaces them with the pinned file.
+    let stand = windows_stand("windows-hash-kept");
+    let tools = stand.root.join("target/package/tools");
+    write(&tools.join("cargo-about.tar.gz"), "something else");
+    let (passed, message) = run(
+        &mut Command::new(stand.root.join("packaging/build-windows.sh")),
+        &stand.programs,
+    );
+    assert!(passed, "{message}");
+    assert_eq!(
+        sha256_file(&tools.join("cargo-about.tar.gz")),
+        sha256_file(&stand.root.join("fixtures/cargo-about.tar.gz")),
+        "the kept download stayed"
+    );
+
     let stand = windows_stand("windows-hash");
     write(
         &stand.root.join("packaging/downloads.txt"),
@@ -2046,6 +2215,130 @@ fn windows_build_never_uses_a_download_with_another_hash() {
         .collect();
     assert_eq!(left, ["cargo-about.tar.gz.part"]);
     assert!(!stand.root.join("target/package/release").exists());
+}
+
+#[test]
+fn windows_build_refuses_cargo_settings_that_change_its_flags() {
+    let stand = windows_stand("windows-rustflags");
+    let home = stand.root.join("cargo-home");
+    write(
+        &home.join("config.toml"),
+        "# rustflags = [\"-C\", \"target-cpu=native\"]\n[build]\nrustc-wrapper = \"wrapper\"\n",
+    );
+    let build = |cargo_home: &Path| {
+        let mut command = Command::new(stand.root.join("packaging/build-windows.sh"));
+        command.env("CARGO_HOME", cargo_home);
+        run(&mut command, &stand.programs)
+    };
+    // A config that sets no rustflags changes no flag and lets the build run.
+    let (passed, message) = build(&home);
+    assert!(passed, "{message}");
+
+    // rustflags in the developer's cargo settings would join the target's flags: stop before
+    // building, naming the file in one sentence.
+    let config = home.join("config.toml");
+    write(
+        &config,
+        "[target.x86_64-pc-windows-gnu]\nrustflags = [\"-C\", \"target-cpu=native\"]\n",
+    );
+    let (passed, message) = build(&home);
+    assert!(!passed, "cargo settings with rustflags passed");
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.contains(&config.display().to_string()), "{message}");
+    assert!(
+        message.contains("rustflags") && !stand.root.join("target/package/lock").exists(),
+        "{message}"
+    );
+
+    // A checkout's own .cargo/config.toml joins the flags in the same way.
+    let config = stand.root.join(".cargo/config.toml");
+    write(
+        &config,
+        "build.rustflags = [\"-C\", \"target-cpu=native\"]\n",
+    );
+    fs::remove_file(home.join("config.toml")).expect("remove the home config");
+    let (passed, message) = build(&home);
+    assert!(!passed, ".cargo/config.toml with rustflags passed");
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.contains(&config.display().to_string()), "{message}");
+}
+
+/// Two builds in one checkout take one lock folder in the output folder, which every exit
+/// removes, Ctrl+C included; a lock left by a killed build names itself and how to remove it.
+#[test]
+fn two_builds_of_one_checkout_hold_one_lock() {
+    let stand = windows_stand("build-lock");
+    let out = stand.root.join("target/package");
+    let lock = out.join("lock");
+    fs::create_dir_all(&lock).expect("leave a lock from a killed build");
+    write(&out.join("release/kept.txt"), "kept");
+    let (passed, message) = run(
+        &mut Command::new(stand.root.join("packaging/build-windows.sh")),
+        &stand.programs,
+    );
+    assert!(!passed, "a build ran beside a held lock");
+    assert!(
+        message.contains(&lock.display().to_string()) && message.contains("rm -rf"),
+        "{message}"
+    );
+    assert_eq!(
+        files(&out.join("release")).into_keys().collect::<Vec<_>>(),
+        [PathBuf::from("kept.txt")],
+        "a refused build changed the release folder"
+    );
+    fs::remove_dir_all(&lock).expect("remove the stale lock");
+    let (passed, message) = run(
+        &mut Command::new(stand.root.join("packaging/build-windows.sh")),
+        &stand.programs,
+    );
+    assert!(passed, "{message}");
+    assert!(!lock.exists(), "a finished build kept its lock");
+
+    // Ctrl+C removes the lock too: the script exits through its trap while it waits.
+    let folder = empty_folder("build-lock-signal");
+    let out = folder.join("out");
+    let lock = out.join("lock");
+    let ready = folder.join("ready");
+    let script = format!(
+        "set -euo pipefail\n\
+         die() {{ echo \"$1\" >&2; exit 1; }}\n\
+         . \"$1/packaging/fetch.sh\"\n\
+         . \"$1/packaging/release.sh\"\n\
+         out={out} stage={stage}\n\
+         lock_release\n\
+         echo ready > {ready}\n\
+         read -r line\n",
+        out = shell_quoted(&out),
+        stage = shell_quoted(&folder.join("stage")),
+        ready = shell_quoted(&ready),
+    );
+    let mut child = Command::new("bash")
+        .arg("-c")
+        .arg(&script)
+        .arg("build")
+        .args([repository()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the script");
+    let took = (0..200).any(|_| {
+        if ready.exists() && lock.is_dir() {
+            true
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            false
+        }
+    });
+    assert!(took, "the script did not take the lock");
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("start kill");
+    assert!(sent.success(), "{sent}");
+    let status = child.wait().expect("wait for the script");
+    assert!(!lock.exists(), "Ctrl+C kept the lock");
+    assert_eq!(status.code(), Some(130), "{status:?}");
 }
 
 #[test]

@@ -198,7 +198,7 @@ fn package_workflow_runs_apart_and_reads_only() {
     assert_eq!(
         text.matches("cargo test --locked --release --test package")
             .count(),
-        2
+        1
     );
     assert_eq!(text.matches("actions/upload-artifact@v7").count(), 2);
 }
