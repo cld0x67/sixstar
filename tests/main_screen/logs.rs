@@ -942,8 +942,15 @@ fn a_report_copies_once_saves_and_the_keyboard_walks_the_bar() {
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
         let what = format!("{width}x{height}");
-        opened.text("SixStar's report of a run.");
-        opened.text("Read it before you share it.");
+        let first = opened.text("SixStar's report of a run.");
+        let below = opened
+            .texts()
+            .iter()
+            .any(|drawn| drawn.text == NOTICE && drawn.edges.top > first.edges.top);
+        assert!(
+            below,
+            "{what}: the report's second line is not below its first"
+        );
         opened.text("run: 2026-12-24 14:22 UTC, 14 min, ended by itself");
         opened.text("the log of this run (sixstar-run-000001.log):");
         opened.text("the game started");
@@ -1087,7 +1094,13 @@ fn the_notice_stands_beside_copy_before_a_report_is_handed_on() {
             opened.headless.point_at((1.0, 1.0));
             opened.settle();
             save(&opened, &format!("notice-{name}"), (width, height));
-            let notice = opened.text(NOTICE);
+            // The report's second line repeats the notice inside the box below it.
+            let notice = opened
+                .texts()
+                .into_iter()
+                .filter(|drawn| drawn.text == NOTICE)
+                .min_by(|a, b| a.edges.top.total_cmp(&b.edges.top))
+                .expect("the notice beside COPY");
             assert!(
                 !notice.is_cut && !notice.is_clipped,
                 "{what}: {notice:?} is cut"
