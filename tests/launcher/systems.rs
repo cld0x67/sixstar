@@ -918,12 +918,17 @@ mod windows {
         let screen = run.until("the game runs", |screen| {
             matches!(screen.stage, Stage::Running(_))
         });
-        assert_eq!(
-            screen.stage,
-            Stage::Running(Running {
-                phase: Phase::Starting,
-                lines: Vec::new()
-            })
+        assert!(
+            matches!(
+                &screen.stage,
+                Stage::Running(Running {
+                    phase: Phase::Starting,
+                    since: Some(_),
+                    lines,
+                }) if lines.is_empty()
+            ),
+            "{:?}",
+            screen.stage
         );
         run.handle(Event::Play);
         let meanwhile = run.during(Duration::from_millis(500));
