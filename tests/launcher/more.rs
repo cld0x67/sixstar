@@ -373,25 +373,6 @@ fn an_extra_folder_typed_with_parent_dirs_is_the_folder_it_leads_to() {
     );
 }
 
-/// Asks for the desktop's window with `event` until it opens: one opens at a time, so a choice
-/// asked for while the last one is still being taken in opens nothing.
-fn choose_until_asked(run: &Run, event: &Event, asked: &std::sync::mpsc::Receiver<Asked>) -> Asked {
-    for _ in 0..10 {
-        run.handle(event.clone());
-        if let Ok(asked) = asked.recv_timeout(Duration::from_secs(2)) {
-            return asked;
-        }
-    }
-    panic!("the portal was never asked");
-}
-
-/// Chooses the data folder twice: the second window opens only once the first choice was taken in.
-pub(crate) fn choose_data_folder_and_wait(run: &Run, asked: &std::sync::mpsc::Receiver<Asked>) {
-    for _ in 0..2 {
-        choose_until_asked(run, &Event::ChooseDataFolder, asked);
-    }
-}
-
 /// The portal's question for a folder, starting in `start_in`.
 fn folder_asked(title: &str, start_in: Option<&Path>) -> Asked {
     Asked {
@@ -410,10 +391,15 @@ fn change_writes_no_settings_another_launcher_holds() {
     let other = State::open(home.folders()).expect("another launcher's claim");
     let chosen = home.root.join("chosen");
     fs::create_dir_all(&chosen).expect("create the chosen folder");
-    let (mut run, _bus, asked) = with_portal(&home, &[&chosen]);
+    let mut run = Run::start(&home, &FakeCheck::default());
     let held = run.until("held", |screen| matches!(screen.stage, Stage::Blocked(_)));
-    choose_data_folder_and_wait(&run, &asked);
-    let shown = run.until("the same", |screen| screen.stage == held.stage);
+    // The folder shows nothing here: the switch after it tells that it was taken in.
+    run.handle(Event::TypedFolder(FolderBox::Data, chosen));
+    run.handle(Event::Allow(Access::Network, true));
+    let shown = run.until("the switch moved", |screen| {
+        screen.allowed.contains(&Access::Network)
+    });
+    assert_eq!(shown.stage, held.stage);
     assert_eq!(shown.more.folders.data_folder_problem, None);
     assert!(
         !home.folders().config.join("settings.json").exists(),
@@ -538,10 +524,19 @@ fn a_data_folder_another_launcher_uses_is_refused_beside_the_row() {
 #[test]
 fn choosing_the_recommended_data_folder_keeps_it_the_recommended_one() {
     let home = Home::new("recommended-chosen");
-    let (mut run, _bus, asked) = with_portal(&home, &[&home.folders().data]);
+    // The refusal of the first choice goes once the second one is taken in.
+    let file = home.file("a-file", b"text");
+    let (mut run, _bus, _asked) = with_portal(&home, &[&file, &home.folders().data]);
     checked(&mut run);
-    choose_data_folder_and_wait(&run, &asked);
-    let shown = run.until("unchanged", |screen| !screen.more.folders.changed);
+    run.handle(Event::ChooseDataFolder);
+    run.until("refused", |screen| {
+        screen.more.folders.data_folder_problem.as_deref() == Some(D2)
+    });
+    run.handle(Event::ChooseDataFolder);
+    let shown = run.until("the recommended one", |screen| {
+        screen.more.folders.data_folder_problem.is_none()
+    });
+    assert!(!shown.more.folders.changed);
     assert_eq!(shown.more.folders.data_folder, Some(home.folders().data));
     assert_eq!(home.settings().data_folder, None);
 }
@@ -554,15 +549,20 @@ fn add_folder_adds_a_read_only_folder_once() {
     for folder in [&shots, &music] {
         fs::create_dir_all(folder).expect("create the folder");
     }
-    let (mut run, _bus, asked) = with_portal(&home, &[&shots, &shots, &music]);
+    let (mut run, _bus, asked) = with_portal(&home, &[&shots, &music]);
     checked(&mut run);
-    let first = choose_until_asked(&run, &Event::AddExtraFolder, &asked);
-    assert_eq!(first, folder_asked("Extra folders", None));
+    let asked_for = || {
+        asked
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the portal was asked")
+    };
+    run.handle(Event::AddExtraFolder);
+    assert_eq!(asked_for(), folder_asked("Extra folders", None));
+    run.until("one added", |screen| screen.more.folders.extra.len() == 1);
+    run.handle(Event::TypedFolder(FolderBox::Extra, shots.clone()));
     // The next one starts where the last one added lies.
-    for _ in 0..2 {
-        let next = choose_until_asked(&run, &Event::AddExtraFolder, &asked);
-        assert_eq!(next, folder_asked("Extra folders", Some(&home.root)));
-    }
+    run.handle(Event::AddExtraFolder);
+    assert_eq!(asked_for(), folder_asked("Extra folders", Some(&home.root)));
     let shown = run.until("both added", |screen| screen.more.folders.extra.len() == 2);
     let folders: Vec<(PathBuf, bool, Option<String>)> = shown
         .more

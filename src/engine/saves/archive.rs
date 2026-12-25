@@ -694,6 +694,19 @@ fn find_title(
         .names(chosen)
         .map_err(|error| listing_error(chosen, error))?;
     let is_ours = |name: &str| name.eq_ignore_ascii_case(&our_hex);
+    // The title's own folder was chosen: it is judged whole, whatever another copy in it holds.
+    if chosen
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(is_ours)
+        && names.iter().any(|name| {
+            ["saves", "storage"]
+                .iter()
+                .any(|own| name.eq_ignore_ascii_case(own))
+        })
+    {
+        return Ok(None);
+    }
     let mut ours = names
         .iter()
         .filter_map(|name| name.to_str())
@@ -1297,9 +1310,16 @@ const COARSEST_TIME: Duration = Duration::from_secs(2);
 impl FileSeen {
     /// The file at `destination` that has lain there unchanged since before `moment`. A window
     /// that opened then to choose where to save has seen it, and asked before it took its name.
+    /// On Linux it is `None` as well where the drive's file system cannot tell a file that came
+    /// there since.
     #[must_use]
     pub fn since_before(destination: &Path, moment: SystemTime) -> Option<Self> {
-        let file = Place::open(destination).ok()?.file().ok()??;
+        let place = Place::open(destination).ok()?;
+        #[cfg(target_os = "linux")]
+        if !place.disk.tells_arrivals() {
+            return None;
+        }
+        let file = place.file().ok()??;
         moment
             .duration_since(file.changed())
             .is_ok_and(|age| age > COARSEST_TIME)

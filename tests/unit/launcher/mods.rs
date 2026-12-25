@@ -64,7 +64,7 @@ fn finish(worker: &mut Worker, rx: &mpsc::Receiver<Message>) {
 /// Adds the file at `path`, as a person does who chooses it and answers the warning.
 fn add(worker: &mut Worker, rx: &mpsc::Receiver<Message>, number: i32, path: &Path) {
     worker.event(Event::Mod(ModAction::ChooseFile(number)));
-    worker.mod_reply(Reply::Chosen(number, Ok(Some(path.to_owned()))));
+    worker.chosen(worker.choices, Ok(Some(path.to_owned())));
     worker.mod_reply(Reply::Inspected(number, inspected(path)));
     worker.event(Event::Mod(ModAction::Confirm(number)));
     assert!(worker.changing_mod(), "{}", path.display());
@@ -278,7 +278,7 @@ fn page_folder_and_question_round_trips_discard_both_late_answers() {
     for number in 1..=6 {
         worker.event(Event::Mod(ModAction::ChooseFile(number)));
         if number > 3 {
-            worker.mod_reply(Reply::Chosen(number, Ok(Some(file.clone()))));
+            worker.chosen(worker.choices, Ok(Some(file.clone())));
             assert!(worker.mod_work().is_some());
             worker.event(Event::Mod(ModAction::ChooseFolder(number + 100)));
             worker.event(Event::Mod(ModAction::Confirm(number)));
@@ -298,8 +298,8 @@ fn page_folder_and_question_round_trips_discard_both_late_answers() {
         }
         worker.show();
         let before = worker.screen.mods.clone();
-        worker.mod_reply(Reply::Chosen(number, Ok(Some(file.clone()))));
-        worker.mod_reply(Reply::Chosen(number, Err(PortalError::Gone)));
+        worker.chosen(worker.choices, Ok(Some(file.clone())));
+        worker.chosen(worker.choices, Err(PortalError::Gone));
         worker.mod_reply(Reply::Inspected(number, inspected(&file)));
         worker.mod_reply(Reply::Inspected(number, Err(Error::Changed.to_string())));
         worker.event(Event::Mod(ModAction::Confirm(number)));
@@ -312,13 +312,13 @@ fn page_folder_and_question_round_trips_discard_both_late_answers() {
         assert_eq!(Store::read(&root.join(folder)).unwrap(), Store::default());
     }
     worker.event(Event::Mod(ModAction::ChooseFile(7)));
-    worker.mod_reply(Reply::Chosen(7, Ok(Some(file.clone()))));
+    worker.chosen(worker.choices, Ok(Some(file.clone())));
     worker.mod_reply(Reply::Inspected(7, inspected(&file)));
     worker.show();
     let before = worker.screen.mods.clone();
     assert_eq!(before.warning.as_ref().unwrap().request, 7);
     worker.mod_reply(Reply::Inspected(6, Err(Error::Path.to_string())));
-    worker.mod_reply(Reply::Chosen(7, Err(PortalError::Gone)));
+    worker.chosen(worker.choices, Err(PortalError::Gone));
     worker.event(Event::Mod(ModAction::Discard(6)));
     worker.show();
     assert_eq!(worker.screen.mods, before);
@@ -337,9 +337,9 @@ fn a_cancelled_request_cannot_leave_a_failure_on_the_next_visit() {
     for request in [1, 2] {
         worker.event(Event::Mod(ModAction::ChooseFile(request)));
         if request == 1 {
-            worker.mod_reply(Reply::Chosen(request, Err(PortalError::Gone)));
+            worker.chosen(worker.choices, Err(PortalError::Gone));
         } else {
-            worker.mod_reply(Reply::Chosen(request, Ok(Some(path.clone()))));
+            worker.chosen(worker.choices, Ok(Some(path.clone())));
             worker.mod_reply(Reply::Inspected(request, Err(Error::Changed.to_string())));
         }
         worker.show();
@@ -357,7 +357,7 @@ fn a_cancelled_request_cannot_leave_a_failure_on_the_next_visit() {
         assert_eq!(worker.screen.mods, empty);
     }
     worker.event(Event::Mod(ModAction::ChooseFile(3)));
-    worker.mod_reply(Reply::Chosen(3, Ok(Some(path.clone()))));
+    worker.chosen(worker.choices, Ok(Some(path.clone())));
     worker.mod_reply(Reply::Inspected(3, inspected(&path)));
     worker.event(Event::Mod(ModAction::Discard(2)));
     worker.event(Event::Mod(ModAction::Confirm(2)));
@@ -394,7 +394,7 @@ fn the_saves_and_the_mods_wait_for_each_other() {
     let file = root.join("beam.dll");
     fs::write(&file, b"sample").unwrap();
     worker.event(Event::Mod(ModAction::ChooseFile(1)));
-    worker.mod_reply(Reply::Chosen(1, Ok(Some(file.clone()))));
+    worker.chosen(worker.choices, Ok(Some(file.clone())));
     worker.mod_reply(Reply::Inspected(1, inspected(&file)));
     worker.event(Event::Mod(ModAction::Confirm(1)));
     worker.show();
@@ -577,7 +577,7 @@ fn catalogue_refresh_never_redirects_an_action_or_claims_a_local_copy() {
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("beam.asi"), b"local").unwrap();
     worker.event(Event::Mod(ModAction::ChooseFolder(1)));
-    worker.mod_reply(Reply::Chosen(1, Ok(Some(folder.clone()))));
+    worker.chosen(worker.choices, Ok(Some(folder.clone())));
     worker.mod_reply(Reply::Inspected(1, inspected(&folder)));
     worker.event(Event::Mod(ModAction::Confirm(1)));
     finish(&mut worker, &rx);

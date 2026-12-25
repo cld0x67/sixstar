@@ -447,8 +447,10 @@ impl Disk {
     /// name beside the new one, until [`Self::drop_name`]. `false` says that this file system has
     /// no such step, and nothing changed.
     pub(super) fn publish(&self, from: &Path, to: &Path) -> Result<bool> {
-        let entry = self.entry(from)?.ok_or(Error::Changed)?;
-        if entry.directory || parent(from)? != parent(to)? {
+        if !self.file(from)? {
+            return Err(Error::Changed);
+        }
+        if parent(from)? != parent(to)? {
             return Err(Error::Unsafe);
         }
         let folder = self.move_folder(parent(to)?)?;
@@ -460,12 +462,9 @@ impl Disk {
         #[cfg(test)]
         at(Step::Renamed, to)?;
         // The file is whole and has its name by now. A folder that cannot be flushed, as on some
-        // network drives, is no reason to call that a failure.
+        // network drives, is no reason to call that a failure. Nor is another file number under
+        // the new name: sshfs gives a second name one of its own.
         drop(folder.sync());
-        // It has two names for now where it was given a second one.
-        if folder.lock_entry(name(to)?)?.id != entry.id {
-            return Err(Error::Changed);
-        }
         Ok(true)
     }
 
@@ -512,6 +511,14 @@ impl Disk {
         at(Step::Removed, path)?;
         folder.sync()?;
         Ok(())
+    }
+
+    /// Whether [`FileSeen::changed`] tells here when a file came to its name, by this computer's
+    /// clock.
+    #[cfg(target_os = "linux")]
+    pub(super) fn tells_arrivals(&self) -> bool {
+        self.checked_root(false)
+            .is_ok_and(|root| root.tells_arrivals())
     }
 
     /// The file at `path` as it is now, or `None` where there is nothing.

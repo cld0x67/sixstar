@@ -121,9 +121,7 @@ pub(super) struct Work {
     work: Option<sets::Running>,
     question: Option<sets::Ask>,
     typing: Option<sets::Typing>,
-    choice: Option<sets::Choosing>,
-    /// Counts the windows of the desktop that were asked for a path, a reset's included.
-    choices: u32,
+    choice: Option<sets::Pending>,
     problems: BTreeMap<String, String>,
     done: BTreeMap<String, String>,
     set_problem: Option<String>,
@@ -554,7 +552,6 @@ impl Worker {
             refresh: true,
             pending: std::mem::take(&mut self.saves.pending),
             game: self.saves.game.take(),
-            choices: self.saves.choices,
             ..Work::default()
         };
         self.screen.saves = SavesPage {

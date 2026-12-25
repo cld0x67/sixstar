@@ -375,10 +375,7 @@ impl Worker {
         let ReportState::Ready(report) = &mut self.screen.logs.report.state else {
             return None;
         };
-        let zip = self
-            .report_zip
-            .clone()
-            .filter(|_| !report.saving && !self.choosing)?;
+        let zip = self.report_zip.clone().filter(|_| !report.saving)?;
         report.note = None;
         Some(zip)
     }
