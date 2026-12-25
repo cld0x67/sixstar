@@ -453,7 +453,9 @@ fn the_line_and_the_button_are_about_one_problem() {
     assert_eq!(bench.beside_play(), (Some(advice(1024)), Elevate::Offered));
     assert_eq!(
         bench.screen().picture.short.as_deref(),
-        Some("Only 6.0\u{a0}GB of video memory; 6.9\u{a0}GB is recommended.")
+        Some(
+            "6.0\u{a0}GB of video memory, 6.9\u{a0}GB needed. The game may run poorly or not at all."
+        )
     );
 
     // A new check with a 12 GB card moves both the heap's want and the box, which clears.

@@ -182,7 +182,9 @@ fn package_workflow_runs_apart_and_reads_only() {
     let text = fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/package.yml"),
     )
-    .expect("read the package workflow");
+    .expect("read the package workflow")
+    // A Windows checkout can give the file its own line ends.
+    .replace("\r\n", "\n");
     assert!(text.contains("branches: [\"dev-package-*\"]"), "{text}");
     assert!(text.contains("permissions:\n  contents: read\n"), "{text}");
     assert!(!text.contains("contents: write"), "{text}");
