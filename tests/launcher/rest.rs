@@ -783,16 +783,11 @@ fn every_end_of_a_check_has_its_sentence() {
     for (checked, sentence) in [
         (
             news(true, 2),
-            "Updated today: new presets, 2 crash fixes! Applies from the next launch.",
+            "From the next start: new presets and 2 crash fixes.",
         ),
-        (
-            news(false, 1),
-            "Updated today: 1 crash fix! Applies from the next launch.",
-        ),
-        (
-            Checked::UpToDate { at: hour_ago },
-            "You're all up to date. Last checked 1 hour ago.",
-        ),
+        (news(false, 1), "From the next start: 1 new crash fix."),
+        // Nothing to say but when it was.
+        (Checked::UpToDate { at: hour_ago }, ""),
         (
             refused(Refused::BadSignature),
             "The update list has an invalid signature and was ignored.",
@@ -824,14 +819,20 @@ fn every_end_of_a_check_has_its_sentence() {
         ),
     ] {
         told.send(update::Event::Checking).expect("the launcher");
-        run.until("a check began", |screen| {
-            screen.more.updates.news.as_deref() == Some("Checking for updates.")
-        });
+        run.until("a check began", |screen| screen.more.updates.checking);
+        let time = match checked {
+            Checked::New(_) => Some("Checked just now"),
+            Checked::UpToDate { .. } => Some("Checked 1 hour ago"),
+            _ => None,
+        };
         told.send(update::Event::Checked(checked))
             .expect("the launcher");
-        run.until(sentence, |screen| {
-            screen.more.updates.news.as_deref() == Some(sentence)
+        let ended = run.until(sentence, |screen| {
+            !screen.more.updates.checking
+                && screen.more.updates.news.as_deref().unwrap_or_default() == sentence
         });
+        assert_eq!(ended.more.updates.checked.as_deref(), time, "{sentence}");
+        assert_eq!(ended.more.updates.current, time.is_some(), "{sentence}");
     }
     // The last one stands beside Play too, and stops nothing.
     run.until("beside Play", |screen| {
@@ -847,7 +848,7 @@ fn every_end_of_a_check_has_its_sentence() {
 #[test]
 fn a_stale_list_says_since_when_no_updates_came() {
     const SENTENCE: &str = "No updates received since 13 December 2026. Check your network, then \
-                            press Check now.";
+                            check again.";
     let home = Home::new("rest-stale");
     keep(&home, &picked(&home));
     let mut run = Run::start_with(

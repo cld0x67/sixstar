@@ -3868,10 +3868,11 @@ impl Worker {
             recommended == *settings
         };
         let (larp_version, tested_proton) = self.next_versions();
-        let larp_version = if self.link_for_start().is_some() {
+        let (larp_version, larp_damaged) = if self.link_for_start().is_some() {
             self.source_larp_version()
+                .map_or((None, false), |(version, damaged)| (Some(version), damaged))
         } else {
-            larp_version
+            (larp_version, false)
         };
         let news = [self.source_lookup_news(), self.update_news()]
             .into_iter()
@@ -3918,17 +3919,32 @@ impl Worker {
                 changed: !recommended(Part::Folders),
                 typing: self.typing_folder.clone(),
             },
-            updates: shown::UpdateSettings {
+            updates: Box::new(shown::UpdateSettings {
                 larp: larp_version,
                 larp_source: self.source_larp_note(),
+                larp_damaged,
+                larp_current: if self.link_for_start().is_some() {
+                    self.source_larp_current()
+                } else {
+                    self.offers_count()
+                },
                 proton: proton_version,
                 news,
+                checking: self.checking_updates(),
+                checked: self
+                    .answered_at()
+                    .map(|at| words::checked_ago(at, (self.parts.clock)())),
+                current: self.offers_count(),
+                #[cfg(any(target_os = "linux", windows))]
+                current_builds: self.current_builds(),
                 daily: settings.daily_update_check,
                 changed: !recommended(Part::Updates),
                 offers: self.source_offers(self.offers_shown()),
+                #[cfg(any(target_os = "linux", windows))]
+                taken: self.taken().into_iter().map(|(what, _)| what).collect(),
                 new_launcher: self.own.notice.clone(),
                 ..shown::UpdateSettings::default()
-            },
+            }),
             sources: self.sources_shown(),
             advanced: shown::AdvancedSettings {
                 // Only Linux has a sandbox to turn off.

@@ -9,18 +9,16 @@ use std::time::SystemTime;
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::engine::update::LauncherOffer;
 use crate::markup::{
     AppWindow, BuildCardView, BuildsView, ChangedRowView, FolderBoxView, FolderView,
-    GraphicsControlKind, GraphicsRowKind, GraphicsRowView, LauncherOfferView, PageView, PartView,
-    PresetFormKind, SectionView, SettingGroupView, SettingsView, SourceView, SourcesView, SpotView,
-    VariableView,
+    GraphicsControlKind, GraphicsRowKind, GraphicsRowView, PageView, PartView, PresetFormKind,
+    SectionView, SettingGroupView, SettingsView, SourceView, SourcesView, SpotView, VariableView,
 };
 use crate::ui::launcher::lists::{self, RefusalField};
 use crate::ui::screen::{
     BuildCard, BuildRef, BuildSource, BuildWork, Builds, ChangesQuestion, Event, FolderBox,
-    GraphicsControl, GraphicsForm, GraphicsKind, LauncherAction, NewLauncher, Page, Platform,
-    Progress, ProtonSwitch, Screen, Section, SettingFile, Source, Spot, Stage, Variable,
+    GraphicsControl, GraphicsForm, GraphicsKind, Page, Platform, Progress, ProtonSwitch, Screen,
+    Section, SettingFile, Source, Spot, Stage, Variable,
 };
 use crate::ui::view::{printable, printable_lines, replace};
 use crate::ui::words::{self, BuildAct};
@@ -44,6 +42,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
     super::storage::display(window, screen);
     super::steam::display(window, screen);
     super::sources::display(window, screen);
+    super::updates::display(window, screen);
     show_builds(
         &window.global::<BuildsView<'_>>(),
         &screen.builds,
@@ -277,53 +276,6 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
     view.set_unsaved_row(row);
 }
 
-/// The newer launcher on the Updates page.
-fn show_new_launcher(view: &SettingsView<'_>, launcher: Option<&NewLauncher>) {
-    let (action, name, cancels, relaunches) = match launcher.map(|launcher| &launcher.action) {
-        None | Some(LauncherAction::None) => (SharedString::new(), "", false, false),
-        Some(LauncherAction::Get(offer)) => {
-            view.set_new_launcher_offer(offer_view(offer));
-            (
-                words::download(offer.size).into(),
-                words::DOWNLOAD_NAME,
-                false,
-                false,
-            )
-        }
-        Some(LauncherAction::Cancel) => ("CANCEL".into(), words::CANCEL_DOWNLOAD_NAME, true, false),
-        Some(LauncherAction::Relaunch) => {
-            (words::RELAUNCH.into(), words::RELAUNCH_NAME, false, true)
-        }
-    };
-    view.set_new_launcher(text(launcher.map(|launcher| launcher.sentence.as_str())));
-    view.set_new_launcher_line(text(launcher.and_then(|launcher| launcher.line.as_deref())));
-    view.set_new_launcher_failed(launcher.is_some_and(|launcher| launcher.failed));
-    view.set_new_launcher_action(action);
-    view.set_new_launcher_name(name.into());
-    view.set_new_launcher_cancels(cancels);
-    view.set_new_launcher_relaunches(relaunches);
-    view.set_new_launcher_enabled(launcher.is_none_or(|launcher| launcher.enabled));
-}
-
-fn offer_view(offer: &LauncherOffer) -> LauncherOfferView {
-    LauncherOfferView {
-        serial: offer.serial.to_string().into(),
-        version: offer.version.as_str().into(),
-        size: offer.size.to_string().into(),
-        sha256: offer.sha256.to_string().into(),
-    }
-}
-
-/// The offer a pressed Download button was drawn for, as [`offer_view`] handed it over.
-fn pressed_offer(view: &LauncherOfferView) -> Option<LauncherOffer> {
-    Some(LauncherOffer {
-        serial: view.serial.parse().ok()?,
-        version: view.version.to_string(),
-        size: view.size.parse().ok()?,
-        sha256: view.sha256.parse().ok()?,
-    })
-}
-
 fn show_more(view: &SettingsView<'_>, screen: &Screen) {
     let more = &screen.more;
     // The one system whose sandbox shows the game extra folders.
@@ -359,7 +311,8 @@ fn show_more(view: &SettingsView<'_>, screen: &Screen) {
             .variables
             .iter()
             .map(|variable| VariableView {
-                text: printable(&format!("{}={}", variable.name, variable.value)).into(),
+                name: printable(&variable.name).into(),
+                value: printable(&variable.value).into(),
                 line: printable(&variable.line).into(),
                 dimmed: variable.dimmed,
             })
@@ -404,22 +357,9 @@ fn show_more(view: &SettingsView<'_>, screen: &Screen) {
     });
     view.set_typing_note(text(folders.typing.as_ref().map(|(_, why)| why.as_str())));
 
-    let updates = &more.updates;
-    view.set_launcher_version(printable(&updates.launcher).into());
-    view.set_larp_version(text(updates.larp.as_deref()));
-    view.set_larp_source(text(updates.larp_source.as_deref()));
-    view.set_proton_version(text(updates.proton.as_deref()));
-    // One sentence a line.
-    let news: Vec<String> = updates
-        .news
-        .iter()
-        .flat_map(|news| news.lines())
-        .map(printable)
-        .collect();
-    view.set_update_news(news.join("\n").into());
-    show_new_launcher(view, updates.new_launcher.as_ref());
-    view.set_daily(updates.daily);
-    view.set_updates_changed(updates.changed);
+    view.set_launcher_version(printable(&more.updates.launcher).into());
+    view.set_daily(more.updates.daily);
+    view.set_updates_changed(more.updates.changed);
     view.set_sources_changed(more.sources.changed);
     view.set_larp_unchecked(more.sources.unchecked);
 
@@ -660,6 +600,7 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     super::storage::on_event(window, report);
     super::steam::on_event(window, report);
     super::sources::on_event(window, report);
+    super::updates::on_event(window, report);
     super::history::on_event(window, report);
     let view = window.global::<SettingsView<'_>>();
     let with = |make: fn() -> Event| {
@@ -743,27 +684,6 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
             if let Some(folder) = folder_box(folder) {
                 report(Event::StopTypingFolder(folder));
             }
-        }
-    });
-    view.on_check_updates(with(|| Event::CheckUpdates));
-    view.on_get_launcher({
-        let report = Rc::clone(report);
-        move |offer| {
-            if let Some(offer) = pressed_offer(&offer) {
-                report(Event::GetLauncher(offer));
-            }
-        }
-    });
-    view.on_cancel_launcher(with(|| Event::CancelLauncher));
-    view.on_relaunch({
-        let report = Rc::clone(report);
-        let window = window.as_weak();
-        move || {
-            // What was typed is handed over before the launcher decides whether the window can go.
-            if let Some(window) = window.upgrade() {
-                window.leave_for_close();
-            }
-            report(Event::Relaunch);
         }
     });
     view.on_pick_build(index(Event::PickProton));

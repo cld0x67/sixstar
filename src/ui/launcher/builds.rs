@@ -339,6 +339,27 @@ impl Worker {
         }
     }
 
+    /// The installed builds whose makers offered nothing newer when they were last asked.
+    pub(super) fn current_builds(&self) -> Vec<BuildRef> {
+        self.offered_builds()
+            .iter()
+            .filter(|build| {
+                let source = Source::of(build);
+                let installed = self.installed_build(build);
+                installed.is_some_and(|installed| !installed.damaged)
+                    && !self.shelf.problems.contains_key(&build.id)
+                    && self
+                        .shelf
+                        .newest
+                        .get(&build.id)
+                        .is_some_and(|(stored, release)| {
+                            *stored == source && builds::offer(release, installed).is_none()
+                        })
+            })
+            .map(|build| BuildRef::Id(build.id.clone()))
+            .collect()
+    }
+
     pub(super) fn installed_build(&self, build: &Build) -> Option<&Installed> {
         let source = Source::of(build);
         let seen = self.shelf.seen.as_ref()?;

@@ -366,7 +366,8 @@ fn play_says_what_there_is_to_know_of_the_preset() {
 
 fn downloading() -> NewLauncher {
     NewLauncher {
-        sentence: "A new version of SixStar is available (0.2.0)! It flies.".into(),
+        version: Some("0.2.0".into()),
+        news: "It flies.".into(),
         line: Some("Getting SixStar 0.2.0: 41%.".into()),
         failed: false,
         action: LauncherAction::Cancel,
@@ -380,7 +381,7 @@ fn downloading() -> NewLauncher {
 #[test]
 fn a_newer_larp_is_offered_among_the_updates() {
     let offered = screens::offered();
-    let sentence = offered.more.updates.offers[0].sentence.clone();
+    let notes = offered.more.updates.offers[0].notes.clone();
     let take = Event::TakeOffer(Offered::Larp, "v1.4.0".to_owned());
     let mut updates = offered.clone();
     updates.page = Page::Settings(Section::Updates);
@@ -388,14 +389,14 @@ fn a_newer_larp_is_offered_among_the_updates() {
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
         opened.settle();
-        opened.text(&sentence);
+        opened.text(&notes);
         opened.text("INSTALL 2.8\u{a0}GB");
     }
     each_way_asks_once(&opened, &updates, INSTALL, &take);
 
     opened.display(&offered);
     assert!(
-        !opened.words().contains(&sentence),
+        !opened.words().contains(&notes),
         "an offer over Play's slots"
     );
 

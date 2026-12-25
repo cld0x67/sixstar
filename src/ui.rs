@@ -14,6 +14,7 @@ mod screen;
 mod sources;
 mod steam;
 mod storage;
+mod updates;
 mod view;
 mod words;
 

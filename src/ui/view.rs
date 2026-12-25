@@ -13,12 +13,12 @@ use slint::{
 
 use crate::engine::watch;
 use crate::markup::{
-    AccessView, AppWindow, Asking, BoxLeaving, Elevation, MainView, MatchView, OfferView, Panel,
-    PathView, Question, SettingsView, Size, SlotState, SlotView, StepState, StepView, SwitchView,
+    AccessView, AppWindow, Asking, BoxLeaving, Elevation, MainView, MatchView, Panel, PathView,
+    Question, SettingsView, Size, SlotState, SlotView, StepState, StepView, SwitchView,
 };
 use crate::ui::screen::{
-    Access, CrashNews, Elevate, Event, Getting, INTERFACE_SIZES, Offer, Offered, Origin, Phase,
-    Picture, Platform, Progress, Readiness, Reason, Running, Screen, Slot, Stage, Step, Which,
+    Access, CrashNews, Elevate, Event, Getting, INTERFACE_SIZES, Origin, Phase, Picture, Platform,
+    Progress, Readiness, Reason, Running, Screen, Slot, Stage, Step, Which,
 };
 use crate::ui::{pages, words};
 
@@ -197,11 +197,6 @@ impl AppWindow {
             advice.iter().map(|fact| printable(fact).into()).collect(),
             |model| view.set_profile_advice(model),
         );
-        replace(
-            &view.get_offers(),
-            screen.more.updates.offers.iter().map(offer_view).collect(),
-            |model| view.set_offers(model),
-        );
         view.set_has_update(has_update(screen));
         show_figures(&view, screen);
         self.show_crash(&screen.crash);
@@ -368,13 +363,6 @@ impl AppWindow {
         });
         view.on_open_logs(always(Event::OpenLogs));
         view.on_cancel(always(Event::CancelGetting));
-        view.on_take_offer({
-            let report = Rc::clone(&report);
-            move |larp, version| {
-                let what = if larp { Offered::Larp } else { Offered::Proton };
-                report(Event::TakeOffer(what, version.to_string()));
-            }
-        });
         view.on_apply_fix(always(Event::ApplyFix));
         view.on_copy_report(always(Event::CopyReport));
         view.on_open_full_log(always(Event::OpenFullLog));
@@ -646,51 +634,6 @@ fn slot_note(slot: &Slot, which: Which) -> String {
             | Slot::Typing { sentence, .. },
             _,
         ) => sentence.clone(),
-    }
-}
-
-fn offer_view(offer: &Offer) -> OfferView {
-    let Offer {
-        what,
-        version,
-        sentence,
-        notes,
-        size,
-        waits,
-        cancels,
-        source_larp,
-        problem,
-    } = offer;
-    let (install, install_name) = if *waits {
-        (SharedString::new(), SharedString::new())
-    } else if *cancels {
-        (
-            words::LARP_CANCEL.into(),
-            words::larp_cancel_name(version).into(),
-        )
-    } else if *source_larp {
-        (
-            words::larp_source_get(*size).into(),
-            words::larp_source_get_name(version).into(),
-        )
-    } else {
-        (
-            words::build_install(words::BuildAct::Install, Some(*size)).into(),
-            printable(&words::install_name(*what, version)).into(),
-        )
-    };
-    OfferView {
-        larp: *what == Offered::Larp,
-        version: version.into(),
-        sentence: printable(sentence).into(),
-        notes: if *waits {
-            words::OFFER_WAITS.into()
-        } else {
-            printable(notes).into()
-        },
-        install,
-        install_name,
-        problem: pages::text(problem.as_deref()),
     }
 }
 

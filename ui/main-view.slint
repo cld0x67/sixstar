@@ -64,22 +64,6 @@ export enum Panel { none, getting, crash }
 /// The button beside the advice that runs its fix with administrator rights.
 export enum Elevation { none, offered, running }
 
-/// A newer larp or Proton that the person can take.
-export struct OfferView {
-    /// larp's official release; else Proton.
-    larp: bool,
-    version: string,
-    sentence: string,
-    /// What else to know before taking it, or that it waits for the game's end.
-    notes: string,
-    /// INSTALL with what it downloads; empty once it was taken.
-    install: string,
-    /// What a screen reader calls that button.
-    install-name: string,
-    /// Why the last press did not take it.
-    problem: string,
-}
-
 export global MainView {
     /// The game runs in the sandbox, as on Linux. Elsewhere the sandbox's switches and pages are
     /// left out.
@@ -153,8 +137,6 @@ export global MainView {
         index >= 0 && index < self.profile-owns.length ? self.profile-owns[index] : false
     }
 
-    /// The newer versions of larp and Proton to take.
-    in property <[OfferView]> offers;
     /// SixStar, larp, Proton or the played build has a newer version.
     in property <bool> has-update;
 
@@ -210,8 +192,6 @@ export global MainView {
     callback open-graphics();
     /// To Settings > Logs, from one of the figures.
     callback open-logs();
-    /// The person takes the offer of this version, as [`OfferView`] names it.
-    callback take-offer(larp: bool, version: string);
     callback apply-fix();
     callback copy-report();
     callback open-full-log();

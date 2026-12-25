@@ -595,7 +595,7 @@ pub struct More {
     pub graphics: Box<GraphicsSettings>,
     pub proton: ProtonSettings,
     pub folders: FolderSettings,
-    pub updates: UpdateSettings,
+    pub updates: Box<UpdateSettings>,
     pub sources: SourceSettings,
     pub advanced: AdvancedSettings,
     pub window: WindowSettings,
@@ -843,23 +843,41 @@ pub struct SourceSettings {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each says one thing of its own about the page"
+)]
 pub struct UpdateSettings {
     /// This launcher's version.
     pub launcher: String,
     /// The official larp the next start uses on this computer's card, and the chosen Proton build;
     /// `None` where there is none. While a repository link is set, the installed version of its
-    /// larp, that its files are missing or changed, or that it is not installed.
+    /// larp, or `None` while none is installed.
     pub larp: Option<String>,
     /// The repository the larp comes from while a link is set, named with its host, owner and
     /// repository; `None` for the official larp.
     pub larp_source: Option<String>,
+    /// That larp's files are missing or changed.
+    pub larp_damaged: bool,
+    /// Whoever makes the larp in use has nothing newer, as far as the last answer goes.
+    pub larp_current: bool,
     pub proton: Option<String>,
-    /// What the last or the running check found.
+    /// What the person has to know of the last check or of the list in use, a sentence a line.
     pub news: Option<String>,
+    /// The hosts are being asked.
+    pub checking: bool,
+    /// How long ago a host last answered; `None` before that and once a later check failed.
+    pub checked: Option<String>,
+    /// The last check was answered and the list in use counts: what has no offer is the newest.
+    pub current: bool,
+    /// The installed builds whose makers offered nothing newer when they were last asked.
+    pub current_builds: Vec<BuildRef>,
     pub daily: bool,
     pub changed: bool,
-    /// The newer larp and Proton the person can take. Play shows the first of them too.
+    /// The newer larp and Proton the person can take.
     pub offers: Vec<Offer>,
+    /// What the person took and the next Play brings.
+    pub taken: Vec<Offered>,
     pub new_launcher: Option<NewLauncher>,
 }
 
@@ -876,8 +894,6 @@ pub enum Offered {
 pub struct Offer {
     pub what: Offered,
     pub version: String,
-    /// Its name and version, and the question.
-    pub sentence: String,
     /// What else to know before taking it; empty where there is nothing.
     pub notes: String,
     /// The download, in bytes.
@@ -886,7 +902,7 @@ pub struct Offer {
     pub waits: bool,
     /// The download of this offer is under way: its button stops it instead of taking it.
     pub cancels: bool,
-    /// This is the larp of the person's own repository: its button says GET IT with its size.
+    /// This is the larp of the person's own repository.
     pub source_larp: bool,
     /// Why the last press did not take it.
     pub problem: Option<String>,
@@ -895,7 +911,10 @@ pub struct Offer {
 /// A newer version of this launcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewLauncher {
-    pub sentence: String,
+    /// `None` once the list names no newer one and only the last failure is left to say.
+    pub version: Option<String>,
+    /// What the list says is new in it, or why this system cannot have it; empty for neither.
+    pub news: String,
     /// How far its download is, or how it ended.
     pub line: Option<String>,
     /// The line says why it failed.
@@ -924,11 +943,18 @@ impl Default for UpdateSettings {
             launcher: env!("CARGO_PKG_VERSION").to_owned(),
             larp: None,
             larp_source: None,
+            larp_damaged: false,
+            larp_current: false,
             proton: None,
             news: None,
+            checking: false,
+            checked: None,
+            current: false,
+            current_builds: Vec::new(),
             daily: true,
             changed: false,
             offers: Vec::new(),
+            taken: Vec::new(),
             new_launcher: None,
         }
     }

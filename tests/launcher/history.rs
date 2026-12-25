@@ -517,20 +517,17 @@ fn sessions_and_the_comparison_come_from_the_record() {
     assert_eq!(
         groups[0].lines,
         [
-            "Too few runs to tell between larp v1.2.0 - High and larp v1.3.0 - High.",
-            "Too few runs to tell between larp v1.2.0 - High and maker v2.0 - High.",
+            "Too few sessions to compare with larp v1.3.0 - High",
+            "Too few sessions to compare with maker v2.0 - High",
         ]
     );
     assert_eq!(
         groups[1].lines,
-        [
-            "larp v1.3.0 - High is 17 FPS faster than larp v1.3.0 - Balanced (59 against 42 FPS \
-          average)."
-        ]
+        ["17 FPS slower than larp v1.3.0 - High (42 against 59)"]
     );
     assert_eq!(
         groups[2].lines,
-        ["The runs spread too much to tell between larp v1.3.0 - High and maker v2.0 - High."]
+        ["No clear difference from maker v2.0 - High"]
     );
     assert_eq!(groups[3].lines, Vec::<String>::new());
 
