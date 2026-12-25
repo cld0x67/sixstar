@@ -1197,8 +1197,7 @@ impl Worker {
                 let size = crate::ui::saves::size(named.bytes);
                 let made = lower_first(&self.origin_phrase(named, now));
                 let text = format!(
-                    "Delete {}? It holds {size} and was {made}. It was never played. This can't be \
-                     undone.",
+                    "Delete {}? It holds {size} and was {made}. This can't be undone.",
                     named.name
                 );
                 Some((key, text))
@@ -1236,8 +1235,8 @@ impl Worker {
                 let size = crate::ui::saves::size(own.bytes);
                 let last = self.last_play(build, now);
                 let text = format!(
-                    "Delete {title}? It holds {size}, {last}. {label} will play the shared saves \
-                     again."
+                    "Delete {title}? It holds {size}, {last}. This can't be undone. {label} will play \
+                     the shared saves again."
                 );
                 Some((key, text))
             }

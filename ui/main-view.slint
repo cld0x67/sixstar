@@ -49,6 +49,10 @@ export struct SwitchView {
     name: string,
     tip: string,
     on: bool,
+    /// Without the sandbox nothing keeps it from the game: the tile cannot be pressed.
+    fixed: bool,
+    /// The game under way has it the other way round: the tile counts from the next start.
+    next-start: bool,
 }
 
 export enum StepState { waiting, active, done }
@@ -68,6 +72,9 @@ export global MainView {
     /// The game runs in the sandbox, as on Linux. Elsewhere the sandbox's switches and pages are
     /// left out.
     in property <bool> sandboxed: true;
+    /// The permanent line while the sandbox does not hold the game, or will not at the next start;
+    /// empty while it does.
+    in property <string> sandbox-line;
     /// The permanent lines of a system where the game runs without a sandbox and that nobody played
     /// it on through SixStar; empty on Linux.
     in property <string> no-sandbox-line;

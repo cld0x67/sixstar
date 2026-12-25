@@ -365,6 +365,14 @@ fn group_view(group: &Group) -> GroupView {
     ));
     let (title_start, title_end) = title_parts(&title);
     GroupView {
+        name: printable(&words::group_name(
+            &title,
+            group.count,
+            &group.highest,
+            &group.lowest,
+            &group.lines,
+        ))
+        .into(),
         title: title.into(),
         title_start: title_start.into(),
         title_end: title_end.into(),
@@ -413,6 +421,15 @@ impl Model for LogModel {
 /// Calls `report` for everything a person does on the Logs page.
 pub(super) fn on_event(window: &super::AppWindow, report: &Rc<dyn Fn(Event)>) {
     let view = window.global::<LogsView<'_>>();
+    view.on_joined(|lines, first, count| {
+        let first = usize::try_from(first).unwrap_or(0);
+        let count = usize::try_from(count).unwrap_or(0);
+        let shown: Vec<SharedString> = (first..lines.row_count())
+            .take(count)
+            .filter_map(|line| lines.row_data(line))
+            .collect();
+        shown.join("\n").into()
+    });
     view.on_pick_game({
         let report = Rc::clone(report);
         move |index: i32| {

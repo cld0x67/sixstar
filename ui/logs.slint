@@ -30,6 +30,8 @@ export struct GameView {
 
 /// One group of the comparison.
 export struct GroupView {
+    /// What a screen reader calls its row: everything the row shows.
+    name: string,
     title: string,
     title-start: string,
     title-end: string,
@@ -100,6 +102,19 @@ export global LogsView {
     callback toggle-compare();
     callback copy-report();
     callback save-report();
+    /// `count` of `lines` from `first` on as one text, for a screen reader.
+    pure callback joined(lines: [string], first: int, count: int) -> string;
+}
+
+/// The lines in view of a log or a report as one text to a screen reader, over the box that draws
+/// them: a stop for each line would be thousands.
+component LinesRead inherits Rectangle {
+    in property <string> name;
+    in property <string> lines;
+
+    accessible-role: text;
+    accessible-label: root.lines;
+    accessible-description: root.name;
 }
 
 /// One of two small choices over the box: the chosen one is white with a pink bar under it.
@@ -439,6 +454,8 @@ component GroupRow inherits Rectangle {
 
     height: root.row-height + (root.item.lines.length > 0
         ? sentences.preferred-height + root.pad : 0px);
+    accessible-role: text;
+    accessible-label: root.item.name;
 
     title-measure := Text {
         visible: false;
@@ -1040,7 +1057,7 @@ export component LogsPage inherits Rectangle {
                 }
 
                 Text {
-                    text: "No games yet";
+                    text: "No games to show";
                     color: Theme.body;
                     font-size: Size.at(14, 15);
                     letter-spacing: Theme.dashes(self.text);
@@ -1213,6 +1230,15 @@ export component LogsPage inherits Rectangle {
                     }
                 }
 
+                if log-view.visible && LogsView.log.length > 0: LinesRead {
+                    x: log-view.x;
+                    y: log-view.y;
+                    width: log-view.width;
+                    height: log-view.height;
+                    name: "Log";
+                    lines: LogsView.joined(LogsView.log, log-view.first, log-view.shown);
+                }
+
                 if !LogsView.showing-report && LogsView.log-problem != "": Text {
                     x: 12 * Size.px;
                     y: root.bar-height + 10 * Size.px;
@@ -1286,6 +1312,16 @@ export component LogsPage inherits Rectangle {
                         vertical-alignment: center;
                         accessible-role: none;
                     }
+                }
+
+                if report-text.visible: LinesRead {
+                    x: report-text.x;
+                    y: report-text.y;
+                    width: report-text.width;
+                    height: report-text.height;
+                    name: "Report";
+                    lines: LogsView.joined(
+                        LogsView.report-lines, report-text.first, report-text.shown);
                 }
 
                 if LogsView.showing-report && LogsView.report-ready && root.note != "": Text {

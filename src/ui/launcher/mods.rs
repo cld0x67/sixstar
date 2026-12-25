@@ -271,8 +271,8 @@ impl Worker {
         if let Some(job) = &self.job {
             let why = match job.kind {
                 Kind::Game => "Mods can't change while the game is running or getting ready.",
-                Kind::Reset => words::WINDOWS_FOLDER,
-                Kind::Winecfg => words::WINECFG_OPEN,
+                Kind::Winecfg if job.open => words::WINECFG_OPEN,
+                Kind::Reset | Kind::Winecfg => words::WINDOWS_FOLDER,
             };
             return Some(why.to_owned());
         }
@@ -280,6 +280,14 @@ impl Worker {
             .or_else(|| self.library.unreadable.clone())
             .or_else(|| self.build_work_underway())
             .or_else(|| self.save_work())
+    }
+
+    /// Whether [`Self::mods_unavailable`] tells of a folder that cannot be opened or a list of mods
+    /// that cannot be read. A folder another launcher holds is only waited for.
+    pub(super) fn mods_fault(&self) -> bool {
+        self.job.is_none()
+            && self.refused_at.is_none()
+            && (self.folder_refusal().is_some() || self.library.unreadable.is_some())
     }
 
     pub(super) fn mods_shown(&mut self) -> Mods {

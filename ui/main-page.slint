@@ -1113,6 +1113,8 @@ export component MainPage inherits Rectangle {
                 name: switch.name;
                 tip: switch.tip;
                 on: switch.on;
+                enabled: !switch.fixed;
+                next-start: switch.next-start;
                 activated => {
                     MainView.switch-access(index, !switch.on);
                 }
@@ -1137,7 +1139,7 @@ export component MainPage inherits Rectangle {
             glyph: Glyphs.alert;
             tint: Theme.error;
             text: MainView.untested-card;
-            tip: "Nobody has played the game on this card through SixStar yet.";
+            tip: "SixStar wasn't tested with this card.";
         }
 
         IconButton {

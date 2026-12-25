@@ -52,8 +52,8 @@ use crate::engine::watch;
 #[cfg(target_os = "linux")]
 use crate::engine::{audio, sandbox};
 use crate::ui::screen::{
-    BuildOffer, BuildWork, Offered, Platform, Progress, Section, Source, SourceKind, SteamLine,
-    StorageClear, StorageKind, UntestedCard, Which,
+    Access, BuildOffer, BuildWork, Fence, Given, Offered, Platform, Progress, Section, Source,
+    SourceKind, SteamLine, StorageClear, StorageKind, UntestedCard, Which,
 };
 use crate::ui::view::printable;
 
@@ -103,6 +103,79 @@ pub(crate) fn no_sandbox(platform: Platform) -> Option<String> {
     Some(format!(
         "No sandbox on {system}: the game can read and change all your files."
     ))
+}
+
+/// The permanent line while the sandbox does not hold the game, or will not at the next start.
+pub(crate) fn sandbox_line(fence: Fence) -> &'static str {
+    match fence {
+        Fence::On => "",
+        Fence::Off => "Sandbox off: the game can read and change all your files.",
+        Fence::OnNext => {
+            "This game runs without the sandbox: it can read and change all your files."
+        }
+        Fence::OffNext => {
+            "Sandbox off from the next start: the game can then read and change all your files."
+        }
+    }
+}
+
+/// The tip of the sandbox's switch: what the game reaches as things are.
+pub(crate) fn sandbox_tip(fence: Fence) -> &'static str {
+    match fence {
+        Fence::On => "The game sees only its own folders and your extra folders.",
+        Fence::Off => "The game can read and change all your files.",
+        Fence::OnNext => {
+            "Counts from the next start: this game can read and change all your files."
+        }
+        Fence::OffNext => "Counts from the next start: this game stays in the sandbox.",
+    }
+}
+
+/// The tip of the switch for `access`: what the game gets as things are. The switch counts only in
+/// the sandbox, and only for a game started since.
+pub(crate) fn access_tip(
+    access: Access,
+    on: bool,
+    sandbox_off: bool,
+    given: Option<&Given>,
+) -> &'static str {
+    match (given.map(|given| given.uses(access)), on || sandbox_off) {
+        (Some(true), false) => return "Counts from the next start: this game can still use it.",
+        (Some(false), true) => return "Counts from the next start: this game can't use it.",
+        (Some(_) | None, _) if sandbox_off => return "The sandbox is off, so the game can use it.",
+        (Some(_) | None, _) => {}
+    }
+    match (access, on) {
+        (Access::Sound, true) => "The game plays sound.",
+        (Access::Sound, false) => "The game stays silent.",
+        (Access::Controller, true) => {
+            "The game sees controllers plugged in before Play, no later ones."
+        }
+        (Access::Controller, false) => "The game sees no controllers.",
+        (Access::Network, true) => "The game can go online.",
+        (Access::Network, false) => "The game can't go online.",
+        (Access::Microphone, true) => "The game can hear your microphone.",
+        (Access::Microphone, false) => "The game can't hear your microphone.",
+    }
+}
+
+/// The tip on whether the game may write to the extra folder `path`, as things are.
+pub(crate) fn folder_tip(
+    path: &Path,
+    writable: bool,
+    sandbox_off: bool,
+    given: Option<&Given>,
+) -> &'static str {
+    let writes = writable || sandbox_off;
+    match given.map(|given| given.writes(path)) {
+        Some(Some(true)) if !writes => {
+            "Counts from the next start: this game can still change this folder."
+        }
+        Some(given) if given != Some(writes) => "Counts from the next start.",
+        _ if sandbox_off => "The sandbox is off, so the game can change this folder.",
+        _ if writable => "The game may change and delete the files in this folder.",
+        _ => "The game can read this folder and change nothing in it.",
+    }
 }
 
 /// The permanent mark of a system nobody played the game on through SixStar; `None` on Linux.
@@ -803,9 +876,10 @@ pub(crate) fn refused_variable(name: &str) -> String {
 
 /// R15: a start beside a game of the same data folder.
 pub(crate) const ALREADY_RUNNING: &str = "The game is already running. Stop it first.";
-/// D9: the window opened while a start from outside it runs the game.
-pub(crate) const RUNNING_ELSEWHERE: &str = "The game is running from another SixStar window, \
-                                            Steam or Lutris. Close it there first.";
+/// D9: the window opened while a start from outside it runs the game: from another window, Steam,
+/// Lutris or a terminal.
+pub(crate) const RUNNING_ELSEWHERE: &str =
+    "The game was started outside this window. Close the game first.";
 /// B12: the desktop gave the game's window the plain connection.
 #[cfg(target_os = "linux")]
 pub(crate) const PLAIN_WINDOW: &str = "Your desktop can't restrict the game's window, so the \
@@ -1467,9 +1541,25 @@ pub(crate) fn time_to_game(downloads: Option<std::time::Duration>) -> String {
     }
 }
 
-/// Under Play's bar while every shader compiles.
+/// The same where no wait for shaders is known to follow; nothing until the rate says the minutes.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn time_to_files(downloads: Option<std::time::Duration>) -> Option<String> {
+    let minutes = downloads?.as_secs().div_ceil(60).max(1);
+    Some(format!("~{minutes} min to download."))
+}
+
+/// Under Play's bar while every shader compiles, before anybody has played.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const FIRST_START: &str = "The first start takes 10 to 30 minutes.";
+
+/// The same once a new version makes shaders compile again; `None` where none do.
+pub(crate) fn shaders_again(shaders: Recompile) -> Option<&'static str> {
+    match shaders {
+        Recompile::Full => Some(ALL_SHADERS_AGAIN),
+        Recompile::Partial => Some(SOME_SHADERS_AGAIN),
+        Recompile::None => None,
+    }
+}
 
 /// Under Play's bar, as "312 of 760 MB": the bytes that are there, in the unit of all of them.
 pub(crate) fn amount_of(done: u64, total: u64) -> String {
@@ -1557,11 +1647,11 @@ pub(crate) struct Known<'a> {
     pub(crate) report: Option<&'a hardware::Report>,
 }
 
-/// No host answered before the first byte of the first start.
+/// No host answered before the first byte of what this start still needs, the first one or not.
 #[cfg(any(target_os = "linux", windows))]
 fn offline(missing: u64) -> String {
     format!(
-        "You're offline. First launch needs a {} download.",
+        "You're offline. The game needs a {} download first.",
         size(missing, Round::Up)
     )
 }
@@ -2486,19 +2576,15 @@ pub(crate) fn offered(what: Offered) -> &'static str {
 
 /// U14 and what larp calls a test build, under the row of the offer.
 pub(crate) fn offer_notes(shaders: Recompile, test_build: bool) -> String {
-    let shaders = match shaders {
-        Recompile::Full => Some(ALL_SHADERS_AGAIN),
-        Recompile::Partial => Some(SOME_SHADERS_AGAIN),
-        Recompile::None => None,
-    };
-    [test_build.then_some(TEST_BUILD), shaders]
+    [test_build.then_some(TEST_BUILD), shaders_again(shaders)]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-/// Under an offer the person took while the game runs.
+/// Under an offer the person took while the game runs, where SixStar itself installs it then: the
+/// larp of a repository link. What Play installs says [`COMES_WITH_PLAY`].
 pub(crate) const OFFER_WAITS: &str = "Installs after the game ends.";
 
 /// Beside Play once an offer is taken: Play brings it.
@@ -3384,14 +3470,18 @@ pub(crate) fn storage_total(sizes: impl IntoIterator<Item = u64>) -> String {
 /// The name of one part of the data folder on the Storage tab, and the tip that says what it holds.
 pub(crate) fn storage_part(part: StorageKind) -> (&'static str, &'static str) {
     match part {
-        StorageKind::GameData => ("larp", "larp and its builds."),
+        // A click on it opens the folder of the saves.
+        StorageKind::GameData => (
+            "larp and saves",
+            "larp, its builds, your mods, your saves and their backups.",
+        ),
         StorageKind::Proton => ("Proton", "The Proton versions SixStar downloaded."),
         StorageKind::WindowsFolder => (
             "Windows folder",
             "The Windows that Proton made for the game.",
         ),
         StorageKind::ShaderCache => ("Shader cache", "The shaders the game compiled."),
-        StorageKind::DownloadedUpdates => ("Downloads", "Files the next start installs."),
+        StorageKind::DownloadedUpdates => ("Downloads", "Old and unfinished downloads."),
         StorageKind::Logs => ("Logs", "What the game and the setup wrote down."),
     }
 }
@@ -3453,8 +3543,12 @@ pub(crate) const STORAGE_CLEARING: &str = "Clearing…";
 pub(crate) const STORAGE_OPEN_FAILED: &str = "Couldn't open the folder in the file manager.";
 /// Why nothing can be cleared while the game runs.
 pub(crate) const STORAGE_WHILE_PLAYING: &str = "Clearing waits until the game ends.";
-/// Why nothing can be cleared while SixStar gets things ready or downloads.
-pub(crate) const STORAGE_BUSY: &str = "Clearing waits until the downloads end.";
+/// Why nothing can be cleared while SixStar gets a game ready, downloads, or changes a build, a mod
+/// or the saves, in this window or another.
+pub(crate) const STORAGE_BUSY: &str = "Clearing waits until SixStar finishes its work.";
+/// The same while Wine's settings window is open: only the person ends that.
+#[cfg(target_os = "linux")]
+pub(crate) const STORAGE_WHILE_WINECFG: &str = "Clearing waits until you close winecfg.";
 /// Beside Play while a clear holds the data folder.
 pub(crate) const STORAGE_CLEARING_PLAY: &str = "Clearing files. Play waits until it finishes.";
 
@@ -3822,6 +3916,23 @@ pub(crate) fn group_count(count: usize) -> String {
     format!("{count} {sessions}")
 }
 
+/// What a screen reader calls one group of the comparison: all that its row shows.
+pub(crate) fn group_name(
+    title: &str,
+    count: usize,
+    highest: &str,
+    lowest: &str,
+    lines: &[String],
+) -> String {
+    let figures = format!(
+        "{title}, {}, highest average {highest} FPS, lowest average {lowest} FPS",
+        group_count(count)
+    );
+    let mut parts = vec![figures.as_str()];
+    parts.extend(lines.iter().map(String::as_str));
+    parts.join(". ")
+}
+
 /// How far a group's average stands from that of `other`, under the group's own title: their ranges
 /// do not overlap.
 pub(crate) fn group_apart(faster: bool, other: &str, gap: &str, own: &str, theirs: &str) -> String {
@@ -3891,6 +4002,47 @@ mod tests {
 
     fn address() -> String {
         "https://github.com/maker/proton/releases/download/x.tar.gz".to_owned()
+    }
+
+    /// Whoever reads the switches learns what the game reaches: none says that the sandbox keeps
+    /// something from a game it does not hold, or that a switch keeps what this game still has.
+    #[test]
+    fn the_switches_promise_only_what_holds_for_the_game_there_is() {
+        let folder = Path::new("/home/person/mods");
+        let given = |sandbox_off: bool, reaches: bool| {
+            let allowed = reaches.then_some(Access::Microphone);
+            Some(Given {
+                sandbox_off,
+                allowed: allowed.into_iter().collect(),
+                extra: [(folder.to_owned(), reaches)].into(),
+            })
+        };
+        // The microphone is off and the folder read-only throughout: the sandbox's switch, the
+        // game under way, whether the sandbox holds, and whether those two do.
+        let cases = [
+            (false, None, true, true),
+            (true, None, false, false),
+            (false, given(false, false), true, true),
+            (false, given(true, false), false, false),
+            (false, given(false, true), true, false),
+            (true, given(false, false), false, false),
+        ];
+        for (off, given, sandbox_holds, switches_hold) in cases {
+            let mut screen = crate::ui::Screen::default();
+            screen.more.advanced.sandbox_off = off;
+            screen.given = given;
+            let game = screen.given.as_ref();
+            assert_eq!(
+                [
+                    sandbox_line(screen.fence()).is_empty(),
+                    sandbox_tip(screen.fence()).starts_with("The game sees only"),
+                    access_tip(Access::Microphone, false, off, game).starts_with("The game can't"),
+                    folder_tip(folder, false, off, game).starts_with("The game can read"),
+                ],
+                [sandbox_holds, sandbox_holds, switches_hold, switches_hold],
+                "sandbox off: {off}, the game: {game:?}"
+            );
+        }
     }
 
     /// G7 to G20, P1, R19, B1 to B11 and X1, each as `window-sentences.md` gives it.
@@ -3991,7 +4143,7 @@ mod tests {
                         detail: String::new(),
                     },
                 },
-                "You're offline. First launch needs a 878\u{a0}MB download.",
+                "You're offline. The game needs a 878\u{a0}MB download first.",
             ),
             (
                 SetupError::ProtonFailed {

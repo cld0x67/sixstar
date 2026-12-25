@@ -74,7 +74,7 @@ use crate::engine::launch::Desktop;
 use crate::engine::launch::{self, Game, Holder, Start};
 use crate::engine::list::{ALLOWED, Build as ListBuild, Larp, Lists, Overrides, Setting, System};
 #[cfg(any(target_os = "linux", windows))]
-use crate::engine::list::{CardMaker, Size};
+use crate::engine::list::{CardMaker, Recompile, Size};
 use crate::engine::preset;
 #[cfg(target_os = "linux")]
 use crate::engine::sandbox;
@@ -1164,6 +1164,8 @@ struct Underway {
     proton: Proton,
     cancel: fetch::Cancel,
     getting: Gotten,
+    /// The switches the job began with, which a change made since does not reach.
+    given: shown::Given,
     /// What a game was started with; `None` for the tools.
     run: Option<crash::Run>,
     /// The game's processes, once they run, and since when.
@@ -1188,10 +1190,82 @@ enum Lost {
     Microphone,
 }
 
+/// Which shaders a start compiles, as far as anybody knows before larp says it.
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Compiles {
+    /// Nobody has played here yet: all of them.
+    First,
+    /// A version starts that has not run here.
+    Again(Recompile),
+    /// Nothing says more: what larp compiled before still counts, or no game starts.
+    #[default]
+    Untold,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+impl Compiles {
+    /// The longest a first start takes: whoever played for longer is past it.
+    const FIRST_START: u64 = 30 * 60;
+
+    /// What a start of the build `id` at `version` compiles, after what the record says was
+    /// played. `taken` is what the signed list says of a version of larp the person just took.
+    fn of(
+        record: &state::history::Record,
+        id: Option<&str>,
+        version: &str,
+        is_link: bool,
+        taken: Option<Recompile>,
+    ) -> Self {
+        use state::history::Ending;
+        let got_through = record.total() > Self::FIRST_START
+            || record
+                .runs()
+                .iter()
+                .any(|run| run.has_figures() || run.ending == Ending::ByItself);
+        if !got_through {
+            return Self::First;
+        }
+        if let Some(taken) = taken {
+            return Self::Again(taken);
+        }
+        let mut played = record
+            .runs()
+            .iter()
+            .filter(|run| run.build.id.as_deref() == id);
+        let is_new = match id {
+            // Only a version the person takes changes the official release.
+            None => played.next().is_none(),
+            Some(_) => played.all(|run| run.build.version != version),
+        };
+        match (is_new, is_link) {
+            (false, _) => Self::Untold,
+            (true, false) => Self::Again(Recompile::Full),
+            // Nobody says how much a larp from a repository compiles again.
+            (true, true) => Self::Again(Recompile::Partial),
+        }
+    }
+
+    /// Whether every shader compiles, for the time that takes.
+    fn all(self) -> bool {
+        matches!(self, Self::First | Self::Again(Recompile::Full))
+    }
+
+    /// The sentence while larp compiles them.
+    fn sentence(self) -> Option<&'static str> {
+        match self {
+            Self::First => Some(words::FIRST_START),
+            Self::Again(shaders) => words::shaders_again(shaders),
+            Self::Untold => None,
+        }
+    }
+}
+
 /// What the setup brings, step by step, and how fast it downloads.
 #[cfg(any(target_os = "linux", windows))]
 #[derive(Default)]
 struct Gotten {
+    compiles: Compiles,
     /// The name of the build that starts in larp's place, which its step shows.
     build: String,
     steps: Vec<(setup::Part, Step)>,
@@ -1343,7 +1417,11 @@ impl Gotten {
         });
         Getting {
             share: self.furthest,
-            left: (self.total > 0).then(|| words::time_to_game(left)),
+            left: match self.total {
+                0 => None,
+                _ if self.compiles.all() => Some(words::time_to_game(left)),
+                _ => words::time_to_files(left),
+            },
             steps: self.steps.iter().map(|(_, step)| step.clone()).collect(),
         }
     }
@@ -2499,6 +2577,12 @@ impl Worker {
                 self.changed(Spot::ListsOff);
             }
             Event::CheckUpdates => {
+                // The check asks the link's repository too, as it begins, and the same press
+                // checks the builds next: a second look would only repeat the first.
+                #[cfg(any(target_os = "linux", windows))]
+                {
+                    self.larp_source.asked_with_updates = !self.checking_updates();
+                }
                 self.check_updates();
                 if self.updates.is_none() {
                     self.source_check_begun();
@@ -2573,7 +2657,9 @@ impl Worker {
             #[cfg(any(target_os = "linux", windows))]
             Event::CheckBuilds => {
                 self.check_builds();
-                self.source_check_begun();
+                if !std::mem::take(&mut self.larp_source.asked_with_updates) {
+                    self.source_check_begun();
+                }
             }
             #[cfg(any(target_os = "linux", windows))]
             Event::CancelBuild => self.cancel_build(),
@@ -2891,6 +2977,11 @@ impl Worker {
             }
         };
         let getting = Gotten {
+            compiles: if kind.is_game() {
+                self.compiles(&files, &updates)
+            } else {
+                Compiles::Untold
+            },
             build: files.build.as_ref().map_or_else(String::new, |build| {
                 self.larp_build_name(build, data.path())
             }),
@@ -2900,6 +2991,15 @@ impl Worker {
         let cancel = fetch::Cancel::default();
         #[cfg(target_os = "linux")]
         let proton = settings.proton.clone();
+        let given = shown::Given {
+            sandbox_off: settings.sandbox_off,
+            allowed: self.screen.allowed.clone(),
+            extra: settings
+                .extra_folders
+                .iter()
+                .map(|folder| (folder.path.clone(), folder.writable))
+                .collect(),
+        };
         let job = Job {
             number: self.jobs,
             kind,
@@ -2948,6 +3048,7 @@ impl Worker {
             proton,
             cancel,
             getting,
+            given,
             run,
             started: None,
             running_since: None,
@@ -2979,6 +3080,27 @@ impl Worker {
             }
             self.refused(kind, words::FAULT.to_owned(), Cause::Start);
         }
+    }
+
+    /// Which shaders the start of `files` compiles, after what was played in this data folder.
+    #[cfg(any(target_os = "linux", windows))]
+    fn compiles(&self, files: &Files, updates: &Updates) -> Compiles {
+        // A record that cannot be read says nothing of a first start.
+        let Some(record) = &self.history else {
+            return Compiles::Untold;
+        };
+        if let Some(build) = &files.build {
+            let is_link = engine_builds::is_repository_larp(build);
+            return Compiles::of(record, Some(&build.id), &build.version, is_link, None);
+        }
+        let maker = self.known_card.as_ref().and_then(CardMaker::of);
+        let next = updates.with_start(maker, |_, next| next);
+        let taken = next
+            .before
+            .larp
+            .and(next.larp)
+            .map(|larp| larp.shaders_compile_again);
+        Compiles::of(record, None, "", false, taken)
     }
 
     /// What a game started now gets of the preset the window shows, with the person's changes, the
@@ -5110,13 +5232,21 @@ impl Worker {
         self.clear_graphics_reveal();
         #[cfg(any(target_os = "linux", windows))]
         {
+            self.screen.given = self
+                .job
+                .as_ref()
+                .filter(|job| job.kind.is_game())
+                .map(|job| job.given.clone());
             self.screen.builds = self.builds_shown();
+            self.screen.faults.builds =
+                self.screen.builds.unavailable.is_some() && self.builds_fault();
             self.screen.picture = self.picture_shown();
             self.screen.crash = self.crash_shown();
         }
         #[cfg(target_os = "linux")]
         {
             self.screen.mods = self.mods_shown();
+            self.screen.faults.mods = self.mods_fault();
         }
         self.screen.ready = self.readiness();
         self.screen.check_answered = self.check_answered();
@@ -5146,9 +5276,8 @@ fn job_stage(job: &Underway) -> Stage {
             let phase = if job.stopping {
                 Phase::Stopping
             } else if let Some(shaders) = job.status.shaders {
-                // Something new was brought for this start, so every shader compiles.
-                if job.getting.total > 0 {
-                    lines.insert(0, words::FIRST_START.to_owned());
+                if let Some(sentence) = job.getting.compiles.sentence() {
+                    lines.insert(0, sentence.to_owned());
                 }
                 Phase::Shaders {
                     left: shaders.left,
@@ -5554,7 +5683,10 @@ mod tests {
             Some(Duration::from_secs(590))
         );
 
-        let mut gotten = Gotten::default();
+        let mut gotten = Gotten {
+            compiles: Compiles::First,
+            ..Gotten::default()
+        };
         assert_eq!(gotten.shown().left, None);
         gotten.take(setup::Event::Plan(vec![setup::Planned {
             part: setup::Part::Larp,
@@ -7458,13 +7590,14 @@ mod tests {
                 proton: Proton::tested(),
                 cancel: fetch::Cancel::default(),
                 getting: Gotten::default(),
+                given: shown::Given::default(),
                 run: None,
                 started: None,
                 running_since: None,
                 stopping: false,
                 status: Status::default(),
                 lost: BTreeSet::new(),
-                open: false,
+                open: kind == Kind::Winecfg,
                 close_after: false,
             });
             worker.show();
@@ -7508,6 +7641,7 @@ mod tests {
             proton: Proton::tested(),
             cancel: fetch::Cancel::default(),
             getting: Gotten::default(),
+            given: shown::Given::default(),
             run: None,
             started: None,
             running_since: None,
@@ -7536,6 +7670,7 @@ mod tests {
             proton: Proton::tested(),
             cancel: fetch::Cancel::default(),
             getting: Gotten::default(),
+            given: shown::Given::default(),
             run: None,
             started: None,
             running_since: None,

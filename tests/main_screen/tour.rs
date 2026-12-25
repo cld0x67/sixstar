@@ -738,7 +738,7 @@ fn questions() -> Vec<(&'static str, Screen, &'static [&'static str])> {
     let mut deleting = saves_page();
     deleting.saves.question = Some(Box::new(SaveQuestion {
         text: "Delete Before the harbour? It holds 3.0 MB and was copied from Shared saves, 2 \
-               days ago. It was never played. This can't be undone."
+               days ago. This can't be undone."
             .into(),
         risky_text: "DELETE".into(),
         risky_name: "Delete".into(),

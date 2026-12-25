@@ -14,7 +14,7 @@ import { SettingsView } from "settings.slint";
 export component Questions inherits Rectangle {
     if Question.asking == Asking.lists-off: QuestionBox {
         title: "Turn on unlisted settings?";
-        text: "The game may run badly or not start. With the sandbox off, an older Proton may download its own runtime. Downloads stay checked.";
+        text: "The game may run badly or not start. With the sandbox off, an older Proton may download its own runtime, which SixStar doesn't check.";
         safe-text: "KEEP OFF";
         safe-name: "Keep off";
         risky-text: "TURN ON";

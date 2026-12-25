@@ -63,6 +63,11 @@ impl AppWindow {
         let sandboxed = screen.platform == Platform::Linux;
         view.set_sandboxed(sandboxed);
         let line = |line: Option<String>| line.map_or_else(SharedString::new, SharedString::from);
+        view.set_sandbox_line(if sandboxed {
+            words::sandbox_line(screen.fence()).into()
+        } else {
+            SharedString::new()
+        });
         view.set_no_sandbox_line(line(words::no_sandbox(screen.platform)));
         view.set_untested_line(line(words::untested_system(screen.platform)));
         view.set_untested_card(line(
@@ -141,7 +146,7 @@ impl AppWindow {
         let switches = if sandboxed {
             SWITCHES
                 .into_iter()
-                .filter_map(|access| switch_view(access, &screen.allowed))
+                .filter_map(|access| switch_view(access, screen))
                 .collect()
         } else {
             Vec::new()
@@ -942,40 +947,27 @@ fn has_update(screen: &Screen) -> bool {
         || played.is_some_and(|build| build.installed && build.offer.is_some())
 }
 
-/// The tile of one switch; `None` for what the window offers no switch for.
-fn switch_view(access: Access, allowed: &std::collections::BTreeSet<Access>) -> Option<SwitchView> {
-    let on = allowed.contains(&access);
-    let (view, name, tip) = match (access, on) {
+/// The tile of one switch; `None` for what the window offers no switch for. Without the sandbox the
+/// game uses it whatever the switch says: the tile shows it on, and cannot be pressed.
+fn switch_view(access: Access, screen: &Screen) -> Option<SwitchView> {
+    let on = screen.allowed.contains(&access);
+    let sandbox_off = screen.more.advanced.sandbox_off;
+    let given = screen.given.as_ref();
+    let (view, name) = match access {
         // The game gets no network in this version.
-        (Access::Network, _) => return None,
-        (Access::Sound, true) => (AccessView::Sound, "Sound", "The game plays sound."),
-        (Access::Sound, false) => (AccessView::Sound, "Sound", "The game stays silent."),
-        (Access::Controller, true) => (
-            AccessView::Controller,
-            "Controller",
-            "The game sees controllers plugged in before Play, no later ones.",
-        ),
-        (Access::Controller, false) => (
-            AccessView::Controller,
-            "Controller",
-            "The game sees no controllers.",
-        ),
-        (Access::Microphone, true) => (
-            AccessView::Microphone,
-            "Microphone",
-            "The game can hear your microphone.",
-        ),
-        (Access::Microphone, false) => (
-            AccessView::Microphone,
-            "Microphone",
-            "The game can't hear your microphone.",
-        ),
+        Access::Network => return None,
+        Access::Sound => (AccessView::Sound, "Sound"),
+        Access::Controller => (AccessView::Controller, "Controller"),
+        Access::Microphone => (AccessView::Microphone, "Microphone"),
     };
+    let on_now = on || sandbox_off;
     Some(SwitchView {
         access: view,
         name: name.into(),
-        tip: tip.into(),
-        on,
+        tip: words::access_tip(access, on, sandbox_off, given).into(),
+        on: on_now,
+        fixed: sandbox_off,
+        next_start: given.is_some_and(|given| given.uses(access) != on_now),
     })
 }
 

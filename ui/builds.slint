@@ -178,6 +178,8 @@ export global BuildsView {
     in property <bool> sheet;
     /// Why no build can be installed, updated, removed or checked now; empty while one can.
     in property <string> unavailable;
+    /// That tells of a fault, and of nothing that ends by itself.
+    in property <bool> unavailable-is-fault;
     /// The makers' repositories are being asked for their newest releases.
     in property <bool> checking;
     /// The list offers a maker build whose repository can be asked.
@@ -621,6 +623,9 @@ component Versions inherits Rectangle {
 component BuildRow inherits Rectangle {
     in property <BuildCardView> card;
     in property <bool> chosen;
+    /// Its page is the one in view: Settings asks about the same build, and then takes the keyboard
+    /// back itself.
+    in property <bool> in-view;
     /// Counts the changes that can move the row.
     in property <int> moved;
     private property <length> pad: 12 * Size.px;
@@ -815,6 +820,7 @@ component BuildRow inherits Rectangle {
         if root.card.work == "" && root.card.note != "": ProblemLine {
             text: root.card.note;
             calm: root.card.note-calm;
+            remark: self.calm;
             glyph: self.calm ? Glyphs.clock : Glyphs.alert;
         }
 
@@ -888,7 +894,7 @@ component BuildRow inherits Rectangle {
             enabled: root.card.changeable;
             // The answer gives the keyboard back here, while this card is still its build.
             changed asking => {
-                if (!self.asking && Question.asking == Asking.nothing) {
+                if (!self.asking && root.in-view && Question.asking == Asking.nothing) {
                     self.take-focus();
                 }
             }
@@ -936,7 +942,7 @@ component BuildRow inherits Rectangle {
             tip: "Remove";
             enabled: root.card.changeable;
             changed asking => {
-                if (!self.asking && Question.asking == Asking.nothing) {
+                if (!self.asking && root.in-view && Question.asking == Asking.nothing) {
                     self.take-focus();
                 }
             }
@@ -994,8 +1000,8 @@ export component BuildsPage inherits Rectangle {
             + (hidden-cancel.visible ? max(0px, (hidden-cancel.height - self.height) / 2) : 0px);
         width: root.rows-width - (hidden-cancel.visible ? hidden-cancel.width + 12 * Size.px : 0px);
         text: BuildsView.unavailable;
-        calm: true;
-        glyph: Glyphs.clock;
+        calm: !BuildsView.unavailable-is-fault;
+        glyph: self.calm ? Glyphs.clock : Glyphs.alert;
     }
 
     hidden-cancel := IconButton {
@@ -1040,6 +1046,7 @@ export component BuildsPage inherits Rectangle {
             for card[index] in BuildsView.cards: BuildRow {
                 card: card;
                 chosen: index == BuildsView.chosen;
+                in-view: root.visible;
                 moved: list.moved;
             }
         }

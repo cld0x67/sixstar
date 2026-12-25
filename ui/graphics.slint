@@ -1623,7 +1623,9 @@ export component GraphicsSection inherits Rectangle {
                 name: "Delete preset";
                 property <bool> asking: Question.asking == Asking.delete-preset;
                 changed asking => {
-                    if (!self.asking && self.visible && self.enabled) {
+                    // Another question in the place of its own does not give the keyboard back.
+                    if (!self.asking && Question.asking == Asking.nothing
+                        && self.visible && self.enabled) {
                         self.take-focus();
                     }
                 }

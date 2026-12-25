@@ -405,7 +405,7 @@ fn a_newer_larp_is_offered_among_the_updates() {
     let mut waits = updates;
     waits.more.updates.offers[0].waits = true;
     opened.display(&waits);
-    opened.saying("after the game ends");
+    opened.saying("with the next Play");
     assert!(opened.controls().iter().all(|node| node.name != UPDATE));
 }
 

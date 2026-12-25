@@ -25,6 +25,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen, folder_changed: bool)
     // Nobody knows what an unread folder holds: its reason stands there instead.
     view.set_empty(mods.cards.is_empty() && !(mods.unread && mods.status.is_some()));
     view.set_status(text(mods.status.as_deref()));
+    view.set_status_is_fault(screen.faults.mods);
     view.set_problem(text(mods.problem.as_deref()));
     view.set_typing(mods.typing.is_some());
     view.set_typing_note(text(mods.typing.as_ref().map(|typing| typing.why.as_str())));

@@ -34,6 +34,8 @@ export global ModsView {
     /// No mod is there, installed or on offer.
     in property <bool> empty;
     in property <string> status;
+    /// That tells of a fault, and of nothing that ends by itself.
+    in property <bool> status-is-fault;
     in property <bool> enabled;
     in property <string> problem;
     in property <bool> typing;
@@ -81,6 +83,8 @@ component OriginBadge inherits Badge {
 /// on or off.
 component ModRow inherits Rectangle {
     in property <ModCardView> card;
+    /// Its page is the one in view: leaving the page puts the question about it away.
+    in property <bool> in-view;
     private property <length> pad: 12 * Size.px;
     private property <length> band: 32 * Size.px;
     private property <bool> pointed: (toggle.has-hover || badge.has-hover) && toggle.usable;
@@ -220,7 +224,6 @@ component ModRow inherits Rectangle {
             glyph: Glyphs.updates;
             text: "INSTALL";
             name: "Install " + root.card.name;
-            tip: root.card.credits;
             enabled: ModsView.enabled && self.visible;
             activated => {
                 ModsView.install(root.card.key);
@@ -237,7 +240,8 @@ component ModRow inherits Rectangle {
             tip: "Remove";
             enabled: ModsView.enabled;
             changed asking => {
-                if (!self.asking && Question.asking == Asking.nothing && self.enabled) {
+                if (!self.asking && root.in-view && Question.asking == Asking.nothing
+                    && self.enabled) {
                     self.take-focus();
                 }
             }
@@ -497,8 +501,8 @@ export component ModsPage inherits Rectangle {
 
                 if ModsView.status != "": ProblemLine {
                     text: ModsView.status;
-                    calm: true;
-                    glyph: Glyphs.clock;
+                    calm: !ModsView.status-is-fault;
+                    glyph: self.calm ? Glyphs.clock : Glyphs.alert;
                 }
 
                 if ModsView.problem != "": ProblemLine {
@@ -519,6 +523,7 @@ export component ModsPage inherits Rectangle {
 
                 for card in ModsView.cards: ModRow {
                     card: card;
+                    in-view: root.visible;
                 }
             }
         }

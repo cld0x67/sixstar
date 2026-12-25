@@ -221,7 +221,13 @@ fn offered(row: &mut UpdateRowView, offer: &Offer, act: BuildAct) {
     }
     if offer.waits {
         row.state = UpdateStateView::Waiting;
-        row.line = words::OFFER_WAITS.into();
+        // SixStar installs only the larp of a link by itself; everything else comes with Play.
+        row.line = if offer.source_larp {
+            words::OFFER_WAITS
+        } else {
+            words::COMES_WITH_PLAY
+        }
+        .into();
     } else {
         row.state = UpdateStateView::None;
         row.line = printable(&offer.notes).into();
@@ -278,13 +284,14 @@ fn build_row(card: &BuildCard, consent: &str, current: bool, free: bool) -> Upda
     }
     if row.act == UpdateActView::None
         && card.work.is_none_or(|work| work == BuildWork::LookingUp)
-        && let Some(BuildOffer {
+        && let Some(offer) = &card.offer
+    {
+        let BuildOffer {
             version,
             size,
             repair,
             changed,
-        }) = &card.offer
-    {
+        } = offer;
         row.act = UpdateActView::Get;
         let act = if *repair {
             BuildAct::Repair
@@ -295,10 +302,11 @@ fn build_row(card: &BuildCard, consent: &str, current: bool, free: bool) -> Upda
         row.action_name = printable(&words::build_install_name(act, &card.name)).into();
         if *repair {
             row.problem = words::FILES_DAMAGED.into();
-        } else if *changed {
-            row.line = words::FILE_CHANGED.into();
         } else {
-            row.to = shown_version(version);
+            row.line = words::build_offer_note(offer).0.into();
+            if !changed {
+                row.to = shown_version(version);
+            }
         }
     }
     row

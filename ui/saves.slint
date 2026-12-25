@@ -761,7 +761,8 @@ export component SavesPage inherits Rectangle {
 
                 Switch {
                     name: "Separate saves for " + SavesView.build;
-                    tip: "This build keeps progress of its own, apart from the shared saves.";
+                    tip: self.on ? "This build plays its own saves, apart from the shared ones."
+                        : "This build plays the shared saves.";
                     on: SavesView.private-set;
                     enabled: SavesView.ready || SavesView.missing;
                     opacity: self.usable ? 1 : 0.55;
@@ -922,7 +923,7 @@ export component SavesPage inherits Rectangle {
         title: "Restore this backup of " + SavesView.chosen.set + "?";
         text: SavesView.chosen.ago + (SavesView.chosen.ago == SavesView.chosen.date ? ""
                 : " (" + SavesView.chosen.date + ")")
-            + ". Your current saves are backed up first, then replaced.";
+            + ". Any saves there are backed up first, then replaced.";
         safe-text: "KEEP AS IS";
         safe-name: "Keep as is";
         risky-text: "RESTORE";

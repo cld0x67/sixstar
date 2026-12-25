@@ -63,6 +63,11 @@ impl Worker {
         if self.storage.clearing.is_some() {
             return None;
         }
+        // It holds the folder as every setup does, and only the person ends it.
+        #[cfg(target_os = "linux")]
+        if self.job.as_ref().is_some_and(|job| job.open) {
+            return Some(words::STORAGE_WHILE_WINECFG.to_owned());
+        }
         if let Some(folder) = self.storage_folder()
             && let Ok(holder) = launch::holder(&folder)
         {

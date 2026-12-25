@@ -202,6 +202,8 @@ export component ProblemLine inherits Rectangle {
     in property <string> text;
     /// The state it tells is one to know of, not one that went wrong.
     in property <bool> calm;
+    /// A standing remark nobody waits for: a screen reader reads it where it is, and is not told.
+    in property <bool> remark;
     in property <string> glyph: Glyphs.alert;
     private property <length> line-height: Size.at(17, 18);
 
@@ -227,7 +229,7 @@ export component ProblemLine inherits Rectangle {
         line-height-factor: 18 / 15.6;
         letter-spacing: Theme.dashes(self.text);
         wrap: word-wrap;
-        accessible-live-region: root.calm ? AccessibleLiveness.off : AccessibleLiveness.polite;
+        accessible-live-region: root.remark ? AccessibleLiveness.off : AccessibleLiveness.polite;
     }
 }
 
@@ -464,9 +466,12 @@ export component SectionTitle inherits Rectangle {
 export component ToggleTile inherits Control {
     in property <string> glyph;
     in property <bool> on;
+    /// The game under way has it the other way round: it counts from the next start.
+    in property <bool> next-start;
     private property <color> ink: self.on ? Theme.ink : Theme.body;
 
     height: Size.at(50, 58);
+    opacity: self.usable ? 1 : 0.55;
     accessible-role: switch;
     accessible-checkable: true;
     accessible-checked: root.on;
@@ -514,5 +519,23 @@ export component ToggleTile inherits Control {
 
             animate color { duration: Motion.duration; easing: Motion.easing; }
         }
+    }
+
+    if root.next-start: Glyph {
+        x: parent.width - self.width - 6 * Size.px;
+        y: 6 * Size.px;
+        size: Size.at3(12, 13, 20);
+        path: Glyphs.restart;
+        tint: root.ink;
+    }
+
+    // A control that is off takes no pointer, and so has no tip of its own.
+    if !root.usable && root.tip != "": TipSpot {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        accessible-role: none;
+        tip: root.tip;
     }
 }

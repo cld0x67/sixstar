@@ -101,7 +101,7 @@ fn tabs() -> [(Section, Reports); 4] {
             with(&[
                 ("Reset to recommended", Event::Recommended(Section::Folders)),
                 ("Change data folder", Event::ChooseDataFolder),
-                ("Open larp", open(StorageKind::GameData)),
+                ("Open larp and saves", open(StorageKind::GameData)),
                 ("Open Proton", open(StorageKind::Proton)),
                 ("Open Windows folder", open(StorageKind::WindowsFolder)),
                 ("Open Shader cache", open(StorageKind::ShaderCache)),

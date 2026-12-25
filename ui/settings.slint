@@ -4,7 +4,7 @@ import {
     SelectedBar, TextBox, TextButton
 } from "controls.slint";
 import { Glyph, Glyphs } from "glyphs.slint";
-import { IconButton, SectionTitle } from "pieces.slint";
+import { IconButton, SectionTitle, StateGlyph, TipSpot } from "pieces.slint";
 import { MainView } from "main-view.slint";
 import { Scroller } from "builds.slint";
 import { QuestionBox } from "question-box.slint";
@@ -50,6 +50,12 @@ export struct PartView {
 export struct FolderView {
     path: string,
     writable: bool,
+    /// What the game can do there as things are.
+    tip: string,
+    /// Without the sandbox nothing keeps the game from it: its switch cannot be pressed.
+    fixed: bool,
+    /// The game under way was started with something else: the row counts from the next start.
+    next-start: bool,
     problem: string,
 }
 
@@ -74,6 +80,8 @@ export global SettingsView {
     /// The tabs before Logs, in their order.
     in property <[PartView]> tabs;
     in property <bool> sandbox-off;
+    /// What the game reaches as things are.
+    in property <string> sandbox-tip;
     /// The switch over the lists SixStar refuses by.
     in property <bool> lists-off;
 
@@ -517,7 +525,9 @@ component ProtonSection inherits VerticalLayout {
     if SettingsView.builds.length > 0: Row {
         glyph: Glyphs.proton;
         label: "Version";
-        tip: "SixStar tested the first one. The others are the GE-Protons on this computer.";
+        tip: SettingsView.builds.length > 1
+            ? "SixStar tested the first one. The others are the Proton versions on this computer."
+            : "The Proton SixStar tested.";
         problem: SettingsView.under(SettingsView.build-refused, SpotView.proton-version);
         controls-width: build.width + 16 * Size.px;
 
@@ -542,13 +552,13 @@ component ProtonSection inherits VerticalLayout {
         {
             glyph: Glyphs.mouse,
             name: "Raw mouse input",
-            tip: "The game reads the mouse itself, without the desktop's acceleration.",
+            tip: "Lets the game read the mouse itself, without the desktop's acceleration.",
             spot: SpotView.raw-input,
         },
         {
             glyph: Glyphs.borderless,
             name: "Borderless",
-            tip: "The game's window has no title bar and no frame.",
+            tip: "Takes the title bar and the frame from the game's window.",
             spot: SpotView.no-frame,
         },
         {
@@ -560,7 +570,7 @@ component ProtonSection inherits VerticalLayout {
         {
             glyph: Glyphs.faster,
             name: "ntsync",
-            tip: "The game runs faster with it. Needs Linux 6.14 or newer.",
+            tip: "Makes the game faster. Needs Linux 6.14 or newer.",
             spot: SpotView.ntsync,
         },
     ]: Row {
@@ -605,6 +615,7 @@ component ProtonSection inherits VerticalLayout {
         label: "Windows folder";
         tip: "RESET makes it anew when the game stops starting. Saves stay.";
         line: SettingsView.tools-unavailable != "" ? "" : SettingsView.reset-done;
+        tells: true;
         problem: SettingsView.reset-failure;
         controls-width: reset.width + 16 * Size.px;
         last: true;
@@ -616,9 +627,9 @@ component ProtonSection inherits VerticalLayout {
             name: "Reset Windows folder";
             enabled: SettingsView.tools-unavailable == "";
             property <bool> asking: Question.asking == Asking.reset;
-            // The answer gives the keyboard back here.
+            // The answer gives the keyboard back here, and another question in its place does not.
             changed asking => {
-                if (!self.asking) {
+                if (!self.asking && Question.asking == Asking.nothing) {
                     self.take-focus();
                 }
             }
@@ -722,15 +733,15 @@ component DataFolderSection inherits VerticalLayout {
 component WritableSwitch inherits Control {
     in property <string> path;
     in property <bool> on;
-    private property <color> ink: self.pressed ? Theme.white : self.has-hover ? Theme.error
+    private property <color> ink: self.usable && self.pressed ? Theme.white
+        : self.usable && self.has-hover ? Theme.error
         : self.on ? Theme.pink : Theme.body;
 
     width: 27 * Size.px + max(yes.preferred-width, no.preferred-width) + 6 * Size.px;
     height: 32 * Size.px;
     ring-gap: -1 * Size.px;
     name: "Writable: " + self.path;
-    tip: self.on ? "The game may change and delete the files in this folder."
-        : "The game can read this folder and change nothing in it.";
+    opacity: self.usable ? 1 : 0.55;
     accessible-role: switch;
     accessible-checkable: true;
     accessible-checked: root.on;
@@ -757,6 +768,16 @@ component WritableSwitch inherits Control {
         color: root.ink;
         wrap: no-wrap;
         accessible-role: none;
+    }
+
+    // A control that is off takes no pointer, and so has no tip of its own.
+    if !root.usable: TipSpot {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        accessible-role: none;
+        tip: root.tip;
     }
 }
 
@@ -833,13 +854,26 @@ component ExtraFoldersSection inherits VerticalLayout {
             folder.problem,
             index == SettingsView.unsaved-row ? SpotView.writable : SpotView.none);
         glyph: Glyphs.folder;
-        controls-width: 40 * Size.px + writable.width + 14 * Size.px;
+        controls-width: 40 * Size.px + writable.width + 14 * Size.px
+            + (folder.next-start ? 22 * Size.px : 0px);
         last: index == SettingsView.extra.length - 1;
+
+        if folder.next-start: StateGlyph {
+            x: writable.x - self.width - 6 * Size.px;
+            y: (parent.height - self.height) / 2;
+            size: 13 * Size.px;
+            glyph: Glyphs.restart;
+            tint: Theme.body;
+            name: "Counts from the next start.";
+            tip: self.name;
+        }
 
         writable := WritableSwitch {
             x: remove.x - self.width - 8 * Size.px;
             path: folder.path;
+            tip: folder.tip;
             on: folder.writable;
+            enabled: !folder.fixed;
             activated => {
                 SettingsView.extra-writable(index, !folder.writable);
             }
@@ -860,10 +894,14 @@ component ExtraFoldersSection inherits VerticalLayout {
 }
 
 component UpdatesSection inherits VerticalLayout {
+    /// The section is in front.
+    in property <bool> shown;
+
     /// A row's button went while the keyboard was on it.
     callback hand-back();
 
     UpdateRows {
+        in-view: root.shown;
         hand-back => {
             root.hand-back();
         }
@@ -891,20 +929,20 @@ component SafetySection inherits VerticalLayout {
     // Linux's alone: elsewhere the game runs without a sandbox.
     if MainView.sandboxed: Row {
         label: "Sandbox";
-        // While it is off, the red line over every page says what that means.
-        glyph: SettingsView.sandbox-off ? Glyphs.shield-slash : Glyphs.shield-check;
-        glyph-tint: SettingsView.sandbox-off ? Theme.error : Theme.white;
+        // While it does not hold the game, the red line over every page says so.
+        glyph: MainView.sandbox-line != "" ? Glyphs.shield-slash : Glyphs.shield-check;
+        glyph-tint: MainView.sandbox-line != "" ? Theme.error : Theme.white;
         problem: SettingsView.under("", SpotView.sandbox);
         controls-width: 56 * Size.px;
 
         Switch {
             name: "Sandbox";
-            tip: "The game sees only its own folders and your extra folders.";
+            tip: SettingsView.sandbox-tip;
             on: !SettingsView.sandbox-off;
             property <bool> asking: Question.asking == Asking.sandbox-off;
-            // The answer gives the keyboard back here.
+            // The answer gives the keyboard back here, and another question in its place does not.
             changed asking => {
-                if (!self.asking) {
+                if (!self.asking && Question.asking == Asking.nothing) {
                     self.take-focus();
                 }
             }
@@ -922,7 +960,8 @@ component SafetySection inherits VerticalLayout {
         label: "Unlisted settings";
         glyph: SettingsView.lists-off ? Glyphs.alert : Glyphs.lock;
         glyph-tint: SettingsView.lists-off ? Theme.error : Theme.white;
-        line: SettingsView.lists-off ? "Whatever you type is passed on. The game may not start." : "";
+        line: SettingsView.lists-off
+            ? "SixStar passes on settings it doesn't know. The game may not start." : "";
         problem: SettingsView.under("", SpotView.lists-off);
         controls-width: 56 * Size.px;
         last: true;
@@ -932,9 +971,9 @@ component SafetySection inherits VerticalLayout {
             tip: "Allows variables, larp settings and Proton versions that SixStar doesn't know.";
             on: SettingsView.lists-off;
             property <bool> asking: Question.asking == Asking.lists-off;
-            // The answer gives the keyboard back here.
+            // The answer gives the keyboard back here, and another question in its place does not.
             changed asking => {
-                if (!self.asking) {
+                if (!self.asking && Question.asking == Asking.nothing) {
                     self.take-focus();
                 }
             }
@@ -1234,12 +1273,15 @@ export component SettingsPage inherits Rectangle {
             if root.tab == SectionView.storage: DataFolderSection {
                 shown: root.visible && !root.logs && root.tab == SectionView.storage;
             }
-            if root.tab == SectionView.storage && SettingsView.storage-here: StorageSection { }
+            if root.tab == SectionView.storage && SettingsView.storage-here: StorageSection {
+                shown: root.visible && !root.logs && root.tab == SectionView.storage;
+            }
             if root.tab == SectionView.storage && MainView.sandboxed: ExtraFoldersSection {
                 shown: root.visible && !root.logs && root.tab == SectionView.storage;
             }
 
             if root.tab == SectionView.updates: UpdatesSection {
+                shown: root.visible && !root.logs && root.tab == SectionView.updates;
                 hand-back => { root.keyboard-to-check = true; }
             }
             if root.tab == SectionView.updates: GroupTitle {

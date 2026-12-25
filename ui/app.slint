@@ -435,15 +435,16 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Stays as long as the sandbox is off, on every place, and has nothing to close it.
+            // Stays as long as the sandbox is off, or a game runs that was started without it, on
+            // every place, and has nothing to close it.
             off := Notice {
-                visible: SettingsView.sandbox-off && MainView.sandboxed;
+                visible: MainView.sandbox-line != "";
                 x: root.left-x;
                 y: Size.at(8, 10);
                 width: root.right-end - root.left-x;
                 ground: Theme.danger;
                 glyph: Glyphs.shield-slash;
-                text: "Sandbox off: the game can read and change all your files.";
+                text: MainView.sandbox-line;
             }
 
             // On a system without the sandbox, on every place: that the game can reach the

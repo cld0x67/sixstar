@@ -49,6 +49,10 @@ pub(super) struct Work {
     waiting: bool,
     /// A look is wanted once no game runs and the settings are open.
     look_wanted: bool,
+    /// The person asked for everything at once, and the update check they asked for asks the
+    /// repository as it begins: the check of the builds that comes with it asks no second time.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) asked_with_updates: bool,
     /// The person pressed INSTALL on the card before the repository answered: the download starts
     /// once its look offers a release.
     pending_take: bool,

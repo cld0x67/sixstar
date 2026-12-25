@@ -1335,7 +1335,7 @@ fn the_link_fixes_stand_on_play_saves_and_updates() {
                 let picture = opened.headless.picture(width, height);
                 save(&picture, name, (width, height));
                 assert!(
-                    !opened.has_glyph("larp: Up to date"),
+                    !opened.has_glyph("larp: Newest version"),
                     "{what}: up to date beside an offer or a download"
                 );
                 opened.text("1.3.1");

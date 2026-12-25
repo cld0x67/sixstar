@@ -136,7 +136,11 @@ impl Worker {
         let shows_times = match self.screen.page {
             Page::Main => self.screen.play_time.is_some(),
             Page::Logs => !self.screen.logs.games.is_empty(),
-            _ => false,
+            Page::Saves => !self.screen.saves.rows.is_empty() || !self.screen.saves.sets.is_empty(),
+            Page::Settings(section) => {
+                section.tab() == crate::ui::screen::Section::Updates && self.answered_at().is_some()
+            }
+            Page::Builds | Page::Mods => false,
         };
         shows_times.then(|| MINUTE.saturating_sub(self.shown_at.elapsed()))
     }

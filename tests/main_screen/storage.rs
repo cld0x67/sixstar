@@ -27,7 +27,7 @@ const ERROR: Rgb = [0xFE, 0xC4, 0xD7];
 
 /// The parts in the order the tab lists them.
 const PARTS: [&str; 6] = [
-    "larp",
+    "larp and saves",
     "Proton",
     "Windows folder",
     "Shader cache",
@@ -106,7 +106,7 @@ impl<'a> Bar<'a> {
             picture,
             row: rows[rows.len() / 2],
             // The parts' colours stand left of their names, under the bar's left end.
-            columns: row_text(opened, "larp").edges.left as usize - 24
+            columns: row_text(opened, PARTS[0]).edges.left as usize - 24
                 ..opened.text(total).edges.left as usize,
         }
     }
@@ -195,7 +195,7 @@ fn the_page_shows_the_six_parts_their_sizes_and_their_bar() {
             "{what}: the sizes end at {ends:?}"
         );
         // The builds stand under larp and above Proton.
-        let larp = row_text(&opened, "larp").edges;
+        let larp = row_text(&opened, PARTS[0]).edges;
         let proton = row_text(&opened, "Proton").edges;
         for build in ["Alpine v5", "Fast v1.2"] {
             let shown = opened.text(build).edges;

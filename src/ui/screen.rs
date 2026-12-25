@@ -22,6 +22,10 @@ pub struct Screen {
     pub stage: Stage,
     /// What the sandbox lets the game use.
     pub allowed: BTreeSet<Access>,
+    /// What the game under way was started with; `None` while none is.
+    pub given: Option<Given>,
+    /// Which places cannot be used because something is wrong, not because they wait.
+    pub faults: Faults,
     pub picture: Picture,
     /// The builds Play can start, on Play's cards, its build sheet and the Builds page.
     pub builds: Builds,
@@ -74,6 +78,8 @@ impl Default for Screen {
             exe: Slot::default(),
             stage: Stage::default(),
             allowed: BTreeSet::from([Access::Sound, Access::Controller]),
+            given: None,
+            faults: Faults::default(),
             picture: Picture::default(),
             builds: Builds::default(),
             saves: SavesPage::default(),
@@ -98,6 +104,63 @@ impl Default for Screen {
             changes: Box::default(),
         }
     }
+}
+
+impl Screen {
+    /// Whether the sandbox holds the game, by the switch and by the game under way.
+    pub(crate) fn fence(&self) -> Fence {
+        let off = self.more.advanced.sandbox_off;
+        match self.given.as_ref().map(|given| given.sandbox_off) {
+            Some(true) if !off => Fence::OnNext,
+            Some(false) if off => Fence::OffNext,
+            _ if off => Fence::Off,
+            _ => Fence::On,
+        }
+    }
+}
+
+/// Whether the sandbox holds the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fence {
+    On,
+    Off,
+    /// The switch is on, and the game under way was started without the sandbox.
+    OnNext,
+    /// The switch is off, and the game under way was started inside the sandbox.
+    OffNext,
+}
+
+/// What a game was started with of the switches that protect the person. A change made since does
+/// not reach that game.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Given {
+    pub sandbox_off: bool,
+    pub allowed: BTreeSet<Access>,
+    /// The extra folders, and whether the game may write to each.
+    pub extra: BTreeMap<PathBuf, bool>,
+}
+
+impl Given {
+    /// Whether the game can use `access`: without the sandbox nothing keeps it from it.
+    pub(crate) fn uses(&self, access: Access) -> bool {
+        self.sandbox_off || self.allowed.contains(&access)
+    }
+
+    /// Whether the game can write to the extra folder `path`; `None` for one it does not see.
+    pub(crate) fn writes(&self, path: &Path) -> Option<bool> {
+        if self.sandbox_off {
+            return Some(true);
+        }
+        self.extra.get(path).copied()
+    }
+}
+
+/// The places whose sentence tells of a fault: the settings or the data folder cannot be opened, or
+/// what the place keeps there cannot be read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Faults {
+    pub builds: bool,
+    pub mods: bool,
 }
 
 /// The question about settings changed in the game: each changed option and whether it can be

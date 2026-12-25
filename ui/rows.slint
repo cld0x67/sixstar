@@ -30,6 +30,8 @@ export component Row inherits Rectangle {
     in property <string> label;
     /// A second line, only for something the person typed or chose.
     in property <string> line;
+    /// The line is what the person waited for, which a screen reader is told.
+    in property <bool> tells;
     /// Why the row's value cannot be used, under its line.
     in property <string> problem;
     /// What the row is about, at its left end.
@@ -109,6 +111,7 @@ export component Row inherits Rectangle {
             text: root.line;
             font-size: root.line-size;
             line-height-factor: root.snug ? root.snug-factor : 17 / 15.6;
+            accessible-live-region: root.tells ? AccessibleLiveness.polite : AccessibleLiveness.off;
         }
 
         if root.problem != "": Line {
@@ -116,6 +119,7 @@ export component Row inherits Rectangle {
             font-size: root.line-size;
             line-height-factor: root.snug ? root.snug-factor : 17 / 15.6;
             color: Theme.error;
+            accessible-live-region: AccessibleLiveness.polite;
         }
     }
 

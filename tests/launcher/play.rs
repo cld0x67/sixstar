@@ -37,8 +37,7 @@ use crate::trees::{Kind, Trees};
 use crate::{FakeCheck, Home, Run, Setup as Parts};
 
 const R15: &str = "The game is already running. Stop it first.";
-const D9: &str = "The game is running from another SixStar window, Steam or Lutris. Close it there \
-                  first.";
+const D9: &str = "The game was started outside this window. Close the game first.";
 const G7: &str = "Stopped. Press Play to resume.";
 const A5: &str = "Game sound can't reach your speakers.";
 const B12: &str = "Your desktop can't restrict the game's window, so the game can read the \
@@ -934,7 +933,7 @@ fn cancel_stops_the_downloads_within_a_second_and_play_goes_on() {
     for (setup, sentence) in [
         (
             "offline",
-            "You're offline. First launch needs a 3\u{a0}MB download.",
+            "You're offline. The game needs a 3\u{a0}MB download first.",
         ),
         (
             "unreachable",
@@ -1015,7 +1014,7 @@ fn play_starts_the_game_and_stop_ends_it() {
         all: Some(200),
     };
     let shown = running(&mut run, making);
-    // The setup downloaded something, so this start compiles everything and says how long.
+    // Nobody has played in this data folder, so this start compiles everything and says how long.
     assert_eq!(
         now(&shown),
         (
@@ -1054,9 +1053,19 @@ fn play_starts_the_game_and_stop_ends_it() {
         "{settings_ini}"
     );
 
+    // This game keeps what it was started with, whatever the switches say since: the window says so
+    // beside them.
+    run.handle(Event::Allow(Access::Controller, false));
+    let shown = run.until("the controller switch off", |screen| {
+        !screen.allowed.contains(&Access::Controller)
+    });
+    let given = shown.given.expect("what the game was started with");
+    assert!(given.allowed.contains(&Access::Controller), "{given:?}");
+
     run.handle(Event::Stop);
     running(&mut run, Phase::Stopping);
-    run.until("stopped", |screen| screen.stage == Stage::Stopped);
+    let ended = run.until("stopped", |screen| screen.stage == Stage::Stopped);
+    assert_eq!(ended.given, None);
 }
 
 #[path = "../list/bench.rs"]

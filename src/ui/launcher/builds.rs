@@ -671,12 +671,26 @@ impl Worker {
         }
         match &self.job {
             #[cfg(target_os = "linux")]
-            Some(job) if job.kind == Kind::Winecfg => Some(words::WINECFG_OPEN.to_owned()),
+            Some(job) if job.kind == Kind::Winecfg && job.open => {
+                Some(words::WINECFG_OPEN.to_owned())
+            }
             #[cfg(target_os = "linux")]
-            Some(job) if job.kind == Kind::Reset => Some(words::WINDOWS_FOLDER.to_owned()),
+            Some(job) if matches!(job.kind, Kind::Reset | Kind::Winecfg) => {
+                Some(words::WINDOWS_FOLDER.to_owned())
+            }
             Some(_) => Some(words::BUILDS_WHILE_SETTING_UP.to_owned()),
             None => None,
         }
+    }
+
+    /// Whether [`Self::builds_unavailable`] tells of settings or a data folder that cannot be
+    /// opened. Those another launcher holds are only waited for.
+    pub(super) fn builds_fault(&self) -> bool {
+        self.state.is_none()
+            && self.state_problem.is_some()
+            && self.job.is_none()
+            && self.external_game.is_none()
+            && self.refused_at.is_none()
     }
 
     /// The data folder an install or removal under way writes into.

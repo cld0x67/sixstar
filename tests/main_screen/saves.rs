@@ -639,7 +639,7 @@ fn a_name_box_takes_the_whole_name_and_keeps_its_refusal_and_keys() {
 fn questions_stand_first_on_their_safe_answer_and_answer_with_the_button_pressed() {
     let mut screen = sets_page();
     screen.saves.question = Some(Box::new(SaveQuestion {
-        text: "Delete My Run? It holds 3.0 KB and was copied from Shared saves, 2 days ago. It was never played. This can't be undone.".into(),
+        text: "Delete My Run? It holds 3.0 KB and was copied from Shared saves, 2 days ago. This can't be undone.".into(),
         risky_text: "DELETE".into(),
         risky_name: "Delete".into(),
         card: "named:1".into(),
