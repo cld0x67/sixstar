@@ -145,12 +145,12 @@ fn what_is_here_is_what_the_fetch_goes_on_from() {
     edited("size", serde_json::json!(package.size + 1));
     assert_eq!(have(&data, &package), 0, "a source of another size");
     fs::write(&source, &kept).expect("put the source back");
-    fs::write(&work.join("download"), noise(11_000)).expect("write beyond the size");
+    fs::write(work.join("download"), noise(11_000)).expect("write beyond the size");
     assert_eq!(have(&data, &package), 0, "a file longer than the package");
     fs::remove_file(&source).expect("drop the source");
     assert_eq!(have(&data, &package), 0, "no source recorded");
 
-    fs::write(&work.join("download"), &file[..3000]).expect("write the kept bytes again");
+    fs::write(work.join("download"), &file[..3000]).expect("write the kept bytes again");
     fs::write(&source, &kept).expect("write the source again");
     assert_eq!(have(&data, &package), 3000);
     let folder = fetch_quick(&data, &package, server.door).expect("fetch the rest");
