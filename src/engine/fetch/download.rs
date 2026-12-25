@@ -514,6 +514,28 @@ struct Source {
     version: Option<FileVersion>,
 }
 
+impl Source {
+    /// The source an earlier call wrote down beside the download, when it can be read.
+    fn read(places: &Places) -> Option<Self> {
+        fs::read(&places.source)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Source>(&bytes).ok())
+    }
+
+    /// Whether the bytes of this source are the file `job` fetches, at `length` bytes on the
+    /// disk, so that the fetch goes on from them. Without a SHA-256 to prove the whole file, only
+    /// where the server can be asked to promise the rest is of the same one.
+    fn fits(&self, job: &Job<'_>, length: u64) -> bool {
+        self.sha256 == job.sha256
+            && self.size == job.size
+            && length <= job.size
+            && (job.sha256.is_some()
+                || (length < job.size
+                    && self.version.is_some()
+                    && job.addresses.contains(&self.address)))
+    }
+}
+
 /// The file as far as it was loaded.
 struct Part<'a> {
     job: &'a Job<'a>,
@@ -523,6 +545,21 @@ struct Part<'a> {
     source: Option<Source>,
     /// Whether it was put together from pieces that nobody promised to be of one file.
     pieced: bool,
+}
+
+/// The bytes of an earlier call's download that [`Part::open`] would go on from, without making or
+/// clearing any file.
+pub(super) fn kept(job: &Job<'_>, places: &Places) -> u64 {
+    let Ok(metadata) = fs::metadata(&places.download) else {
+        return 0;
+    };
+    if !metadata.is_file() {
+        return 0;
+    }
+    let length = metadata.len();
+    Source::read(places)
+        .filter(|source| source.fits(job, length))
+        .map_or(0, |_| length)
 }
 
 impl<'a> Part<'a> {
@@ -537,17 +574,8 @@ impl<'a> Part<'a> {
             .open(path)
             .map_err(failed)?;
         let length = file.metadata().map_err(failed)?.len();
-        let source = fs::read(&places.source)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Source>(&bytes).ok())
-            .filter(|source| source.sha256 == job.sha256 && source.size == job.size)
-            .filter(|source| {
-                job.sha256.is_some()
-                    || (length < job.size
-                        && source.version.is_some()
-                        && job.addresses.contains(&source.address))
-            });
-        let fits = source.is_some() && length <= job.size;
+        let source = Source::read(places).filter(|source| source.fits(job, length));
+        let fits = source.is_some();
         let mut part = Self {
             job,
             places,
