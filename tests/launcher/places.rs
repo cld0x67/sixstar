@@ -600,10 +600,7 @@ fn a_kept_interface_size_between_the_steps_shows_the_nearest_one() {
         let mut run = Run::start(&home, &FakeCheck::default());
         let shown = checked(&mut run);
         assert_eq!(
-            (
-                shown.more.window.interface_size,
-                shown.more.window.changed
-            ),
+            (shown.more.window.interface_size, shown.more.window.changed),
             (index, kept != 100),
             "{kept}"
         );

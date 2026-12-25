@@ -10,8 +10,7 @@ use crate::engine::fetch::Cancel;
 use crate::engine::launch::{self, Holder};
 use crate::engine::storage::{self, Clearable, Context, Measured, Part, Progress};
 use crate::ui::screen::{
-    Section, Stage, StorageBuild, StorageClear, StorageKind, StorageLine, StoragePage,
-    StoragePart,
+    Section, Stage, StorageBuild, StorageClear, StorageKind, StorageLine, StoragePage, StoragePart,
 };
 
 /// A count under way.

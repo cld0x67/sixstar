@@ -1,0 +1,309 @@
+//! Shows the Updates tab, a row for each thing that has a version, and turns what a person does on
+//! it into [`Event`]s.
+
+use std::rc::Rc;
+
+use slint::{ComponentHandle, SharedString};
+
+use super::pages::text;
+use super::screen::{
+    BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Event, LauncherAction, NewLauncher,
+    Offer, Offered, Screen, UpdateSettings,
+};
+use super::view::{printable, printable_lines, replace};
+use super::words;
+use crate::engine::update::LauncherOffer;
+use crate::markup::{LauncherOfferView, UpdateActView, UpdateKindView, UpdateRowView, UpdatesView};
+
+/// Shows the Updates tab of `screen`.
+pub(super) fn display(window: &super::AppWindow, screen: &Screen) {
+    let view = window.global::<UpdatesView<'_>>();
+    let updates = &screen.more.updates;
+    replace(&view.get_rows(), rows(screen), |model| view.set_rows(model));
+    view.set_news(printable_lines(updates.news.as_deref().unwrap_or("")).into());
+    view.set_alarming(updates.news.is_some() && !updates.current);
+    view.set_checking(updates.checking || screen.builds.checking);
+    view.set_checked(text(updates.checked.as_deref()));
+}
+
+/// SixStar, larp, Proton, then every other installed build in the order of the Builds page.
+fn rows(screen: &Screen) -> Vec<UpdateRowView> {
+    let updates = &screen.more.updates;
+    let offer = |what: Offered| updates.offers.iter().find(|offer| offer.what == what);
+    let mut rows = vec![launcher_row(updates)];
+    if updates.larp.is_some() || updates.larp_source.is_some() {
+        rows.push(larp_row(updates, offer(Offered::Larp)));
+    }
+    if let Some(version) = &updates.proton {
+        // The first build is the one SixStar tested, which is the one an offer renews.
+        let tested = screen
+            .more
+            .proton
+            .builds
+            .first()
+            .is_none_or(|build| build.name == *version);
+        rows.push(proton_row(
+            version,
+            tested,
+            updates.current,
+            offer(Offered::Proton),
+        ));
+    }
+    let builds = &screen.builds;
+    let busy = builds.busy || builds.unavailable.is_some();
+    rows.extend(
+        builds
+            .cards
+            .iter()
+            .enumerate()
+            .filter(|(_, card)| card.source == BuildSource::Maker && card.installed)
+            .map(|(index, card)| {
+                let consent = builds.consents.get(index).map_or("", String::as_str);
+                let current = updates.current_builds.contains(&card.id);
+                build_row(card, consent, current, !busy)
+            }),
+    );
+    rows
+}
+
+fn launcher_row(updates: &UpdateSettings) -> UpdateRowView {
+    let mut row = UpdateRowView {
+        kind: UpdateKindView::Launcher,
+        name: "SixStar".into(),
+        from: shown_version(&updates.launcher),
+        current: updates.current && updates.new_launcher.is_none(),
+        enabled: true,
+        ..UpdateRowView::default()
+    };
+    let Some(NewLauncher {
+        version,
+        news,
+        line,
+        failed,
+        action,
+        enabled,
+    }) = &updates.new_launcher
+    else {
+        return row;
+    };
+    row.to = version
+        .as_deref()
+        .map_or_else(SharedString::new, shown_version);
+    row.enabled = *enabled;
+    let mut lines = vec![news.as_str()];
+    if *failed {
+        row.problem = text(line.as_deref());
+    } else {
+        lines.extend(line.as_deref());
+    }
+    lines.retain(|line| !line.is_empty());
+    row.line = printable_lines(&lines.join("\n")).into();
+    match action {
+        LauncherAction::None => {}
+        LauncherAction::Get(offer) => {
+            row.act = UpdateActView::Get;
+            row.action = words::build_install(true, Some(offer.size)).into();
+            row.action_name = printable(&words::update_name("SixStar", &offer.version)).into();
+            row.offer = offer_view(offer);
+        }
+        LauncherAction::Cancel => {
+            row.act = UpdateActView::Cancel;
+            row.action_name = words::cancel_name("SixStar").into();
+        }
+        LauncherAction::Relaunch => {
+            row.act = UpdateActView::Relaunch;
+            row.action = words::RELAUNCH.into();
+            row.action_name = words::RELAUNCH_NAME.into();
+        }
+    }
+    row
+}
+
+fn larp_row(updates: &UpdateSettings, offer: Option<&Offer>) -> UpdateRowView {
+    let mut row = UpdateRowView {
+        kind: UpdateKindView::Larp,
+        name: "larp".into(),
+        note: text(updates.larp_source.as_deref()),
+        from: updates
+            .larp
+            .as_deref()
+            .map_or_else(|| words::NOT_INSTALLED.into(), shown_version),
+        current: updates.larp_current && offer.is_none(),
+        ..UpdateRowView::default()
+    };
+    if updates.larp_damaged {
+        row.problem = words::LARP_DAMAGED.into();
+    }
+    if let Some(offer) = offer {
+        // A first download has no version to come from, and a changed file comes under its own.
+        if updates.larp.is_none() {
+            row.from = shown_version(&offer.version);
+        } else if updates.larp.as_deref() != Some(offer.version.as_str()) {
+            row.to = shown_version(&offer.version);
+        }
+        offered(&mut row, offer, updates.larp.is_some());
+    }
+    row
+}
+
+fn proton_row(version: &str, tested: bool, current: bool, offer: Option<&Offer>) -> UpdateRowView {
+    let mut row = UpdateRowView {
+        kind: UpdateKindView::Proton,
+        name: "Proton".into(),
+        from: shown_version(version),
+        current: current && tested && offer.is_none(),
+        ..UpdateRowView::default()
+    };
+    if let Some(offer) = offer {
+        offered(&mut row, offer, true);
+        // The person plays with a Proton of their own, which this one does not replace.
+        if tested {
+            row.to = shown_version(&offer.version);
+        } else {
+            row.line = printable(&words::other_proton(&offer.version)).into();
+        }
+    }
+    row
+}
+
+/// Puts what `offer` brings into its row; `update`: something is installed that it replaces.
+fn offered(row: &mut UpdateRowView, offer: &Offer, update: bool) {
+    let name = row.name.as_str();
+    row.enabled = true;
+    row.version = offer.version.as_str().into();
+    if let Some(problem) = &offer.problem {
+        row.problem = printable(problem).into();
+    }
+    if offer.waits {
+        row.line = words::OFFER_WAITS.into();
+    } else {
+        row.line = printable(&offer.notes).into();
+        if offer.cancels {
+            row.act = UpdateActView::Cancel;
+            row.action_name = words::cancel_name(name).into();
+        } else {
+            row.act = UpdateActView::Get;
+            row.action = words::build_install(update, Some(offer.size)).into();
+            row.action_name = printable(&words::update_name(name, &offer.version)).into();
+        }
+    }
+}
+
+fn build_row(card: &BuildCard, consent: &str, current: bool, free: bool) -> UpdateRowView {
+    let mut row = UpdateRowView {
+        kind: UpdateKindView::Build,
+        name: printable(&card.name).into(),
+        from: card
+            .version
+            .as_deref()
+            .map_or_else(SharedString::new, shown_version),
+        problem: text(card.problem.as_deref()),
+        current,
+        consent: consent.into(),
+        ask_first: card.ask_first,
+        enabled: free,
+        ..UpdateRowView::default()
+    };
+    if let BuildRef::Id(id) = &card.id {
+        row.id = id.as_str().into();
+    }
+    match card.work {
+        Some(work @ (BuildWork::Starting | BuildWork::Installing(_))) => {
+            row.line = words::build_work(work).into();
+            row.act = UpdateActView::Cancel;
+            row.action_name = printable(&words::cancel_name(&card.name)).into();
+            row.enabled = true;
+        }
+        Some(BuildWork::Removing) => row.line = words::build_work(BuildWork::Removing).into(),
+        // The title's spinner says that its maker is asked.
+        Some(BuildWork::LookingUp) | None => {}
+    }
+    if row.act == UpdateActView::None
+        && card.work.is_none_or(|work| work == BuildWork::LookingUp)
+        && let Some(BuildOffer {
+            version,
+            size,
+            repair,
+            changed,
+        }) = &card.offer
+    {
+        row.act = UpdateActView::Get;
+        row.action = words::build_install(!repair, Some(*size)).into();
+        row.action_name = printable(&words::build_install_name(!repair, &card.name)).into();
+        if *repair {
+            row.problem = words::FILES_DAMAGED.into();
+        } else if *changed {
+            row.line = words::FILE_CHANGED.into();
+        } else {
+            row.to = shown_version(version);
+        }
+    }
+    row
+}
+
+/// A version as the rows show it: larp and the builds' makers write "v1.3.0" for 1.3.0.
+fn shown_version(version: &str) -> SharedString {
+    let bare = version
+        .strip_prefix('v')
+        .filter(|bare| bare.starts_with(|first: char| first.is_ascii_digit()));
+    printable(bare.unwrap_or(version)).into()
+}
+
+fn offer_view(offer: &LauncherOffer) -> LauncherOfferView {
+    LauncherOfferView {
+        serial: offer.serial.to_string().into(),
+        version: offer.version.as_str().into(),
+        size: offer.size.to_string().into(),
+        sha256: offer.sha256.to_string().into(),
+    }
+}
+
+/// The offer a pressed button was drawn for, as [`offer_view`] handed it over.
+fn pressed_offer(view: &LauncherOfferView) -> Option<LauncherOffer> {
+    Some(LauncherOffer {
+        serial: view.serial.parse().ok()?,
+        version: view.version.to_string(),
+        size: view.size.parse().ok()?,
+        sha256: view.sha256.parse().ok()?,
+    })
+}
+
+/// Calls `report` for everything a person does on the Updates tab. The builds' own buttons report
+/// as those of the Builds page do.
+pub(super) fn on_event(window: &super::AppWindow, report: &Rc<dyn Fn(Event)>) {
+    let view = window.global::<UpdatesView<'_>>();
+    view.on_check({
+        let report = Rc::clone(report);
+        move || report(Event::CheckUpdates)
+    });
+    view.on_take({
+        let report = Rc::clone(report);
+        move |larp, version| {
+            let what = if larp { Offered::Larp } else { Offered::Proton };
+            report(Event::TakeOffer(what, version.to_string()));
+        }
+    });
+    view.on_get_launcher({
+        let report = Rc::clone(report);
+        move |offer| {
+            if let Some(offer) = pressed_offer(&offer) {
+                report(Event::GetLauncher(offer));
+            }
+        }
+    });
+    view.on_cancel_launcher({
+        let report = Rc::clone(report);
+        move || report(Event::CancelLauncher)
+    });
+    view.on_relaunch({
+        let report = Rc::clone(report);
+        let window = window.as_weak();
+        move || {
+            // What was typed is handed over before the launcher decides whether the window can go.
+            if let Some(window) = window.upgrade() {
+                window.leave_for_close();
+            }
+            report(Event::Relaunch);
+        }
+    });
+}

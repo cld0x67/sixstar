@@ -40,7 +40,14 @@ pub(super) fn display(window: &super::AppWindow, screen: &Screen) {
             .map_or_else(|| "Official".to_owned(), words::larp_source_name)
             .into(),
     );
-    view.set_source_line(printable(&settings.line).into());
+    // Without a link the line is what the shield means; with one it says how that larp stands.
+    let (tip, line) = if settings.repository.is_some() {
+        (words::LINK_BUILD_LINE, settings.line.as_str())
+    } else {
+        (settings.line.as_str(), "")
+    };
+    view.set_source_tip(printable(tip).into());
+    view.set_source_line(printable(line).into());
     view.set_source_problem(saved(Spot::LarpSource, settings.problem.as_deref()).into());
     view.set_has_link(settings.repository.is_some());
     let rows: Vec<SourceRowView> = settings

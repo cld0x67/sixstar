@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use crate::engine::fetch::{self, Cancel};
 use crate::engine::list::{Fault, Refused};
@@ -23,6 +24,8 @@ pub(super) struct News {
     checked: Option<Checked>,
     /// A list was taken since the start: the kept one refused then counts no more.
     list_taken: bool,
+    /// When the last of those lists came.
+    list_taken_at: Option<SystemTime>,
     /// The offers the person took while a game ran, by version.
     waiting: Vec<(Offered, String)>,
     /// The offer whose yes could not be saved.
@@ -90,6 +93,7 @@ impl Worker {
                 self.news.checking = false;
                 if matches!(checked, Checked::New(_)) {
                     self.news.list_taken = true;
+                    self.news.list_taken_at = Some((self.parts.clock)());
                     self.launcher_offer_changed();
                     self.versions_changed();
                 }
@@ -221,7 +225,6 @@ impl Worker {
                 };
                 Some(screen::Offer {
                     what,
-                    sentence: words::offer(what, &version),
                     notes,
                     size,
                     waits: self
@@ -245,14 +248,15 @@ impl Worker {
         let updates = self.updates.clone()?;
         let Some(offer) = self.launcher_offer(&updates) else {
             return updates.launcher_without_file().map(|version| NewLauncher {
-                sentence: words::no_launcher_file(&version),
+                version: Some(version),
+                news: words::NO_LAUNCHER_FILE.to_owned(),
                 line: None,
                 failed: false,
                 action: LauncherAction::None,
                 enabled: true,
             });
         };
-        let sentence = words::new_launcher(&offer.version, &news_of(&updates, &offer.version));
+        let news = news_of(&updates, &offer.version);
         let version = offer.version.clone();
         let waits = self.settings_refusal().or_else(|| {
             self.clear_underway()
@@ -271,16 +275,12 @@ impl Worker {
                 .map(|(_, ended)| ended),
         ) {
             (Some(download), _) => (
-                Some(words::getting_launcher(&download.version, download.percent)),
+                Some(words::getting_launcher(download.percent)),
                 false,
                 LauncherAction::Cancel,
             ),
             (None, Some(Ended::Saved(folder))) => (
-                Some(words::launcher_saved(
-                    &version,
-                    folder,
-                    self.parts.home.as_deref(),
-                )),
+                Some(words::launcher_saved(folder, self.parts.home.as_deref())),
                 false,
                 LauncherAction::None,
             ),
@@ -289,7 +289,8 @@ impl Worker {
             (None, None) => (None, false, get),
         };
         Some(NewLauncher {
-            sentence,
+            version: Some(version),
+            news,
             line,
             failed,
             action,
@@ -320,8 +321,28 @@ impl Worker {
         })
     }
 
-    /// The Updates page's sentences: what stands about the list in use, then how the last or the
-    /// running check went.
+    /// When a host last answered a check, while no later check failed.
+    pub(super) fn answered_at(&self) -> Option<SystemTime> {
+        match self.news.checked {
+            Some(Checked::UpToDate { at }) => Some(at),
+            Some(Checked::New(_)) => self.news.list_taken_at,
+            Some(Checked::Refused(_) | Checked::NoAnswer { .. } | Checked::AfterTheGame) | None => {
+                None
+            }
+        }
+    }
+
+    /// Whether what the page offers nothing newer for is the newest there is.
+    pub(super) fn offers_count(&self) -> bool {
+        self.answered_at().is_some() && self.kept_refused().is_none() && self.stale().is_none()
+    }
+
+    pub(super) fn checking_updates(&self) -> bool {
+        self.news.checking
+    }
+
+    /// The Updates page's sentences: what stands about the list in use, then what the last check
+    /// brought or why it failed.
     pub(super) fn update_news(&self) -> Option<String> {
         let unknown = self.updates.as_ref().is_some_and(|updates| {
             updates.with_lists(|lists| {
@@ -331,22 +352,9 @@ impl Worker {
                 })
             })
         });
-        let outcome = if self.news.checking {
-            Some(words::CHECKING_UPDATES.to_owned())
-        } else {
-            // Whatever the page offers counts, the link's larp too: no "all up to date" stands
-            // above an offer or while its download runs.
-            let waiting =
-                !self.source_offers(self.offers_shown()).is_empty() || self.own.notice.is_some();
-            self.news.checked.as_ref().and_then(|checked| {
-                words::checked(
-                    checked,
-                    waiting,
-                    self.more.daily_update_check,
-                    (self.parts.clock)(),
-                )
-            })
-        };
+        let checked = self.news.checked.as_ref().filter(|_| !self.news.checking);
+        let outcome =
+            checked.and_then(|checked| words::checked(checked, self.more.daily_update_check));
         let mut lines: Vec<String> = [
             self.kept_refused().map(str::to_owned),
             self.stale(),
@@ -360,8 +368,7 @@ impl Worker {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    /// The sentence beside Play about updates, once nothing else has one there. A newer launcher
-    /// says there what its notice on the page says.
+    /// The sentence beside Play about updates, once nothing else has one there.
     #[cfg(any(target_os = "linux", windows))]
     pub(super) fn update_advice(&self) -> Option<String> {
         let needs_newer = matches!(

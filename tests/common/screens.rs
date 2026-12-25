@@ -12,9 +12,9 @@ use sixstar::ui::{
     AdvancedSettings, CrashNews, ExtraFolder, FolderSettings, Game, Getting, GraphicsSettings,
     Group, LastGame, LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture,
     Platform, PlayTime, Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Recommended,
-    Report, ReportState, ReportView, Running, Screen, Section, Slot, SourceKind, SourceRow, SourceSettings, Stage,
-    SteamLine, SteamPage, Step, StorageBuild, StorageKind, StorageLine, StoragePage, StoragePart,
-    UpdateSettings, WindowSettings,
+    Report, ReportState, ReportView, Running, Screen, Section, Slot, SourceKind, SourceRow,
+    SourceSettings, Stage, SteamLine, SteamPage, Step, StorageBuild, StorageKind, StorageLine,
+    StoragePage, StoragePart, UpdateSettings, WindowSettings,
 };
 
 /// Any well-formed key: a list read as the built-in one is not checked against it.
@@ -219,8 +219,7 @@ pub(crate) fn offered() -> Screen {
     screen.more.updates.offers = vec![Offer {
         what: Offered::Larp,
         version: "v1.4.0".into(),
-        sentence: "A new version of larp (official) is available (v1.4.0)! Install update?".into(),
-        notes: "All shaders compile again on next launch (10-30min).".into(),
+        notes: "All shaders compile again on the next start, for 10 to 30 minutes.".into(),
         size: 2_900_000_000,
         waits: false,
         cancels: false,
@@ -308,7 +307,7 @@ pub(crate) fn sources_sample() -> SourceSettings {
     );
     let hosts = row(
         SourceKind::Hosts,
-        "List hosts",
+        "Update hosts",
         &["https://list.example/sixstar/list/"],
     );
     let rows = if Platform::THIS == Platform::Linux {
@@ -409,8 +408,10 @@ pub(crate) fn settings(section: Section) -> Screen {
             updates: UpdateSettings {
                 launcher: "0.1.0".into(),
                 larp: Some("1.3.0".into()),
+                larp_current: true,
                 proton: Some("9.0".into()),
-                news: Some("You're all up to date. Last checked today at 14:02.".into()),
+                checked: Some("Checked 2 hours ago".into()),
+                current: true,
                 daily: false,
                 changed: true,
                 ..UpdateSettings::default()

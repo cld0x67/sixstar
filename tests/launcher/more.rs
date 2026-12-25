@@ -15,11 +15,11 @@ use crate::{FakeCheck, Home, Run, Setup};
 
 const D1: &str = "The data folder needs a full path, starting with /. Change it in Settings.";
 const D2: &str = "The data folder is a file. Choose a different one in Settings.";
-const D3: &str = "The data folder can't be in or around the game folder. Choose a different one in Settings.";
+const D3: &str =
+    "The data folder can't be in or around the game folder. Choose a different one in Settings.";
 const D4: &str = "The data folder can't overlap SixStar's settings folder. Choose a different one \
                   in Settings.";
-const D5: &str =
-    "No permission to write to the data folder. Choose a different one in Settings.";
+const D5: &str = "No permission to write to the data folder. Choose a different one in Settings.";
 const D6: &str = "Can't open the data folder. Choose a different one in Settings.";
 const D11: &str = "Couldn't save changes.";
 const EXTRA_FOLDER_TO_FIX: &str = "An extra folder needs fixing in Settings.";
@@ -84,7 +84,7 @@ fn change_judges_the_new_data_folder_and_the_next_start_uses_it() {
         asked.recv().expect("the portal was asked"),
         Asked {
             method: "OpenFile".to_owned(),
-            title: "Data folder".to_owned(),
+            title: "Data folder (existing files stay in the old one)".to_owned(),
             directory: true,
             current_folder: Some([home.root.as_os_str().as_encoded_bytes(), b"\0"].concat()),
             current_name: None,
@@ -166,7 +166,7 @@ fn a_data_folder_refused_at_the_start_says_why_on_its_page_and_can_be_changed_th
     // A path that is not a full one gives the desktop no folder to start in.
     assert_eq!(
         asked.recv().expect("the portal was asked"),
-        folder_asked("Data folder", None)
+        folder_asked("Data folder (existing files stay in the old one)", None)
     );
     assert_eq!(shown.stage, Stage::Ready);
     assert_eq!(shown.more.folders.data_folder_problem, None);

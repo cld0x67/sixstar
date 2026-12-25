@@ -1,0 +1,349 @@
+// The rows of the Updates tab: each thing that has a version, the newer one beside it, and the
+// button that brings it.
+
+import { Size, Theme } from "theme.slint";
+import { Asking, Control, FilledButton, Hairline, Question } from "controls.slint";
+import { Glyph, Glyphs, Spinner } from "glyphs.slint";
+import { IconButton, StateGlyph } from "pieces.slint";
+import { BuildsView } from "builds.slint";
+import { Label, Line } from "rows.slint";
+
+/// The newer launcher a button is drawn for, which its click hands back.
+export struct LauncherOfferView {
+    serial: string,
+    version: string,
+    size: string,
+    sha256: string,
+}
+
+/// What a row is about.
+export enum UpdateKindView { launcher, larp, proton, build }
+
+/// What the button of a row does.
+export enum UpdateActView { none, get, cancel, relaunch }
+
+/// One thing that has a version.
+export struct UpdateRowView {
+    kind: UpdateKindView,
+    name: string,
+    /// The repository larp comes from while a link of the person's is set.
+    note: string,
+    /// The version in use, and the newer one on offer; empty without one.
+    from: string,
+    to: string,
+    /// What else to know before taking it, or how far its download is.
+    line: string,
+    /// Why the last try failed, or what is wrong with the version in use.
+    problem: string,
+    /// Nobody offers a newer one, as far as the last answer goes.
+    current: bool,
+    act: UpdateActView,
+    /// The button's word, and what a screen reader calls it.
+    action: string,
+    action-name: string,
+    enabled: bool,
+    /// The version of an offer of larp or Proton, as its click names it.
+    version: string,
+    offer: LauncherOfferView,
+    /// The build's id, the consent its row showed, and whether installing it asks first.
+    id: string,
+    consent: string,
+    ask-first: bool,
+}
+
+export global UpdatesView {
+    in property <[UpdateRowView]> rows;
+    /// What the person has to know of the last check or of the list in use, a sentence a line.
+    in property <string> news;
+    /// The news says that something is wrong.
+    in property <bool> alarming;
+    in property <bool> checking;
+    /// How long ago the hosts last answered; empty before that and once a later check failed.
+    in property <string> checked;
+
+    callback check();
+    callback take(larp: bool, version: string);
+    callback get-launcher(offer: LauncherOfferView);
+    callback cancel-launcher();
+    callback relaunch();
+
+    /// Asks for everything the rows show: the update hosts, and the makers of the builds.
+    public function check-all() {
+        self.check();
+        if (BuildsView.checkable && BuildsView.unavailable == "" && !BuildsView.checking) {
+            BuildsView.check();
+        }
+    }
+}
+
+/// The button in the tab's title that looks for updates, after how long ago it last did.
+export component CheckButton inherits HorizontalLayout {
+    /// Hands the keyboard to the button.
+    in property <bool> wanted;
+
+    callback came();
+
+    spacing: 4 * Size.px;
+
+    Text {
+        text: UpdatesView.checking ? "Checking…" : UpdatesView.checked;
+        color: Theme.body;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+        accessible-live-region: AccessibleLiveness.polite;
+    }
+
+    Rectangle {
+        width: 32 * Size.px;
+
+        IconButton {
+            glyph: UpdatesView.checking ? "" : Glyphs.refresh;
+            name: "Check for updates";
+            wanted: root.wanted;
+            came => {
+                root.came();
+            }
+            activated => {
+                UpdatesView.check-all();
+            }
+        }
+
+        if UpdatesView.checking: Spinner {
+            name: "Checking for updates";
+        }
+    }
+}
+
+component UpdateRow inherits Rectangle {
+    in property <UpdateRowView> item;
+    /// Where the versions of all rows begin.
+    in property <length> version-x;
+    private property <UpdateActView> act: self.item.act;
+    private property <bool> asking: Question.asking == Asking.install-build
+        && !Question.build-official && Question.build-id == self.item.id;
+    private property <length> line-height: Size.at(38, 44);
+    private property <length> act-width: words.visible ? words.width
+        : self.act == UpdateActView.cancel || self.item.current ? 32 * Size.px : 0px;
+    /// The keyboard is on the row's button, and is to go to the one that takes its place.
+    private property <bool> held;
+    private property <bool> pass;
+
+    /// The row has no button any more while the keyboard was on it.
+    callback hand-back();
+
+    changed act => {
+        if (self.held) {
+            self.held = false;
+            if (self.act == UpdateActView.none) {
+                root.hand-back();
+            } else if (self.act == UpdateActView.cancel) {
+                self.pass = true;
+            } else {
+                words.take-focus();
+            }
+        }
+    }
+    // The answer gives the keyboard back here.
+    changed asking => {
+        if (!self.asking && Question.asking == Asking.nothing
+            && self.item.kind == UpdateKindView.build && words.visible) {
+            words.take-focus();
+        }
+    }
+
+    height: self.line-height
+        + (under.preferred-height > 0px ? under.preferred-height + 9 * Size.px : 0px);
+
+    function act-now() {
+        if (self.item.kind == UpdateKindView.launcher) {
+            if (self.act == UpdateActView.get) {
+                UpdatesView.get-launcher(self.item.offer);
+            } else if (self.act == UpdateActView.cancel) {
+                UpdatesView.cancel-launcher();
+            } else {
+                UpdatesView.relaunch();
+            }
+        } else if (self.item.kind != UpdateKindView.build) {
+            UpdatesView.take(self.item.kind == UpdateKindView.larp, self.item.version);
+        } else if (self.act == UpdateActView.cancel) {
+            BuildsView.cancel();
+        } else if (self.item.ask-first) {
+            Question.build-official = false;
+            Question.build-id = self.item.id;
+            Question.build-name = self.item.name;
+            Question.build-consent = self.item.consent;
+            Question.ask(Asking.install-build);
+        } else {
+            BuildsView.install(false, self.item.id, self.item.consent, false);
+        }
+    }
+
+    Label {
+        x: 0;
+        y: 0;
+        width: root.version-x - 10 * Size.px;
+        height: root.line-height;
+        text: root.item.name;
+        wrap: no-wrap;
+        overflow: elide;
+    }
+
+    HorizontalLayout {
+        x: root.version-x;
+        y: 0;
+        width: max(0px, parent.width - self.x
+            - (root.act-width > 0px ? root.act-width + 12 * Size.px : 0px));
+        height: root.line-height;
+        spacing: 9 * Size.px;
+
+        // The version in use gives way first: the new one is what the button is about.
+        Text {
+            min-width: min(self.preferred-width, 34 * Size.px);
+            horizontal-stretch: root.item.to == "" ? 1 : 0;
+            text: root.item.from;
+            color: root.item.to == "" ? Theme.white : Theme.body;
+            font-size: Size.at(14, 15);
+            font-weight: root.item.to == "" ? 500 : 400;
+            letter-spacing: Theme.dashes(self.text);
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.item.to != "": Rectangle {
+            width: 13 * Size.px;
+            accessible-role: image;
+            accessible-label: "to";
+
+            Glyph {
+                size: 13 * Size.px;
+                path: Glyphs.arrow;
+                tint: Theme.pink;
+            }
+        }
+
+        if root.item.to != "": Text {
+            horizontal-stretch: 1;
+            text: root.item.to;
+            color: Theme.white;
+            font-size: Size.at(14, 15);
+            font-weight: 600;
+            letter-spacing: Theme.dashes(self.text);
+            vertical-alignment: center;
+        }
+    }
+
+    words := FilledButton {
+        visible: root.act == UpdateActView.get || root.act == UpdateActView.relaunch;
+        x: parent.width - self.width;
+        y: round((root.line-height - self.height) / (2 * Size.px)) * Size.px;
+        text: root.item.action;
+        name: root.item.action-name;
+        enabled: self.visible && root.item.enabled;
+        came => {
+            root.held = true;
+        }
+        keyboard-left => {
+            root.held = false;
+        }
+        activated => {
+            root.act-now();
+        }
+    }
+
+    if root.act == UpdateActView.cancel: IconButton {
+        x: parent.width - self.width;
+        y: round((root.line-height - self.height) / (2 * Size.px)) * Size.px;
+        glyph: Glyphs.close;
+        name: root.item.action-name;
+        enabled: root.item.enabled;
+        wanted: root.pass;
+        came => {
+            root.pass = false;
+            root.held = true;
+        }
+        keyboard-left => {
+            root.held = false;
+        }
+        activated => {
+            root.act-now();
+        }
+    }
+
+    if root.item.current && root.act == UpdateActView.none: StateGlyph {
+        x: parent.width - self.width - 8 * Size.px;
+        y: (root.line-height - self.height) / 2;
+        glyph: Glyphs.check;
+        name: root.item.name + " is up to date";
+        tip: "Up to date";
+    }
+
+    under := VerticalLayout {
+        x: root.version-x;
+        y: root.line-height - 3 * Size.px;
+        width: parent.width - self.x;
+        height: self.preferred-height;
+        spacing: 2 * Size.px;
+
+        if root.item.note != "": Line {
+            text: root.item.note;
+            wrap: char-wrap;
+        }
+
+        if root.item.line != "": Line {
+            text: root.item.line;
+            accessible-live-region: AccessibleLiveness.polite;
+        }
+
+        if root.item.problem != "": Line {
+            text: root.item.problem;
+            color: Theme.error;
+        }
+    }
+
+    Hairline {
+        y: parent.height - self.height;
+        strength: 18%;
+    }
+}
+
+/// What the last check has to say, and the rows.
+export component UpdateRows inherits VerticalLayout {
+    /// The keyboard needs a place: the button it was on is gone.
+    callback hand-back();
+
+    if UpdatesView.news != "": Rectangle {
+        height: news.preferred-height + 16 * Size.px;
+
+        if UpdatesView.alarming: Glyph {
+            x: 1 * Size.px;
+            y: news.y + 1 * Size.px;
+            path: Glyphs.alert;
+            tint: Theme.error;
+        }
+
+        news := Line {
+            x: UpdatesView.alarming ? 25 * Size.px : 0px;
+            y: 9 * Size.px;
+            width: parent.width - self.x;
+            height: self.preferred-height;
+            text: UpdatesView.news;
+            color: Theme.white;
+            font-size: Size.at(13, 14);
+            accessible-live-region: AccessibleLiveness.polite;
+        }
+
+        Hairline {
+            y: parent.height - self.height;
+            strength: 18%;
+        }
+    }
+
+    for row in UpdatesView.rows: UpdateRow {
+        item: row;
+        version-x: Size.at(100, 132);
+        hand-back => {
+            root.hand-back();
+        }
+    }
+}

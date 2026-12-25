@@ -439,6 +439,8 @@ export component Field inherits Rectangle {
     in property <string> name;
     /// What stands in the box when it is made.
     in property <string> initial: "";
+    /// What to type, shown while the box is empty.
+    in property <string> hint;
     out property <string> text: input.text;
 
     callback accepted();
@@ -457,6 +459,19 @@ export component Field inherits Rectangle {
     // Around the box to type in, so that it sees the pointer over it too.
     hover := TouchArea {
         mouse-cursor: MouseCursor.text;
+
+        if input.text == "" && root.hint != "": Text {
+            x: 8 * Size.px;
+            width: parent.width - 2 * self.x;
+            height: parent.height;
+            text: root.hint;
+            color: Theme.muted;
+            font-size: 14 * Size.px;
+            letter-spacing: Theme.dashes(self.text);
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
 
         input := TextBox {
             x: 8 * Size.px;

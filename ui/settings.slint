@@ -5,10 +5,11 @@ import {
     SelectedBar, TextBox, TextButton
 } from "controls.slint";
 import { Glyph, Glyphs } from "glyphs.slint";
-import { SectionTitle } from "pieces.slint";
+import { IconButton, SectionTitle } from "pieces.slint";
 import { MainView } from "main-view.slint";
 import { BuildsView, Scroller } from "builds.slint";
 import { SourcesSection, SourcesView } from "sources.slint";
+import { CheckButton, UpdateRows } from "updates.slint";
 import { GraphicsRowView, GraphicsSection, PresetFormKind, SettingGroupView } from "graphics.slint";
 import { LogsPage } from "logs.slint";
 import { StorageSection, StorageView } from "storage.slint";
@@ -54,17 +55,10 @@ export struct FolderView {
 
 /// One saved variable entry of the Proton page, with the line that says what the start does with it.
 export struct VariableView {
-    text: string,
+    name: string,
+    value: string,
     line: string,
     dimmed: bool,
-}
-
-/// The newer launcher the Download button is drawn for, which its click hands back.
-export struct LauncherOfferView {
-    serial: string,
-    version: string,
-    size: string,
-    sha256: string,
 }
 
 export global SettingsView {
@@ -94,7 +88,7 @@ export global SettingsView {
     /// Each entry, its quiet line and whether it is dimmed.
     in property <[VariableView]> variables;
     in property <bool> proton-changed;
-    /// Why OPEN WINECFG and RESET can't be used now; empty while they can.
+    /// Why winecfg and the reset can't be used now; empty while they can.
     in property <string> tools-unavailable;
     /// What the last reset of the Windows folder kept.
     in property <string> reset-done;
@@ -115,27 +109,8 @@ export global SettingsView {
     in property <FolderBoxView> typing;
     in property <string> typing-note;
 
+    /// At the bottom of the rail.
     in property <string> launcher-version;
-    in property <string> larp-version;
-    /// Where the larp comes from while a repository link is set, beside its version.
-    in property <string> larp-source;
-    in property <string> proton-version;
-    in property <string> update-news;
-    /// A newer version of the launcher; empty without one.
-    in property <string> new-launcher;
-    /// How far its download is, or how it ended, and whether it failed.
-    in property <string> new-launcher-line;
-    in property <bool> new-launcher-failed;
-    /// Its button and what a screen reader calls it; empty where there is none.
-    in property <string> new-launcher-action;
-    in property <string> new-launcher-name;
-    in property <LauncherOfferView> new-launcher-offer;
-    /// The button stops the download instead of starting it.
-    in property <bool> new-launcher-cancels;
-    /// The button starts the new version that already replaced this program's file.
-    in property <bool> new-launcher-relaunches;
-    /// The button takes a click: Relaunch waits, dimmed, while a game runs or gets ready.
-    in property <bool> new-launcher-enabled: true;
     in property <bool> daily;
     in property <bool> updates-changed;
     /// The Sources page holds a link, an address or a host of the person's.
@@ -214,10 +189,6 @@ export global SettingsView {
     callback stop-typing-folder(folder: FolderBoxView);
     callback extra-writable(index: int, on: bool);
     callback remove-extra-folder(index: int);
-    callback check-updates();
-    callback get-launcher(offer: LauncherOfferView);
-    callback cancel-launcher();
-    callback relaunch();
     callback daily-check(on: bool);
     /// The person confirmed the lists switch: `true` only after the question.
     callback lists-off-asked(off: bool);
@@ -337,10 +308,10 @@ component VariableForm inherits FocusScope {
         height: 26 * Size.px;
         spacing: 10 * Size.px;
 
-        //the names a screen reader says for the two fields and the button.
         name := Field {
             horizontal-stretch: 3;
             name: "Variable name";
+            hint: "NAME";
             accepted => {
                 value.focus-it();
             }
@@ -352,6 +323,7 @@ component VariableForm inherits FocusScope {
         value := Field {
             horizontal-stretch: 2;
             name: "Variable value";
+            hint: "value";
             accepted => {
                 Press.by-pointer = false;
                 root.add();
@@ -361,7 +333,6 @@ component VariableForm inherits FocusScope {
             }
         }
 
-        //ADD; CANCEL is the getting panel's.
         TextButton {
             text: "ADD";
             name: "Add";
@@ -370,9 +341,10 @@ component VariableForm inherits FocusScope {
             }
         }
 
-        TextButton {
-            text: "CANCEL";
+        IconButton {
+            glyph: Glyphs.close;
             name: "Cancel";
+            height: parent.height;
             activated => {
                 root.close();
             }
@@ -497,11 +469,74 @@ component NavRow inherits Control {
     }
 }
 
-/// The controls of the Proton section, top to bottom.
-component ProtonSection inherits VerticalLayout {
-    private property <length> row-height: Size.at(40, 47);
-    private property <length> arrow-size: Size.at(26, 28);
+/// The title of a group whose rows the person adds, with the button that adds one.
+component AddTitle inherits Rectangle {
+    in property <string> text;
+    in property <string> add-name;
+    in property <bool> add-enabled: true;
+    out property <bool> add-focused: add.has-focus;
 
+    callback add-asked();
+
+    height: title.height;
+
+    public function take-focus() {
+        add.take-focus();
+    }
+
+    title := SectionTitle {
+        text: root.text;
+    }
+
+    add := IconButton {
+        x: parent.width - self.width;
+        y: title.space-above;
+        glyph: Glyphs.add;
+        name: root.add-name;
+        enabled: root.add-enabled;
+        activated => {
+            root.add-asked();
+        }
+    }
+}
+
+/// One of the person's variables: its name, its value at the right end or under it where it is too
+/// long for that, and what the start does with it.
+component VariableRow inherits Row {
+    in property <VariableView> variable;
+    private property <length> value-room: 0.5 * self.width;
+    private property <bool> fits: measure.preferred-width <= self.value-room;
+
+    callback removed();
+
+    label: self.variable.name;
+    label-wrap: char-wrap;
+    line: self.fits ? self.variable.line
+        : self.variable.value + (self.variable.line == "" ? "" : "\n" + self.variable.line);
+    dimmed: self.variable.dimmed;
+    controls-width: 40 * Size.px + (self.fits ? measure.preferred-width + 14 * Size.px : 0px);
+
+    measure := Label {
+        visible: root.fits;
+        x: parent.width - 40 * Size.px - self.width;
+        width: self.preferred-width;
+        text: root.variable.value;
+        tone: Theme.body;
+        wrap: no-wrap;
+    }
+
+    IconButton {
+        x: parent.width - self.width;
+        glyph: Glyphs.remove;
+        name: "Remove " + root.variable.name;
+        activated => {
+            root.removed();
+        }
+    }
+}
+
+/// The controls of the Proton tab, top to bottom.
+component ProtonSection inherits VerticalLayout {
     /// Whether the switch at `index` of the list below is on.
     pure function is-on(index: int) -> bool {
         index == 0 ? SettingsView.raw-input
@@ -510,20 +545,18 @@ component ProtonSection inherits VerticalLayout {
     }
 
     if SettingsView.builds.length > 0: Row {
-        label: "Proton version";
+        label: "Version";
+        tip: "SixStar tested the first one. The others are the GE-Protons on this computer.";
         problem: SettingsView.under(SettingsView.build-refused, SpotView.proton-version);
-        least-height: Size.at(44, 52);
         controls-width: build.width + 16 * Size.px;
 
         build := Picker {
             x: parent.width - self.width;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            arrow-size: root.arrow-size;
             value: SettingsView.builds[SettingsView.build];
             value-dim: SettingsView.build-refused != "";
             chosen: SettingsView.build;
             count: SettingsView.builds.length;
-            //the names a screen reader says for the arrows.
             previous-name: "Previous Proton version";
             next-name: "Next Proton version";
             pick(index) => {
@@ -535,19 +568,34 @@ component ProtonSection inherits VerticalLayout {
     // The list holds no value that changes: a value in it would make a new list at each change,
     // whose rows are built anew with each switch standing at its end at once.
     for toggle[index] in [
-        //the names of the two Wayland driver options.
-        { name: "Wayland driver: raw mouse input", spot: SpotView.raw-input },
-        { name: "Wayland driver: no window frame", spot: SpotView.no-frame },
-        { name: "HDR", spot: SpotView.hdr },
-        { name: "ntsync", spot: SpotView.ntsync },
+        {
+            name: "Raw mouse input",
+            tip: "The game reads the mouse itself, without the desktop's acceleration.",
+            spot: SpotView.raw-input,
+        },
+        {
+            name: "Borderless",
+            tip: "The game's window has no title bar and no frame.",
+            spot: SpotView.no-frame,
+        },
+        {
+            name: "HDR",
+            tip: "Lets the game draw in HDR on a screen that has it on.",
+            spot: SpotView.hdr,
+        },
+        {
+            name: "ntsync",
+            tip: "The game runs faster with it. Needs Linux 6.14 or newer.",
+            spot: SpotView.ntsync,
+        },
     ]: Row {
         label: toggle.name;
         problem: SettingsView.under("", toggle.spot);
-        least-height: root.row-height;
         controls-width: 56 * Size.px;
 
         Switch {
             name: toggle.name;
+            tip: toggle.tip;
             on: root.is-on(index);
             activated => {
                 SettingsView.proton-switch(index, !self.on);
@@ -557,16 +605,16 @@ component ProtonSection inherits VerticalLayout {
 
     Row {
         label: "Windows settings";
+        tip: "Opens winecfg, where Wine keeps them.";
+        // The one line stands for the row under it too.
         line: SettingsView.tools-unavailable;
         problem: SettingsView.winecfg-failure;
-        least-height: root.row-height;
         controls-width: winecfg.width + 16 * Size.px;
 
         winecfg := TextButton {
             x: parent.width - self.width;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            text: "OPEN WINECFG";
-            //the name a screen reader says for OPEN WINECFG.
+            text: "OPEN";
             name: "Open winecfg";
             enabled: SettingsView.tools-unavailable == "";
             activated => {
@@ -576,18 +624,17 @@ component ProtonSection inherits VerticalLayout {
     }
 
     Row {
-        label: "Reset Windows folder but keep saves";
-        line: SettingsView.tools-unavailable != "" ? SettingsView.tools-unavailable
-            : SettingsView.reset-done;
+        label: "Windows folder";
+        tip: "RESET makes it anew when the game stops starting. Saves stay.";
+        line: SettingsView.tools-unavailable != "" ? "" : SettingsView.reset-done;
         problem: SettingsView.reset-failure;
-        least-height: Size.at(47, 60);
         controls-width: reset.width + 16 * Size.px;
+        last: true;
 
         reset := TextButton {
             x: parent.width - self.width;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             text: "RESET";
-            //the name a screen reader says for RESET.
             name: "Reset Windows folder";
             enabled: SettingsView.tools-unavailable == "";
             property <bool> asking: Question.asking == Asking.reset;
@@ -603,24 +650,17 @@ component ProtonSection inherits VerticalLayout {
         }
     }
 
-    Row {
-        label: "Extra variables";
-        line: SettingsView.variables.length == 0 ? "None set." : "";
-        problem: SettingsView.under("", SpotView.variables);
-        least-height: Size.at(47, 60);
-        controls-width: add.width + 16 * Size.px;
-        last: SettingsView.variables.length == 0 && !SettingsView.adding-variable;
-
-        add := TextButton {
-            x: parent.width - self.width;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            text: "ADD VARIABLE";
-            //the name a screen reader says for ADD VARIABLE.
-            name: "Add variable";
-            activated => {
-                SettingsView.adding-variable = true;
-            }
+    add := AddTitle {
+        text: "VARIABLES";
+        add-name: "Add variable";
+        add-asked => {
+            SettingsView.adding-variable = true;
         }
+    }
+
+    if SettingsView.unsaved-at == SpotView.variables: Line {
+        text: SettingsView.unsaved;
+        color: Theme.error;
     }
 
     if SettingsView.adding-variable: VariableForm {
@@ -629,51 +669,33 @@ component ProtonSection inherits VerticalLayout {
         }
     }
 
-    for variable[index] in SettingsView.variables: Row {
-        label: variable.text;
-        line: variable.line;
-        dimmed: variable.dimmed;
-        label-wrap: char-wrap;
-        least-height: root.row-height;
-        controls-width: remove.width + 16 * Size.px;
+    for variable[index] in SettingsView.variables: VariableRow {
+        variable: variable;
         last: index == SettingsView.variables.length - 1;
-
-        remove := TextButton {
-            x: parent.width - self.width;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            //the button and the name a screen reader says for it.
-            text: "REMOVE";
-            name: "Remove " + variable.text;
-            // Its row goes: the keyboard moves to the button that adds one.
-            activated => {
-                add.take-focus();
-                SettingsView.remove-variable(index);
-            }
+        // Its row goes: the keyboard moves to the button that adds one.
+        removed => {
+            add.take-focus();
+            SettingsView.remove-variable(index);
         }
     }
 }
 
-component FoldersSection inherits VerticalLayout {
+/// Where the data folder lies. Only one of the boxes to type a folder in is open at a time: a screen
+/// reader presses the other one's button with the keyboard still in this one, which is left before
+/// the other takes its place.
+component DataFolderSection inherits VerticalLayout {
     /// The section is in front.
     in property <bool> shown;
-    private property <length> row-height: Size.at(40, 47);
-
-    /// Only one of the two boxes is open at a time. A screen reader presses the other one's button
-    /// with the keyboard still in this one, which is left before the other takes its place.
-    function leave-other-box(open: bool) {
-        if (open) {
-            BoxLeaving.ask();
-        }
-    }
 
     VerticalLayout {
         padding-top: 7 * Size.px;
-        padding-bottom: 7 * Size.px;
         spacing: 5 * Size.px;
 
         Label { text: "Data folder"; }
         change := PathEntry {
-            height: max(Size.at(26, 30), path.preferred-height + 10 * Size.px);
+            height: max(Size.at(30, 34), path.preferred-height + 12 * Size.px);
+            glyph: Glyphs.folder;
+            tip: "Builds, saves and caches go here.";
             name: "Change data folder";
             accessible-description: SettingsView.data-folder;
             problem: SettingsView.data-folder-problem != "";
@@ -685,7 +707,9 @@ component FoldersSection inherits VerticalLayout {
             takes-again: self.problem;
             in-front: root.shown;
             choose => {
-                root.leave-other-box(entry.typing);
+                if (SettingsView.typing == FolderBoxView.extra) {
+                    BoxLeaving.ask();
+                }
                 SettingsView.choose-data-folder();
             }
             typed(text) => { SettingsView.typed-folder(FolderBoxView.data, text); }
@@ -702,52 +726,44 @@ component FoldersSection inherits VerticalLayout {
             }
         }
         if change.typing: Line {
-            text: SettingsView.typing-note;
-        }
-        if SettingsView.data-folder != "": Line {
-            text: "Builds and saves go here. Changing folders won’t move existing files.";
+            text: SettingsView.typing-note + " Existing files stay in the old folder.";
         }
         if SettingsView.data-folder-problem != "": Line {
             text: SettingsView.data-folder-problem;
             color: Theme.error;
         }
     }
-    if MainView.sandboxed: Hairline { strength: 18%; }
+}
 
-    // The folders the sandbox shows the game beside its own: Linux's alone, where the game runs in
-    // one. Their list holds none elsewhere.
-    Row {
-        visible: MainView.sandboxed;
-        height: self.visible ? self.needed-height : 0px;
-        //the extra folders' row and its button.
-        label: "Extra folders";
-        line: SettingsView.extra.length == 0 ? "None set." : "";
-        problem: SettingsView.under("", SpotView.extra-folders);
-        least-height: SettingsView.extra.length == 0 ? Size.at(47, 60) : root.row-height;
-        controls-width: add.width + 16 * Size.px;
-        last: SettingsView.extra.length == 0 || entry.typing;
+/// The folders the sandbox shows the game beside its own: Linux's alone, where the game runs in one.
+component ExtraFoldersSection inherits VerticalLayout {
+    /// The section is in front.
+    in property <bool> shown;
 
-        add := TextButton {
-            x: parent.width - self.width;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            text: "ADD FOLDER";
-            name: "Add folder";
-            enabled: MainView.sandboxed;
-            activated => {
-                root.leave-other-box(change.typing);
-                SettingsView.add-extra-folder();
+    add := AddTitle {
+        text: "EXTRA FOLDERS";
+        add-name: "Add folder";
+        add-asked => {
+            if (SettingsView.typing == FolderBoxView.data) {
+                BoxLeaving.ask();
             }
+            SettingsView.add-extra-folder();
         }
     }
 
-    // There only while no window to choose in opened: ADD FOLDER is what asks for one.
+    if SettingsView.unsaved-at == SpotView.extra-folders: Line {
+        text: SettingsView.unsaved;
+        color: Theme.error;
+    }
+
+    // There only while no window to choose in opened: the plus is what asks for one.
     Rectangle {
         visible: entry.typing;
         height: self.visible ? why.y + why.preferred-height + 10 * Size.px : 0px;
 
         entry := PathEntry {
             x: 0;
-            y: 0;
+            y: 8 * Size.px;
             width: parent.width;
             height: Size.at(26, 30);
             name: "Choose folder";
@@ -757,7 +773,7 @@ component FoldersSection inherits VerticalLayout {
             typing: SettingsView.typing == FolderBoxView.extra;
             box-name: "Extra folders";
             in-front: root.shown;
-            awaited: add.has-focus || self.has-focus;
+            awaited: add.add-focused || self.has-focus;
             choose => { SettingsView.add-extra-folder(); }
             typed(text) => { SettingsView.typed-folder(FolderBoxView.extra, text); }
             stop-typing => { SettingsView.stop-typing-folder(FolderBoxView.extra); }
@@ -766,7 +782,7 @@ component FoldersSection inherits VerticalLayout {
 
         why := Line {
             x: 0;
-            y: entry.height + 5 * Size.px;
+            y: entry.y + entry.height + 5 * Size.px;
             width: parent.width;
             height: self.preferred-height;
             text: SettingsView.typing-note;
@@ -782,32 +798,31 @@ component FoldersSection inherits VerticalLayout {
     for folder[index] in SettingsView.extra: Row {
         label: folder.path;
         label-wrap: char-wrap;
-        //whether the game may write to the folder.
-        line: folder.writable ? "Writable" : "Read-only";
         problem: SettingsView.under(
             folder.problem,
             index == SettingsView.unsaved-row ? SpotView.writable : SpotView.none);
-        least-height: Size.at(47, 60);
-        controls-width: remove.width + 72 * Size.px;
+        controls-width: 90 * Size.px;
         last: index == SettingsView.extra.length - 1;
 
-        Switch {
-            width: remove.x;
-            trailing: 16 * Size.px;
-            //the name a screen reader says for the switch.
+        IconButton {
+            x: remove.x - self.width - 10 * Size.px;
+            glyph: folder.writable ? Glyphs.edit : Glyphs.edit + " " + Glyphs.slash;
+            tint: folder.writable ? Theme.pink : Theme.body;
             name: "Writable: " + folder.path;
-            on: folder.writable;
+            tip: folder.writable ? "The game may write here." : "The game can only read here.";
+            accessible-role: switch;
+            accessible-checkable: true;
+            accessible-checked: folder.writable;
             activated => {
                 SettingsView.extra-writable(index, !folder.writable);
             }
         }
 
-        remove := TextButton {
+        remove := IconButton {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            //the button and the name a screen reader says for it.
-            text: "REMOVE";
+            glyph: Glyphs.remove;
             name: "Remove " + folder.path;
+            tip: "Remove from the list";
             // Its row goes: the keyboard moves to the button that adds one.
             activated => {
                 add.take-focus();
@@ -818,129 +833,24 @@ component FoldersSection inherits VerticalLayout {
 }
 
 component UpdatesSection inherits VerticalLayout {
-    private property <length> row-height: Size.at(40, 47);
+    /// A row's button went while the keyboard was on it.
+    callback hand-back();
 
-    //the names beside the versions, and where larp comes from while a link is set.
-    for version in [
-        { name: "SixStar", value: SettingsView.launcher-version, note: "" },
-        { name: "larp", value: SettingsView.larp-version, note: SettingsView.larp-source },
-        { name: "Proton", value: SettingsView.proton-version, note: "" },
-    ]: Row {
-        visible: version.value != "";
-        height: self.visible ? self.needed-height : 0px;
-        label: version.name;
-        line: version.note;
-        least-height: max(root.row-height, value.preferred-height + 14 * Size.px);
-        controls-width: value.width + 16 * Size.px;
-
-        value := Text {
-            x: parent.width - self.width;
-            // At most as wide as the Proton version's picker: a longer name of a build wraps.
-            width: min(self.preferred-width, 224 * Size.px);
-            text: version.value;
-            color: Theme.white;
-            font-size: 15 * Size.px;
-            font-weight: 500;
-            letter-spacing: Theme.dashes(self.text);
-            wrap: char-wrap;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-        }
-    }
-
-    if SettingsView.update-news != "": Rectangle {
-        height: news.preferred-height + 16 * Size.px;
-
-        news := Line {
-            x: 0;
-            y: 8 * Size.px;
-            width: parent.width;
-            height: self.preferred-height;
-            text: SettingsView.update-news;
-            font-size: Size.at(13, 14);
-        }
-
-        Hairline {
-            y: parent.height - self.height;
-            strength: 18%;
-        }
-    }
-
-    // What the person can take: larp and Proton, then the launcher itself.
-    for offer in MainView.offers: Row {
-        label: offer.sentence;
-        line: offer.notes;
-        problem: offer.problem;
-        least-height: Size.at(47, 60);
-        controls-width: offer.install == "" ? 0px : install.width + 16 * Size.px;
-
-        install := TextButton {
-            visible: offer.install != "";
-            x: parent.width - self.width;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            text: offer.install;
-            name: offer.install-name;
-            // Its row goes once the offer is taken: the keyboard moves to the button of the checks.
-            activated => {
-                check.take-focus();
-                MainView.take-offer(offer.larp, offer.version);
-            }
-        }
-    }
-
-    if SettingsView.new-launcher != "": Row {
-        label: SettingsView.new-launcher;
-        line: SettingsView.new-launcher-failed ? "" : SettingsView.new-launcher-line;
-        problem: SettingsView.new-launcher-failed ? SettingsView.new-launcher-line : "";
-        least-height: Size.at(47, 60);
-        controls-width: SettingsView.new-launcher-action == "" ? 0px : launcher.width + 16 * Size.px;
-
-        launcher := TextButton {
-            visible: SettingsView.new-launcher-action != "";
-            enabled: SettingsView.new-launcher-enabled;
-            x: parent.width - self.width;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            text: SettingsView.new-launcher-action;
-            name: SettingsView.new-launcher-name;
-            activated => {
-                if (SettingsView.new-launcher-cancels) {
-                    SettingsView.cancel-launcher();
-                } else if (SettingsView.new-launcher-relaunches) {
-                    SettingsView.relaunch();
-                } else {
-                    SettingsView.get-launcher(SettingsView.new-launcher-offer);
-                }
-            }
+    UpdateRows {
+        hand-back => {
+            root.hand-back();
         }
     }
 
     Row {
-        //the row of Check now.
-        label: "Check for updates";
-        least-height: root.row-height;
-        controls-width: check.width + 16 * Size.px;
-
-        check := TextButton {
-            x: parent.width - self.width;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            text: "CHECK NOW";
-            name: "Check now";
-            activated => {
-                SettingsView.check-updates();
-            }
-        }
-    }
-
-    Row {
-        //the daily check's switch.
-        label: "Check every day";
+        label: "Check daily";
         problem: SettingsView.under("", SpotView.daily);
-        least-height: root.row-height;
         controls-width: 56 * Size.px;
         last: true;
 
         Switch {
-            name: "Check every day";
+            name: "Check daily";
+            tip: "Looks for updates once a day, while no game runs.";
             on: SettingsView.daily;
             activated => {
                 SettingsView.daily-check(!SettingsView.daily);
@@ -952,19 +862,16 @@ component UpdatesSection inherits VerticalLayout {
 component SafetySection inherits VerticalLayout {
     // Linux's alone: elsewhere the game runs without a sandbox.
     if MainView.sandboxed: Row {
-        //the sandbox switch's name.
         label: "Sandbox";
-        // While it is off, the red line over every page says so.
-        //the sandbox switch's line while it is on.
-        line: SettingsView.sandbox-off
-            ? "" : "The game sees only its own folders and the extra folders.";
+        // While it is off, the red line over every page says what that means.
+        glyph: SettingsView.sandbox-off ? Glyphs.shield-slash : Glyphs.shield-check;
+        glyph-tint: SettingsView.sandbox-off ? Theme.error : Theme.white;
         problem: SettingsView.under("", SpotView.sandbox);
-        least-height: Size.at(47, 60);
         controls-width: 56 * Size.px;
-        last: false;
 
         Switch {
             name: "Sandbox";
+            tip: "The game sees only its own folders and your extra folders.";
             on: !SettingsView.sandbox-off;
             property <bool> asking: Question.asking == Asking.sandbox-off;
             // The answer gives the keyboard back here.
@@ -985,17 +892,16 @@ component SafetySection inherits VerticalLayout {
 
     Row {
         label: "Unlisted settings";
-        // PLACEHOLDER(copy): what the switch lets through while it is off, and while it is on.
-        line: SettingsView.lists-off
-            ? "SixStar passes on whatever you type. The game may not start."
-            : "SixStar refuses variables, larp settings and Proton versions it doesn't know.";
+        glyph: SettingsView.lists-off ? Glyphs.alert : Glyphs.edit;
+        glyph-tint: SettingsView.lists-off ? Theme.error : Theme.white;
+        line: SettingsView.lists-off ? "Whatever you type is passed on. The game may not start." : "";
         problem: SettingsView.under("", SpotView.lists-off);
-        least-height: Size.at(47, 60);
         controls-width: 56 * Size.px;
         last: true;
 
         Switch {
             name: "Unlisted settings";
+            tip: "Allows variables, larp settings and Proton versions that SixStar doesn't know.";
             on: SettingsView.lists-off;
             property <bool> asking: Question.asking == Asking.lists-off;
             // The answer gives the keyboard back here.
@@ -1210,6 +1116,8 @@ export component SettingsPage inherits Rectangle {
     private property <int> asks: SettingsView.asks;
     /// Counts the asks that the chosen part's row take the keyboard.
     private property <int> keyboard-to-section;
+    /// The button that looks for updates is to take the keyboard.
+    private property <bool> keyboard-to-check;
     /// The tab whose controls scroll in the one box; Graphics and Logs have boxes of their own.
     private property <bool> scrolls: !self.logs && self.tab != SectionView.graphics;
     private property <bool> sources-open;
@@ -1351,6 +1259,13 @@ export component SettingsPage inherits Rectangle {
         hand-back => {
             root.keyboard-to-section += 1;
         }
+
+        if !root.logs && root.tab == SectionView.updates: CheckButton {
+            wanted: root.keyboard-to-check;
+            came => {
+                root.keyboard-to-check = false;
+            }
+        }
     }
 
     body := Scroller {
@@ -1386,13 +1301,18 @@ export component SettingsPage inherits Rectangle {
             }
             if root.tab == SettingsView.tab-of(SectionView.safety): SafetySection { }
 
-            if root.tab == SectionView.storage: FoldersSection {
-                // Another tab leaves an open box, as another page does.
+            // Another tab leaves an open box, as another page does.
+            if root.tab == SectionView.storage: DataFolderSection {
                 shown: root.visible && !root.logs && root.tab == SectionView.storage;
             }
             if root.tab == SectionView.storage && SettingsView.storage-here: StorageSection { }
+            if root.tab == SectionView.storage && MainView.sandboxed: ExtraFoldersSection {
+                shown: root.visible && !root.logs && root.tab == SectionView.storage;
+            }
 
-            if root.tab == SectionView.updates: UpdatesSection { }
+            if root.tab == SectionView.updates: UpdatesSection {
+                hand-back => { root.keyboard-to-check = true; }
+            }
             if root.tab == SectionView.updates: GroupTitle {
                 section: SectionView.sources;
                 text: "SOURCES";
@@ -1530,11 +1450,8 @@ export component SettingsPage inherits Rectangle {
         QuestionBox {
             title: StorageView.rows[StorageView.asked].ask-title;
             text: StorageView.rows[StorageView.asked].ask-text;
-            // PLACEHOLDER(copy): the safe answer of the Storage clear question.
             safe-text: "CANCEL";
-            // PLACEHOLDER(copy): what a screen reader calls the safe answer.
             safe-name: "Cancel";
-            // PLACEHOLDER(copy): the risky answer of the Storage clear question.
             risky-text: "CLEAR";
             risky-name: StorageView.rows[StorageView.asked].ask-name;
             answered(risky) => {

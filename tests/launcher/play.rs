@@ -803,12 +803,7 @@ fn the_bar_fills_once_and_names_the_part_that_is_worked_on() {
     }
     assert_eq!(
         worked_on,
-        [
-            "larp 1",
-            "Proton 1",
-            "Controller support",
-            "Windows folder"
-        ]
+        ["larp 1", "Proton 1", "Controller support", "Windows folder"]
     );
     assert_eq!(last, Getting::ALL_DONE);
     // Proton is nearly all of it: its download alone moves the bar most of the way.

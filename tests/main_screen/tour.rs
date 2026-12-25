@@ -7,8 +7,9 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use sixstar::ui::{
-    BuildCard, BuildRef, BuildSource, Page, Phase, Platform, Screen, Section, Slot, Stage,
-    UntestedCard,
+    BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, FolderBox, LauncherAction,
+    NewLauncher, Offer, Offered, Page, Phase, Platform, Progress, ProtonSwitch, Screen, Section,
+    Slot, Spot, Stage, StorageClear, StoragePage, UntestedCard, VariableRow,
 };
 
 use crate::common::screens;
@@ -145,6 +146,252 @@ fn settings() -> Vec<(&'static str, Screen)> {
     ]
 }
 
+fn proton() -> Vec<(&'static str, Screen)> {
+    let variable = |name: &str, value: &str, line: &str, dimmed| VariableRow {
+        name: name.into(),
+        value: value.into(),
+        line: line.into(),
+        dimmed,
+    };
+    let mut filled = screens::settings(Section::Proton);
+    filled.more.proton.variables = vec![
+        variable("DXVK_FRAME_RATE", "60", "", false),
+        variable(
+            "VKD3D_SHADER_CACHE_PATH",
+            "/mnt/games/a-folder-for-everything/shader-caches/vkd3d-proton/of-this-game",
+            "",
+            false,
+        ),
+        variable(
+            "WINEPREFIX",
+            "/mnt/other",
+            "SixStar sets this one itself. Yours isn't used.",
+            true,
+        ),
+        variable(
+            "MY_OWN_ONE",
+            "1",
+            "Left out: MY_OWN_ONE isn't an allowed variable.",
+            true,
+        ),
+    ];
+    let mut unsafe_all = filled.clone();
+    unsafe_all.page = Page::Settings(Section::Safety);
+    unsafe_all.more.advanced.sandbox_off = true;
+    unsafe_all.more.advanced.lists_off = true;
+    let mut refused = screens::settings(Section::Proton);
+    refused.more.proton.builds[1].refused = Some("It needs a runtime that isn't here.".into());
+    refused.more.proton.winecfg_failure = Some("winecfg didn't start.".into());
+    refused.more.proton.reset_failure = Some("The data folder's drive is full.".into());
+    refused.more.unsaved = Some(Spot::Switch(ProtonSwitch::Hdr));
+    let mut playing = screens::settings(Section::Proton);
+    playing.more.proton.unavailable = Some("Close the game first.".into());
+    let mut reset = screens::settings(Section::Proton);
+    reset.more.proton.reset_done = Some("Reset. Your saves are still there.".into());
+    vec![
+        ("filled", filled),
+        ("unsafe", unsafe_all),
+        ("refused", refused),
+        ("playing", playing),
+        ("reset", reset),
+    ]
+}
+
+fn storage() -> Vec<(&'static str, Screen)> {
+    let with = |page: StoragePage| {
+        let mut screen = screens::settings(Section::Storage);
+        screen.storage = Box::new(page);
+        screen
+    };
+    let mut blocked = screens::storage_filled();
+    blocked.blocked = Some("Clearing waits until the game ends.".into());
+    let mut clearing = screens::storage_filled();
+    clearing.clearing = Some(StorageClear::ShaderCache);
+    let mut one_build = screens::storage_filled();
+    one_build.parts[0].builds.truncate(1);
+    one_build.parts[0].builds[0].bytes = screens::STORAGE_BYTES[0];
+    let mut plain = with(one_build);
+    plain.more.folders.extra.clear();
+    plain.more.folders.changed = false;
+    let mut typing = with(screens::storage_filled());
+    typing.more.folders.typing = Some((
+        FolderBox::Data,
+        "No window to choose in opened. Type the path.".into(),
+    ));
+    let mut typing_extra = with(screens::storage_filled());
+    typing_extra.more.folders.typing = Some((
+        FolderBox::Extra,
+        "No window to choose in opened. Type the path.".into(),
+    ));
+    let mut bad = with(screens::storage_filled());
+    bad.more.folders.data_folder = Some(
+        "/run/media/somebody/a-drive-with-a-long-name/games/launchers/sixstar/data-folder".into(),
+    );
+    bad.more.folders.data_folder_problem = Some("No permission to write there.".into());
+    bad.more.folders.extra[0].problem = Some("The folder is gone.".into());
+    let mut windows = with(screens::storage_filled());
+    windows.platform = Platform::Windows;
+    vec![
+        ("filled", with(screens::storage_filled())),
+        ("plain", plain),
+        ("counting", with(screens::storage_counting())),
+        ("cleared", with(screens::storage_cleared())),
+        ("clearing", with(clearing)),
+        ("blocked", with(blocked)),
+        ("typing", typing),
+        ("typing-extra", typing_extra),
+        ("bad-folder", bad),
+        ("windows", windows),
+    ]
+}
+
+/// The Updates tab with the tested Proton and two builds of their makers'.
+fn updates_tab() -> Screen {
+    let mut screen = screens::settings(Section::Updates);
+    screen.more.proton.chosen = 0;
+    screen.more.updates.proton = Some("8.0".into());
+    screen.more.updates.changed = false;
+    screen.more.updates.daily = true;
+    screen.builds.cards = vec![
+        BuildCard::official(Some("v1.3.0".into()), true),
+        maker("Alpine", "v5"),
+        maker("Fast", "v1.2"),
+    ];
+    screen.builds.consents = vec![String::new(); 3];
+    screen.more.updates.current_builds =
+        vec![BuildRef::Id("alpine".into()), BuildRef::Id("fast".into())];
+    screen
+}
+
+fn updates() -> Vec<(&'static str, Screen)> {
+    let newer = |line: Option<&str>, failed, action| NewLauncher {
+        version: Some("0.2.0".into()),
+        news: "Save sets, a shorter first start and three crash fixes.".into(),
+        line: line.map(str::to_owned),
+        failed,
+        action,
+        enabled: true,
+    };
+    let current = updates_tab();
+    let mut never = updates_tab();
+    never.more.updates.current = false;
+    never.more.updates.larp_current = false;
+    never.more.updates.checked = None;
+    never.more.updates.current_builds.clear();
+    let mut checking = never.clone();
+    checking.more.updates.checking = true;
+    let mut failed = never.clone();
+    failed.more.updates.news = Some("No update server responded. Retrying tomorrow.".into());
+    let mut offers = updates_tab();
+    offers.more.updates.offers = screens::offered().more.updates.offers;
+    offers.more.updates.offers.push(Offer {
+        what: Offered::Proton,
+        version: "GE-Proton11-20".into(),
+        notes: String::new(),
+        size: 480_000_000,
+        waits: false,
+        cancels: false,
+        source_larp: false,
+        problem: None,
+    });
+    offers.more.updates.news = Some("From the next start: new presets and 2 crash fixes.".into());
+    offers.more.updates.new_launcher = Some(newer(
+        None,
+        false,
+        LauncherAction::Get(screens::launcher_offer()),
+    ));
+    offers.more.updates.current_builds.clear();
+    offers.builds.cards[1].offer = Some(BuildOffer {
+        version: "v6".into(),
+        size: 96_000_000,
+        repair: false,
+        changed: false,
+    });
+    offers.builds.cards[2].offer = Some(BuildOffer {
+        version: "v1.2".into(),
+        size: 90_000_000,
+        repair: true,
+        changed: false,
+    });
+    let mut under_way = offers.clone();
+    under_way.more.updates.news = None;
+    under_way.more.updates.offers[0].waits = true;
+    under_way.more.updates.new_launcher = Some(newer(
+        Some("Downloading: 41%"),
+        false,
+        LauncherAction::Cancel,
+    ));
+    under_way.builds.cards[1].work = Some(BuildWork::Installing(Progress::Active {
+        done: 31_000_000,
+        total: 96_000_000,
+    }));
+    let mut relaunch = updates_tab();
+    relaunch.more.updates.new_launcher = Some(NewLauncher {
+        news: "Installed. It starts with the next launch.".into(),
+        ..newer(None, false, LauncherAction::Relaunch)
+    });
+    let mut broken = updates_tab();
+    broken.more.updates.new_launcher = Some(newer(
+        Some("one.example is unreachable. Check your network."),
+        true,
+        LauncherAction::Get(screens::launcher_offer()),
+    ));
+    let mut link = updates_tab();
+    link.more.sources.unchecked = true;
+    link.more.sources.repository = Some("https://forge.example/somebody/larp-fast".into());
+    link.more.updates.larp_source = Some("forge.example/somebody/larp-fast".into());
+    link.more.updates.larp_damaged = true;
+    link.more.updates.larp_current = false;
+    vec![
+        ("current", current),
+        ("never-checked", never),
+        ("checking", checking),
+        ("failed", failed),
+        ("offers", offers),
+        ("under-way", under_way),
+        ("relaunch", relaunch),
+        ("launcher-failed", broken),
+        ("own-larp", link),
+    ]
+}
+
+fn sources() -> Vec<(&'static str, Screen)> {
+    let mut link = screens::settings(Section::Sources);
+    let sources = &mut link.more.sources;
+    sources.repository = Some("https://forge.example/somebody/larp-fast".into());
+    sources.unchecked = true;
+    sources.changed = true;
+    sources.line = "v1.4.0 installed".into();
+    sources.rows[1].added = vec![
+        "https://mirror.example/a-folder-with-a-long-name/of-many-files/GE-Proton11-19-x86_64.tar.gz"
+            .into(),
+        "https://mirror.example/proton.tar.gz".into(),
+    ];
+    let mut troubled = link.clone();
+    troubled.more.sources.line = "Not downloaded yet".into();
+    troubled.more.sources.problem =
+        Some("forge.example is unreachable. Check your network, then try again.".into());
+    let mut locked = screens::settings(Section::Sources);
+    locked.more.sources.locked =
+        Some("SixStar is open in another window. Close that one first.".into());
+    vec![
+        ("link", link),
+        ("link-failed", troubled),
+        ("locked", locked),
+    ]
+}
+
+fn logs() -> Vec<(&'static str, Screen)> {
+    let now = SystemTime::now();
+    vec![
+        ("many", screens::logs_games(now, 12)),
+        ("none", screens::logs_none()),
+        ("report", screens::logs_report(now)),
+        ("no-log", screens::logs_no_log(now)),
+        ("compare", screens::compare_screen(now, 4, 4, false)),
+    ]
+}
+
 fn places() -> Vec<(&'static str, Screen)> {
     let at = |page| Screen {
         page,
@@ -186,6 +433,27 @@ fn every_state_of_play_is_tidy() {
 #[test]
 fn every_tab_of_settings_is_tidy() {
     walk("settings", &settings());
+}
+
+#[test]
+fn every_state_of_proton_is_tidy() {
+    walk("proton", &proton());
+}
+
+#[test]
+fn every_state_of_storage_is_tidy() {
+    walk("storage", &storage());
+}
+
+#[test]
+fn every_state_of_updates_is_tidy() {
+    walk("updates", &updates());
+    walk("sources", &sources());
+}
+
+#[test]
+fn every_state_of_logs_is_tidy() {
+    walk("logs", &logs());
 }
 
 #[test]
