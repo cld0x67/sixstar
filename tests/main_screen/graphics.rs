@@ -378,7 +378,7 @@ fn the_page_shows_the_card_and_the_display_output_rows() {
             let mut pink = 0;
             for x in 0..usize::from(width) {
                 let [r, g, b] = picture.pixel(x, y);
-                if r > 200 && r > g + 60 && b > g + 30 {
+                if r > 200 && r > g.saturating_add(60) && b > g.saturating_add(30) {
                     pink += 1;
                 }
             }
