@@ -12,6 +12,8 @@ pub enum Error {
     NamespacesForbidden { message: String },
     #[error("{0} is not a full path")]
     NotAFullPath(PathBuf),
+    #[error("{} holds a colon, which the game's start cannot pass on", .0.display())]
+    Colon(PathBuf),
     #[error("{0} does not exist")]
     Missing(PathBuf),
     #[error("{path} cannot be opened: {source}")]

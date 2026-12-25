@@ -7,18 +7,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+#[cfg(any(target_os = "linux", windows))]
+use std::time::Duration;
 
 use crate::engine::state::{self, DataFolder, Settings, history};
 use crate::engine::watch::{self, KeptLog, LOG_TAIL, PcFacts, Person, RunReport, RunSource};
+use crate::ui::PortalError;
 use crate::ui::history as shown;
 use crate::ui::screen::{
-    Choice, CopiedReport, Game, LogLines, LogText, Report, ReportNote, ReportState, ReportView,
+    Choice, CopiedReport, LogLines, LogText, Report, ReportNote, ReportState, ReportView,
 };
 use crate::ui::words;
 
 use super::{Log, Message, Page, Worker, deliver, log_end};
 
 static TEMP: AtomicU64 = AtomicU64::new(0);
+
+/// How long a time on show, as in "2 minutes ago", holds.
+#[cfg(any(target_os = "linux", windows))]
+const MINUTE: Duration = Duration::from_mins(1);
 
 /// The log files of larp's settings a report holds, by the name they have in the save set.
 #[cfg(any(target_os = "linux", windows))]
@@ -75,7 +82,8 @@ impl Worker {
     }
 
     /// Rebuilds the Logs page's games from the record and the log folder, and the comparison from
-    /// the record. Returns whether the list of games changed.
+    /// the record. Returns whether the chosen game's log came or went, or its run ended, so that
+    /// what the box shows is out of date with it; the chosen game stays the chosen one.
     pub(super) fn sync_logs(&mut self) -> bool {
         let past = match self.data_folder().map(|folder| state::past_runs(&folder)) {
             None => Vec::new(),
@@ -86,29 +94,67 @@ impl Worker {
             }
         };
         let joined = shown::rows(self.history.as_ref(), &past);
-        let games: Vec<Game> = joined.iter().map(|row| row.game.clone()).collect();
-        let changed = games != self.screen.logs.games;
-        self.rows = joined;
-        self.screen.logs.games = games;
-        self.screen.logs.groups = self.history.as_ref().map_or_else(Vec::new, shown::groups);
-        if self.screen.logs.groups.len() < 2 {
-            self.screen.logs.comparing = false;
+        let logs = &mut self.screen.logs;
+        logs.games = joined.iter().map(|row| row.game.clone()).collect();
+        logs.groups = self.history.as_ref().map_or_else(Vec::new, shown::groups);
+        if logs.groups.len() < 2 {
+            logs.comparing = false;
         }
-        if changed {
-            let chosen = self
-                .screen
-                .logs
-                .chosen
-                .min(self.screen.logs.games.len().saturating_sub(1));
-            self.screen.logs.chosen = chosen;
-            self.screen.logs.text = LogText::None;
-            self.screen.logs.showing_report = false;
-            self.screen.logs.report = Report::default();
-            self.report_zip = None;
-            self.log_read = self.log_read.wrapping_add(1);
-            self.report_open = self.report_open.wrapping_add(1);
+        let before = std::mem::replace(&mut self.rows, joined);
+        let chosen = before.get(logs.chosen).and_then(|before| {
+            let index = self.rows.iter().position(|row| row.is_same_game(before))?;
+            let row = &self.rows[index];
+            let is_as_shown = row.log == before.log && row.game.ending == before.game.ending;
+            Some((index, is_as_shown))
+        });
+        if let Some((index, is_as_shown)) = chosen {
+            logs.chosen = index;
+            if is_as_shown {
+                return false;
+            }
+        } else {
+            logs.chosen = logs.chosen.min(self.rows.len().saturating_sub(1));
         }
-        changed
+        logs.text = LogText::None;
+        logs.showing_report = false;
+        self.log_read = self.log_read.wrapping_add(1);
+        self.close_report();
+        true
+    }
+
+    /// Lets go of the opened report: one still being made is dropped once it is there.
+    pub(super) fn close_report(&mut self) {
+        self.screen.logs.report = Report::default();
+        self.report_zip = None;
+        self.report_open = self.report_open.wrapping_add(1);
+    }
+
+    /// How long until a time on show, as in "2 minutes ago", is a minute older; `None` while the
+    /// window shows none.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) fn minute_left(&self) -> Option<Duration> {
+        let shows_times = match self.screen.page {
+            Page::Main => self.screen.play_time.is_some(),
+            Page::Logs => !self.screen.logs.games.is_empty(),
+            Page::Saves => !self.screen.saves.rows.is_empty() || !self.screen.saves.sets.is_empty(),
+            Page::Settings(section) => {
+                section.tab() == crate::ui::screen::Section::Updates && self.answered_at().is_some()
+            }
+            Page::Builds | Page::Mods => false,
+        };
+        shows_times.then(|| MINUTE.saturating_sub(self.shown_at.elapsed()))
+    }
+
+    /// Shows the window's times anew, and on Logs the length of a running game, which its record
+    /// gets once a minute.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) fn minute_passed(&mut self) {
+        let is_running = |row: &shown::Row| row.game.ending == Some(history::Ending::Running);
+        if self.screen.page == Page::Logs && self.rows.iter().any(is_running) {
+            self.refresh_history();
+        }
+        self.shown = None;
+        self.show();
     }
 
     /// Lists the games afresh and shows the newest one.
@@ -131,9 +177,7 @@ impl Worker {
         let recorded = row.game.recorded;
         let has_log = row.log.is_some();
         self.screen.logs.chosen = index;
-        self.screen.logs.report = Report::default();
-        self.report_zip = None;
-        self.report_open = self.report_open.wrapping_add(1);
+        self.close_report();
         if has_log {
             self.screen.logs.showing_report = false;
             self.read_log(index);
@@ -153,10 +197,8 @@ impl Worker {
             self.screen.logs.chosen = 0;
             self.screen.logs.text = LogText::None;
             self.screen.logs.showing_report = false;
-            self.screen.logs.report = Report::default();
-            self.report_zip = None;
             self.log_read = self.log_read.wrapping_add(1);
-            self.report_open = self.report_open.wrapping_add(1);
+            self.close_report();
             return;
         }
         let index = self
@@ -233,17 +275,20 @@ impl Worker {
 
     /// Builds the report of the game at `index` beside the window.
     fn build_report(&mut self, index: usize) {
-        self.report_open = self.report_open.wrapping_add(1);
+        self.close_report();
         let number = self.report_open;
         self.screen.logs.report.state = ReportState::Reading;
-        self.report_zip = None;
-        let Some(run) = self.rows.get(index).and_then(|row| row.run.clone()) else {
+        let Some((run, own_log)) = self
+            .rows
+            .get(index)
+            .and_then(|row| Some((row.run.clone()?, row.log.clone())))
+        else {
             self.screen.logs.report.state = ReportState::Unreadable;
             return;
         };
-        let last_three: Vec<history::Run> = self.history.as_ref().map_or_else(Vec::new, |record| {
-            record.runs().iter().rev().take(3).cloned().collect()
-        });
+        let recorded = self.rows.iter().filter(|row| row.run.is_some());
+        let recent_logs: Vec<PathBuf> =
+            recorded.take(3).filter_map(|row| row.log.clone()).collect();
         let Some(data) = self.state.as_mut().and_then(|state| state.judge().ok()) else {
             self.screen.logs.report.state = ReportState::Unreadable;
             return;
@@ -269,7 +314,8 @@ impl Worker {
                 let built = build(
                     &data,
                     &run,
-                    &last_three,
+                    own_log.as_deref(),
+                    &recent_logs,
                     &settings,
                     &pc,
                     &person,
@@ -321,43 +367,60 @@ impl Worker {
         }
     }
 
-    /// SAVE of an opened report: asks the desktop where its ZIP goes.
+    /// SAVE of an opened report: asks the desktop where its ZIP goes. The dialog takes this very
+    /// report along, whatever game is chosen before it is answered.
     pub(super) fn ask_save_report(&mut self) {
         let ReportState::Ready(report) = &mut self.screen.logs.report.state else {
             return;
         };
-        if report.saving || self.report_zip.is_none() {
+        let Some(zip) = self
+            .report_zip
+            .as_ref()
+            .filter(|_| !report.saving && !self.choosing)
+        else {
             return;
-        }
+        };
         report.note = None;
+        self.report_to_save = Some((self.report_open, zip.clone()));
         self.choose(Choice::ReportSave);
     }
 
-    /// A note under the opened report: why the save dialog did not open.
-    pub(super) fn report_dialog_failed(&mut self) {
-        if let ReportState::Ready(report) = &mut self.screen.logs.report.state {
-            report.note = Some(ReportNote {
-                text: words::REPORT_DIALOG_FAILED.to_owned(),
-                failed: true,
-            });
+    /// Writes the report the save dialog was opened for to the place chosen in it.
+    pub(super) fn report_place_chosen(&mut self, answer: Result<Option<PathBuf>, PortalError>) {
+        let Some((number, zip)) = self.report_to_save.take() else {
+            return;
+        };
+        match answer {
+            Ok(None) => {}
+            Ok(Some(path)) => self.start_save_report(number, zip, path),
+            Err(error) => {
+                self.log("the desktop's window to save in", &error);
+                let note = ReportNote {
+                    text: words::REPORT_DIALOG_FAILED.to_owned(),
+                    failed: true,
+                };
+                self.note_report(number, note);
+            }
         }
     }
 
-    /// Writes the opened report's ZIP to `path` beside the window.
-    pub(super) fn start_save_report(&mut self, path: PathBuf) {
-        let Some(zip) = self.report_zip.clone() else {
-            return;
-        };
-        let ReportState::Ready(report) = &mut self.screen.logs.report.state else {
-            return;
-        };
-        if report.saving {
-            return;
+    /// Puts `note` under the report opened as `number`, while it is still the one opened.
+    fn note_report(&mut self, number: u64, note: ReportNote) {
+        if number == self.report_open
+            && let ReportState::Ready(report) = &mut self.screen.logs.report.state
+        {
+            report.saving = false;
+            report.note = Some(note);
         }
-        report.saving = true;
-        report.note = None;
-        self.report_save = self.report_save.wrapping_add(1);
-        let number = self.report_save;
+    }
+
+    /// Writes the ZIP of the report opened as `number` to `path` beside the window.
+    fn start_save_report(&mut self, number: u64, zip: Vec<u8>, path: PathBuf) {
+        if number == self.report_open
+            && let ReportState::Ready(report) = &mut self.screen.logs.report.state
+        {
+            report.saving = true;
+        }
         let sender = self.sender.clone();
         let spawned = thread::Builder::new()
             .name("report save".to_owned())
@@ -371,14 +434,9 @@ impl Worker {
         }
     }
 
-    /// What the thread that saved the report of `number` left: where it lies, or why it does not.
+    /// What the thread that saved the report opened as `number` left: where it lies, or why it does
+    /// not.
     pub(super) fn report_saved(&mut self, number: u64, result: Result<PathBuf, io::Error>) {
-        if number != self.report_save {
-            return;
-        }
-        if !matches!(self.screen.logs.report.state, ReportState::Ready(_)) {
-            return;
-        }
         let note = match result {
             Ok(path) => ReportNote {
                 text: words::report_saved(&state::resolve(&path), self.parts.home.as_deref()),
@@ -392,10 +450,7 @@ impl Worker {
                 }
             }
         };
-        if let ReportState::Ready(report) = &mut self.screen.logs.report.state {
-            report.saving = false;
-            report.note = Some(note);
-        }
+        self.note_report(number, note);
     }
 
     /// The computer's facts a report lists: the check's and the system's own.
@@ -421,8 +476,9 @@ impl Worker {
     }
 }
 
-/// Builds the report of `run`: its own log while kept, the last three runs' logs still kept,
-/// SixStar's settings, larp's settings and the computer's facts, redacted, with the ZIP of it.
+/// Builds the report of `run` with the ZIP of it: its own log at `own_log` while kept, the
+/// `recent_logs`, SixStar's settings, larp's settings and the computer's facts, redacted. Whose a
+/// log is was settled where the list was joined.
 #[expect(
     clippy::too_many_arguments,
     reason = "one report takes the run, its logs, the settings, the computer and the person as they are"
@@ -430,26 +486,25 @@ impl Worker {
 fn build(
     data: &DataFolder,
     run: &history::Run,
-    last_three: &[history::Run],
+    own_log: Option<&Path>,
+    recent_logs: &[PathBuf],
     settings: &Settings,
     pc: &PcFacts,
     person: &Person,
     sources: &[String],
     log: &Log,
 ) -> Option<(String, Vec<u8>, bool)> {
-    let logs = data.path().join("logs");
-    let own = kept_log(&logs, run, log);
-    let recent: Vec<KeptLog> = last_three
+    let own = own_log.and_then(|path| kept_log(path, log));
+    let recent: Vec<KeptLog> = recent_logs
         .iter()
-        .filter_map(|other| kept_log(&logs, other, log))
+        .filter_map(|path| kept_log(path, log))
         .collect();
-    let launcher_settings = settings_json(settings);
     let build_settings = build_settings(data, settings);
     let source = RunSource {
         run,
         log: own.as_ref(),
         recent: &recent,
-        launcher_settings: &launcher_settings,
+        settings,
         build_settings: &build_settings,
         pc,
     };
@@ -465,83 +520,10 @@ fn build(
     Some((report.text, zip, kept))
 }
 
-/// SixStar's settings as JSON text, with each stored path's bytes written as the path itself, so
-/// that the report's redaction takes the person's home folder and user name out of it. A path is
-/// stored as bytes so that a file keeps no path lost and one system cannot read the other's.
-fn settings_json(settings: &Settings) -> String {
-    let Ok(mut value) = serde_json::to_value(settings) else {
-        return String::new();
-    };
-    paths_as_text(&mut value);
-    serde_json::to_string_pretty(&value).unwrap_or_default()
-}
-
-fn paths_as_text(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Array(items) => {
-            if let Some(path) = path_bytes_text(items) {
-                *value = serde_json::Value::String(path);
-                return;
-            }
-            for item in items {
-                paths_as_text(item);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for item in map.values_mut() {
-                paths_as_text(item);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn path_bytes_text(items: &[serde_json::Value]) -> Option<String> {
-    let bytes = items
-        .iter()
-        .map(|item| {
-            let byte = item.as_u64()?;
-            u8::try_from(byte).ok()
-        })
-        .collect::<Option<Vec<u8>>>()?;
-    let looks_like_path = |text: &str| text.contains('/') || text.contains('\\');
-    #[cfg(not(windows))]
-    {
-        String::from_utf8(bytes)
-            .ok()
-            .filter(|text| looks_like_path(text))
-    }
-    #[cfg(windows)]
-    {
-        // Windows stores a path as its UTF-16 code units; a file from Linux may hold UTF-8 bytes.
-        if let Ok(text) = String::from_utf8(bytes.clone())
-            && looks_like_path(&text)
-        {
-            return Some(text);
-        }
-        if !bytes.len().is_multiple_of(2) {
-            return None;
-        }
-        let wide: Vec<u16> = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_le_bytes(*pair))
-            .collect();
-        String::from_utf16(&wide)
-            .ok()
-            .filter(|text| looks_like_path(text))
-    }
-}
-
-/// The tail of `run`'s log, while it is still kept in `logs`.
-fn kept_log(logs: &Path, run: &history::Run, log: &Log) -> Option<KeptLog> {
-    let name = run.log.as_deref()?;
-    // Only a plain file name of the log folder; anything else names no log of ours.
-    if Path::new(name).file_name().and_then(|file| file.to_str()) != Some(name) {
-        return None;
-    }
-    match state::log_tail(&logs.join(name), LOG_TAIL) {
+/// The tail of the run log at `path`, while it is still there.
+fn kept_log(path: &Path, log: &Log) -> Option<KeptLog> {
+    let name = path.file_name()?.to_str()?;
+    match state::log_tail(path, LOG_TAIL) {
         Ok(text) => Some(KeptLog {
             name: name.to_owned(),
             text,
@@ -570,7 +552,9 @@ fn build_settings(data: &DataFolder, settings: &Settings) -> Vec<(String, String
         if !metadata.is_file() || metadata.len() > BUILD_SETTINGS_LIMIT {
             continue;
         }
-        if let Ok(contents) = fs::read_to_string(&path) {
+        // Bytes that are no UTF-8 belong to a line the report leaves out anyway.
+        if let Ok(contents) = fs::read(&path) {
+            let contents = String::from_utf8_lossy(&contents).into_owned();
             files.push((name.to_owned(), contents));
         }
     }
@@ -615,11 +599,16 @@ pub(super) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temporary, path)?;
-        #[cfg(target_os = "linux")]
-        fs::File::open(parent)?.sync_all()?;
-        Ok(())
+        fs::rename(&temporary, path)
     })();
+    // The file is in its place whole by now. A folder that cannot be opened or flushed, as one
+    // the person may write to and not read, takes nothing from that.
+    #[cfg(target_os = "linux")]
+    if written.is_ok()
+        && let Ok(folder) = fs::File::open(parent)
+    {
+        drop(folder.sync_all());
+    }
     if written.is_err() {
         drop(fs::remove_file(&temporary));
     }

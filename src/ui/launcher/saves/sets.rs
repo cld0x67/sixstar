@@ -3,14 +3,15 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::super::Worker;
+use super::super::{Message, Worker, deliver};
 use super::{Work, row};
 use crate::engine::builds;
 use crate::engine::saves::{
-    ArchiveError, Backup, Build, Destination, Error, Inventory, Kind, NamedSet, NamedSource,
-    SetError, SourceProblem,
+    ArchiveError, Backup, Build, Destination, Error, FileSeen, Inventory, Kind, NamedSet,
+    NamedSource, SetError, SourceProblem,
 };
 use crate::engine::state::resolve;
 use crate::ui::screen::Choice;
@@ -19,8 +20,12 @@ use crate::ui::{
     SetTarget, words,
 };
 
-// PLACEHOLDER(copy): a set card whose set changed or went, or whose click came from an older list.
+/// A set card whose set changed or went, or whose click came from an older list.
 pub(super) const CHANGED_SET: &str = "The saves changed. Try again.";
+/// Another act was pressed while a window of the desktop is waited for.
+const CHOOSING: &str = "The file window hasn't answered yet.";
+/// A set without progress, where another says its size.
+const NO_SAVES: &str = "No saves yet";
 
 /// What a job of the save sets carries beyond the old ones.
 #[derive(Default)]
@@ -30,9 +35,34 @@ pub(super) struct JobExtra {
     pub(super) build: Option<Build>,
     pub(super) identity: Option<String>,
     pub(super) path: Option<PathBuf>,
+    /// The person agreed that a move replaces the progress it goes over.
     pub(super) confirmed: bool,
+    pub(super) agreed: Agreed,
     pub(super) target: Option<SetTarget>,
     pub(super) card_key: Option<String>,
+}
+
+/// Which file at an export's path the person agreed to lose.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Agreed {
+    /// None: nobody asked about one.
+    #[default]
+    Nothing,
+    /// The one the desktop's window asked about, which opened at this moment.
+    InWindow(SystemTime),
+    /// The one the page asked about.
+    File(FileSeen),
+}
+
+impl Agreed {
+    /// That file, as it was then.
+    pub(super) fn file(self, path: &Path) -> Option<FileSeen> {
+        match self {
+            Self::Nothing => None,
+            Self::InWindow(opened) => FileSeen::since_before(path, opened),
+            Self::File(file) => Some(file),
+        }
+    }
 }
 
 /// What a save-set job did, for the card it was about.
@@ -51,6 +81,7 @@ pub(super) enum Outcome {
     AskExport {
         target: SetTarget,
         path: PathBuf,
+        file: FileSeen,
     },
 }
 
@@ -70,11 +101,15 @@ pub(super) struct Running {
     label: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AskKind {
     Delete,
     Use,
-    ReplaceExport,
+    /// The export's path and the file that lies there.
+    ReplaceExport {
+        path: PathBuf,
+        file: FileSeen,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,8 +120,6 @@ pub(super) struct Ask {
     text: String,
     risky_text: String,
     risky_name: String,
-    /// The typed export path a replace question is about.
-    path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +144,15 @@ pub(super) enum Pending {
     },
 }
 
+/// A window of the desktop that was asked for a path and has not answered. The desktop can leave
+/// it so for good: an answer counts only under the number of the window that is waited for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Choosing {
+    number: u32,
+    opened: SystemTime,
+    pending: Pending,
+}
+
 /// Clears what the page said about its cards when the person leaves it.
 pub(super) fn leave_page(work: &mut Work) {
     work.done.clear();
@@ -130,11 +172,15 @@ fn named_key(named: &NamedSet) -> String {
     format!("named:{}", named.number())
 }
 
+fn made_at(backup: &Backup) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(backup.seconds)
+}
+
 fn backup_set_label(backup: &Backup) -> String {
     if backup.private {
         format!("{} saves", backup.build.name)
     } else {
-        "Shared saves".to_owned()
+        words::SHARED_SAVES.to_owned()
     }
 }
 
@@ -185,14 +231,11 @@ pub(super) fn refusal(
     home: Option<&Path>,
 ) -> String {
     match error {
-        // PLACEHOLDER(copy): a set name refused by the engine for an empty, taken or invalid name.
         SetError::NameTaken => "That name is taken. Pick another.".to_owned(),
-        // PLACEHOLDER(copy): a name refused for its length or characters.
         SetError::BadName => {
             "A name can have 1 to 80 characters and no line breaks or control characters."
                 .to_owned()
         }
-        // PLACEHOLDER(copy): an export or import path that is not a full path.
         SetError::Path => "Enter a full path.".to_owned(),
         SetError::Archive(error) => archive_refusal(error),
         SetError::InSet { folder, error } => saves_refusal(error, Some(folder), target, home),
@@ -211,7 +254,7 @@ pub(super) fn refusal(
             "Couldn't write the export to {}. Check the folder permissions.",
             shown_path(path, home)
         ),
-        SetError::DestinationExists { path } => format!(
+        SetError::DestinationExists { path, .. } => format!(
             "A file already exists at {}. Choose another path.",
             shown_path(path, home)
         ),
@@ -261,7 +304,6 @@ fn saves_refusal(
     match error {
         Error::Changed => CHANGED_SET.to_owned(),
         Error::Integrity => integrity_refusal(target),
-        // PLACEHOLDER(copy): a folder with a link or a special file that blocks the save store.
         Error::Unsafe => match folder {
             Some(folder) => format!(
                 "Remove links and special files from {} first.",
@@ -269,7 +311,6 @@ fn saves_refusal(
             ),
             None => super::problem(error).to_owned(),
         },
-        // PLACEHOLDER(copy): a delete or move refused because a file cannot be removed now.
         Error::Removal(_) => match folder {
             Some(folder) => format!(
                 "Couldn't remove the save files in {}. Close any program using them or check the \
@@ -278,7 +319,6 @@ fn saves_refusal(
             ),
             None => super::problem(error).to_owned(),
         },
-        // PLACEHOLDER(copy): a delete or move refused after it began, what is left in its place.
         Error::Left(_) => match folder {
             Some(folder) => format!(
                 "Some save files in {} couldn't be removed and stay in the list. Close any \
@@ -287,7 +327,6 @@ fn saves_refusal(
             ),
             None => super::problem(error).to_owned(),
         },
-        // PLACEHOLDER(copy): an interrupted operation that still blocks the save store.
         Error::Recovery => match folder {
             Some(folder) => format!(
                 "Couldn't recover the interrupted restore in {}. Keep its files intact.",
@@ -295,7 +334,6 @@ fn saves_refusal(
             ),
             None => super::problem(error).to_owned(),
         },
-        // PLACEHOLDER(copy): an import or export path that is not there.
         Error::File(error) if error.kind() == std::io::ErrorKind::NotFound => {
             "The file or folder wasn't found.".to_owned()
         }
@@ -305,10 +343,8 @@ fn saves_refusal(
                 std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
             ) =>
         {
-            // PLACEHOLDER(copy): a save-set operation that ran out of room.
             "Not enough room for the save files. Free up space and try again.".to_owned()
         }
-        // PLACEHOLDER(copy): the save folder cannot be reached or read.
         Error::File(_) => match folder {
             Some(folder) => format!(
                 "Couldn't access the save files in {}. Check the folder permissions.",
@@ -322,7 +358,6 @@ fn saves_refusal(
 
 /// Why an archive or a folder was not read as a save set: one sentence for each kind.
 fn archive_refusal(error: &ArchiveError) -> String {
-    // PLACEHOLDER(copy): one sentence for each kind of archive or folder an import refuses.
     match error {
         ArchiveError::Traversal => "The archive has an entry that climbs out of its folder.".into(),
         ArchiveError::Absolute => "The archive has an absolute path.".into(),
@@ -353,10 +388,7 @@ fn archive_refusal(error: &ArchiveError) -> String {
         ArchiveError::ExtraMember => "The archive holds a file its record doesn't name.".into(),
         ArchiveError::SizeMismatch => "A file's size doesn't match the archive's record.".into(),
         ArchiveError::HashMismatch => "A file's contents don't match the archive's record.".into(),
-        // PLACEHOLDER(copy): an archive for another game, naming both titles.
-        ArchiveError::WrongTitle { archive, ours } => {
-            format!("This save set belongs to another game ({archive}), not this one ({ours}).")
-        }
+        ArchiveError::WrongTitle { .. } => "This save set belongs to another game.".into(),
         ArchiveError::Shape => "The folder or archive isn't a save set for this game.".into(),
         ArchiveError::NoSaves => "The save set has no saves in it.".into(),
         ArchiveError::Unexpected => "The save set holds an unexpected file at its top.".into(),
@@ -429,12 +461,8 @@ impl Worker {
             }
             _ => {}
         }
-        if self.saves.question.is_some() {
-            self.refuse_saves(super::BUSY.to_owned());
-            return;
-        }
-        if self.choosing || self.saves.choice.is_some() {
-            self.refuse_saves(super::BUSY.to_owned());
+        if let Some(why) = self.unanswered() {
+            self.refuse_saves(why.to_owned());
             return;
         }
         if !self.current_saves() {
@@ -446,7 +474,6 @@ impl Worker {
         );
         if !ready {
             let blocked = self.saves.blocked.clone();
-            // PLACEHOLDER(copy): a save-set control pressed before the page is ready.
             self.refuse_saves(blocked.unwrap_or_else(|| "The saves aren't ready yet.".to_owned()));
             return;
         }
@@ -476,63 +503,131 @@ impl Worker {
         self.saves.naming = None;
     }
 
-    pub(crate) fn save_set_chosen(
+    /// What the person has to answer before Saves does anything else.
+    pub(super) fn unanswered(&self) -> Option<&'static str> {
+        if self.saves.choice.is_some() {
+            Some(CHOOSING)
+        } else {
+            self.saves.question.is_some().then_some(super::BUSY)
+        }
+    }
+
+    /// Opens the desktop's window for `pending`. No other chooser and no start of the game waits
+    /// for its answer.
+    fn choose_for_saves(&mut self, pending: Pending) {
+        self.forget_kept_play();
+        self.saves.choices = self.saves.choices.wrapping_add(1);
+        let number = self.saves.choices;
+        let choice = match &pending {
+            Pending::Export { name, .. } => Choice::SaveSet { name: name.clone() },
+            Pending::Import { folder: true } => Choice::SaveFolder,
+            Pending::Import { folder: false } => Choice::SaveArchive,
+        };
+        self.saves.choice = Some(Choosing {
+            number,
+            opened: SystemTime::now(),
+            pending,
+        });
+        let portal = self.parts.portal.clone();
+        let sender = self.sender.clone();
+        let opened = thread::Builder::new()
+            .name("save chooser".into())
+            .spawn(move || {
+                let answer = portal.choose(choice, None);
+                deliver(&sender, Message::SaveChosen(number, answer));
+            });
+        if let Err(error) = opened {
+            self.log("the save chooser's thread", &error);
+            self.saves.choice = None;
+            self.refuse_saves(words::FAULT.to_owned());
+        }
+    }
+
+    pub(crate) fn save_chosen(
         &mut self,
-        choice: Choice,
+        number: u32,
         answer: Result<Option<PathBuf>, PortalError>,
     ) {
-        let Some(pending) = self.saves.choice.take() else {
+        let Some(Choosing {
+            opened, pending, ..
+        }) = self
+            .saves
+            .choice
+            .take_if(|choosing| choosing.number == number)
+        else {
             return;
         };
         if self.screen.page != Page::Saves {
             return;
         }
-        match (choice, pending) {
-            (Choice::SaveSet { .. }, Pending::Export { target, card, name }) => match answer {
-                Ok(Some(path)) => {
-                    if !self.current_saves() {
-                        return;
-                    }
-                    self.start_set_export(target, card, path, true);
+        match answer {
+            Ok(None) => {}
+            Ok(Some(path)) => {
+                if !self.current_saves() {
+                    return;
                 }
-                Ok(None) => {}
-                Err(error) => {
-                    self.log("the desktop's window to save in", &error);
-                    let why = self.unopened_chooser(&error);
-                    self.saves.typing = Some(Typing {
+                match pending {
+                    Pending::Export { target, card, .. } => {
+                        self.start_set_export(target, card, path, Agreed::InWindow(opened));
+                    }
+                    Pending::Import { .. } => self.start_set_import(path),
+                }
+            }
+            Err(error) => {
+                self.log("the desktop's window for a save set", &error);
+                let why = self.unopened_chooser(&error);
+                self.saves.typing = Some(match pending {
+                    Pending::Export { target, card, name } => Typing {
                         export: true,
                         target: Some(target),
                         card: Some(card),
                         name,
                         why,
                         folder: false,
-                    });
-                }
-            },
-            (choice @ (Choice::SaveArchive | Choice::SaveFolder), Pending::Import { folder }) => {
-                match answer {
-                    Ok(Some(path)) => {
-                        if !self.current_saves() {
-                            return;
-                        }
-                        self.start_set_import(path);
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        self.log("the desktop's window to choose in", &error);
-                        let why = self.unopened_chooser(&error);
-                        self.saves.typing = Some(Typing {
-                            export: false,
-                            target: None,
-                            card: None,
-                            name: String::new(),
-                            why,
-                            folder: folder || matches!(choice, Choice::SaveFolder),
-                        });
+                    },
+                    Pending::Import { folder } => Typing {
+                        export: false,
+                        target: None,
+                        card: None,
+                        name: String::new(),
+                        why,
+                        folder,
+                    },
+                });
+            }
+        }
+    }
+
+    /// Brings the lists to what a finished act left, for the time until the next look at the disk.
+    pub(super) fn keep_outcome(&mut self, outcome: &Outcome, target: Option<&SetTarget>) {
+        let saves = &mut self.saves;
+        match outcome {
+            Outcome::Copied(created) | Outcome::Imported(created) => {
+                saves.named.insert(0, created.clone());
+            }
+            Outcome::Renamed(updated) => {
+                for named in &mut saves.named {
+                    if named.number() == updated.number() {
+                        named.clone_from(updated);
                     }
                 }
             }
-            _ => {}
+            Outcome::Deleted | Outcome::Moved => match target {
+                Some(SetTarget::Named(identity)) => {
+                    saves.named.retain(|named| named.identity() != *identity);
+                }
+                Some(SetTarget::Backup(identity)) => {
+                    saves
+                        .backups
+                        .retain(|backup| backup.identity() != *identity);
+                }
+                Some(SetTarget::Own { build, .. }) => saves.own.retain(|set| set.build != *build),
+                Some(SetTarget::Shared) | None => {}
+            },
+            Outcome::Nothing
+            | Outcome::Exported(_)
+            | Outcome::AskUse { .. }
+            | Outcome::AskExport { .. } => {}
         }
     }
 
@@ -574,8 +669,6 @@ impl Worker {
             Outcome::Exported(path) => {
                 if let Some(key) = card_key {
                     let shown = shown_path(&resolve(&path), self.parts.home.as_deref());
-                    // PLACEHOLDER(copy): the line under the card after an export, gone when the
-                    // page is left.
                     self.saves
                         .done
                         .insert(key.to_owned(), format!("Exported to {shown}."));
@@ -598,9 +691,9 @@ impl Worker {
             Outcome::AskUse { named, destination } => {
                 self.ask_use(&named, destination);
             }
-            Outcome::AskExport { target, path } => {
+            Outcome::AskExport { target, path, file } => {
                 if let Some(card) = card_key {
-                    self.ask_replace(&target, card, &path);
+                    self.ask_replace(target, card, path, file);
                 }
             }
         }
@@ -661,13 +754,9 @@ impl Worker {
     }
 
     fn begin_set_job(&mut self, action: SaveAction, extra: JobExtra, running: Running) {
-        if self.saves.reading
-            || self.saves.writing
-            || self.saves.question.is_some()
-            || self.choosing
-            || self.saves.choice.is_some()
-        {
-            let busy = super::BUSY.to_owned();
+        let working = self.job.is_some() || self.saves.reading || self.saves.writing;
+        if let Some(why) = working.then_some(super::BUSY).or_else(|| self.unanswered()) {
+            let busy = why.to_owned();
             if let Some(card) = running.card {
                 self.saves.problems.insert(card, busy);
             } else {
@@ -693,7 +782,7 @@ impl Worker {
 
     fn destination_label(&self, destination: Destination) -> String {
         match destination {
-            Destination::Shared => "Shared saves".to_owned(),
+            Destination::Shared => words::SHARED_SAVES.to_owned(),
             Destination::Own => format!("{} saves", self.current_build_label()),
         }
     }
@@ -841,15 +930,14 @@ impl Worker {
             extra,
             Running {
                 card: Some(card),
-                // PLACEHOLDER(copy): what a card says while its set is copied.
-                label: "Copying...".to_owned(),
+                label: "Copying…".to_owned(),
             },
         );
     }
 
     fn export_name(&self, target: &SetTarget) -> String {
         let label = match target {
-            SetTarget::Shared => "Shared saves".to_owned(),
+            SetTarget::Shared => words::SHARED_SAVES.to_owned(),
             SetTarget::Own { build, .. } => {
                 format!("{} saves", self.neutral_build_name(build))
             }
@@ -888,7 +976,6 @@ impl Worker {
             SetTarget::Own { .. } | SetTarget::Named(_) | SetTarget::Backup(_) => true,
         };
         if !progress {
-            // PLACEHOLDER(copy): the refusal under a set with no progress when copied or exported.
             self.saves
                 .problems
                 .insert(card, "No progress yet. Save in the game first.".to_owned());
@@ -899,21 +986,20 @@ impl Worker {
         self.saves.problems.remove(&card);
         self.saves.done.remove(&card);
         self.saves.typing = None;
-        self.saves.choice = Some(Pending::Export {
+        self.choose_for_saves(Pending::Export {
             target: target.clone(),
             card,
-            name: name.clone(),
+            name,
         });
-        self.choose(Choice::SaveSet { name });
     }
 
-    fn start_set_export(&mut self, target: SetTarget, card: String, path: PathBuf, replace: bool) {
+    fn start_set_export(&mut self, target: SetTarget, card: String, path: PathBuf, agreed: Agreed) {
         let Ok(mut extra) = self.resolve_extra(&target, &card) else {
             self.stale_sets();
             return;
         };
         extra.path = Some(path);
-        extra.confirmed = replace;
+        extra.agreed = agreed;
         extra.target = Some(target.clone());
         extra.card_key = Some(card.clone());
         self.saves.typing = None;
@@ -924,17 +1010,12 @@ impl Worker {
             extra,
             Running {
                 card: Some(card),
-                // PLACEHOLDER(copy): what a card says while its set is exported.
-                label: "Exporting...".to_owned(),
+                label: "Exporting…".to_owned(),
             },
         );
     }
 
     fn export_dialog(&mut self) {
-        if self.choosing || self.saves.choice.is_some() {
-            self.refuse_saves(super::BUSY.to_owned());
-            return;
-        }
         let Some(typing) = self.saves.typing.as_ref().filter(|typed| typed.export) else {
             return;
         };
@@ -945,12 +1026,7 @@ impl Worker {
         ) else {
             return;
         };
-        self.saves.choice = Some(Pending::Export {
-            target,
-            card,
-            name: name.clone(),
-        });
-        self.choose(Choice::SaveSet { name });
+        self.choose_for_saves(Pending::Export { target, card, name });
     }
 
     fn set_export_typed(&mut self, text: &str) {
@@ -968,34 +1044,21 @@ impl Worker {
             return;
         }
         let path = self.typed_path(text);
-        self.start_set_export(target, card, path, false);
+        self.start_set_export(target, card, path, Agreed::Nothing);
     }
 
     fn import_dialog(&mut self, folder: bool) {
         self.saves.typing = None;
         self.saves.set_problem = None;
-        self.saves.choice = Some(Pending::Import { folder });
-        self.choose(if folder {
-            Choice::SaveFolder
-        } else {
-            Choice::SaveArchive
-        });
+        self.choose_for_saves(Pending::Import { folder });
     }
 
     fn import_choose(&mut self) {
-        if self.choosing || self.saves.choice.is_some() {
-            self.refuse_saves(super::BUSY.to_owned());
-            return;
-        }
         let Some(typing) = self.saves.typing.as_ref().filter(|typed| !typed.export) else {
             return;
         };
-        let folder = typing.folder;
-        self.saves.choice = Some(Pending::Import { folder });
-        self.choose(if folder {
-            Choice::SaveFolder
-        } else {
-            Choice::SaveArchive
+        self.choose_for_saves(Pending::Import {
+            folder: typing.folder,
         });
     }
 
@@ -1026,8 +1089,7 @@ impl Worker {
             extra,
             Running {
                 card: None,
-                // PLACEHOLDER(copy): what the page says under its heading while a save set imports.
-                label: "Importing...".to_owned(),
+                label: "Importing…".to_owned(),
             },
         );
     }
@@ -1075,7 +1137,6 @@ impl Worker {
         };
         let key = named_key(&named);
         if !crate::engine::saves::has_visible_name(name) {
-            // PLACEHOLDER(copy): a name box left empty or with no visible characters when saved.
             self.saves.problems.insert(key, "Enter a name.".to_owned());
             self.count_answer();
             return;
@@ -1093,8 +1154,7 @@ impl Worker {
             extra,
             Running {
                 card: Some(key),
-                // PLACEHOLDER(copy): what a card says while its set is renamed.
-                label: "Renaming...".to_owned(),
+                label: "Renaming…".to_owned(),
             },
         );
     }
@@ -1161,7 +1221,6 @@ impl Worker {
             text,
             risky_text: "DELETE".to_owned(),
             risky_name: "Delete".to_owned(),
-            path: None,
         });
     }
 
@@ -1203,8 +1262,7 @@ impl Worker {
             extra,
             Running {
                 card: Some(card),
-                // PLACEHOLDER(copy): what a card says while its set moves into play.
-                label: "Moving...".to_owned(),
+                label: "Moving…".to_owned(),
             },
         );
     }
@@ -1212,9 +1270,9 @@ impl Worker {
     fn ask_use(&mut self, named: &NamedSet, destination: Destination) {
         let card = named_key(named);
         let label = self.destination_label(destination);
-        // PLACEHOLDER(copy): the question before a named set replaces a set in play that has saves.
         let text = format!(
-            "Use {} for {label}? {label} has saves, and a backup of it is made first.",
+            "Use {} for {label}? {label} are backed up first, then replaced. This set takes their \
+             place and leaves the list.",
             named.name
         );
         self.saves.question = Some(Ask {
@@ -1224,24 +1282,18 @@ impl Worker {
             text,
             risky_text: "USE".to_owned(),
             risky_name: "Use".to_owned(),
-            path: None,
         });
     }
 
-    fn ask_replace(&mut self, target: &SetTarget, card: &str, path: &Path) {
-        let shown = shown_path(
-            &crate::engine::state::resolve(path),
-            self.parts.home.as_deref(),
-        );
+    fn ask_replace(&mut self, target: SetTarget, card: &str, path: PathBuf, file: FileSeen) {
+        let shown = shown_path(&resolve(&path), self.parts.home.as_deref());
         self.saves.question = Some(Ask {
-            kind: AskKind::ReplaceExport,
-            target: target.clone(),
+            kind: AskKind::ReplaceExport { path, file },
+            target,
             card: card.to_owned(),
-            // PLACEHOLDER(copy): the question before an export replaces a file the person typed.
             text: format!("Replace {shown}? This overwrites the file there and can't be undone."),
             risky_text: "REPLACE".to_owned(),
             risky_name: "Replace".to_owned(),
-            path: Some(path.to_owned()),
         });
     }
 
@@ -1277,8 +1329,7 @@ impl Worker {
                     extra,
                     Running {
                         card: Some(card),
-                        // PLACEHOLDER(copy): what a card says while its set is deleted.
-                        label: "Deleting...".to_owned(),
+                        label: "Deleting…".to_owned(),
                     },
                 );
             }
@@ -1310,21 +1361,17 @@ impl Worker {
                     extra,
                     Running {
                         card: Some(card),
-                        // PLACEHOLDER(copy): what a card says while its set moves into play.
-                        label: "Moving...".to_owned(),
+                        label: "Moving…".to_owned(),
                     },
                 );
             }
-            AskKind::ReplaceExport => {
-                let Some(path) = ask.path else {
-                    return;
-                };
-                self.start_set_export(ask.target, ask.card, path, true);
+            AskKind::ReplaceExport { path, file } => {
+                self.start_set_export(ask.target, ask.card, path, Agreed::File(file));
             }
         }
     }
 
-    fn origin_phrase(&self, named: &NamedSet, now: std::time::SystemTime) -> String {
+    fn origin_phrase(&self, named: &NamedSet, now: SystemTime) -> String {
         let when = words::ago(UNIX_EPOCH + Duration::from_secs(named.seconds), now);
         let when = lower_first(&when);
         match named.source {
@@ -1336,7 +1383,8 @@ impl Worker {
         }
     }
 
-    fn last_play(&self, build: &str) -> String {
+    fn last_play(&self, build: &str, now: SystemTime) -> String {
+        let ago = |backup: &Backup| lower_first(&words::ago(made_at(backup), now));
         let id = (!build.is_empty()).then_some(build);
         let newest = self
             .saves
@@ -1345,10 +1393,9 @@ impl Worker {
             .find(|backup| backup.private && backup.build.id.as_deref() == id);
         match newest {
             Some(backup) if backup.kind == Kind::AfterGame => {
-                format!("last played {}", backup.date())
+                format!("last played {}", ago(backup))
             }
-            Some(backup) => format!("last backed up {}", backup.date()),
-            // PLACEHOLDER(copy): a build's own set with no backup yet, in its delete question.
+            Some(backup) => format!("last backed up {}", ago(backup)),
             None => "no play recorded".to_owned(),
         }
     }
@@ -1365,10 +1412,8 @@ impl Worker {
                 let key = named_key(named);
                 let size = crate::ui::saves::size(named.bytes);
                 let made = lower_first(&self.origin_phrase(named, now));
-                // PLACEHOLDER(copy): the question before a named set is deleted.
                 let text = format!(
-                    "Delete {}? It holds {size} and was {made}. It was never played. This can't be \
-                     undone.",
+                    "Delete {}? It holds {size} and was {made}. This can't be undone.",
                     named.name
                 );
                 Some((key, text))
@@ -1382,20 +1427,12 @@ impl Worker {
                 let key = format!("backup:{}", backup.identity());
                 let set = backup_set_label(backup);
                 let size = crate::ui::saves::size(backup.bytes);
-                // PLACEHOLDER(copy): the question before a backup is deleted.
-                let text = if backup.kind == Kind::AfterGame {
-                    format!(
-                        "Delete the backup of {set}? It holds {size}, last played {}. This can't \
-                         be undone.",
-                        backup.date()
-                    )
-                } else {
-                    format!(
-                        "Delete the backup of {set} from {}? It holds {size}, and this can't be \
-                         undone.",
-                        backup.date()
-                    )
-                };
+                let text = format!(
+                    "Delete this backup of {set}? Made {}, on {}. It holds {size}. This can't be \
+                     undone.",
+                    lower_first(&words::ago(made_at(backup), now)),
+                    backup.date()
+                );
                 Some((key, text))
             }
             SetTarget::Own { build, identity } => {
@@ -1412,12 +1449,10 @@ impl Worker {
                 };
                 let title = format!("{label} saves");
                 let size = crate::ui::saves::size(own.bytes);
-                let last = self.last_play(build);
-                // PLACEHOLDER(copy): the question before a build's own set is deleted, saying
-                // that the build plays the shared saves again.
+                let last = self.last_play(build, now);
                 let text = format!(
-                    "Delete {title}? It holds {size}, {last}. {label} will play the shared saves \
-                     again."
+                    "Delete {title}? It holds {size}, {last}. This can't be undone. {label} will play \
+                     the shared saves again."
                 );
                 Some((key, text))
             }
@@ -1425,14 +1460,21 @@ impl Worker {
         }
     }
 
-    pub(super) fn rebuild_saves_page(&mut self) {
+    /// The backups as their rows show them now.
+    pub(super) fn backup_rows(&self) -> Vec<BackupRow> {
         let now = (self.parts.clock)();
-        let rows: Vec<BackupRow> = self
+        let made: Vec<_> = self
             .saves
             .backups
             .iter()
-            .map(|backup| {
-                let mut row = row(backup);
+            .map(|backup| (made_at(backup), backup.date()))
+            .collect();
+        self.saves
+            .backups
+            .iter()
+            .zip(words::told_apart(&made, now))
+            .map(|(backup, ago)| {
+                let mut row = row(backup, ago);
                 let key = format!("backup:{}", row.id);
                 if let Some(running) = &self.saves.work
                     && running.card.as_deref() == Some(key.as_str())
@@ -1447,7 +1489,12 @@ impl Worker {
                 }
                 row
             })
-            .collect();
+            .collect()
+    }
+
+    pub(super) fn rebuild_saves_page(&mut self) {
+        let now = (self.parts.clock)();
+        let rows = self.backup_rows();
         let current_own = self
             .data_folder()
             .and_then(|data| builds::saves_build_id(&self.more, &data))
@@ -1461,21 +1508,15 @@ impl Worker {
         let mut cards: Vec<SetCard> = Vec::new();
         if self.saves.seen {
             let in_play = !self.screen.saves.private;
-            let mut second = if self.saves.shared_progress {
+            let second = if self.saves.shared_progress {
                 crate::ui::saves::size(self.saves.shared_bytes)
             } else {
-                // PLACEHOLDER(copy): a set that holds no saves yet.
-                "No saves yet.".to_owned()
+                NO_SAVES.to_owned()
             };
-            if in_play {
-                // PLACEHOLDER(copy): the set the chosen build plays, on its card.
-                second.push_str("  /  In use");
-            }
             cards.push(SetCard {
                 key: "shared".to_owned(),
                 receipt: "shared".to_owned(),
-                // PLACEHOLDER(copy): the card of the shared save set.
-                title: "Shared saves".to_owned(),
+                title: words::SHARED_SAVES.to_owned(),
                 second,
                 in_play,
                 progress: self.saves.shared_progress,
@@ -1500,18 +1541,14 @@ impl Worker {
                 };
                 let key = format!("own:{build}");
                 let in_play = self.screen.saves.private && current_own == build;
-                let mut second = if set.progress {
+                let second = if set.progress {
                     crate::ui::saves::size(set.bytes)
                 } else {
-                    "No saves yet.".to_owned()
+                    NO_SAVES.to_owned()
                 };
-                if in_play {
-                    second.push_str("  /  In use");
-                }
                 cards.push(SetCard {
                     key: key.clone(),
                     receipt: format!("own:{build}:{}", set.identity),
-                    // PLACEHOLDER(copy): the card of a build's own save set.
                     title: format!("{label} saves"),
                     second,
                     in_play,
@@ -1606,6 +1643,8 @@ impl Worker {
                 card: ask.card.clone(),
             })
         });
+        self.screen.saves.seen = self.saves.seen;
+        self.screen.saves.choosing = self.saves.choice.is_some();
         self.screen.saves.open.clone_from(&self.saves.open);
         self.screen.saves.open_serial = self.saves.open_serial;
         if let Some(sentence) = lifted
@@ -1642,7 +1681,7 @@ mod tests {
             Interrupted::Cleanup,
         ));
         let sentence = refusal(&cleaned, Some(folder), Some(&target), None);
-        assert!(sentence.contains("Retry to finish cleanup"), "{sentence}");
+        assert!(sentence.contains("Cleanup is pending"), "{sentence}");
         assert!(!sentence.contains(folder.to_str().unwrap()), "{sentence}");
     }
 

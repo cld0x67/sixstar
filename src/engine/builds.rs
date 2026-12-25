@@ -2,7 +2,8 @@
 //! the signed list names, and the larp from the repository link the person typed.
 //!
 //! A source has its own `tools/maker-<digest>/`, including unfinished downloads. Its
-//! `.installed.json` names the source and version in use. Only a complete version with the
+//! `.installed.json` names the source, the version in use and the name the list gave it when it
+//! was installed. Only a complete version with the
 //! selected executable replaces it, with one rename. A maker's checksums protect transfers,
 //! not against the maker: the signed list pins no digest for these downloads, and the larp of a
 //! person's repository is only bound by the size and digest its API announces.
@@ -860,7 +861,11 @@ pub fn unlisted(data_folder: &Path, known: &[Sha256]) -> Vec<Unlisted> {
         .filter_map(|name| {
             let record = Record::read_any(&tools.join(&name))?;
             let key = record.source.key();
-            let build = record.source.build()?;
+            let mut build = record.source.build()?;
+            if let Some(name) = record.name.as_deref().filter(|name| sound_build_name(name)) {
+                build.name.clear();
+                build.name.push_str(name);
+            }
             let folder = folder_name(&build, key).ok()?;
             if known.contains(&key) || folder != name {
                 return None;
@@ -869,6 +874,13 @@ pub fn unlisted(data_folder: &Path, known: &[Sha256]) -> Vec<Unlisted> {
             Some(Unlisted { build, installed })
         })
         .collect()
+}
+
+/// A build's name a record may hold: not empty, at most 64 characters, with no control
+/// character.
+fn sound_build_name(name: &str) -> bool {
+    let length = name.chars().count();
+    (1..=64).contains(&length) && !name.trim().is_empty() && !name.chars().any(char::is_control)
 }
 
 /// The repository the record of `installed` names, when it is the larp of a person's repository:
@@ -1125,6 +1137,7 @@ fn install_inner(
     place.check()?;
     let record = Record {
         source,
+        name: Some(build.name.clone()),
         version: release.version.clone(),
         folder: (version_folder != release.version).then_some(version_folder),
         published: release.published,
@@ -1948,6 +1961,10 @@ pub(crate) fn folder_name(build: &Build, key: Sha256) -> Result<String, InstallE
 #[serde(deny_unknown_fields)]
 struct Record {
     source: Source,
+    /// The build's name as the signed list gave it when it was installed; `None` in a record an
+    /// older launcher wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     version: String,
     /// The name of its folder where that is not the version: [`version_folder`] cut it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

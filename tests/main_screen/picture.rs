@@ -75,18 +75,8 @@ fn own_choice_marks_the_preset() {
     screen.picture.reason = Reason::ChosenByPerson;
     let opened = Opened::new(&screen, SIZES[0]);
     opened.text("Sharp");
-    let nodes = opened.nodes();
-    assert!(
-        nodes.iter().any(
-            |node| node.role == i_slint_core::items::AccessibleRole::Image
-                && node.name == "Your preset"
-        ),
-        "{nodes:?}"
-    );
-    assert!(
-        !nodes.iter().any(|node| node.name == "Recommended"),
-        "{nodes:?}"
-    );
+    assert!(opened.has_glyph("Your preset"), "{:?}", opened.nodes());
+    assert!(!opened.has_glyph("Recommended"), "{:?}", opened.nodes());
     assert!(
         !opened
             .words()
@@ -104,14 +94,7 @@ fn own_choice_marks_the_preset_on_the_graphics_page() {
     screen.picture.reason = Reason::ChosenByPerson;
     let opened = Opened::new(&screen, SIZES[0]);
     opened.text("Very High");
-    let nodes = opened.nodes();
-    assert!(
-        nodes.iter().any(
-            |node| node.role == i_slint_core::items::AccessibleRole::Image
-                && node.name == "Your preset"
-        ),
-        "{nodes:?}"
-    );
+    assert!(opened.has_glyph("Your preset"), "{:?}", opened.nodes());
     assert!(
         !opened
             .words()
@@ -222,6 +205,16 @@ fn the_whole_preset_name_box_stands_under_the_picker_row() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
     fs::create_dir_all(&dir).expect("create the picture directory");
     let opened = Opened::new(&screen, SIZES[0]);
+    // Escape closes it for a person who has not used the keyboard yet as well.
+    opened.headless.point_at(opened.text(head).edges.centre());
+    opened.settle();
+    opened.text(LONG);
+    opened.headless.press(Key::Escape);
+    opened.settle();
+    assert!(
+        !opened.words().iter().any(|word| word == LONG),
+        "the whole name stayed under the pointer after Escape"
+    );
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
@@ -287,22 +280,16 @@ fn the_whole_preset_name_box_stands_under_the_picker_row() {
             }
             opened.headless.press(Key::Escape);
             opened.settle();
+            assert!(
+                !opened.words().iter().any(|word| word == LONG),
+                "{what}: the whole name stayed on {arrow} after Escape"
+            );
         }
-        // The pointer on the shortened name shows it under the row too.
+        // The pointer on the shortened name shows it under the row too, and leaving closes it.
         opened.clear_focus();
         opened.headless.point_at(first.edges.centre());
         opened.settle();
         check_tip();
-        opened.headless.press(Key::Escape);
-        opened.settle();
-        assert!(
-            !opened.words().iter().any(|word| word == LONG),
-            "{what}: the whole name stayed after Escape"
-        );
-        // The pointer leaving closes it too.
-        opened.headless.point_at(first.edges.centre());
-        opened.settle();
-        opened.text(LONG);
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
         assert!(

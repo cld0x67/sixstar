@@ -113,6 +113,7 @@ impl Cause {
             SetupError::Sandbox(error) => Self::of_sandbox(&error),
             SetupError::ProtonGone { .. }
             | SetupError::OtherRuntime { .. }
+            | SetupError::Colon { .. }
             | SetupError::ProtonFailed { .. } => Self::Proton(proton.clone()),
             SetupError::Cancelled
             | SetupError::NoPython { .. }
@@ -536,12 +537,27 @@ impl Job {
     }
 
     fn save_error(&self, error: &crate::engine::saves::Error) -> Refusal {
-        let (message, cause) = match error {
-            crate::engine::saves::Error::Busy => (words::ALREADY_RUNNING, Cause::Running),
-            other => (super::saves::problem(other), Cause::Saves),
+        let full = matches!(
+            error,
+            crate::engine::saves::Error::File(source)
+                if matches!(
+                    source.kind(),
+                    std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+                )
+        );
+        let backup = (!full).then(|| error.backup_folder()).flatten();
+        let (message, cause) = if matches!(error, crate::engine::saves::Error::Busy) {
+            (words::ALREADY_RUNNING.to_owned(), Cause::Running)
+        } else if let Some(folder) = backup {
+            (
+                words::backup_failed(folder, self.known().home),
+                Cause::Saves,
+            )
+        } else {
+            (super::saves::problem(error).to_owned(), Cause::Saves)
         };
         Refusal {
-            sentence: self.failed("the saves", error, message.to_owned()),
+            sentence: self.failed("the saves", error, message),
             cause,
         }
     }

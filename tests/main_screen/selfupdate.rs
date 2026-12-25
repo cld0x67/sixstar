@@ -21,13 +21,8 @@ fn pictures() -> PathBuf {
     dir
 }
 
-fn updated_sentence() -> String {
-    "SixStar updated to 0.2.0 successfully! Relaunch to use the new version.".to_owned()
-}
-
-fn offer_sentence() -> String {
-    "A new version of SixStar is available (0.2.0)! It flies.".to_owned()
-}
+const UPDATED: &str = "Installed.";
+const NEWS: &str = "It flies.";
 
 fn with_notice(notice: NewLauncher) -> Screen {
     let mut screen = screens::settings(Section::Updates);
@@ -41,7 +36,8 @@ fn rows() -> Vec<(&'static str, NewLauncher)> {
         (
             "offer",
             NewLauncher {
-                sentence: offer_sentence(),
+                version: Some("0.2.0".into()),
+                news: NEWS.into(),
                 line: None,
                 failed: false,
                 action: LauncherAction::Get(screens::launcher_offer()),
@@ -51,7 +47,8 @@ fn rows() -> Vec<(&'static str, NewLauncher)> {
         (
             "downloading",
             NewLauncher {
-                sentence: offer_sentence(),
+                version: Some("0.2.0".into()),
+                news: NEWS.into(),
                 line: Some("Getting SixStar 0.2.0: 40%.".into()),
                 failed: false,
                 action: LauncherAction::Cancel,
@@ -61,7 +58,8 @@ fn rows() -> Vec<(&'static str, NewLauncher)> {
         (
             "updated",
             NewLauncher {
-                sentence: updated_sentence(),
+                version: Some("0.2.0".into()),
+                news: UPDATED.into(),
                 line: None,
                 failed: false,
                 action: LauncherAction::Relaunch,
@@ -71,7 +69,8 @@ fn rows() -> Vec<(&'static str, NewLauncher)> {
         (
             "relaunch-waits",
             NewLauncher {
-                sentence: updated_sentence(),
+                version: Some("0.2.0".into()),
+                news: UPDATED.into(),
                 line: Some("Relaunch waits while the game runs.".into()),
                 failed: false,
                 action: LauncherAction::Relaunch,
@@ -81,7 +80,8 @@ fn rows() -> Vec<(&'static str, NewLauncher)> {
         (
             "package-known",
             NewLauncher {
-                sentence: offer_sentence(),
+                version: Some("0.2.0".into()),
+                news: NEWS.into(),
                 line: Some("Update it with pacman.".into()),
                 failed: false,
                 action: LauncherAction::None,
@@ -91,7 +91,8 @@ fn rows() -> Vec<(&'static str, NewLauncher)> {
         (
             "package-unknown",
             NewLauncher {
-                sentence: offer_sentence(),
+                version: Some("0.2.0".into()),
+                news: NEWS.into(),
                 line: Some("Update it with your package manager.".into()),
                 failed: false,
                 action: LauncherAction::None,
@@ -101,9 +102,10 @@ fn rows() -> Vec<(&'static str, NewLauncher)> {
         (
             "failed",
             NewLauncher {
-                sentence: offer_sentence(),
+                version: Some("0.2.0".into()),
+                news: "Update not installed.".into(),
                 line: Some(
-                    "There's no space left for ~/Applications/sixstar-0.1.0.AppImage.new; your old SixStar is still here. Free some space and try again."
+                    "Not enough space at ~/Applications/sixstar-0.1.0.AppImage.new. Free up space and try again."
                         .into(),
                 ),
                 failed: true,
@@ -114,7 +116,8 @@ fn rows() -> Vec<(&'static str, NewLauncher)> {
         (
             "relaunch-failed",
             NewLauncher {
-                sentence: updated_sentence(),
+                version: Some("0.2.0".into()),
+                news: UPDATED.into(),
                 line: Some(
                     "The new SixStar isn't at ~/Applications/sixstar-0.1.0.AppImage any more; it wasn't started. This window still works; bring the file or its drive back and try Relaunch again."
                         .into(),
@@ -127,7 +130,8 @@ fn rows() -> Vec<(&'static str, NewLauncher)> {
         (
             "swapping",
             NewLauncher {
-                sentence: offer_sentence(),
+                version: Some("0.2.0".into()),
+                news: NEWS.into(),
                 line: Some("Getting SixStar 0.2.0: 100%.".into()),
                 failed: false,
                 action: LauncherAction::None,
@@ -137,7 +141,8 @@ fn rows() -> Vec<(&'static str, NewLauncher)> {
         (
             "relaunch-changed",
             NewLauncher {
-                sentence: updated_sentence(),
+                version: Some("0.2.0".into()),
+                news: UPDATED.into(),
                 line: Some(
                     "The file at ~/Applications/sixstar-0.1.0.AppImage isn't the update SixStar put there; it wasn't started. This window still works. If another SixStar window updated it, start SixStar again; otherwise put the update file back."
                         .into(),
@@ -151,8 +156,8 @@ fn rows() -> Vec<(&'static str, NewLauncher)> {
 }
 
 const BUTTONS: [&str; 3] = [
-    "Download the new SixStar",
-    "Cancel the download",
+    "Update SixStar to 0.2.0",
+    "Cancel the download of SixStar",
     "Relaunch SixStar",
 ];
 
@@ -220,9 +225,9 @@ fn pictures_of_the_self_update_notices_and_the_play_line() {
             let picture = opened.headless.picture(width, height);
             picture.write(&pictures().join(format!("self-update-{name}-{width}x{height}.ppm")));
             assert_clean(&opened, &picture, &what);
-            opened.text(&notice.sentence);
+            opened.saying(&notice.news);
             if let Some(line) = &notice.line {
-                opened.text(line);
+                opened.saying(line);
             }
             match button_name(&notice.action) {
                 Some(button) => {
@@ -274,7 +279,10 @@ fn pictures_of_the_self_update_notices_and_the_play_line() {
                 .write(&pictures().join(format!("self-update-play-{name}-{width}x{height}.ppm")));
             assert_clean(&opened, &picture, &what);
             assert!(
-                !opened.words().iter().any(|word| word == &notice.sentence),
+                !opened
+                    .words()
+                    .iter()
+                    .any(|word| word.contains(&notice.news)),
                 "{what}: the notice on Play"
             );
             assert!(

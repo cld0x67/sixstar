@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::tree::{Disk, FileSeen};
 use super::{Build, Saves};
 use crate::engine::find::CONFIG_FILE;
 use crate::engine::state::{Folders, Settings, State};
@@ -105,6 +106,25 @@ pub(crate) fn seed(tree_root: &Path, slot: &[u8]) {
     write(&tree_root.join("storage/extra"), b"extra");
     write(&tree_root.join("settings.ini"), b"size=4");
     fs::create_dir_all(tree_root.join("storage/empty")).unwrap();
+}
+
+/// The file at `path` as a person sees it who agrees that an export replaces it.
+pub(crate) fn seen(path: &Path) -> Option<FileSeen> {
+    let parent = path.parent().unwrap();
+    fs::create_dir_all(parent).unwrap();
+    Disk::open(parent).unwrap().file_seen(path).unwrap()
+}
+
+/// What exports left beside the archives in `folder`.
+pub(crate) fn temporaries(folder: &Path) -> Vec<PathBuf> {
+    fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with(".sixstar-export-")
+        })
+        .collect()
 }
 
 pub(crate) fn work_gone(drive: &Drive) -> bool {

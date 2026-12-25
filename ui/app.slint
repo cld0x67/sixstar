@@ -6,9 +6,9 @@ import { TipLayer, Tips } from "tips.slint";
 import { MainPage, WholePath } from "main-page.slint";
 import { MainView, Panel } from "main-view.slint";
 import {
-    ChangedQuestion, FolderBoxView, PageView, Questions, SectionView, SettingsPage, SettingsView,
-    UpdatePill
+    FolderBoxView, PageView, SectionView, SettingsPage, SettingsView, UpdatePill
 } from "settings.slint";
+import { ChangedQuestion, Questions } from "questions.slint";
 import { SavesPage, SavesView } from "saves.slint";
 import { ModsPage, ModQuestions, ModsView } from "mods.slint";
 import { BuildsPage } from "builds.slint";
@@ -17,19 +17,19 @@ import { Opening, StarRow } from "stars.slint";
 export { Opening } from "stars.slint";
 
 export {
-    AccessView, Elevation, MainView, MatchView, OfferView, Panel, PathView, SlotState, SlotView,
+    AccessView, Elevation, MainView, MatchView, Panel, PathView, SlotState, SlotView,
     StepState, StepView, SwitchView
 } from "main-view.slint";
 export { Tips } from "tips.slint";
 export { Asking, BoxLeaving, Question } from "controls.slint";
 export { BuildCardView, BuildsView } from "builds.slint";
 export { BackupView, SavesView, SetCardView } from "saves.slint";
-export { ModCardView, ModsView } from "mods.slint";
+export { ModCardView, ModOrigin, ModsView } from "mods.slint";
 export {
     ChangedRowView, FolderBoxView, FolderView, PageView, PartView, SectionView, SettingsView,
     SpotView
 } from "settings.slint";
-export { GameView, GroupView, LogsView } from "logs.slint";
+export { EndingView, GameView, GroupView, LogsView } from "logs.slint";
 export {
     GraphicsControlKind, GraphicsRowKind, GraphicsRowView, PresetFormKind, SettingGroupView
 } from "graphics.slint";
@@ -39,6 +39,9 @@ export {
 } from "storage.slint";
 export { SteamLineView, SteamView } from "steam.slint";
 export { SourcePartView, SourceRowView, SourcesView } from "sources.slint";
+export {
+    LauncherOfferView, UpdateActView, UpdateKindView, UpdateRowView, UpdateStateView, UpdatesView
+} from "updates.slint";
 export { Size } from "theme.slint";
 
 export component AppWindow inherits Window {
@@ -88,6 +91,23 @@ export component AppWindow inherits Window {
     changed page => { Tips.hide(); }
     changed section => { Tips.hide(); }
     changed panel => { Tips.hide(); }
+
+    /// What Escape does where nothing nearer to the keyboard takes it: it closes the tip, and
+    /// without one it leads back to Play.
+    function escape(key: string) -> EventResult {
+        if (key != Key.Escape) {
+            return reject;
+        }
+        if (Tips.shown) {
+            Tips.hide();
+            return accept;
+        }
+        if (root.page != PageView.main && !root.asking) {
+            SettingsView.back();
+            return accept;
+        }
+        reject
+    }
 
     private property <bool> opening-started;
     private property <bool> opening-skipped;
@@ -274,11 +294,7 @@ export component AppWindow inherits Window {
             reject
         }
         key-pressed(event) => {
-            if (event.text == Key.Escape && root.page != PageView.main && !root.asking) {
-                SettingsView.back();
-                return accept;
-            }
-            reject
+            root.escape(event.text)
         }
 
         // Around every place: a press that no control takes, Play while it is off included, ends
@@ -419,15 +435,16 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Stays as long as the sandbox is off, on every place, and has nothing to close it.
+            // Stays as long as the sandbox is off, or a game runs that was started without it, on
+            // every place, and has nothing to close it.
             off := Notice {
-                visible: SettingsView.sandbox-off && MainView.sandboxed;
+                visible: MainView.sandbox-line != "";
                 x: root.left-x;
                 y: Size.at(8, 10);
                 width: root.right-end - root.left-x;
                 ground: Theme.danger;
                 glyph: Glyphs.shield-slash;
-                text: "Sandbox off: the game can read and change all your files.";
+                text: MainView.sandbox-line;
             }
 
             // On a system without the sandbox, on every place: that the game can reach the
@@ -473,9 +490,9 @@ export component AppWindow inherits Window {
                 visible: root.page == PageView.main && !root.asking;
                 top: root.top;
                 left-x: root.left-x;
-                left-width: root.left-width;
+                left-width: Size.wide(330, 438, 1300);
                 gap: root.gap;
-                right-width: root.right-width;
+                right-width: Size.wide(224, 292, 760);
                 bottom-edge: root.bottom-edge;
             }
 
@@ -589,18 +606,25 @@ export component AppWindow inherits Window {
         scroll-event(event) => { accept }
     }
 
-    if !root.opened: FocusScope {
+    // Has the keyboard from the start until a control takes it, so that Escape works for a person
+    // who has used the pointer alone: a key reaches nothing while nothing has the keyboard. Neither
+    // Tab nor a click comes back to it.
+    FocusScope {
         x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
         init => {
             self.focus();
         }
         key-pressed(event) => {
-            // The page's own once the window has opened, should a key find this still there.
-            if (root.opened) {
-                return reject;
+            if (!root.opened) {
+                root.finish();
+                return accept;
             }
-            root.finish();
-            accept
+            root.escape(event.text)
         }
     }
 }

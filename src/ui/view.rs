@@ -13,12 +13,12 @@ use slint::{
 
 use crate::engine::watch;
 use crate::markup::{
-    AccessView, AppWindow, Asking, BoxLeaving, Elevation, MainView, MatchView, OfferView, Panel,
-    PathView, Question, SettingsView, Size, SlotState, SlotView, StepState, StepView, SwitchView,
+    AccessView, AppWindow, Asking, BoxLeaving, Elevation, MainView, MatchView, Panel, PathView,
+    Question, SettingsView, Size, SlotState, SlotView, StepState, StepView, SwitchView,
 };
 use crate::ui::screen::{
-    Access, CrashNews, Elevate, Event, Getting, INTERFACE_SIZES, Offer, Offered, Origin, Phase,
-    Picture, Platform, Progress, Readiness, Reason, Running, Screen, Slot, Stage, Step, Which,
+    Access, CrashNews, Elevate, Event, Getting, INTERFACE_SIZES, Origin, Phase, Picture, Platform,
+    Progress, Readiness, Reason, Running, Screen, Slot, Stage, Step, Which,
 };
 use crate::ui::{pages, words};
 
@@ -31,8 +31,7 @@ const PRESET_NAME_END: usize = 12;
 /// Letters of a session's first line that stay readable when the line is cut in its middle.
 pub(super) const TITLE_END: usize = 14;
 
-/// What the window offers a switch for. The game gets no network in this version, so that one has
-/// none.
+/// The tiles, in the order they stand.
 const SWITCHES: [Access; 3] = [Access::Sound, Access::Controller, Access::Microphone];
 /// A star that is full, in the thousandths the stars are counted in.
 const FULL_STAR: u16 = 1000;
@@ -64,6 +63,11 @@ impl AppWindow {
         let sandboxed = screen.platform == Platform::Linux;
         view.set_sandboxed(sandboxed);
         let line = |line: Option<String>| line.map_or_else(SharedString::new, SharedString::from);
+        view.set_sandbox_line(if sandboxed {
+            words::sandbox_line(screen.fence()).into()
+        } else {
+            SharedString::new()
+        });
         view.set_no_sandbox_line(line(words::no_sandbox(screen.platform)));
         view.set_untested_line(line(words::untested_system(screen.platform)));
         view.set_untested_card(line(
@@ -116,7 +120,12 @@ impl AppWindow {
         // The panel after a crash has a line of its own for a backup that failed.
         let crashed = matches!(screen.stage, Stage::Crashed(_));
         let no_backup = screen.no_backup.as_deref();
-        let mut said = status(&screen.stage, typing.or(missing));
+        // A slot that is being searched for says so itself, and may be filled the next moment.
+        let searching = slots
+            .iter()
+            .any(|slot| matches!(slot, Slot::Searching { .. }));
+        let to_choose = missing.filter(|_| !searching);
+        let mut said = status(&screen.stage, typing.or(to_choose));
         for why in [
             typing,
             no_backup.filter(|_| !crashed && missing.is_none()),
@@ -136,8 +145,9 @@ impl AppWindow {
         // The sandbox's switches, which a system without the sandbox leaves out.
         let switches = if sandboxed {
             SWITCHES
-                .map(|access| switch_view(access, &screen.allowed))
-                .to_vec()
+                .into_iter()
+                .filter_map(|access| switch_view(access, screen))
+                .collect()
         } else {
             Vec::new()
         };
@@ -192,11 +202,6 @@ impl AppWindow {
             advice.iter().map(|fact| printable(fact).into()).collect(),
             |model| view.set_profile_advice(model),
         );
-        replace(
-            &view.get_offers(),
-            screen.more.updates.offers.iter().map(offer_view).collect(),
-            |model| view.set_offers(model),
-        );
         view.set_has_update(has_update(screen));
         show_figures(&view, screen);
         self.show_crash(&screen.crash);
@@ -238,7 +243,6 @@ impl AppWindow {
             |model| view.set_stars(model),
         );
         view.set_stars_ready(stars == [FULL_STAR; 6]);
-        // PLACEHOLDER(copy): what a screen reader calls the six stars, and how many are full.
         view.set_stars_name("Readiness".into());
         view.set_stars_value(stars_value(stars));
         self.show_interface_size(screen.more.window.interface_size);
@@ -279,14 +283,7 @@ impl AppWindow {
         view.set_crash_title(printable(title.trim_end_matches('.')).into());
         view.set_crash_cause(printable(rest).into());
         view.set_crash_meaning(pages::text(crash.meaning.as_deref()));
-        view.set_fix_changes(
-            crash
-                .fix
-                .as_deref()
-                .map_or_else(SharedString::new, |setting| {
-                    printable(&words::fix_changes(setting)).into()
-                }),
-        );
+        view.set_fix_changes(pages::text(crash.fix.as_deref()));
         let copied = crash.report.as_ref().map(|_| words::REPORT_COPIED);
         view.set_report_copied(pages::text(copied));
         if let Some(report) = &crash.report
@@ -371,13 +368,6 @@ impl AppWindow {
         });
         view.on_open_logs(always(Event::OpenLogs));
         view.on_cancel(always(Event::CancelGetting));
-        view.on_take_offer({
-            let report = Rc::clone(&report);
-            move |larp, version| {
-                let what = if larp { Offered::Larp } else { Offered::Proton };
-                report(Event::TakeOffer(what, version.to_string()));
-            }
-        });
         view.on_apply_fix(always(Event::ApplyFix));
         view.on_copy_report(always(Event::CopyReport));
         view.on_open_full_log(always(Event::OpenFullLog));
@@ -652,51 +642,6 @@ fn slot_note(slot: &Slot, which: Which) -> String {
     }
 }
 
-fn offer_view(offer: &Offer) -> OfferView {
-    let Offer {
-        what,
-        version,
-        sentence,
-        notes,
-        size,
-        waits,
-        cancels,
-        source_larp,
-        problem,
-    } = offer;
-    let (install, install_name) = if *waits {
-        (SharedString::new(), SharedString::new())
-    } else if *cancels {
-        (
-            words::LARP_CANCEL.into(),
-            words::larp_cancel_name(version).into(),
-        )
-    } else if *source_larp {
-        (
-            words::larp_source_get(*size).into(),
-            words::larp_source_get_name(version).into(),
-        )
-    } else {
-        (
-            words::build_install(false, Some(*size)).into(),
-            printable(&words::install_name(*what, version)).into(),
-        )
-    };
-    OfferView {
-        larp: *what == Offered::Larp,
-        version: version.into(),
-        sentence: printable(sentence).into(),
-        notes: if *waits {
-            words::OFFER_WAITS.into()
-        } else {
-            printable(notes).into()
-        },
-        install,
-        install_name,
-        problem: pages::text(problem.as_deref()),
-    }
-}
-
 pub(super) fn path_view(path: &Path) -> PathView {
     let whole = printable(&path.to_string_lossy());
     // Windows takes `\` as well as `/` between the names of a path.
@@ -790,7 +735,6 @@ fn stars(screen: &Screen) -> [u16; 6] {
 fn stars_value(stars: [u16; 6]) -> SharedString {
     let tenths: u16 = stars.iter().sum::<u16>() / (FULL_STAR / 10);
     let (whole, tenth) = (tenths / 10, tenths % 10);
-    // PLACEHOLDER(copy): how many of the six stars are full, for a screen reader.
     if tenth == 0 {
         slint::format!("{whole} of 6")
     } else {
@@ -848,8 +792,6 @@ fn bar(stage: &Stage) -> Bar {
     match stage {
         Stage::Ready
         | Stage::Advised(_)
-        | Stage::Checking
-        | Stage::CheckingSaves
         | Stage::Blocked(_)
         | Stage::Failed(_)
         | Stage::Stopped
@@ -858,8 +800,24 @@ fn bar(stage: &Stage) -> Bar {
             text: "Play",
             ..Bar::default()
         },
+        Stage::Checking => Bar {
+            text: "Play",
+            busy: "Checking your system",
+            ..Bar::default()
+        },
+        Stage::CheckingSaves => Bar {
+            text: "Play",
+            busy: "Checking your saves",
+            ..Bar::default()
+        },
+        // Nobody knows yet what there is to do.
+        Stage::Getting(getting) if getting.steps.is_empty() => Bar {
+            text: "Getting ready",
+            moves: true,
+            ..Bar::default()
+        },
         Stage::Getting(getting) => {
-            let (part, amount) = active_step(&getting.steps).map_or_else(Default::default, work);
+            let (part, amount) = step_at_work(&getting.steps).map_or_else(Default::default, work);
             Bar {
                 text: "Getting ready",
                 share: Some((
@@ -928,9 +886,18 @@ fn work(step: &Step) -> (String, String) {
 fn status(stage: &Stage, missing: Option<&str>) -> Vec<String> {
     match (stage, missing) {
         (Stage::Running(running), _) => running.lines.iter().map(|line| printable(line)).collect(),
-        // While the game is got ready, the line of the work says it all.
+        // While the game is got ready, the line of the work says it all; while something is
+        // checked, the bar turns a spinner.
         (Stage::Getting(_), _)
-        | (Stage::Ready | Stage::Stopped | Stage::Closed | Stage::Crashed(_), None) => Vec::new(),
+        | (
+            Stage::Ready
+            | Stage::Checking
+            | Stage::CheckingSaves
+            | Stage::Stopped
+            | Stage::Closed
+            | Stage::Crashed(_),
+            None,
+        ) => Vec::new(),
         (Stage::Blocked(sentence) | Stage::Failed(sentence), _)
         | (Stage::Advised(sentence), None) => vec![sentence.clone()],
         (
@@ -943,8 +910,6 @@ fn status(stage: &Stage, missing: Option<&str>) -> Vec<String> {
             | Stage::Crashed(_),
             Some(missing),
         ) => vec![missing.to_owned()],
-        (Stage::Checking, None) => vec!["Checking your system.".to_owned()],
-        (Stage::CheckingSaves, None) => vec!["Checking your saves.".to_owned()],
     }
 }
 
@@ -982,32 +947,28 @@ fn has_update(screen: &Screen) -> bool {
         || played.is_some_and(|build| build.installed && build.offer.is_some())
 }
 
-fn switch_view(access: Access, allowed: &std::collections::BTreeSet<Access>) -> SwitchView {
-    let on = allowed.contains(&access);
-    let (name, tip) = match (access, on) {
-        (Access::Sound, true) => ("Sound", "The game plays sound."),
-        (Access::Sound, false) => ("Sound", "The game stays silent."),
-        (Access::Controller, true) => (
-            "Controller",
-            "The game sees controllers plugged in before Play, no later ones.",
-        ),
-        (Access::Controller, false) => ("Controller", "The game sees no controllers."),
-        (Access::Network, true) => ("Network", "The game can go online."),
-        (Access::Network, false) => ("Network", "The game can't go online."),
-        (Access::Microphone, true) => ("Microphone", "The game can hear your microphone."),
-        (Access::Microphone, false) => ("Microphone", "The game can't hear your microphone."),
+/// The tile of one switch; `None` for what the window offers no switch for. Without the sandbox the
+/// game uses it whatever the switch says: the tile shows it on, and cannot be pressed.
+fn switch_view(access: Access, screen: &Screen) -> Option<SwitchView> {
+    let on = screen.allowed.contains(&access);
+    let sandbox_off = screen.more.advanced.sandbox_off;
+    let given = screen.given.as_ref();
+    let (view, name) = match access {
+        // The game gets no network in this version.
+        Access::Network => return None,
+        Access::Sound => (AccessView::Sound, "Sound"),
+        Access::Controller => (AccessView::Controller, "Controller"),
+        Access::Microphone => (AccessView::Microphone, "Microphone"),
     };
-    SwitchView {
-        access: match access {
-            Access::Sound => AccessView::Sound,
-            Access::Controller => AccessView::Controller,
-            Access::Network => AccessView::Network,
-            Access::Microphone => AccessView::Microphone,
-        },
+    let on_now = on || sandbox_off;
+    Some(SwitchView {
+        access: view,
         name: name.into(),
-        tip: tip.into(),
-        on,
-    }
+        tip: words::access_tip(access, on, sandbox_off, given).into(),
+        on: on_now,
+        fixed: sandbox_off,
+        next_start: given.is_some_and(|given| given.uses(access) != on_now),
+    })
 }
 
 fn step_view(step: &Step) -> StepView {
@@ -1025,16 +986,21 @@ fn step_view(step: &Step) -> StepView {
     }
 }
 
-/// The step that is under way.
-fn active_step(steps: &[Step]) -> Option<&Step> {
-    steps.iter().find(|step| match step.progress {
+/// The step that is under way, or between two of them the one that comes next.
+fn step_at_work(steps: &[Step]) -> Option<&Step> {
+    let under_way = |step: &&Step| match step.progress {
         Progress::Active { .. }
         | Progress::Reconnecting { .. }
         | Progress::Checking
         | Progress::Unpacking
         | Progress::Preparing => true,
         Progress::Waiting | Progress::Done => false,
-    })
+    };
+    let to_come = |step: &&Step| step.progress == Progress::Waiting;
+    steps
+        .iter()
+        .find(under_way)
+        .or_else(|| steps.iter().find(to_come))
 }
 
 fn share(done: u64, total: u64) -> f32 {

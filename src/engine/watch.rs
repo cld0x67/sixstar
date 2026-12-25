@@ -4,10 +4,14 @@
 //! processor time while it runs, and how it ended. This part reads the log and nothing else; it
 //! never stops a game, and a long silence is a fact for the person, never a reason.
 
+mod credentials;
 mod frames;
 mod larp;
 mod lines;
+mod names;
 mod report;
+mod settings;
+mod spelling;
 
 use std::collections::VecDeque;
 use std::io;

@@ -37,8 +37,7 @@ use crate::trees::{Kind, Trees};
 use crate::{FakeCheck, Home, Run, Setup as Parts};
 
 const R15: &str = "The game is already running. Stop it first.";
-const D9: &str = "The game is running from another SixStar window, Steam or Lutris. Close it there \
-                  first.";
+const D9: &str = "The game was started outside this window. Close the game first.";
 const G7: &str = "Stopped. Press Play to resume.";
 const A5: &str = "Game sound can't reach your speakers.";
 const B12: &str = "Your desktop can't restrict the game's window, so the game can read the \
@@ -64,10 +63,9 @@ const C12: &str = "The sandbox needs a Wayland session. Log in to one, or turn t
                    Settings > Proton.";
 const A6: &str = "Can't open your microphone, so the game can't hear you.";
 const FAULT: &str = "Internal error. Send the report from Logs.";
-const DATA_FOLDER_FILE: &str = "The data folder is a file. Choose a different one in More \
-                                settings.";
-const DATA_FOLDER_UNOPENED: &str = "Can't open the data folder. Choose a different one in More \
-                                    settings.";
+const DATA_FOLDER_FILE: &str = "The data folder is a file. Choose a different one in Settings.";
+const DATA_FOLDER_UNOPENED: &str =
+    "Can't open the data folder. Choose a different one in Settings.";
 /// What an empty data folder needs for the built-in list's files, downloaded and unpacked:
 /// 919963378 B of downloads (910467743 B of five archives and the 9495635 B cabinet), five times
 /// the five archives' 910467743 B unpacked, and the shader compiler's 4753904 B taken out of its
@@ -825,6 +823,82 @@ fn the_bar_fills_once_and_names_the_part_that_is_worked_on() {
     assert!(share_at("Proton 1") < 600 && share_at("Controller support") > 850);
 }
 
+/// The setup after a cancel: larp is there from the first try, Proton's download goes on.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "`Parts::prepare` takes a setup that can fail"
+)]
+fn prepared_from_an_earlier_try(
+    data: &DataFolder,
+    _files: &Files,
+    host: &Host,
+    _cancel: &Cancel,
+    report: &mut dyn FnMut(Setup),
+) -> Result<Ready, SetupError> {
+    let planned = |part, download| Planned {
+        part,
+        version: "1".to_owned(),
+        download,
+    };
+    report(Setup::Plan(vec![
+        planned(Part::Larp, 0),
+        planned(Part::Proton, 90_000_000),
+        planned(Part::WindowsFolder, 0),
+    ]));
+    thread::sleep(Duration::from_millis(60));
+    report(Setup::Fetching {
+        part: Part::Proton,
+        progress: Fetched {
+            step: FetchStep::Downloading,
+            done: 55_000_000,
+            total: 90_000_000,
+        },
+    });
+    thread::sleep(Duration::from_millis(60));
+    for part in [Part::Larp, Part::Proton, Part::WindowsFolder] {
+        report(Setup::Done { part });
+    }
+    Ok(lay_out(data.path(), host))
+}
+
+/// A part an earlier, cancelled setup installed counts as done from the first moment; what is made
+/// at the end, and never downloaded, does not.
+#[test]
+fn a_part_that_is_installed_shows_as_done_from_the_start() {
+    let home = Home::new("play-after-cancel");
+    keep(&home, &picked(&home));
+    let setup = Parts {
+        prepare: prepared_from_an_earlier_try,
+        ..parts()
+    };
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    ready(&mut run);
+    run.handle(Event::Play);
+    let shown = run.until(
+        "the parts are listed",
+        |screen| matches!(&screen.stage, Stage::Getting(getting) if !getting.steps.is_empty()),
+    );
+    let Stage::Getting(getting) = &shown.stage else {
+        panic!("{:?}", shown.stage);
+    };
+    let progress: Vec<Progress> = getting.steps.iter().map(|step| step.progress).collect();
+    let [larp, proton, folder] = progress.as_slice() else {
+        panic!("{progress:?}");
+    };
+    assert_eq!(*larp, Progress::Done);
+    // The window may see the plan alone, or Proton's download with it.
+    assert!(
+        matches!(proton, Progress::Waiting | Progress::Active { .. }),
+        "{proton:?}"
+    );
+    assert_eq!(*folder, Progress::Waiting);
+    // Proton's 55 of 90 MB are here at most, and larp is none of this setup's work.
+    assert!(getting.share < 600, "{}", getting.share);
+    run.until("the game's processes run", |screen| {
+        matches!(screen.stage, Stage::Running(_))
+    });
+}
+
 /// C3-b: Cancel ends the downloads within a second and Play goes on; each failure says its
 /// sentence.
 #[test]
@@ -859,7 +933,7 @@ fn cancel_stops_the_downloads_within_a_second_and_play_goes_on() {
     for (setup, sentence) in [
         (
             "offline",
-            "You're offline. First launch needs a 3\u{a0}MB download.",
+            "You're offline. The game needs a 3\u{a0}MB download first.",
         ),
         (
             "unreachable",
@@ -867,8 +941,7 @@ fn cancel_stops_the_downloads_within_a_second_and_play_goes_on() {
         ),
         (
             "proton-failed",
-            "Proton didn't start. Open Logs to see why, or pick a different Proton in More \
-             settings.",
+            "Proton didn't start. Open Logs to see why, or pick a different Proton in Settings.",
         ),
         ("no-logs", D12),
     ] {
@@ -941,7 +1014,7 @@ fn play_starts_the_game_and_stop_ends_it() {
         all: Some(200),
     };
     let shown = running(&mut run, making);
-    // The setup downloaded something, so this start compiles everything and says how long.
+    // Nobody has played in this data folder, so this start compiles everything and says how long.
     assert_eq!(
         now(&shown),
         (
@@ -980,9 +1053,19 @@ fn play_starts_the_game_and_stop_ends_it() {
         "{settings_ini}"
     );
 
+    // This game keeps what it was started with, whatever the switches say since: the window says so
+    // beside them.
+    run.handle(Event::Allow(Access::Controller, false));
+    let shown = run.until("the controller switch off", |screen| {
+        !screen.allowed.contains(&Access::Controller)
+    });
+    let given = shown.given.expect("what the game was started with");
+    assert!(given.allowed.contains(&Access::Controller), "{given:?}");
+
     run.handle(Event::Stop);
     running(&mut run, Phase::Stopping);
-    run.until("stopped", |screen| screen.stage == Stage::Stopped);
+    let ended = run.until("stopped", |screen| screen.stage == Stage::Stopped);
+    assert_eq!(ended.given, None);
 }
 
 #[path = "../list/bench.rs"]
@@ -2405,7 +2488,7 @@ fn a_window_opened_while_a_game_runs_holds_the_update_check() {
     ready(&mut run);
 }
 
-/// C3-p: a data folder chosen in More settings writes nothing into the chosen folder before it
+/// C3-p: a data folder chosen in Settings writes nothing into the chosen folder before it
 /// is judged, for each slot combination and a folder at, in or around each game path.
 #[test]
 fn a_data_folder_change_writes_nothing_into_the_chosen_folder_before_its_judgement() {

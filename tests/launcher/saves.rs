@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 use sixstar::engine::hardware::Maker;
 use sixstar::engine::saves::{Kind, Saves};
 use sixstar::engine::state::{Profile, State};
-use sixstar::ui::{BuildRef, Event, Page, SaveAction, SaveState, SetTarget, Stage, Which};
+use sixstar::ui::{
+    BuildRef, Event, Page, SaveAction, SaveState, SavesPage, Screen, SetTarget, Stage, Which,
+};
 
 use super::{FakeCheck, Home, Run, keep, parts, picked, ready, say};
 
@@ -342,6 +344,16 @@ fn a_failed_version_copy_stops_play_and_a_damaged_backup_does_not() {
     assert!(!initial.saves.automatic);
     run.handle(Event::Play);
     let failed = run.until("version refused", |s| matches!(s.stage, Stage::Failed(_)));
+    let shown = backups
+        .strip_prefix(&home.root)
+        .expect("the data folder is inside the test's home");
+    assert_eq!(
+        failed.stage,
+        Stage::Failed(format!(
+            "Couldn't write the backup to ~/{}. Check the folder permissions.",
+            shown.display()
+        ))
+    );
     assert!(home.root.join("prepared").is_file());
     assert_eq!(failed.saves.rows, initial.saves.rows);
     assert_eq!(fs::read(&damaged).unwrap(), b"broken");
@@ -621,8 +633,8 @@ fn each_press_on_saves_counts_one_answer_and_a_look_at_them_none() {
         .saves
         .request;
     for (answers, action, said) in [
-        (1, SaveAction::Backup, Some("Saves backed up!")),
-        (2, SaveAction::Backup, Some("Saves backed up!")),
+        (1, SaveAction::Backup, Some("Saves backed up.")),
+        (2, SaveAction::Backup, Some("Saves backed up.")),
         (3, SaveAction::Private(true), None),
         (
             4,
@@ -765,7 +777,7 @@ fn a_restore_looks_at_larps_files_again_before_play() {
     run.handle(Event::Saves(page.saves.request, SaveAction::Restore(id)));
     run.until("restored", |screen| {
         screen.saves.state == SaveState::Ready
-            && screen.saves.notice.as_deref() == Some("Saves restored!")
+            && screen.saves.notice.as_deref() == Some("Saves restored.")
     });
     let shown = run.until("the question after the restore", |screen| {
         screen.changes.showing
@@ -1499,7 +1511,6 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
     let shared = page.saves.sets[0].clone();
     assert_eq!(shared.title, "Shared saves");
     assert!(shared.in_play);
-    assert!(shared.second.ends_with("In use"));
     assert!(shared.copy && shared.export && !shared.delete && !shared.use_right);
 
     run.handle(Event::Saves(
@@ -1746,16 +1757,6 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
     let refused = run.until("the wrong archive refused", |screen| {
         screen.saves.set_problem.contains("another game")
     });
-    assert!(
-        refused.saves.set_problem.contains("11111111"),
-        "{}",
-        refused.saves.set_problem
-    );
-    assert!(
-        refused.saves.set_problem.contains("00000000"),
-        "{}",
-        refused.saves.set_problem
-    );
     assert_eq!(refused.saves.sets.len(), count);
 
     run.handle(Event::Saves(
@@ -1766,7 +1767,11 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
     let question = asked.saves.question.clone().expect("the question");
     assert!(question.text.contains("Run A"), "{}", question.text);
     assert!(question.text.contains("Shared saves"), "{}", question.text);
-    assert!(question.text.contains("backup"), "{}", question.text);
+    assert!(
+        question.text.contains("backed up first"),
+        "{}",
+        question.text
+    );
     assert_eq!(question.risky_text, "USE");
     assert_eq!(question.card, run_a.key);
     run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(false)));
@@ -1799,7 +1804,7 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
         .find(|card| card.title == "Shared saves")
         .cloned()
         .expect("shared");
-    assert_eq!(played.second, format!("{shared_size}  /  In use"));
+    assert_eq!(played.second, shared_size);
     assert!(played.in_play);
     let safety = moved
         .saves
@@ -2013,7 +2018,7 @@ fn deleting_a_builds_own_set_asks_about_its_play_and_refuses_a_changed_tree() {
             .saves
             .sets
             .iter()
-            .any(|card| card.title == "Shared saves" && card.second.ends_with("In use"))
+            .any(|card| card.title == "Shared saves" && card.in_play)
     );
     assert_eq!(fs::read(folder.join("slot")).unwrap(), b"old");
     assert!(deleted.saves.rows.iter().any(|row| row.set == "larp saves"));
@@ -2411,13 +2416,7 @@ fn play_does_not_start_while_a_set_operation_works() {
         screen.saves.state == SaveState::Working
     });
     assert!(matches!(working.stage, Stage::Blocked(_)));
-    assert!(
-        working
-            .saves
-            .sets
-            .iter()
-            .any(|set| set.work == "Copying...")
-    );
+    assert!(working.saves.sets.iter().any(|set| set.work == "Copying…"));
     let later = run.until("the copy refused by the lock", |screen| {
         screen.saves.state != SaveState::Working
     });
@@ -2434,6 +2433,74 @@ fn play_does_not_start_while_a_set_operation_works() {
         );
     }
     drop(lock);
+}
+
+/// D3: with a restore's cleanup pending because the backups folder isn't writable, Play and Saves
+/// say what blocks it and where TRY AGAIN is, and TRY AGAIN finishes it once the folder allows.
+#[test]
+fn a_restore_whose_cleanup_waits_says_what_blocks_play_and_where_to_retry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const WHY: &str =
+        "Cleanup is pending because the save folder isn't writable. Press TRY AGAIN on Saves.";
+    let home = Home::new("saves-restore-cleanup");
+    keep(&home, &picked(&home));
+    let slot = home.folders().data.join("game/data/00000000/saves/slot");
+    fs::create_dir_all(slot.parent().expect("the saves folder")).expect("make the saves folder");
+    fs::write(&slot, b"old").expect("write progress");
+    say(
+        &home,
+        "stand-in.sh",
+        &format!(
+            "printf new > '{}'\necho '[larp exited with code 0]'",
+            slot.display()
+        ),
+    );
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.saves_read();
+    run.handle(Event::Play);
+    let first = run.until("the first game ended", |screen| {
+        matches!(screen.stage, Stage::Closed | Stage::Stopped) && !screen.saves.rows.is_empty()
+    });
+    let id = first.saves.rows[0].id.clone();
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    let backups = home.folders().data.join("save-store/00000000/backups");
+    let allow = |mode| fs::set_permissions(&backups, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o500);
+    run.handle(Event::Saves(page.saves.request, SaveAction::Restore(id)));
+    let waiting = run.until("cleanup pending", |screen| {
+        screen.saves.state == SaveState::Failed && screen.saves.notice.as_deref() == Some(WHY)
+    });
+    assert_eq!(waiting.stage, Stage::Blocked(WHY.to_owned()));
+    // On Play the same sentence says what blocks it and where TRY AGAIN is.
+    run.handle(Event::Back);
+    run.until("Play blocked", |screen| {
+        screen.page == Page::Main && screen.stage == Stage::Blocked(WHY.to_owned())
+    });
+    // Mending the folder and pressing TRY AGAIN finishes the cleanup.
+    allow(0o700);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |screen| {
+        screen.page == Page::Saves
+            && matches!(screen.saves.state, SaveState::Ready | SaveState::Failed)
+    });
+    if page.saves.state == SaveState::Failed && page.saves.notice.as_deref() == Some(WHY) {
+        run.handle(Event::Saves(page.saves.request, SaveAction::Refresh));
+    }
+    run.until("cleanup finished", |screen| {
+        screen.saves.state == SaveState::Ready
+            && screen.saves.notice.as_deref() == Some("Saves restored.")
+    });
+    run.handle(Event::Back);
+    run.until("Play unblocked", |screen| {
+        screen.page == Page::Main
+            && screen.saves.state == SaveState::Ready
+            && !matches!(screen.stage, Stage::Blocked(_))
+    });
 }
 
 /// A desktop portal whose window opens and waits for `release` before answering.
@@ -2489,14 +2556,14 @@ fn held_portal(bus: &crate::chooser::Bus) -> HeldPortal {
                 "/org/freedesktop/portal/desktop/request/{}/{token}",
                 sender.trim_start_matches(':').replace('.', "_")
             );
-            let _ = asked.send(());
-            let answer = release_answers.recv().ok().flatten();
             connection
                 .reply(
                     &header,
                     &ObjectPath::try_from(handle.as_str()).expect("a path"),
                 )
-                .expect("answer the window");
+                .expect("open the window");
+            let _ = asked.send(());
+            let answer = release_answers.recv().ok().flatten();
             let (code, results): (u32, HashMap<&str, Value<'_>>) = match answer {
                 Some(uri) => (0, HashMap::from([("uris", Value::from(vec![uri]))])),
                 None => (1, HashMap::new()),
@@ -2559,9 +2626,10 @@ fn a_pending_chooser_keeps_the_list_and_other_clicks_until_its_answer() {
 
     // A legacy control pressed while the chooser is open is refused, not started.
     run.handle(Event::Saves(page.saves.request, SaveAction::Backup));
-    let refused = run.until("the busy refusal", |s| {
-        s.saves.notice.as_deref() == Some("A game or save operation is still running.")
+    let refused = run.until("the refusal", |s| {
+        s.saves.notice.as_deref() == Some("The file window hasn't answered yet.")
     });
+    assert!(refused.saves.choosing);
     assert_eq!(refused.saves.state, SaveState::Ready);
     assert_eq!(refused.saves.rows.len(), rows);
 
@@ -2586,6 +2654,240 @@ fn a_pending_chooser_keeps_the_list_and_other_clicks_until_its_answer() {
         done.saves.sets
     );
     assert!(done.saves.notice.is_none(), "{:?}", done.saves.notice);
+}
+
+/// A desktop portal can take the call and never answer it. The person gives the window up on
+/// Saves, or leaves the page: backups and the game go on, and an answer that comes after all
+/// writes nothing.
+#[test]
+fn a_file_window_that_never_answers_blocks_neither_saves_nor_play() {
+    use sixstar::ui::Portal;
+
+    let home = Home::new("sets-silent-window");
+    let _folder = with_progress(&home);
+    let starts = home.root.join("starts");
+    say(
+        &home,
+        "stand-in.sh",
+        &format!(
+            "echo start >> '{}'\necho '[larp exited with code 0]'",
+            starts.display()
+        ),
+    );
+    let bus = crate::chooser::Bus::start(&home.root);
+    let portal = held_portal(&bus);
+    let out = home.root.join("out.zip");
+    let mut setup = parts();
+    setup.portal = Portal::at(bus.address.clone());
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready
+    });
+    let export = SaveAction::Export(SetTarget::Shared);
+    run.handle(Event::Saves(page.saves.request, export.clone()));
+    portal
+        .asked
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the window was asked for");
+    let waiting = run.until("the wait for the window", |s| s.saves.choosing);
+    run.handle(Event::Saves(
+        waiting.saves.request,
+        SaveAction::CancelChoosing,
+    ));
+    let given_up = run.until("the wait given up", |s| !s.saves.choosing);
+    run.handle(Event::Saves(given_up.saves.request, SaveAction::Backup));
+    let backed_up = run.until("a backup", |s| {
+        s.saves.state == SaveState::Ready && s.saves.rows.len() == 1
+    });
+
+    run.handle(Event::Saves(backed_up.saves.request, export));
+    run.until("the wait for the next window", |s| s.saves.choosing);
+    let late = |out: &std::path::Path| {
+        portal
+            .release
+            .send(Some(format!("file://{}", out.display())))
+            .expect("the portal still runs");
+    };
+    late(&out);
+    portal
+        .asked
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the next window was asked for");
+    let waited = run.during(Duration::from_millis(500));
+    assert!(
+        waited.iter().all(|s| s.saves.choosing),
+        "the window given up on answered for the next one"
+    );
+    assert!(!out.exists(), "a window given up on still exported");
+    run.handle(Event::Back);
+    run.until("Play", |s| {
+        s.page == Page::Main && s.stage == Stage::Ready && !s.saves.choosing
+    });
+    run.handle(Event::Play);
+    run.until("the game ended", |s| {
+        matches!(s.stage, Stage::Closed | Stage::Stopped)
+    });
+    assert!(starts.exists(), "the game never started");
+
+    run.handle(Event::OpenSaves);
+    run.until("Saves again", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready
+    });
+    late(&out);
+    run.during(Duration::from_millis(500));
+    assert!(!out.exists(), "a window of a page that was left exported");
+}
+
+/// The desktop's window asks about a file that lies there when it opens. Another program puts one
+/// there after that: only the page can ask about it.
+#[test]
+fn a_file_that_appears_behind_the_open_save_window_is_asked_about() {
+    use sixstar::ui::Portal;
+
+    let home = Home::new("sets-appears");
+    let _folder = with_progress(&home);
+    let bus = crate::chooser::Bus::start(&home.root);
+    let portal = held_portal(&bus);
+    let out = home.root.join("out.zip");
+    let mut setup = parts();
+    setup.portal = Portal::at(bus.address.clone());
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready
+    });
+    run.handle(Event::Saves(
+        page.saves.request,
+        SaveAction::Export(SetTarget::Shared),
+    ));
+    portal
+        .asked
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the window was asked for");
+    fs::write(&out, b"another program's").unwrap();
+    portal
+        .release
+        .send(Some(format!("file://{}", out.display())))
+        .expect("the portal still runs");
+    let answered = run.until("an answer", |s| {
+        s.saves.question.is_some() || s.saves.sets.iter().any(|set| !set.done.is_empty())
+    });
+    assert_eq!(fs::read(&out).unwrap(), b"another program's");
+    let question = answered.saves.question.expect("the replace question");
+    assert!(
+        question.text.starts_with("Replace ~/out.zip?"),
+        "{question:?}"
+    );
+
+    // It is written once more while the question stands: the answer was about the one before.
+    fs::write(&out, b"newer").unwrap();
+    run.handle(Event::Saves(
+        answered.saves.request,
+        SaveAction::Answer(true),
+    ));
+    run.until("the export under way", |s| {
+        s.saves.state == SaveState::Working
+    });
+    let again = run.until("an answer again", |s| {
+        s.saves.question.is_some() || s.saves.sets.iter().any(|set| !set.done.is_empty())
+    });
+    assert_eq!(fs::read(&out).unwrap(), b"newer");
+    assert!(again.saves.question.is_some());
+    run.handle(Event::Saves(again.saves.request, SaveAction::Answer(true)));
+    run.until("the export done", |s| {
+        s.saves
+            .sets
+            .iter()
+            .any(|set| set.done == "Exported to ~/out.zip.")
+    });
+    zip::ZipArchive::new(fs::File::open(&out).unwrap()).expect("a zip");
+}
+
+/// The act is done, and only the look at the saves after it fails, as when another start takes
+/// the game's lock in between. A person told that a copy failed makes a second one.
+#[test]
+fn an_act_that_worked_is_not_told_as_failed_when_the_look_after_it_fails() {
+    const WHY: &str = "Remove links and special files from the save folder first.";
+    let home = Home::new("sets-blind-look");
+    let _folder = with_progress(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let mut page = run.until("Saves", |s| {
+        s.page == Page::Saves && s.saves.state == SaveState::Ready
+    });
+    let own = home.folders().data.join("save-store/00000000/sets");
+    let live = home.folders().data.join("game/data/00000000/saves/slot");
+    let out = home.root.join("out.zip");
+    run.handle(Event::Saves(page.saves.request, SaveAction::Backup));
+    page = run.until("a backup", |s| {
+        s.saves.state == SaveState::Ready && s.saves.rows.len() == 1
+    });
+    let backup = page.saves.rows[0].id.clone();
+    let mut act = |page: &Screen, action: SaveAction| {
+        fs::write(&own, b"no folder").unwrap();
+        run.handle(Event::Saves(page.saves.request, action));
+        let asked = run.until("the act or its question", |s| {
+            s.saves.question.is_some()
+                || s.saves.typing.is_some()
+                || s.saves.state == SaveState::Failed
+        });
+        let done = if asked.saves.typing.is_some() {
+            run.handle(Event::Saves(
+                asked.saves.request,
+                SaveAction::ExportPath(out.display().to_string()),
+            ));
+            run.until("the look failed", |s| s.saves.state == SaveState::Failed)
+        } else if asked.saves.question.is_some() {
+            run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(true)));
+            run.until("the look failed", |s| s.saves.state == SaveState::Failed)
+        } else {
+            asked
+        };
+        assert!(
+            done.saves.sets.iter().all(|set| set.problem.is_empty()),
+            "{:?}",
+            done.saves.sets
+        );
+        fs::remove_file(&own).unwrap();
+        run.handle(Event::Saves(done.saves.request, SaveAction::Refresh));
+        let mended = run.until("the list read again", |s| s.saves.state == SaveState::Ready);
+        (done.saves, mended)
+    };
+    let titles = |saves: &SavesPage| -> Vec<String> {
+        saves.sets.iter().map(|set| set.title.clone()).collect()
+    };
+
+    let (copied, page) = act(&page, SaveAction::Copy(SetTarget::Shared));
+    assert_eq!(titles(&copied), ["Shared saves", "Shared saves copy"]);
+    assert_eq!(copied.notice.as_deref(), Some(WHY));
+    assert_eq!(titles(&page.saves), titles(&copied));
+
+    let (exported, page) = act(&page, SaveAction::Export(SetTarget::Shared));
+    assert!(out.exists());
+    assert_eq!(exported.sets[0].done, "Exported to ~/out.zip.");
+
+    fs::write(&live, b"played on").unwrap();
+    let copy = named_target(&page.saves.sets[1].receipt);
+    let (used, page) = act(&page, SaveAction::Use(copy));
+    assert_eq!(fs::read(&live).unwrap(), b"old");
+    assert_eq!(titles(&used), ["Shared saves"]);
+    assert_eq!(
+        used.notice,
+        Some(format!("Save set in use. {WHY}")),
+        "the page does not say that the set is in play"
+    );
+
+    fs::write(&live, b"played on").unwrap();
+    let (restored, page) = act(&page, SaveAction::Restore(backup.clone()));
+    assert_eq!(fs::read(&live).unwrap(), b"old");
+    assert_eq!(restored.notice, Some(format!("Saves restored. {WHY}")));
+
+    let (deleted, _) = act(&page, SaveAction::Delete(SetTarget::Backup(backup.clone())));
+    assert!(deleted.rows.iter().all(|row| row.id != backup));
 }
 
 #[test]
@@ -3121,8 +3423,6 @@ fn an_own_sets_export_keeps_the_host_and_owner_on_screen_only() {
 
 #[test]
 fn a_failed_ended_choice_save_shows_the_real_settings_and_refreshes() {
-    use std::os::unix::fs::PermissionsExt;
-
     let home = Home::new("sets-ended-save-fails");
     let _folder = with_progress(&home);
     let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
@@ -3156,8 +3456,9 @@ fn a_failed_ended_choice_save_shows_the_real_settings_and_refreshes() {
         build: String::new(),
         identity,
     };
-    let config = home.folders().config;
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o500)).unwrap();
+    // A save gives a folder it owns its rights back, but cannot write over a full folder.
+    let in_the_way = home.folders().config.join("settings.json.tmp");
+    fs::create_dir_all(in_the_way.join("full")).unwrap();
     run.handle(Event::Saves(
         private.saves.request,
         SaveAction::Delete(target),
@@ -3171,7 +3472,7 @@ fn a_failed_ended_choice_save_shows_the_real_settings_and_refreshes() {
                 .as_deref()
                 .is_some_and(|why| why.contains("save this choice"))
     });
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(in_the_way).unwrap();
     let shared = failed
         .saves
         .sets

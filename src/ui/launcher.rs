@@ -74,7 +74,7 @@ use crate::engine::launch::Desktop;
 use crate::engine::launch::{self, Game, Holder, Start};
 use crate::engine::list::{ALLOWED, Build as ListBuild, Larp, Lists, Overrides, Setting, System};
 #[cfg(any(target_os = "linux", windows))]
-use crate::engine::list::{CardMaker, Size};
+use crate::engine::list::{CardMaker, Recompile, Size};
 use crate::engine::preset;
 #[cfg(target_os = "linux")]
 use crate::engine::sandbox;
@@ -581,6 +581,9 @@ enum Message {
     ),
     #[cfg(any(target_os = "linux", windows))]
     Saves(u64, Box<saves::Answer>),
+    /// What the desktop's window answered Saves, by the number of the choice.
+    #[cfg(any(target_os = "linux", windows))]
+    SaveChosen(u32, Result<Option<PathBuf>, PortalError>),
     #[cfg(any(target_os = "linux", windows))]
     StorageProgress(u64, crate::engine::storage::Progress),
     #[cfg(any(target_os = "linux", windows))]
@@ -752,6 +755,9 @@ struct FolderInputs {
     /// Each extra folder and whether it is writable.
     extra: Vec<(PathBuf, bool)>,
     wayland: Option<PathBuf>,
+    /// With the sandbox off, only the colon rule still applies to the extra folders: Proton's
+    /// container takes its folders as one list split at `:` either way.
+    sandbox_off: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -883,8 +889,8 @@ struct Worker {
     report_zip: Option<Vec<u8>>,
     /// Counts the opens of a session's report; only the last answer is taken.
     report_open: u64,
-    /// Counts the saves of a report; only the last answer is taken.
-    report_save: u64,
+    /// The report the open save dialog is for, as a ZIP under the number it was opened with.
+    report_to_save: Option<(u64, Vec<u8>)>,
     /// Counts the copies of an opened report put on the clipboard.
     report_copies: i32,
     /// The sandbox switch the last check that started was asked with.
@@ -935,6 +941,9 @@ struct Worker {
     /// When the data folder was last looked at for a game from outside the window.
     #[cfg(any(target_os = "linux", windows))]
     looked_outside: Instant,
+    /// When the window last got a screen, whose "2 minutes ago" is counted from then.
+    #[cfg(any(target_os = "linux", windows))]
+    shown_at: Instant,
     /// The job under way: the game from Play to its end, a reset of the Windows folder or winecfg.
     #[cfg(any(target_os = "linux", windows))]
     job: Option<Underway>,
@@ -1158,6 +1167,8 @@ struct Underway {
     proton: Proton,
     cancel: fetch::Cancel,
     getting: Gotten,
+    /// The switches the job began with, which a change made since does not reach.
+    given: shown::Given,
     /// What a game was started with; `None` for the tools.
     run: Option<crash::Run>,
     /// The game's processes, once they run, and since when.
@@ -1182,10 +1193,82 @@ enum Lost {
     Microphone,
 }
 
+/// Which shaders a start compiles, as far as anybody knows before larp says it.
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Compiles {
+    /// Nobody has played here yet: all of them.
+    First,
+    /// A version starts that has not run here.
+    Again(Recompile),
+    /// Nothing says more: what larp compiled before still counts, or no game starts.
+    #[default]
+    Untold,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+impl Compiles {
+    /// The longest a first start takes: whoever played for longer is past it.
+    const FIRST_START: u64 = 30 * 60;
+
+    /// What a start of the build `id` at `version` compiles, after what the record says was
+    /// played. `taken` is what the signed list says of a version of larp the person just took.
+    fn of(
+        record: &state::history::Record,
+        id: Option<&str>,
+        version: &str,
+        is_link: bool,
+        taken: Option<Recompile>,
+    ) -> Self {
+        use state::history::Ending;
+        let got_through = record.total() > Self::FIRST_START
+            || record
+                .runs()
+                .iter()
+                .any(|run| run.has_figures() || run.ending == Ending::ByItself);
+        if !got_through {
+            return Self::First;
+        }
+        if let Some(taken) = taken {
+            return Self::Again(taken);
+        }
+        let mut played = record
+            .runs()
+            .iter()
+            .filter(|run| run.build.id.as_deref() == id);
+        let is_new = match id {
+            // Only a version the person takes changes the official release.
+            None => played.next().is_none(),
+            Some(_) => played.all(|run| run.build.version != version),
+        };
+        match (is_new, is_link) {
+            (false, _) => Self::Untold,
+            (true, false) => Self::Again(Recompile::Full),
+            // Nobody says how much a larp from a repository compiles again.
+            (true, true) => Self::Again(Recompile::Partial),
+        }
+    }
+
+    /// Whether every shader compiles, for the time that takes.
+    fn all(self) -> bool {
+        matches!(self, Self::First | Self::Again(Recompile::Full))
+    }
+
+    /// The sentence while larp compiles them.
+    fn sentence(self) -> Option<&'static str> {
+        match self {
+            Self::First => Some(words::FIRST_START),
+            Self::Again(shaders) => words::shaders_again(shaders),
+            Self::Untold => None,
+        }
+    }
+}
+
 /// What the setup brings, step by step, and how fast it downloads.
 #[cfg(any(target_os = "linux", windows))]
 #[derive(Default)]
 struct Gotten {
+    compiles: Compiles,
     /// The name of the build that starts in larp's place, which its step shows.
     build: String,
     steps: Vec<(setup::Part, Step)>,
@@ -1230,14 +1313,16 @@ impl Gotten {
                 self.steps = plan
                     .into_iter()
                     .map(|planned| {
+                        let progress = if part_is_here(planned.part, planned.download) {
+                            Progress::Done
+                        } else {
+                            Progress::Waiting
+                        };
                         let name = match planned.part {
                             setup::Part::Build => words::build_step(&self.build, &planned.version),
                             part => words::part_name(part, &planned.version),
                         };
-                        let step = Step {
-                            name,
-                            progress: Progress::Waiting,
-                        };
+                        let step = Step { name, progress };
                         (planned.part, step)
                     })
                     .collect();
@@ -1277,25 +1362,36 @@ impl Gotten {
 
     /// How much of the whole work is done, in thousandths and rounded down. A part weighs what it
     /// downloads, and every part a hundredth of all downloads beside that; the Windows folder,
-    /// which is made and not downloaded, four of them. The whole is over only with its last part.
+    /// which is made and not downloaded, four of them. A part that was here before weighs nothing,
+    /// but the whole is over only with the word that every part is there.
     fn share(&self) -> u16 {
         let hundredth = u128::from(self.total.max(1));
         let (mut done, mut whole) = (0_u128, 0_u128);
+        let mut over = !self.planned.is_empty();
         for &(part, bytes) in &self.planned {
-            let beside = if part_is_made(part) { 4 } else { 1 };
-            let weight = 100 * u128::from(bytes) + beside * hundredth;
             let part_done = self
                 .done
                 .iter()
                 .find_map(|(other, done)| (*other == part).then_some(*done))
                 .unwrap_or(0);
+            over &= part_done >= PART_DONE;
+            if part_is_here(part, bytes) {
+                continue;
+            }
+            let beside = if part_is_made(part) { 4 } else { 1 };
+            let weight = 100 * u128::from(bytes) + beside * hundredth;
             whole += weight * u128::from(PART_DONE);
             done += weight * u128::from(part_done.min(PART_DONE));
+        }
+        if over {
+            return Getting::ALL_DONE;
         }
         let share = (done * u128::from(Getting::ALL_DONE))
             .checked_div(whole)
             .unwrap_or(0);
-        u16::try_from(share).unwrap_or(Getting::ALL_DONE)
+        u16::try_from(share).map_or(Getting::ALL_DONE - 1, |share| {
+            share.min(Getting::ALL_DONE - 1)
+        })
     }
 
     fn planned_of(&self, part: setup::Part) -> u64 {
@@ -1324,7 +1420,11 @@ impl Gotten {
         });
         Getting {
             share: self.furthest,
-            left: (self.total > 0).then(|| words::time_to_game(left)),
+            left: match self.total {
+                0 => None,
+                _ if self.compiles.all() => Some(words::time_to_game(left)),
+                _ => words::time_to_files(left),
+            },
             steps: self.steps.iter().map(|(_, step)| step.clone()).collect(),
         }
     }
@@ -1354,6 +1454,13 @@ fn part_done(progress: fetch::Progress) -> u64 {
             DOWNLOADED + CHECKED + of(PART_DONE - DOWNLOADED - CHECKED).saturating_sub(1)
         }
     }
+}
+
+/// Whether a part with `download` bytes still to come is here from an earlier start, such as one
+/// that was cancelled later on.
+#[cfg(any(target_os = "linux", windows))]
+fn part_is_here(part: setup::Part, download: u64) -> bool {
+    download == 0 && !part_is_made(part)
 }
 
 /// Whether the part is made on this computer instead of downloaded.
@@ -1420,6 +1527,8 @@ impl Worker {
             #[cfg(any(target_os = "linux", windows))]
             looked_outside: Instant::now(),
             #[cfg(any(target_os = "linux", windows))]
+            shown_at: Instant::now(),
+            #[cfg(any(target_os = "linux", windows))]
             job: None,
             #[cfg(any(target_os = "linux", windows))]
             jobs: 0,
@@ -1472,7 +1581,7 @@ impl Worker {
             history: None,
             report_zip: None,
             report_open: 0,
-            report_save: 0,
+            report_to_save: None,
             report_copies: 0,
             #[cfg(target_os = "linux")]
             checked_sandbox_off: None,
@@ -1567,6 +1676,8 @@ impl Worker {
                 Message::Job(number, told) => self.told(number, told),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Saves(number, answer) => self.saves_answered(number, *answer),
+                #[cfg(any(target_os = "linux", windows))]
+                Message::SaveChosen(number, answer) => self.save_chosen(number, answer),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::StorageProgress(number, progress) => {
                     self.storage_progress(number, &progress);
@@ -1678,6 +1789,11 @@ impl Worker {
     #[cfg(any(target_os = "linux", windows))]
     fn next(&mut self, receiver: &mpsc::Receiver<Message>) -> Option<Message> {
         loop {
+            let minute_left = self.minute_left();
+            if minute_left.is_some_and(|left| left.is_zero()) {
+                self.minute_passed();
+                continue;
+            }
             let watched = self.external_game.is_some() || self.watching_relaunch();
             let watch_left =
                 watched.then(|| EXTERNAL_POLL.saturating_sub(self.looked_outside.elapsed()));
@@ -1692,14 +1808,19 @@ impl Worker {
                 }
                 (Some(watch), None) => (watch, false),
                 (None, Some(refused)) => (refused, true),
-                (None, None) => return receiver.recv().ok(),
+                (None, None) if minute_left.is_none() => return receiver.recv().ok(),
+                (None, None) => (Duration::MAX, false),
             };
-            if !left.is_zero() {
-                match receiver.recv_timeout(left) {
+            let wait = minute_left.map_or(left, |minute| minute.min(left));
+            if !wait.is_zero() {
+                match receiver.recv_timeout(wait) {
                     Ok(message) => return Some(message),
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => return None,
                 }
+            }
+            if wait < left {
+                continue;
             }
             if refused_next {
                 // The clock says whether the time to ask again has come: a timeout can be a
@@ -2461,6 +2582,12 @@ impl Worker {
                 self.changed(Spot::ListsOff);
             }
             Event::CheckUpdates => {
+                // The check asks the link's repository too, as it begins, and the same press
+                // checks the builds next: a second look would only repeat the first.
+                #[cfg(any(target_os = "linux", windows))]
+                {
+                    self.larp_source.asked_with_updates = !self.checking_updates();
+                }
                 self.check_updates();
                 if self.updates.is_none() {
                     self.source_check_begun();
@@ -2483,7 +2610,9 @@ impl Worker {
             Event::ApplyFix => self.apply_fix(),
             Event::CopyReport => {
                 #[cfg(any(target_os = "linux", windows))]
-                self.copy_report();
+                if self.screen.page != Page::Logs {
+                    return self.copy_report();
+                }
                 self.copy_session_report();
             }
             #[cfg(any(target_os = "linux", windows))]
@@ -2533,7 +2662,9 @@ impl Worker {
             #[cfg(any(target_os = "linux", windows))]
             Event::CheckBuilds => {
                 self.check_builds();
-                self.source_check_begun();
+                if !std::mem::take(&mut self.larp_source.asked_with_updates) {
+                    self.source_check_begun();
+                }
             }
             #[cfg(any(target_os = "linux", windows))]
             Event::CancelBuild => self.cancel_build(),
@@ -2625,9 +2756,8 @@ impl Worker {
             self.list_logs();
         } else {
             // A game's report stands while its page is in front; coming back opens a fresh one.
-            self.screen.logs.report = shown::Report::default();
+            self.close_report();
             self.screen.logs.comparing = false;
-            self.report_zip = None;
         }
     }
 
@@ -2809,7 +2939,7 @@ impl Worker {
                 if kind == Kind::Game {
                     updates.game_ended();
                 }
-                self.refused(kind, words::start_files_error(&error, maker), Cause::Files);
+                self.refused(kind, self.start_sentence(&error, maker), Cause::Files);
                 // The chosen build's files may have gone from the disk: show its card as it is.
                 self.look_at_builds();
                 return;
@@ -2852,6 +2982,11 @@ impl Worker {
             }
         };
         let getting = Gotten {
+            compiles: if kind.is_game() {
+                self.compiles(&files, &updates)
+            } else {
+                Compiles::Untold
+            },
             build: files.build.as_ref().map_or_else(String::new, |build| {
                 self.larp_build_name(build, data.path())
             }),
@@ -2861,6 +2996,15 @@ impl Worker {
         let cancel = fetch::Cancel::default();
         #[cfg(target_os = "linux")]
         let proton = settings.proton.clone();
+        let given = shown::Given {
+            sandbox_off: settings.sandbox_off,
+            allowed: self.screen.allowed.clone(),
+            extra: settings
+                .extra_folders
+                .iter()
+                .map(|folder| (folder.path.clone(), folder.writable))
+                .collect(),
+        };
         let job = Job {
             number: self.jobs,
             kind,
@@ -2909,6 +3053,7 @@ impl Worker {
             proton,
             cancel,
             getting,
+            given,
             run,
             started: None,
             running_since: None,
@@ -2940,6 +3085,27 @@ impl Worker {
             }
             self.refused(kind, words::FAULT.to_owned(), Cause::Start);
         }
+    }
+
+    /// Which shaders the start of `files` compiles, after what was played in this data folder.
+    #[cfg(any(target_os = "linux", windows))]
+    fn compiles(&self, files: &Files, updates: &Updates) -> Compiles {
+        // A record that cannot be read says nothing of a first start.
+        let Some(record) = &self.history else {
+            return Compiles::Untold;
+        };
+        if let Some(build) = &files.build {
+            let is_link = engine_builds::is_repository_larp(build);
+            return Compiles::of(record, Some(&build.id), &build.version, is_link, None);
+        }
+        let maker = self.known_card.as_ref().and_then(CardMaker::of);
+        let next = updates.with_start(maker, |_, next| next);
+        let taken = next
+            .before
+            .larp
+            .and(next.larp)
+            .map(|larp| larp.shaders_compile_again);
+        Compiles::of(record, None, "", false, taken)
     }
 
     /// What a game started now gets of the preset the window shows, with the person's changes, the
@@ -2979,8 +3145,6 @@ impl Worker {
                 // The copied report leaves the link out: a larp from a repository is named by its
                 // version and marked as not the official release there.
                 let report_larp = if engine_builds::is_repository_larp(build) {
-                    // PLACEHOLDER(copy): the larp's name in the copied crash report, for a larp
-                    // from a person's repository.
                     format!("{} (not the official release)", build.version)
                 } else {
                     larp.clone()
@@ -3575,6 +3739,22 @@ impl Worker {
                     self.viewed_proton = Some(build.path.clone());
                     return;
                 }
+                Some(build) if find::colon(&build.path).is_err() => {
+                    // The listing says why already; a path not yet judged says it beside its row
+                    // now, and the pick is refused all the same.
+                    let path = build.path.clone();
+                    let refused = Some(words::proton_colon(&path));
+                    match self.protons.iter_mut().find(|proton| proton.path == path) {
+                        Some(known) => known.refused = refused,
+                        None => self.protons.push(Build {
+                            path: path.clone(),
+                            refused,
+                            other_runtime: false,
+                        }),
+                    }
+                    self.viewed_proton = Some(path);
+                    return;
+                }
                 Some(build) => Proton::installed(build.path.clone()),
                 None => return,
             },
@@ -3848,10 +4028,11 @@ impl Worker {
             recommended == *settings
         };
         let (larp_version, tested_proton) = self.next_versions();
-        let larp_version = if self.link_for_start().is_some() {
+        let (larp_version, larp_damaged) = if self.link_for_start().is_some() {
             self.source_larp_version()
+                .map_or((None, false), |(version, damaged)| (Some(version), damaged))
         } else {
-            larp_version
+            (larp_version, false)
         };
         let news = [self.source_lookup_news(), self.update_news()]
             .into_iter()
@@ -3898,17 +4079,32 @@ impl Worker {
                 changed: !recommended(Part::Folders),
                 typing: self.typing_folder.clone(),
             },
-            updates: shown::UpdateSettings {
+            updates: Box::new(shown::UpdateSettings {
                 larp: larp_version,
                 larp_source: self.source_larp_note(),
+                larp_damaged,
+                larp_current: if self.link_for_start().is_some() {
+                    self.source_larp_current()
+                } else {
+                    self.offers_count()
+                },
                 proton: proton_version,
                 news,
+                checking: self.checking_updates(),
+                checked: self
+                    .answered_at()
+                    .map(|at| words::checked_ago(at, (self.parts.clock)())),
+                current: self.offers_count(),
+                #[cfg(any(target_os = "linux", windows))]
+                current_builds: self.current_builds(),
                 daily: settings.daily_update_check,
                 changed: !recommended(Part::Updates),
                 offers: self.source_offers(self.offers_shown()),
+                #[cfg(any(target_os = "linux", windows))]
+                taken: self.taken().into_iter().map(|(what, _)| what).collect(),
                 new_launcher: self.own.notice.clone(),
                 ..shown::UpdateSettings::default()
-            },
+            }),
             sources: self.sources_shown(),
             advanced: shown::AdvancedSettings {
                 // Only Linux has a sandbox to turn off.
@@ -4128,11 +4324,11 @@ impl Worker {
         }
     }
 
-    /// What the extra folders are judged on now; `None` where nothing would show them to a game.
+    /// What the extra folders are judged on now; `None` where there are none.
     #[cfg(target_os = "linux")]
     fn folder_inputs(&self) -> Option<FolderInputs> {
         let settings = &self.more;
-        if settings.sandbox_off || settings.extra_folders.is_empty() {
+        if settings.extra_folders.is_empty() {
             return None;
         }
         let installed_proton = match &settings.proton {
@@ -4161,11 +4357,13 @@ impl Worker {
                 .report
                 .as_ref()
                 .and_then(|report| report.wayland.clone()),
+            sandbox_off: settings.sandbox_off,
         })
     }
 
     /// Judges the extra folders beside the window, as the sandbox would at the start, whenever
-    /// what it would be given differs from what they were judged on.
+    /// what it would be given differs from what they were judged on. With the sandbox off only
+    /// the colon rule applies, which is judged at once.
     #[cfg(target_os = "linux")]
     fn judge_extra_folders(&mut self) {
         let inputs = self.folder_inputs();
@@ -4177,12 +4375,28 @@ impl Worker {
             return;
         };
         self.folders_judged = self.folders_judged.wrapping_add(1);
+        if inputs.sandbox_off {
+            let extra: Vec<sandbox::ExtraFolder> = inputs
+                .extra
+                .iter()
+                .map(|(path, writable)| sandbox::ExtraFolder {
+                    path: path.clone(),
+                    writable: *writable,
+                })
+                .collect();
+            let verdicts = sandbox::check_extra_colons(&extra)
+                .into_iter()
+                .map(|verdict| {
+                    let refused = verdict.err()?;
+                    Some(words::extra_folder(&refused, &inputs.home, &inputs.config))
+                })
+                .collect();
+            self.extra_judged = Some((inputs, Some(verdicts)));
+            return;
+        }
+        let judged = self.folders_judged;
         self.extra_judged = Some((inputs.clone(), None));
-        let (judged, sender, log) = (
-            self.folders_judged,
-            self.sender.clone(),
-            Arc::clone(&self.parts.log),
-        );
+        let (sender, log) = (self.sender.clone(), Arc::clone(&self.parts.log));
         self.spawn("extra folders", move || {
             // The person's folders; the launcher's own come after them.
             let verdicts = sandbox::check_extra(&inputs.sandbox())
@@ -4271,22 +4485,22 @@ impl Worker {
 
     fn chosen(&mut self, choice: Choice, answer: Result<Option<PathBuf>, PortalError>) {
         self.choosing = false;
-        #[cfg(any(target_os = "linux", windows))]
-        if matches!(
-            &choice,
-            Choice::SaveSet { .. } | Choice::SaveArchive | Choice::SaveFolder
-        ) {
-            return self.save_set_chosen(choice, answer);
-        }
         match (choice, answer) {
-            (Choice::ModFile | Choice::ModFolder, _) => unreachable!("mod choices carry a request"),
+            (
+                Choice::ModFile
+                | Choice::ModFolder
+                | Choice::SaveSet { .. }
+                | Choice::SaveArchive
+                | Choice::SaveFolder,
+                _,
+            ) => unreachable!("mod and save choices carry a request"),
+            (Choice::ReportSave, answer) => self.report_place_chosen(answer),
             (_, Ok(None)) => {}
             (Choice::Slot(which), Ok(Some(path))) => self.pick(which, path),
             (Choice::DataFolder, Ok(Some(path))) => self.take_folder(FolderBox::Data, path),
             (Choice::ExtraFolder, Ok(Some(path))) => self.take_folder(FolderBox::Extra, path),
             #[cfg(any(target_os = "linux", windows))]
             (Choice::ExportSave, Ok(Some(path))) => self.start_export(path),
-            (Choice::ReportSave, Ok(Some(path))) => self.start_save_report(path),
             #[cfg(any(target_os = "linux", windows))]
             (Choice::SettingsFile, Ok(Some(path))) => self.start_import(path),
             (Choice::Slot(which), Err(error)) => {
@@ -4305,10 +4519,6 @@ impl Worker {
                     why: self.unopened_chooser(&error),
                 });
             }
-            (Choice::ReportSave, Err(error)) => {
-                self.log("the desktop's window to save in", &error);
-                self.report_dialog_failed();
-            }
             #[cfg(any(target_os = "linux", windows))]
             (Choice::SettingsFile, Err(error)) => {
                 self.log("the desktop's window to choose in", &error);
@@ -4316,7 +4526,6 @@ impl Worker {
                     why: self.unopened_chooser(&error),
                 });
             }
-            (Choice::SaveSet { .. } | Choice::SaveArchive | Choice::SaveFolder, _) => {}
             #[cfg(not(any(target_os = "linux", windows)))]
             (Choice::ExportSave | Choice::SettingsFile, Ok(Some(_)) | Err(_)) => {}
         }
@@ -5027,13 +5236,21 @@ impl Worker {
         self.clear_graphics_reveal();
         #[cfg(any(target_os = "linux", windows))]
         {
+            self.screen.given = self
+                .job
+                .as_ref()
+                .filter(|job| job.kind.is_game())
+                .map(|job| job.given.clone());
             self.screen.builds = self.builds_shown();
+            self.screen.faults.builds =
+                self.screen.builds.unavailable.is_some() && self.builds_fault();
             self.screen.picture = self.picture_shown();
             self.screen.crash = self.crash_shown();
         }
         #[cfg(target_os = "linux")]
         {
             self.screen.mods = self.mods_shown();
+            self.screen.faults.mods = self.mods_fault();
         }
         self.screen.ready = self.readiness();
         self.screen.check_answered = self.check_answered();
@@ -5044,6 +5261,10 @@ impl Worker {
         }
         if self.shown.as_ref() != Some(&self.screen) {
             self.shown = Some(self.screen.clone());
+            #[cfg(any(target_os = "linux", windows))]
+            {
+                self.shown_at = Instant::now();
+            }
             (self.show)(self.screen.clone());
         }
         self.screen.maximize = false;
@@ -5059,9 +5280,8 @@ fn job_stage(job: &Underway) -> Stage {
             let phase = if job.stopping {
                 Phase::Stopping
             } else if let Some(shaders) = job.status.shaders {
-                // Something new was brought for this start, so every shader compiles.
-                if job.getting.total > 0 {
-                    lines.insert(0, words::FIRST_START.to_owned());
+                if let Some(sentence) = job.getting.compiles.sentence() {
+                    lines.insert(0, sentence.to_owned());
                 }
                 Phase::Shaders {
                     left: shaders.left,
@@ -5222,6 +5442,10 @@ mod self_update_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../../tests/unit/launcher/crash.rs"]
 mod crash_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../tests/unit/launcher/history.rs"]
+mod history_tests;
 
 #[cfg(all(test, windows))]
 #[path = "../../tests/unit/launcher/heap.rs"]
@@ -5463,7 +5687,10 @@ mod tests {
             Some(Duration::from_secs(590))
         );
 
-        let mut gotten = Gotten::default();
+        let mut gotten = Gotten {
+            compiles: Compiles::First,
+            ..Gotten::default()
+        };
         assert_eq!(gotten.shown().left, None);
         gotten.take(setup::Event::Plan(vec![setup::Planned {
             part: setup::Part::Larp,
@@ -5595,6 +5822,19 @@ mod tests {
         );
     }
 
+    /// What the box under the preset says of a card with `found` MiB where `needed` MiB are needed.
+    fn low_memory(found: u64, needed: u32) -> String {
+        words::low_memory(&crate::engine::preset::Short {
+            card: "AMD Radeon RX 6600".to_owned(),
+            found: found << 20,
+            output: Size {
+                width: 1920,
+                height: 1080,
+            },
+            needed,
+        })
+    }
+
     fn amd(mebibytes: u64) -> Card {
         Card {
             name: "AMD Radeon RX 6600".to_owned(),
@@ -5648,10 +5888,7 @@ mod tests {
         worker.report = Some(report(4884));
         assert_eq!(worker.stage(), Stage::Ready, "no sentence beside Play");
         assert_eq!(worker.stage_before_play(), None, "Play stays enabled");
-        assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 4.7\u{a0}GB of video memory; 4.8\u{a0}GB is recommended.")
-        );
+        assert_eq!(worker.picture_shown().short, Some(low_memory(4884, 4885)));
         worker.report = Some(report(4885));
         assert_eq!(worker.picture_shown().short, None);
         assert_eq!(worker.stage(), Stage::Ready);
@@ -5660,10 +5897,7 @@ mod tests {
         worker.report = Some(report(4096));
         assert_eq!(worker.stage(), Stage::Ready, "no sentence beside Play");
         assert_eq!(worker.stage_before_play(), None, "Play stays enabled");
-        assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 4.0\u{a0}GB of video memory; 4.6\u{a0}GB is recommended.")
-        );
+        assert_eq!(worker.picture_shown().short, Some(low_memory(4096, 4701)));
         worker.report = Some(report(4700));
         assert!(worker.picture_shown().short.is_some());
         worker.report = Some(report(4701));
@@ -5677,10 +5911,7 @@ mod tests {
             ..report(0)
         });
         worker.known_card = Some(amd(4096));
-        assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 4.0\u{a0}GB of video memory; 4.6\u{a0}GB is recommended.")
-        );
+        assert_eq!(worker.picture_shown().short, Some(low_memory(4096, 4701)));
         assert_eq!(worker.stage(), Stage::Ready);
 
         // A card below the game's own floor keeps its sentence beside Play, which it stops.
@@ -5767,10 +5998,7 @@ mod tests {
         worker.more.profile = Profile::named("very-high".to_owned());
         worker.report = Some(report(vec![larp]));
         assert_eq!(worker.stage(), Stage::Ready);
-        assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 6.0\u{a0}GB of video memory; 6.9\u{a0}GB is recommended.")
-        );
+        assert_eq!(worker.picture_shown().short, Some(low_memory(6144, 7006)));
     }
 
     /// The check's largest display and online threads count wherever it reported them; the
@@ -5863,8 +6091,8 @@ mod tests {
         worker.report = Some(report(7518, Some(four_k)));
         assert_eq!(worker.stage(), Stage::Ready, "one MiB below the 1440p need");
         assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 7.3\u{a0}GB of video memory; 7.4\u{a0}GB is recommended."),
+            worker.picture_shown().short,
+            Some(low_memory(7518, 7519)),
             "one MiB below the 1440p need"
         );
         worker.more.profile_switches = std::collections::BTreeMap::from([(
@@ -5881,8 +6109,8 @@ mod tests {
             "one MiB below the explicit 4K need"
         );
         assert_eq!(
-            worker.picture_shown().short.as_deref(),
-            Some("Only 8.3\u{a0}GB of video memory; 8.4\u{a0}GB is recommended."),
+            worker.picture_shown().short,
+            Some(low_memory(8593, 8594)),
             "one MiB below the explicit 4K need"
         );
         worker.more.profile_switches.clear();
@@ -5930,8 +6158,8 @@ mod tests {
             height: 1080,
         });
         worker.more.profile = Profile::named("very-high".to_owned());
-        let short_1440 = "Only 7.3\u{a0}GB of video memory; 7.4\u{a0}GB is recommended.";
-        let short_4k = "Only 8.3\u{a0}GB of video memory; 8.4\u{a0}GB is recommended.";
+        let short_1440: &str = &low_memory(7518, 7519);
+        let short_4k: &str = &low_memory(8593, 8594);
         let report = |shown: u64| Report {
             cards: vec![amd(shown)],
             card: Some(amd(shown)),
@@ -7366,13 +7594,14 @@ mod tests {
                 proton: Proton::tested(),
                 cancel: fetch::Cancel::default(),
                 getting: Gotten::default(),
+                given: shown::Given::default(),
                 run: None,
                 started: None,
                 running_since: None,
                 stopping: false,
                 status: Status::default(),
                 lost: BTreeSet::new(),
-                open: false,
+                open: kind == Kind::Winecfg,
                 close_after: false,
             });
             worker.show();
@@ -7416,6 +7645,7 @@ mod tests {
             proton: Proton::tested(),
             cancel: fetch::Cancel::default(),
             getting: Gotten::default(),
+            given: shown::Given::default(),
             run: None,
             started: None,
             running_since: None,
@@ -7444,6 +7674,7 @@ mod tests {
             proton: Proton::tested(),
             cancel: fetch::Cancel::default(),
             getting: Gotten::default(),
+            given: shown::Given::default(),
             run: None,
             started: None,
             running_since: None,

@@ -2,7 +2,7 @@
 //!
 //! An archive holds `<title>/saves/...`, `<title>/storage/...` and `sixstar-saves.json` at its top.
 //! Export writes it beside the chosen file under a temporary name, reads it back against the set and
-//! only then renames it over the chosen path. Import reads a zip or a folder through one bounded,
+//! only then gives it the chosen name. Import reads a zip or a folder through one bounded,
 //! link-free check: every refusal is a kind of its own and nothing is written outside the work
 //! folder.
 
@@ -11,7 +11,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,8 +21,9 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::named::{FILES, NAMED, NamedSet, NamedSource, Op, STAGED, valid_name};
+use super::store::sharing_violation;
 use super::tree::{Disk, Stamp, Tree};
-use super::{Error, Saves, SetError, SetResult, Source, SourceProblem};
+use super::{Error, FileSeen, Saves, SetError, SetResult, Source, SourceProblem};
 use crate::engine::fetch::record::Hasher;
 use crate::engine::fetch::unpack::{ZipName, device_name, folded, zip_parts};
 
@@ -629,40 +630,49 @@ struct DirEntry {
 }
 
 fn list_dir(disk: &Disk, dir: &Path) -> SetResult<Vec<DirEntry>> {
-    let paths = disk.children(dir).map_err(|error| match error {
-        Error::Unsafe => SetError::Archive(ArchiveError::BadName),
-        Error::File(error) => source_io_error(dir, &error),
-        other => other.into(),
-    })?;
+    let paths = disk
+        .children(dir)
+        .map_err(|error| listing_error(dir, error))?;
     let mut list = Vec::new();
     for path in paths {
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or(ArchiveError::BadName)?;
-        check_component(name)?;
-        let (dir_entry, size) = match disk.stat(&path) {
-            Ok(Some(found)) => found,
-            Ok(None) => {
-                return Err(SetError::Source {
-                    path,
-                    problem: SourceProblem::Changed,
-                });
-            }
-            Err(Error::Unsafe) => return Err(classify_refusal(&path)),
-            Err(Error::File(error)) => return Err(source_io_error(&path, &error)),
-            Err(error) => return Err(error.into()),
-        };
-        let name = name.to_owned();
+            .ok_or(ArchiveError::BadName)?
+            .to_owned();
+        check_component(&name)?;
+        let (dir, size) = stat_source(disk, &path)?;
         list.push(DirEntry {
             path,
             name,
-            dir: dir_entry,
+            dir,
             size,
         });
     }
     list.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     Ok(list)
+}
+
+fn listing_error(dir: &Path, error: Error) -> SetError {
+    match error {
+        Error::Unsafe => ArchiveError::BadName.into(),
+        Error::File(error) => source_io_error(dir, &error),
+        other => other.into(),
+    }
+}
+
+/// Whether the listed `path` is a folder, and its size.
+fn stat_source(disk: &Disk, path: &Path) -> SetResult<(bool, u64)> {
+    match disk.stat(path) {
+        Ok(Some(found)) => Ok(found),
+        Ok(None) => Err(SetError::Source {
+            path: path.to_owned(),
+            problem: SourceProblem::Changed,
+        }),
+        Err(Error::Unsafe) => Err(classify_refusal(path)),
+        Err(Error::File(error)) => Err(source_io_error(path, &error)),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn visible(entries: Vec<DirEntry>) -> Vec<DirEntry> {
@@ -672,11 +682,88 @@ fn visible(entries: Vec<DirEntry>) -> Vec<DirEntry> {
         .collect()
 }
 
+/// The title's folder in the chosen one, whatever lies beside it, and the record beside both. Only
+/// names are read there: a neighbour is never judged, opened or followed.
+fn find_title(
+    source: &Disk,
+    chosen: &Path,
+    our_title: u32,
+) -> SetResult<Option<(PathBuf, Option<ArchiveRecord>)>> {
+    let our_hex = format!("{our_title:08X}");
+    let names = source
+        .names(chosen)
+        .map_err(|error| listing_error(chosen, error))?;
+    let is_ours = |name: &str| name.eq_ignore_ascii_case(&our_hex);
+    let mut ours = names
+        .iter()
+        .filter_map(|name| name.to_str())
+        .filter(|name| is_ours(name));
+    let Some(name) = ours.next() else {
+        return Ok(None);
+    };
+    if let Some(second) = ours.next() {
+        return Err(ArchiveError::Duplicate {
+            first: name.to_owned(),
+            second: second.to_owned(),
+        }
+        .into());
+    }
+    let title_root = chosen.join(name);
+    if !stat_source(source, &title_root)?.0 {
+        return Ok(None);
+    }
+    if names.iter().all(|name| name != RECORD_NAME) {
+        return Ok(Some((title_root, None)));
+    }
+    let alone = names
+        .iter()
+        .filter_map(|name| name.to_str())
+        .filter(|name| is_ours(name) || *name == RECORD_NAME || is_metadata(name))
+        .count()
+        == names.len();
+    let record = match read_record(source, &chosen.join(RECORD_NAME), our_title) {
+        // Among other things it can be another title's, or no record at all.
+        Err(SetError::Archive(
+            ArchiveError::WrongTitle { .. }
+            | ArchiveError::Link
+            | ArchiveError::Special
+            | ArchiveError::FolderAsFile,
+        )) if !alone => None,
+        Err(SetError::Archive(ArchiveError::FolderAsFile)) => {
+            return Err(ArchiveError::BadRecord.into());
+        }
+        other => Some(other?),
+    };
+    Ok(Some((title_root, record)))
+}
+
+fn read_record(source: &Disk, path: &Path, our_title: u32) -> SetResult<ArchiveRecord> {
+    if stat_source(source, path)?.0 {
+        return Err(ArchiveError::FolderAsFile.into());
+    }
+    let bytes = source
+        .read_bytes(path, MAX_RECORD)
+        .map_err(|error| match error {
+            Error::Integrity => ArchiveError::BadRecord.into(),
+            Error::Unsafe => classify_refusal(path),
+            Error::Changed => SetError::Source {
+                path: path.to_owned(),
+                problem: SourceProblem::Changed,
+            },
+            Error::File(error) => source_io_error(path, &error),
+            other => other.into(),
+        })?;
+    parse_record(&bytes, our_title)
+}
+
 fn locate_folder(
     source: &Disk,
     chosen: &Path,
     our_title: u32,
 ) -> SetResult<(PathBuf, Option<ArchiveRecord>)> {
+    if let Some(found) = find_title(source, chosen, our_title)? {
+        return Ok(found);
+    }
     let our_hex = format!("{our_title:08X}");
     let entries = visible(list_dir(source, chosen)?);
     let has_saves = entries.iter().any(|entry| entry.name == "saves");
@@ -739,24 +826,9 @@ fn locate_folder(
         }
         (child.path.clone(), record.map(|entry| entry.path.clone()))
     };
-    let record = match record_path {
-        Some(path) => {
-            let bytes = source
-                .read_bytes(&path, MAX_RECORD)
-                .map_err(|error| match error {
-                    Error::Integrity => SetError::Archive(ArchiveError::BadRecord),
-                    Error::Unsafe => classify_refusal(&path),
-                    Error::Changed => SetError::Source {
-                        path: path.clone(),
-                        problem: SourceProblem::Changed,
-                    },
-                    Error::File(error) => source_io_error(&path, &error),
-                    other => SetError::from(other),
-                })?;
-            Some(parse_record(&bytes, our_title)?)
-        }
-        None => None,
-    };
+    let record = record_path
+        .map(|path| read_record(source, &path, our_title))
+        .transpose()?;
     Ok((title_root, record))
 }
 
@@ -1091,11 +1163,7 @@ fn zip_source_error(path: &Path, error: SetError) -> SetError {
 }
 
 fn open_source(source: &Path) -> SetResult<SourceRead> {
-    if !source.is_absolute()
-        || source
-            .components()
-            .any(|part| matches!(part, Component::ParentDir))
-    {
+    if !is_full_path(source) {
         return Err(SetError::Path);
     }
     let (Some(parent_raw), Some(leaf)) = (source.parent(), source.file_name()) else {
@@ -1152,7 +1220,6 @@ fn import_base(plan: &Plan, leaf: Option<&OsStr>, is_dir: bool) -> String {
         return format!("{} copy", record.name);
     }
     let Some(text) = leaf.and_then(OsStr::to_str) else {
-        // PLACEHOLDER(copy): the default name of a set imported from a source with no usable name.
         return "Imported saves".to_owned();
     };
     let raw = if is_dir {
@@ -1165,7 +1232,6 @@ fn import_base(plan: &Plan, leaf: Option<&OsStr>, is_dir: bool) -> String {
             .to_owned()
     };
     if raw.is_empty() || raw.chars().any(hidden) || !super::has_visible_name(&raw) {
-        // PLACEHOLDER(copy): the default name of a set imported from a source with no usable name.
         return "Imported saves".to_owned();
     }
     format!("{raw} copy")
@@ -1178,29 +1244,66 @@ fn now_seconds() -> super::Result<u64> {
         .map_err(|_| Error::Integrity)
 }
 
-/// Removes the temporary archive an export recorded, and only that plain file. A path this
-/// system cannot use, or a folder or file it cannot reach or remove, leaves everything as it is:
-/// the temporary never fails an opening or another operation.
-pub(super) fn clean_temporary(path: &Path) {
-    if !path.is_absolute()
-        || path
+/// Whether `path` is a full one without a step upwards.
+fn is_full_path(path: &Path) -> bool {
+    path.is_absolute()
+        && !path
             .components()
             .any(|part| matches!(part, Component::ParentDir))
-    {
-        return;
+}
+
+/// The disk of the folder that `path`, from an export's record, lies in.
+fn recorded_folder(path: &Path) -> Option<Disk> {
+    if !is_full_path(path) || path.file_name().is_none() {
+        return None;
     }
-    let Some(parent) = path.parent() else {
-        return;
+    Disk::open(path.parent()?).ok()
+}
+
+/// Removes the temporary archive an export recorded, and only that plain file; a finished export
+/// can still be its second name. A path this system cannot use, or a folder or file it cannot
+/// reach or remove, leaves everything as it is: the temporary never fails an opening or another
+/// operation. `false` says that another program has it open now, as a scanner on Windows does with
+/// a new file, and that the next look tries again.
+pub(super) fn clean_temporary(path: &Path) -> bool {
+    let Some(disk) = recorded_folder(path) else {
+        return true;
     };
-    let Some(leaf) = path.file_name() else {
-        return;
-    };
-    let Ok(disk) = Disk::open(parent) else {
-        return;
-    };
-    let target = parent.join(leaf);
-    if matches!(disk.file(&target), Ok(true)) {
-        drop(disk.remove_file(&target));
+    !matches!(disk.drop_name(path), Err(Error::File(error)) if sharing_violation(&error))
+}
+
+/// As [`clean_temporary`], after a stop in the copy of the finished `temporary` to `copy`: one that
+/// was cut short is the beginning of the temporary, and goes. Any other file there stays, an empty
+/// one too: nothing in it says that an export made it.
+pub(super) fn clean_cut_copy(temporary: &Path, copy: &Path) -> bool {
+    if temporary.parent() == copy.parent()
+        && let Some(disk) = recorded_folder(copy)
+        && let Ok(cut) = disk.read_bytes(copy, MAX_ARCHIVE)
+        && let Ok(whole) = disk.read_bytes(temporary, MAX_ARCHIVE)
+        && !cut.is_empty()
+        && cut.len() < whole.len()
+        && whole.starts_with(&cut)
+        && matches!(disk.remove_file(copy), Err(Error::File(error)) if sharing_violation(&error))
+    {
+        // Only the temporary can tell the cut copy at the next look.
+        return false;
+    }
+    clean_temporary(temporary)
+}
+
+/// FAT keeps the time of a change to two seconds.
+const COARSEST_TIME: Duration = Duration::from_secs(2);
+
+impl FileSeen {
+    /// The file at `destination` that has lain there unchanged since before `moment`. A window
+    /// that opened then to choose where to save has seen it, and asked before it took its name.
+    #[must_use]
+    pub fn since_before(destination: &Path, moment: SystemTime) -> Option<Self> {
+        let file = Place::open(destination).ok()?.file().ok()??;
+        moment
+            .duration_since(file.changed())
+            .is_ok_and(|age| age > COARSEST_TIME)
+            .then_some(file)
     }
 }
 
@@ -1269,41 +1372,105 @@ fn readback_error(folder: &Path, error: SetError) -> SetError {
     }
 }
 
-impl Saves {
-    /// Reads `from` into a zip at `destination`: written under a temporary name beside it, read
-    /// back against the set, then renamed over the chosen path. `replace` says the person was
-    /// asked before an existing file there was replaced.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a source that is empty, damaged or has a link, a destination that is not a full path
-    /// or holds a folder or link, an existing file when `replace` is false, and any failure of
-    /// writing or reading back the archive.
-    pub fn export(&self, from: Source<'_>, destination: &Path, replace: bool) -> SetResult<()> {
-        let base = self.base();
-        let _held = self
-            .enter()
-            .map_err(|error| super::at_store(&base, error))?;
-        self.recover()
-            .map_err(|error| super::at_store(&base, error))?;
-        let source = self.source_data(&from)?;
-        if !valid_name(&source.label) {
-            return Err(SetError::BadName);
+/// Where an export goes: the chosen path in its real folder, on a disk of that folder's own.
+struct Place {
+    disk: Disk,
+    folder: PathBuf,
+    path: PathBuf,
+}
+
+impl Place {
+    fn open(destination: &Path) -> SetResult<Self> {
+        if !is_full_path(destination) {
+            return Err(SetError::Path);
         }
+        let (Some(parent), Some(leaf)) = (destination.parent(), destination.file_name()) else {
+            return Err(SetError::DestinationFolder {
+                path: destination.to_owned(),
+            });
+        };
+        let folder = crate::engine::state::resolve(parent);
+        Ok(Self {
+            disk: Disk::open(&folder).map_err(|error| destination_open_error(&folder, &error))?,
+            path: folder.join(leaf),
+            folder,
+        })
+    }
+
+    /// The file that has the chosen name now. A folder or a link there is refused.
+    fn file(&self) -> SetResult<Option<FileSeen>> {
+        match destination_entry(&self.disk, &self.path, &self.folder)? {
+            Some(true) => Err(SetError::DestinationFolder {
+                path: self.path.clone(),
+            }),
+            Some(false) => self
+                .disk
+                .file_seen(&self.path)
+                .map_err(|error| destination_error(&self.folder, error)),
+            None => Ok(None),
+        }
+    }
+
+    /// A free name beside the chosen one for the archive while it is written.
+    fn temporary(&self) -> SetResult<PathBuf> {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let pid = std::process::id();
+        for attempt in 0..64_u32 {
+            let path = self
+                .folder
+                .join(format!(".sixstar-export-{pid}-{nonce}-{attempt}.tmp"));
+            match self.disk.stat(&path) {
+                Ok(None) => return Ok(path),
+                Ok(Some(_)) | Err(Error::Unsafe) => {}
+                Err(error) => return Err(destination_error(&self.folder, error)),
+            }
+        }
+        Err(Error::File(io::ErrorKind::AlreadyExists.into()).into())
+    }
+
+    /// Reads the finished archive at `temporary` back against its `record`.
+    fn read_back(&self, temporary: &Path, record: &ArchiveRecord, title: u32) -> SetResult<()> {
+        let (file, size) = self
+            .disk
+            .open_read(temporary)
+            .map_err(|error| destination_error(&self.folder, error))?;
+        if size > MAX_ARCHIVE {
+            return Err(ArchiveError::ArchiveTooLarge.into());
+        }
+        let read = |error| readback_error(&self.folder, error);
+        let mut archive = ZipArchive::new(file).map_err(|error| read(zip_error(error)))?;
+        let plan = plan_zip(&mut archive, title).map_err(read)?;
+        if plan.record.as_ref().ok_or(ArchiveError::BadRecord)? != record {
+            return Err(ArchiveError::BadRecord.into());
+        }
+        let hashed = hash_zip(&mut archive, &plan).map_err(read)?;
+        verify_extracted(&plan, &hashed)
+    }
+}
+
+/// What an export puts into its archive.
+struct Contents {
+    dirs: Vec<String>,
+    files: BTreeMap<String, Stamp>,
+}
+
+impl Contents {
+    fn of(tree: &Tree) -> SetResult<Self> {
         let mut shape = PlanShape::new();
         let mut files: BTreeMap<String, Stamp> = BTreeMap::new();
-        for (relative, stamp) in &source.tree.0 {
+        for (relative, stamp) in &tree.0 {
             let Some(text) = slash_path(relative) else {
                 return Err(Error::Unsafe.into());
             };
             if metadata_path(&text) {
                 continue;
             }
-            let head = text.split('/').next().unwrap_or_default();
-            if head != "saves" && head != "storage" {
+            let parts: Vec<String> = text.split('/').map(str::to_owned).collect();
+            if !matches!(parts.first().map(String::as_str), Some("saves" | "storage")) {
                 continue;
             }
-            let parts: Vec<String> = text.split('/').map(str::to_owned).collect();
             match stamp {
                 None => shape.add(&parts, true, 0, None)?,
                 Some(stamp) => {
@@ -1316,89 +1483,162 @@ impl Saves {
         if 1 + files.len() + dirs.len() > MAX_ENTRIES {
             return Err(ArchiveError::TooManyEntries.into());
         }
-        if files.is_empty() || !files.keys().any(|path| path.starts_with("saves/")) {
+        if !files.keys().any(|path| path.starts_with("saves/")) {
             return Err(Error::Empty.into());
         }
-        if !destination.is_absolute()
-            || destination
-                .components()
-                .any(|part| matches!(part, Component::ParentDir))
+        Ok(Self { dirs, files })
+    }
+}
+
+impl Saves {
+    /// Reads `from` into a zip at `destination`: written under a temporary name beside it, read
+    /// back against the set, then given the chosen name. `agreed` is the one file there the person
+    /// agreed to lose, as it was when they were asked.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a source that is empty, damaged or has a link, a destination that is not a full path
+    /// or holds a folder or link, any other file there than `agreed`, and any failure of writing or
+    /// reading back the archive.
+    pub fn export(
+        &self,
+        from: Source<'_>,
+        destination: &Path,
+        agreed: Option<&FileSeen>,
+    ) -> SetResult<()> {
+        let base = self.base();
+        let _held = self
+            .enter()
+            .map_err(|error| super::at_store(&base, error))?;
+        self.recover()
+            .map_err(|error| super::at_store(&base, error))?;
+        let source = self.source_data(&from)?;
+        if !valid_name(&source.label) {
+            return Err(SetError::BadName);
+        }
+        let contents = Contents::of(&source.tree)?;
+        let place = Place::open(destination)?;
+        if let Some(file) = place.file()?
+            && Some(&file) != agreed
         {
-            return Err(SetError::Path);
-        }
-        let Some(leaf) = destination.file_name() else {
-            return Err(SetError::DestinationFolder {
-                path: destination.to_owned(),
+            return Err(SetError::DestinationExists {
+                path: place.path,
+                file,
             });
-        };
-        let parent_raw = destination.parent().ok_or(SetError::Path)?;
-        let parent = crate::engine::state::resolve(parent_raw);
-        let dest_path = parent.join(leaf);
-        let disk = Disk::open(&parent).map_err(|error| destination_open_error(&parent, &error))?;
-        match destination_entry(&disk, &dest_path, &parent)? {
-            Some(true) => {
-                return Err(SetError::DestinationFolder { path: dest_path });
-            }
-            Some(false) if !replace => {
-                return Err(SetError::DestinationExists { path: dest_path });
-            }
-            Some(false) | None => {}
         }
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos());
-        let pid = std::process::id();
-        let mut chosen_temp = None;
-        for attempt in 0..64_u32 {
-            let candidate = format!(".sixstar-export-{pid}-{nonce}-{attempt}.tmp");
-            let path = parent.join(&candidate);
-            match disk.stat(&path) {
-                Ok(None) => {
-                    chosen_temp = Some(candidate);
-                    break;
-                }
-                Ok(Some(_)) | Err(Error::Unsafe) => {}
-                Err(error) => return Err(destination_error(&parent, error)),
-            }
-        }
-        let temp_name = chosen_temp.ok_or_else(|| {
-            SetError::from(Error::File(io::Error::from(io::ErrorKind::AlreadyExists)))
-        })?;
-        let temp_path = parent.join(&temp_name);
-        let title = format!("{:08X}", self.id());
+        let temporary = place.temporary()?;
         let record = ArchiveRecord {
             format: FORMAT,
-            title: title.clone(),
+            title: format!("{:08X}", self.id()),
             name: source.label.clone(),
             seconds: now_seconds()?,
-            files: files.clone(),
+            files: contents.files,
         };
         let work = self
             .begin_job(Op::Export {
-                temporary: temp_path.clone(),
+                temporary: temporary.clone(),
             })
             .map_err(|error| super::at_store(&base, error))?;
-        let file = match disk.new_file(&temp_path) {
+        let file = match place.disk.new_file(&temporary) {
             Ok(file) => file,
             Err(error) => {
                 // No temporary came into being, so nothing is left to clean up at the next look.
                 drop(self.clear_work(&work));
-                return Err(destination_error(&parent, error));
+                return Err(destination_error(&place.folder, error));
             }
         };
+        self.write_archive(file, &source.path, &contents.dirs, &record, &place.folder)?;
+        place.read_back(&temporary, &record, self.id())?;
+        let published = self.publish_export(&place, &temporary, &work, agreed);
+        // What another end leaves is cleaned up by its record at the next look.
+        let over =
+            published.is_ok() || matches!(published, Err(SetError::DestinationExists { .. }));
+        if over && place.disk.drop_name(&temporary).is_ok() {
+            let cleared = self.clear_work(&work);
+            published?;
+            cleared.map_err(|error| super::at_store(&base, error))?;
+            return Ok(());
+        }
+        published
+    }
+
+    /// Gives the finished archive at `temporary` its chosen name: over the file the person agreed
+    /// to lose, and over nothing else.
+    fn publish_export(
+        &self,
+        place: &Place,
+        temporary: &Path,
+        work: &Path,
+        agreed: Option<&FileSeen>,
+    ) -> SetResult<()> {
+        let disk = &place.disk;
+        let published = match place.file()? {
+            Some(file) if Some(&file) == agreed => disk.replace_file(temporary, &place.path),
+            Some(file) => {
+                return Err(SetError::DestinationExists {
+                    path: place.path.clone(),
+                    file,
+                });
+            }
+            None => match disk.publish(temporary, &place.path) {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    self.set_op(
+                        work,
+                        Op::ExportCopy {
+                            temporary: temporary.to_owned(),
+                            copy: place.path.clone(),
+                        },
+                    )
+                    .map_err(|error| super::at_store(&self.base(), error))?;
+                    disk.copy_new(temporary, &place.path)
+                }
+                Err(error) => Err(error),
+            },
+        };
+        let Err(error) = published else {
+            return Ok(());
+        };
+        let taken =
+            matches!(&error, Error::File(error) if error.kind() == io::ErrorKind::AlreadyExists);
+        // What has the name now says more than the step that was refused.
+        Err(match place.file() {
+            Err(
+                refusal @ (SetError::DestinationFolder { .. } | SetError::DestinationLink { .. }),
+            ) => refusal,
+            Ok(Some(file)) if taken => SetError::DestinationExists {
+                path: place.path.clone(),
+                file,
+            },
+            Ok(_) | Err(_) => destination_error(&place.folder, error),
+        })
+    }
+
+    /// Writes the set at `source` into the new `file` of the folder `parent`: its `dirs`, the
+    /// files of `record`, each checked against its stamp, and the record itself.
+    fn write_archive(
+        &self,
+        file: fs::File,
+        source: &Path,
+        dirs: &[String],
+        record: &ArchiveRecord,
+        parent: &Path,
+    ) -> SetResult<()> {
+        let title = &record.title;
         let mut zip = ZipWriter::new(file);
         let dir_options = SimpleFileOptions::default();
-        for dir in &dirs {
+        for dir in dirs {
             zip.add_directory(format!("{title}/{dir}/"), dir_options)
-                .map_err(|error| destination_error(&parent, zip_write(error)))?;
+                .map_err(|error| destination_error(parent, zip_write(error)))?;
         }
         let file_options =
             SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-        for (relative, expected) in &files {
+        for (relative, expected) in &record.files {
             zip.start_file(format!("{title}/{relative}"), file_options)
-                .map_err(|error| destination_error(&parent, zip_write(error)))?;
-            let source_path = source.path.join(path_from_slash(relative));
-            let (mut input, size) = self.disk.open_read(&source_path)?;
+                .map_err(|error| destination_error(parent, zip_write(error)))?;
+            let (mut input, size) = self
+                .disk
+                .open_read(&source.join(path_from_slash(relative)))?;
             if size != expected.bytes {
                 return Err(Error::Integrity.into());
             }
@@ -1418,96 +1658,24 @@ impl Saves {
                 }
                 hasher.update(&buffer[..count]);
                 zip.write_all(&buffer[..count])
-                    .map_err(|error| destination_error(&parent, Error::File(error)))?;
+                    .map_err(|error| destination_error(parent, Error::File(error)))?;
             }
             if bytes != expected.bytes || hasher.finish() != expected.sha256 {
                 return Err(Error::Integrity.into());
             }
         }
-        let record_bytes = serde_json::to_vec(&record).map_err(|_| Error::Integrity)?;
+        let record_bytes = serde_json::to_vec(record).map_err(|_| Error::Integrity)?;
         if record_bytes.len() as u64 > MAX_RECORD {
             return Err(ArchiveError::BadRecord.into());
         }
         zip.start_file(RECORD_NAME, file_options)
-            .map_err(|error| destination_error(&parent, zip_write(error)))?;
+            .map_err(|error| destination_error(parent, zip_write(error)))?;
         zip.write_all(&record_bytes)
-            .map_err(|error| destination_error(&parent, Error::File(error)))?;
-        let file = zip
-            .finish()
-            .map_err(|error| destination_error(&parent, zip_write(error)))?;
-        file.sync_all()
-            .map_err(|error| destination_error(&parent, Error::File(error)))?;
-        drop(file);
-        let (file, size) = disk
-            .open_read(&temp_path)
-            .map_err(|error| destination_error(&parent, error))?;
-        if size > MAX_ARCHIVE {
-            return Err(ArchiveError::ArchiveTooLarge.into());
-        }
-        let mut archive =
-            ZipArchive::new(file).map_err(|error| readback_error(&parent, zip_error(error)))?;
-        let plan =
-            plan_zip(&mut archive, self.id()).map_err(|error| readback_error(&parent, error))?;
-        let parsed = plan.record.as_ref().ok_or(ArchiveError::BadRecord)?;
-        if parsed != &record {
-            return Err(ArchiveError::BadRecord.into());
-        }
-        let hashed =
-            hash_zip(&mut archive, &plan).map_err(|error| readback_error(&parent, error))?;
-        if hashed.len() != record.files.len() {
-            return Err(ArchiveError::ExtraMember.into());
-        }
-        for (key, expected) in &record.files {
-            let actual = hashed.get(key).ok_or(ArchiveError::MissingMember)?;
-            if actual.bytes != expected.bytes {
-                return Err(ArchiveError::SizeMismatch.into());
-            }
-            if actual.sha256 != expected.sha256 {
-                return Err(ArchiveError::HashMismatch.into());
-            }
-        }
-        // Windows cannot rename a file this handle is still open on.
-        drop(archive);
-        match destination_entry(&disk, &dest_path, &parent)? {
-            Some(true) => {
-                return Err(SetError::DestinationFolder { path: dest_path });
-            }
-            Some(false) if !replace => {
-                let removed = disk.remove_file(&temp_path).is_ok();
-                if removed {
-                    drop(self.clear_work(&work));
-                }
-                return Err(SetError::DestinationExists { path: dest_path });
-            }
-            Some(false) | None => {}
-        }
-        let moved = if replace {
-            disk.replace_file(&temp_path, &dest_path)
-        } else {
-            // A rename that refuses an existing file closes the gap between the look above and
-            // the rename itself.
-            disk.rename_file(&temp_path, &dest_path)
-        };
-        if let Err(error) = moved {
-            match destination_entry(&disk, &dest_path, &parent) {
-                Ok(Some(true)) => return Err(SetError::DestinationFolder { path: dest_path }),
-                Err(link @ SetError::DestinationLink { .. }) => return Err(link),
-                Ok(Some(false) | None) | Err(_) => {}
-            }
-            if !replace
-                && matches!(&error, Error::File(error) if error.kind() == io::ErrorKind::AlreadyExists)
-            {
-                let removed = disk.remove_file(&temp_path).is_ok();
-                if removed {
-                    drop(self.clear_work(&work));
-                }
-                return Err(SetError::DestinationExists { path: dest_path });
-            }
-            return Err(destination_error(&parent, error));
-        }
-        self.clear_work(&work)
-            .map_err(|error| super::at_store(&base, error))?;
-        Ok(())
+            .map_err(|error| destination_error(parent, Error::File(error)))?;
+        zip.finish()
+            .map_err(|error| destination_error(parent, zip_write(error)))?
+            .sync_all()
+            .map_err(|error| destination_error(parent, Error::File(error)))
     }
 
     /// Reads a zip or a folder holding a save set for this title as a new named set.
@@ -1596,7 +1764,7 @@ impl Saves {
         let named = base.join(NAMED);
         self.disk.ensure(&named)?;
         let number = self.next_number(&named)?;
-        self.set_import_number(&work, number)?;
+        self.set_op(&work, Op::Import { number })?;
         let next = number.checked_add(1).ok_or(Error::Integrity)?;
         self.bump_number(&work, &named, next)?;
         let published = self.publish_named(

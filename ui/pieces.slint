@@ -3,7 +3,7 @@
 
 import { Size, Theme } from "theme.slint";
 import { Control, Hairline, Motion } from "controls.slint";
-import { Glyph, Glyphs } from "glyphs.slint";
+import { Glyph, Glyphs, Spinner } from "glyphs.slint";
 import { TipAsk } from "tips.slint";
 
 /// An act with a known glyph. Its name is what a screen reader calls it and, unless `tip` says
@@ -165,6 +165,178 @@ export component Notice inherits Rectangle {
     }
 }
 
+/// The square at the left end of a card: white with its glyph in ink on the one in use.
+export component MarkTile inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> lit;
+    /// A press on the card makes it the one in use, and the pointer is there.
+    in property <bool> offered;
+    /// What the card stands for is not there.
+    in property <bool> absent;
+    in property <bool> filled;
+
+    width: 36 * Size.px;
+    height: 36 * Size.px;
+    border-radius: 3 * Size.px;
+    border-width: Size.edge;
+    border-color: root.lit || root.offered ? Theme.white
+        : Theme.white.with-alpha(root.absent ? 0% : 34%);
+    background: root.lit ? Theme.white : Theme.rail.with-alpha(root.absent ? 0% : 34%);
+
+    animate background, border-color { duration: Motion.duration; easing: Motion.easing; }
+
+    Glyph {
+        // A filled triangle's weight lies left of its middle.
+        x: (parent.width - self.width) / 2 + (self.filled ? 1 * Size.px : 0px);
+        size: 17 * Size.px;
+        path: root.glyph;
+        filled: root.filled;
+        tint: root.lit ? Theme.ink
+            : root.absent && !root.offered ? Theme.white.with-alpha(60%) : Theme.white;
+    }
+}
+
+/// Why something did not work, beside where it was tried. It is as high as its words; its owner
+/// gives it a width.
+export component ProblemLine inherits Rectangle {
+    in property <string> text;
+    /// The state it tells is one to know of, not one that went wrong.
+    in property <bool> calm;
+    /// A standing remark nobody waits for: a screen reader reads it where it is, and is not told.
+    in property <bool> remark;
+    in property <string> glyph: Glyphs.alert;
+    private property <length> line-height: Size.at(17, 18);
+
+    height: self.text == "" ? 0px : max(self.line-height, words.preferred-height);
+
+    Glyph {
+        x: 0;
+        y: (root.line-height - self.height) / 2;
+        visible: root.text != "";
+        size: 14 * Size.px;
+        path: root.glyph;
+        tint: words.color;
+    }
+
+    words := Text {
+        x: 22 * Size.px;
+        y: 0;
+        width: max(0px, parent.width - self.x);
+        height: self.preferred-height;
+        text: root.text;
+        color: root.calm ? Theme.body : Theme.error;
+        font-size: Size.at(12, 13);
+        line-height-factor: 18 / 15.6;
+        letter-spacing: Theme.dashes(self.text);
+        wrap: word-wrap;
+        accessible-live-region: root.remark ? AccessibleLiveness.off : AccessibleLiveness.polite;
+    }
+}
+
+/// What a card is doing now, with a spinner before it unless something else shows how far it is.
+export component WorkLine inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> spins: true;
+
+    spacing: 8 * Size.px;
+
+    if root.spins: Rectangle {
+        width: 14 * Size.px;
+
+        Spinner {
+            size: 14 * Size.px;
+        }
+    }
+
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: Theme.white;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        wrap: word-wrap;
+        accessible-live-region: AccessibleLiveness.polite;
+    }
+}
+
+/// A name that ends in dots where it is too long, and is whole in its tip then.
+export component NameLine inherits TipSpot {
+    in property <string> text;
+    in property <length> font-size: Size.at(14, 15);
+    /// What it takes to stand there whole.
+    out property <length> full-width: whole.preferred-width;
+    private property <bool> cut: whole.preferred-width > self.width + 0.5px;
+
+    height: Size.at(19, 20);
+    tip: self.cut ? self.text : "";
+    name: self.text;
+    accessible-role: AccessibleRole.text;
+
+    whole := Text {
+        visible: false;
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+    }
+
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: Theme.white;
+        font-size: root.font-size;
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+/// A button with a glyph before its word, for an act that a glyph alone would not name.
+export component GlyphTextButton inherits Control {
+    in property <string> glyph;
+    in property <string> text;
+    private property <color> ink: !self.usable ? Theme.body
+        : self.has-hover || self.pressed ? Theme.error : Theme.white;
+
+    width: label.x + label.preferred-width + 12 * Size.px;
+    height: 32 * Size.px;
+    ring-gap: 1 * Size.px;
+
+    Rectangle {
+        border-radius: 3 * Size.px;
+        border-width: Size.edge;
+        border-color: !root.usable ? Theme.white.with-alpha(14%)
+            : root.has-hover ? Theme.error : Theme.white.with-alpha(50%);
+        background: !root.usable ? Theme.rail.with-alpha(20%)
+            : root.pressed ? Theme.field : root.has-hover ? Theme.arrow : Theme.card.with-alpha(78%);
+
+        animate border-color, background { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    Glyph {
+        x: 10 * Size.px;
+        size: 14 * Size.px;
+        path: root.glyph;
+        tint: root.ink;
+    }
+
+    label := Text {
+        x: 31 * Size.px;
+        height: parent.height;
+        text: root.text;
+        color: root.ink;
+        font-family: Theme.display-font;
+        font-size: 14 * Size.px;
+        font-weight: 500;
+        letter-spacing: 0.09 * self.font-size;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
 /// The name of a section over its rows. Its children stand at the right end as glyph buttons; the
 /// reset button comes after them, and only while something in the section differs from what SixStar
 /// recommends. A section that folds has its name as the control that opens it.
@@ -178,6 +350,9 @@ export component SectionTitle inherits Rectangle {
     in property <string> reset-name: "Reset " + self.text;
     in property <bool> folds;
     in-out property <bool> open;
+    /// What stays free right of its children: the place of the reset button. A section without one
+    /// lines them up with its rows.
+    in property <length> end-room: 34 * Size.px;
     /// How far under the title its own part begins.
     in property <length> space-above: self.large ? 0px : Size.at(10, 14);
     private property <bool> reset-focused;
@@ -206,10 +381,12 @@ export component SectionTitle inherits Rectangle {
         visible: root.folds;
         enabled: root.folds;
         x: 0;
-        y: root.space-above + 2 * Size.px;
+        y: root.space-above;
         width: words.x + words.width + 8 * Size.px;
-        height: 28 * Size.px;
+        height: 32 * Size.px;
         ring-gap: 0px;
+        ring-y: 2 * Size.px;
+        ring-height: 28 * Size.px;
         name: root.text;
         accessible-expandable: true;
         accessible-expanded: root.open;
@@ -246,7 +423,7 @@ export component SectionTitle inherits Rectangle {
     // The reset button's place stays free while it is gone, so that no other button moves away
     // under the pointer when it comes.
     buttons := HorizontalLayout {
-        x: parent.width - self.width - 34 * Size.px;
+        x: parent.width - self.width - root.end-room;
         y: root.space-above;
         width: self.preferred-width;
         height: 32 * Size.px;
@@ -289,9 +466,12 @@ export component SectionTitle inherits Rectangle {
 export component ToggleTile inherits Control {
     in property <string> glyph;
     in property <bool> on;
+    /// The game under way has it the other way round: it counts from the next start.
+    in property <bool> next-start;
     private property <color> ink: self.on ? Theme.ink : Theme.body;
 
     height: Size.at(50, 58);
+    opacity: self.usable ? 1 : 0.55;
     accessible-role: switch;
     accessible-checkable: true;
     accessible-checked: root.on;
@@ -308,22 +488,29 @@ export component ToggleTile inherits Control {
 
     VerticalLayout {
         alignment: center;
-        spacing: Size.at(3, 5);
+        spacing: Size.at3(3, 6, 10);
 
         Rectangle {
-            height: Size.at(17, 19);
+            height: Size.at3(17, 22, 40);
 
+            // Off, the glyph steps back so that the stroke across it reads.
             Glyph {
                 size: parent.height;
-                path: root.on ? root.glyph : root.glyph + " " + Glyphs.slash;
-                tint: root.ink;
+                path: root.glyph;
+                tint: root.on ? root.ink : root.ink.with-alpha(55%);
+            }
+
+            if !root.on: Glyph {
+                size: parent.height;
+                path: Glyphs.slash;
+                tint: Theme.white;
             }
         }
 
         Text {
             text: root.name;
             color: root.ink;
-            font-size: Size.at(11, 13);
+            font-size: Size.at3(11, 13, 20);
             font-weight: 600;
             letter-spacing: Theme.dashes(self.text);
             horizontal-alignment: center;
@@ -332,5 +519,23 @@ export component ToggleTile inherits Control {
 
             animate color { duration: Motion.duration; easing: Motion.easing; }
         }
+    }
+
+    if root.next-start: Glyph {
+        x: parent.width - self.width - 6 * Size.px;
+        y: 6 * Size.px;
+        size: Size.at3(12, 13, 20);
+        path: Glyphs.restart;
+        tint: root.ink;
+    }
+
+    // A control that is off takes no pointer, and so has no tip of its own.
+    if !root.usable && root.tip != "": TipSpot {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        accessible-role: none;
+        tip: root.tip;
     }
 }

@@ -3,7 +3,7 @@
 
 import { Size, Theme } from "theme.slint";
 import {
-    Control, FilledButton, FittedText, FocusSpot, Heading, Motion, PathEntry, StepDot,
+    BalancedLine, Control, FilledButton, FittedText, FocusSpot, Heading, Motion, PathEntry, StepDot,
     TextButton
 } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
@@ -37,9 +37,15 @@ export struct Unfolding {
     keep-bottom: length,
 }
 
+/// The letters of a path and the line they stand on.
+global PathSize {
+    out property <length> letters: Size.at3(14, 14, 22);
+    out property <length> line: Size.at3(19, 19, 30);
+}
+
 component Line inherits Text {
-    height: 19 * Size.px;
-    font-size: 14 * Size.px;
+    height: PathSize.line;
+    font-size: PathSize.letters;
     line-height-factor: 19 / 16.8;
     letter-spacing: Theme.dashes(self.text);
 }
@@ -51,7 +57,7 @@ component PathLine inherits Rectangle {
     out property <bool> shortened: whole.preferred-width > self.width;
     private property <bool> name-fits: name.preferred-width + 40 * Size.px <= self.width;
 
-    height: 19 * Size.px;
+    height: PathSize.line;
     accessible-role: text;
     accessible-label: root.path.whole;
 
@@ -125,9 +131,9 @@ component MatchRow inherits Control {
 component MatchList inherits Rectangle {
     in property <[MatchView]> matches;
     in property <int> rows-shown;
-    private property <length> row-height: Size.at(32, 36);
+    private property <length> row-height: Size.at3(32, 36, 56);
     private property <length> inset: 12 * Size.px;
-    private property <length> path-y: (self.row-height - 19 * Size.px) / 2;
+    private property <length> path-y: (self.row-height - PathSize.line) / 2;
     private property <bool> overflows: self.matches.length > self.rows-shown;
     private property <length> bar-room: self.overflows ? 10 * Size.px : 0px;
     private property <length> hidden-height: max(0px, flick.content-height - flick.height);
@@ -317,7 +323,8 @@ component SlotRow inherits Rectangle {
     field := PathEntry {
         x: 0;
         y: 0;
-        height: Size.at(32, 38);
+        width: root.width;
+        height: Size.at3(34, 42, 72);
         glyph: root.glyph;
         state-room: root.slot.state == SlotState.quiet ? 0px : 24 * Size.px;
         name: root.filled || root.slot.typed-from != "" ? root.change-name : root.choose-name;
@@ -349,7 +356,7 @@ component SlotRow inherits Rectangle {
             height: self.preferred-height;
             text: root.slot.note;
             color: Theme.body;
-            full-size: 14 * Size.px;
+            full-size: PathSize.letters;
             least-size: 12 * Size.px;
         }
 
@@ -409,8 +416,8 @@ component Segments inherits Rectangle {
             : step.state == StepState.active ? "Under way" : "Waiting";
 
         Rectangle {
-            height: 4 * Size.px;
-            border-radius: 2 * Size.px;
+            height: Size.at3(4, 5, 8);
+            border-radius: self.height / 2;
             background: step.state == StepState.done ? Theme.pink
                 : step.state == StepState.active ? Theme.white : Theme.white.with-alpha(24%);
 
@@ -421,61 +428,74 @@ component Segments inherits Rectangle {
 
 /// The work under way in one line: the part it is at, and how far that is.
 component WorkLine inherits HorizontalLayout {
+    private property <length> letters: Size.at3(14, 16, 24);
+
     spacing: 10 * Size.px;
 
-    if MainView.work-part != "": Line {
-        height: parent.height;
+    if MainView.work-part != "": Text {
         horizontal-stretch: 0;
         text: MainView.work-part;
         color: Theme.white;
-        font-weight: 500;
+        font-size: root.letters;
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
         vertical-alignment: center;
         overflow: elide;
     }
 
-    Line {
-        height: parent.height;
+    // Whole beside a long name, which gives way.
+    Text {
         horizontal-stretch: 1;
+        min-width: self.preferred-width;
         text: MainView.work-amount;
         color: Theme.body;
+        font-size: root.letters;
+        letter-spacing: Theme.dashes(self.text);
         vertical-alignment: center;
         overflow: elide;
     }
 }
 
-/// One figure of how the game was played, which opens Logs.
+/// One figure of how the game was played, which opens Logs. It stands in a row that shares its
+/// width out: `most-width` keeps one alone from filling it.
 component Figure inherits Control {
     in property <string> glyph;
     in property <string> value;
+    in property <length> most-width;
+    private property <length> glyph-size: Size.at3(14, 18, 30);
+    private property <length> between: Size.at3(6, 9, 15);
+    private property <length> needed: self.glyph-size + self.between + words.preferred-width;
 
-    width: words.x + words.preferred-width + 10 * Size.px;
-    height: 32 * Size.px;
-    ring-gap: 0px;
+    min-width: self.needed + 12 * Size.px;
+    max-width: max(self.min-width, self.most-width);
+    horizontal-stretch: 1;
+    ring-gap: 2 * Size.px;
     activated => {
         MainView.open-logs();
     }
 
     Rectangle {
         border-radius: 3 * Size.px;
-        background: root.pressed ? Theme.ink : Theme.arrow;
-        opacity: root.has-hover || root.pressed ? 1 : 0;
+        background: root.pressed ? Theme.ink
+            : Theme.card.with-alpha(root.has-hover ? 95% : 60%);
 
-        animate opacity { duration: Motion.duration; easing: Motion.easing; }
+        animate background { duration: Motion.duration; easing: Motion.easing; }
     }
 
     Glyph {
-        x: 8 * Size.px;
+        x: (parent.width - root.needed) / 2;
+        size: root.glyph-size;
         path: root.glyph;
         tint: root.has-hover ? Theme.error : Theme.body;
     }
 
     words := Text {
-        x: 31 * Size.px;
+        x: (parent.width - root.needed) / 2 + root.glyph-size + root.between;
         height: parent.height;
         text: root.value;
         color: root.has-hover ? Theme.error : Theme.white;
-        font-size: Size.at(14, 15);
-        font-weight: 500;
+        font-size: Size.at3(14, 18, 30);
+        font-weight: 600;
         letter-spacing: Theme.dashes(self.text);
         vertical-alignment: center;
         accessible-role: none;
@@ -723,7 +743,7 @@ export component WholePath inherits Rectangle {
         height: parent.height - self.y - 6 * Size.px;
         text: root.unfolding.path;
         color: Theme.white;
-        font-size: 14 * Size.px;
+        font-size: PathSize.letters;
         line-height-factor: 19 / 16.8;
         letter-spacing: Theme.dashes(self.text);
         wrap: root.names-fit ? TextWrap.word-wrap : TextWrap.char-wrap;
@@ -736,7 +756,7 @@ export component WholePath inherits Rectangle {
         visible: false;
         width: root.unfolding.width;
         text: root.unfolding.path;
-        font-size: 14 * Size.px;
+        font-size: PathSize.letters;
         line-height-factor: 19 / 16.8;
         letter-spacing: path.letter-spacing;
         wrap: word-wrap;
@@ -749,6 +769,7 @@ export component WholePath inherits Rectangle {
 component PresetPicker inherits Rectangle {
     private property <int> count: MainView.profiles.length;
     private property <length> dot-width: min(20 * Size.px, self.width / max(1, self.count));
+    out property <length> arrow-size: Size.at3(30, 40, 74);
 
     height: parts.preferred-height;
 
@@ -759,15 +780,21 @@ component PresetPicker inherits Rectangle {
         height: self.preferred-height;
         spacing: 6 * Size.px;
 
-        PresetStepper { }
+        PresetStepper {
+            arrow-size: root.arrow-size;
+            full-size: Size.at3(19, 24, 40);
+            least-size: Size.at3(14, 16, 24);
+        }
 
-        if MainView.profile-line != "": Text {
-            text: MainView.profile-line;
-            color: Theme.body;
-            font-size: Size.at(12, 13);
-            letter-spacing: Theme.dashes(self.text);
-            horizontal-alignment: center;
-            wrap: word-wrap;
+        if MainView.profile-line != "": Rectangle {
+            height: line.height;
+
+            line := BalancedLine {
+                room: parent.width;
+                text: MainView.profile-line;
+                font-size: Size.at3(12, 13.5, 21);
+                horizontal-alignment: center;
+            }
         }
 
         if root.count > 1: Rectangle {
@@ -820,7 +847,7 @@ export component MainPage inherits Rectangle {
 
     private property <length> right-x: self.left-x + self.left-width + self.gap;
     private property <length> content-top: self.top + Size.at(8, 16);
-    private property <length> row-gap: Size.at(7, 9);
+    private property <length> row-gap: Size.at3(7, 9, 14);
     private property <bool> working: MainView.bar-share >= 0 || MainView.bar-moves;
     private property <bool> idle: !self.working && !MainView.running;
     /// Down to here a panel may reach: clear of the stars and of the last one's glow.
@@ -830,8 +857,9 @@ export component MainPage inherits Rectangle {
         ? elevate.height + Size.at(5, 7) : 0px;
     private property <length> panel-top: status.y + status.height + Size.at(6, 10);
     private property <length> panel-room: self.panel-bottom - self.panel-top;
-    private property <length> figures-y: elevate.visible ? elevate.y + elevate.height + 6 * Size.px
-        : status.y + status.height + (status.text == "" ? 0px : 6 * Size.px);
+    private property <length> figures-y: Size.at3(6, 8, 14)
+        + (elevate.visible ? elevate.y + elevate.height : status.y + status.height);
+    private property <length> figures-height: Size.at3(40, 52, 104);
 
     folder := SlotRow {
         x: root.left-x;
@@ -883,9 +911,9 @@ export component MainPage inherits Rectangle {
 
     play := PlayBar {
         x: root.left-x;
-        y: exe-matches.y + exe-matches.height + Size.at(14, 20);
+        y: exe-matches.y + exe-matches.height + Size.at3(14, 20, 32);
         width: root.left-width;
-        height: Size.at(52, 66);
+        height: Size.at3(60, 92, 208);
         text: MainView.play-text;
         enabled: MainView.play-enabled;
         running: MainView.running;
@@ -921,12 +949,14 @@ export component MainPage inherits Rectangle {
     }
 
     work := WorkLine {
-        visible: root.working && (MainView.work-part != "" || MainView.work-amount != "");
+        // Its line stays between two parts, or everything below would jump.
+        visible: segments.visible
+            || (root.working && (MainView.work-part != "" || MainView.work-amount != ""));
         x: root.left-x;
         y: segments.visible ? segments.y + segments.height
             : play.y + play.height + Size.at(6, 9);
         width: root.left-width;
-        height: self.visible ? 20 * Size.px : 0px;
+        height: self.visible ? Size.at3(20, 23, 34) : 0px;
     }
 
     // Not among the status' lines: a screen reader would read each new minute.
@@ -938,7 +968,7 @@ export component MainPage inherits Rectangle {
         height: self.visible ? self.preferred-height : 0px;
         text: MainView.work-left;
         color: Theme.body;
-        font-size: Size.at(13, 14);
+        font-size: Size.at3(13, 15, 22);
         letter-spacing: Theme.dashes(self.text);
         wrap: word-wrap;
     }
@@ -947,25 +977,36 @@ export component MainPage inherits Rectangle {
     // a box to type in adds why it is there; the button of an advice keeps its row above the
     // stars.
     status := Text {
-        x: root.left-x;
+        /// What its glyph takes before it.
+        property <length> indent: MainView.status-is-problem ? Size.at3(24, 28, 42) : 0px;
+
+        x: root.left-x + self.indent;
         y: left.visible ? left.y + left.height + 2 * Size.px
             : work.visible ? work.y + work.height + 2 * Size.px
             : segments.visible ? segments.y + segments.height
-            : play.y + play.height + Size.at(7, 10);
-        width: root.left-width;
+            : play.y + play.height + Size.at3(7, 10, 16);
+        width: root.left-width - self.indent;
         height: self.text == "" ? 0px : min(self.preferred-height, MainView.panel == Panel.crash
             ? (MainView.folder.typing || MainView.exe.typing ? 3 : 2) * self.line
             : root.panel-bottom - self.y - root.elevate-room);
         text: MainView.status;
         color: MainView.status-is-problem ? Theme.error : Theme.body;
-        font-size: Size.at(14, 15);
+        font-size: Size.at3(14, 16, 24);
         line-height-factor: self.line / (self.font-size * 1.2);
         letter-spacing: Theme.dashes(self.text);
         wrap: word-wrap;
         overflow: elide;
         accessible-live-region: AccessibleLiveness.polite;
         /// One line of it.
-        property <length> line: Size.at(19, 21);
+        property <length> line: Size.at3(19, 22, 33);
+    }
+
+    if MainView.status-is-problem && status.text != "": Glyph {
+        x: root.left-x + 1 * Size.px;
+        y: status.y + (status.line - self.height) / 2;
+        size: Size.at3(16, 18, 27);
+        path: Glyphs.alert;
+        tint: Theme.error;
     }
 
     elevate := TextButton {
@@ -993,16 +1034,19 @@ export component MainPage inherits Rectangle {
         }
     }
 
-    // Glyphs line up with the column's edge: a figure's own ground begins left of it.
     if root.idle && MainView.panel == Panel.none && MainView.play-time != ""
-        && root.figures-y + 32 * Size.px <= root.panel-bottom: HorizontalLayout {
-        x: root.left-x - 8 * Size.px;
-        y: root.figures-y + Size.at(4, 6);
-        height: 32 * Size.px;
-        alignment: start;
-        spacing: Size.at(4, 10);
+        && root.figures-y + root.figures-height <= root.panel-bottom: HorizontalLayout {
+        property <length> most: (self.width - self.spacing) / 2;
+
+        x: root.left-x;
+        y: root.figures-y;
+        width: root.left-width;
+        height: root.figures-height;
+        alignment: stretch;
+        spacing: Size.at3(6, 8, 14);
 
         Figure {
+            most-width: parent.most;
             glyph: Glyphs.clock;
             value: MainView.play-time;
             name: "Time played: " + MainView.play-time;
@@ -1010,6 +1054,7 @@ export component MainPage inherits Rectangle {
         }
 
         if MainView.last-frames != "": Figure {
+            most-width: parent.most;
             glyph: Glyphs.gauge;
             value: MainView.last-frames;
             name: "Last game: " + MainView.last-frames;
@@ -1017,6 +1062,7 @@ export component MainPage inherits Rectangle {
         }
 
         if MainView.last-memory != "": Figure {
+            most-width: parent.most;
             glyph: Glyphs.chip;
             value: MainView.last-memory;
             name: "Video memory: " + MainView.last-memory;
@@ -1033,6 +1079,7 @@ export component MainPage inherits Rectangle {
             x: root.right-x;
             y: root.content-top;
             width: root.right-width;
+            height: Size.at3(46, 60, 96);
             // Closing the list on Play gives the keyboard back here.
             changed sheet => {
                 if (!self.sheet && root.visible) {
@@ -1047,26 +1094,27 @@ export component MainPage inherits Rectangle {
         // The sandbox's switches, on Linux alone: elsewhere the game runs without one, and the
         // window leaves them out.
         tiles := Rectangle {
-            property <length> gap: Size.at(6, 8);
+            property <length> gap: Size.at3(6, 8, 14);
             property <length> tile:
                 (self.width - (MainView.switches.length - 1) * self.gap) / max(1, MainView.switches.length);
 
             visible: MainView.sandboxed;
             x: root.right-x;
-            y: build.y + build.height + Size.at(8, 12);
+            y: build.y + build.height + Size.at3(8, 12, 20);
             width: root.right-width;
-            height: self.visible ? Size.at(50, 58) : 0px;
+            height: self.visible ? Size.at3(52, 74, 160) : 0px;
 
             for switch[index] in MainView.switches: ToggleTile {
                 x: index * (tiles.tile + tiles.gap);
                 width: tiles.tile;
                 height: tiles.height;
                 glyph: switch.access == AccessView.sound ? Glyphs.sound
-                    : switch.access == AccessView.controller ? Glyphs.controller
-                    : switch.access == AccessView.microphone ? Glyphs.microphone : Glyphs.export;
+                    : switch.access == AccessView.controller ? Glyphs.controller : Glyphs.microphone;
                 name: switch.name;
                 tip: switch.tip;
                 on: switch.on;
+                enabled: !switch.fixed;
+                next-start: switch.next-start;
                 activated => {
                     MainView.switch-access(index, !switch.on);
                 }
@@ -1076,7 +1124,8 @@ export component MainPage inherits Rectangle {
         picture := Heading {
             visible: MainView.profiles.length > 0;
             x: root.right-x;
-            y: tiles.y + tiles.height + Size.at(8, 16);
+            y: Size.at3(8, 18, 34)
+                + (tiles.visible ? tiles.y + tiles.height : build.y + build.height);
             height: 32 * Size.px;
             text: "GRAPHICS";
         }
@@ -1090,12 +1139,13 @@ export component MainPage inherits Rectangle {
             glyph: Glyphs.alert;
             tint: Theme.error;
             text: MainView.untested-card;
-            tip: "Nobody has played the game on this card through SixStar yet.";
+            tip: "SixStar wasn't tested with this card.";
         }
 
         IconButton {
             visible: picture.visible;
-            x: root.right-x + root.right-width - self.width;
+            // Over the middle of the arrow below it.
+            x: root.right-x + root.right-width - (profile.arrow-size + self.width) / 2;
             y: picture.y;
             glyph: Glyphs.settings;
             name: "Graphics settings";

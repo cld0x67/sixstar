@@ -445,6 +445,12 @@ pub enum DataFolderError {
         path.display()
     )]
     NoLinks { path: PathBuf },
+    #[error(
+        "the data folder {} holds a colon, which Proton's container cannot be given: choose \
+         another data folder",
+        path.display()
+    )]
+    Colon { path: PathBuf },
     #[error("cannot use the data folder {}: {source}", path.display())]
     Io { path: PathBuf, source: io::Error },
 }
@@ -496,6 +502,9 @@ fn check_config(data: &Path, config: &Path) -> Result<(), DataFolderError> {
 /// Refuses a resolved folder that cannot be used. Only reads: the claim's own check makes and
 /// removes a file once the folder may be written.
 fn check_folder(data: &Path) -> Result<(), DataFolderError> {
+    #[cfg(target_os = "linux")]
+    crate::engine::find::colon(data)
+        .map_err(|refused| DataFolderError::Colon { path: refused.path })?;
     match fs::metadata(data) {
         Ok(metadata) if metadata.is_dir() => {
             // std has no write-access query on Windows: there the claim's own check answers.

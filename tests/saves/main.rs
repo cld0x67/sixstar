@@ -100,12 +100,18 @@ fn without_verbatim(path: PathBuf) -> PathBuf {
     path
 }
 
+/// `folder` as the launcher names it to the person.
+fn resolved(folder: &Path) -> PathBuf {
+    let resolved = fs::canonicalize(folder).expect("resolve the folder");
+    #[cfg(windows)]
+    let resolved = without_verbatim(resolved);
+    resolved
+}
+
 impl Drive {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("drive");
-        let resolved = fs::canonicalize(root.path()).expect("resolve drive");
-        #[cfg(windows)]
-        let resolved = without_verbatim(resolved);
+        let resolved = resolved(root.path());
         let game = resolved.join("outer/inner");
         let folders = Folders {
             data: resolved.join("data"),

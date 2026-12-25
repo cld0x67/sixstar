@@ -377,20 +377,11 @@ fn import_changes_only_the_single_changes_and_counts_what_it_left_out() {
     for (path, sentence) in [
         (
             large.as_path(),
-            "That file is too large to be a settings file. Nothing changed.",
+            "That file is too large to be a settings file.",
         ),
-        (
-            binary.as_path(),
-            "That file isn't a settings file. Nothing changed.",
-        ),
-        (
-            missing.as_path(),
-            "Couldn't read that file. Nothing changed.",
-        ),
-        (
-            other.as_path(),
-            "That file isn't a settings file. Nothing changed.",
-        ),
+        (binary.as_path(), "That file isn't a settings file."),
+        (missing.as_path(), "Couldn't read that file."),
+        (other.as_path(), "That file isn't a settings file."),
     ] {
         run.handle(Event::ImportPath(path.to_string_lossy().into_owned()));
         let shown = run.until(sentence, |screen| {
@@ -557,12 +548,12 @@ fn an_import_of_only_proton_page_names_is_still_a_settings_file() {
     );
     let shown = run.until("the unknown-only refusal", |screen| {
         screen.more.graphics.notice.as_ref().is_some_and(|notice| {
-            notice.failed && notice.text == "That file isn't a settings file. Nothing changed."
+            notice.failed && notice.text == "That file isn't a settings file."
         })
     });
     assert_eq!(
         shown.more.graphics.notice.expect("the notice").text,
-        "That file isn't a settings file. Nothing changed."
+        "That file isn't a settings file."
     );
     assert_eq!(home.settings(), before);
 }
@@ -638,7 +629,7 @@ fn export_and_import_go_through_the_portal() {
             .graphics
             .notice
             .as_ref()
-            .is_some_and(|notice| notice.text == "Imported 1 setting!" && !notice.failed)
+            .is_some_and(|notice| notice.text == "Imported 1 setting." && !notice.failed)
     });
     assert!(shown.more.graphics.form.is_none());
     assert_eq!(
@@ -2413,7 +2404,7 @@ fn an_import_looks_at_larps_files_again() {
             .graphics
             .notice
             .as_ref()
-            .is_some_and(|notice| notice.text == "Imported 1 setting!" && !notice.failed)
+            .is_some_and(|notice| notice.text == "Imported 1 setting." && !notice.failed)
     });
     let shown = run.until("the question after the import", |screen| {
         screen.changes.showing
@@ -2430,7 +2421,7 @@ fn an_import_looks_at_larps_files_again() {
             .notice
             .as_ref()
             .map(|notice| notice.text.as_str()),
-        Some("Imported 1 setting!")
+        Some("Imported 1 setting.")
     );
     assert_eq!(
         home.settings()

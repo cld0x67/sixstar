@@ -22,6 +22,10 @@ pub struct Screen {
     pub stage: Stage,
     /// What the sandbox lets the game use.
     pub allowed: BTreeSet<Access>,
+    /// What the game under way was started with; `None` while none is.
+    pub given: Option<Given>,
+    /// Which places cannot be used because something is wrong, not because they wait.
+    pub faults: Faults,
     pub picture: Picture,
     /// The builds Play can start, on Play's cards, its build sheet and the Builds page.
     pub builds: Builds,
@@ -74,6 +78,8 @@ impl Default for Screen {
             exe: Slot::default(),
             stage: Stage::default(),
             allowed: BTreeSet::from([Access::Sound, Access::Controller]),
+            given: None,
+            faults: Faults::default(),
             picture: Picture::default(),
             builds: Builds::default(),
             saves: SavesPage::default(),
@@ -98,6 +104,63 @@ impl Default for Screen {
             changes: Box::default(),
         }
     }
+}
+
+impl Screen {
+    /// Whether the sandbox holds the game, by the switch and by the game under way.
+    pub(crate) fn fence(&self) -> Fence {
+        let off = self.more.advanced.sandbox_off;
+        match self.given.as_ref().map(|given| given.sandbox_off) {
+            Some(true) if !off => Fence::OnNext,
+            Some(false) if off => Fence::OffNext,
+            _ if off => Fence::Off,
+            _ => Fence::On,
+        }
+    }
+}
+
+/// Whether the sandbox holds the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fence {
+    On,
+    Off,
+    /// The switch is on, and the game under way was started without the sandbox.
+    OnNext,
+    /// The switch is off, and the game under way was started inside the sandbox.
+    OffNext,
+}
+
+/// What a game was started with of the switches that protect the person. A change made since does
+/// not reach that game.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Given {
+    pub sandbox_off: bool,
+    pub allowed: BTreeSet<Access>,
+    /// The extra folders, and whether the game may write to each.
+    pub extra: BTreeMap<PathBuf, bool>,
+}
+
+impl Given {
+    /// Whether the game can use `access`: without the sandbox nothing keeps it from it.
+    pub(crate) fn uses(&self, access: Access) -> bool {
+        self.sandbox_off || self.allowed.contains(&access)
+    }
+
+    /// Whether the game can write to the extra folder `path`; `None` for one it does not see.
+    pub(crate) fn writes(&self, path: &Path) -> Option<bool> {
+        if self.sandbox_off {
+            return Some(true);
+        }
+        self.extra.get(path).copied()
+    }
+}
+
+/// The places whose sentence tells of a fault: the settings or the data folder cannot be opened, or
+/// what the place keeps there cannot be read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Faults {
+    pub builds: bool,
+    pub mods: bool,
 }
 
 /// The question about settings changed in the game: each changed option and whether it can be
@@ -129,8 +192,8 @@ pub struct CrashNews {
     pub meaning: Option<String>,
     /// The cause of a known crash, with what the person can do where no button does it.
     pub cause: Option<String>,
-    /// The one setting whose change ends the crash, as Settings names it: a button changes it and
-    /// starts the game again.
+    /// The one setting whose change ends the crash and its new value, as Settings shows them: a
+    /// button changes it and starts the game again.
     pub fix: Option<String>,
     /// The report the person asked for, which the window puts on the clipboard once.
     pub report: Option<CopiedReport>,
@@ -444,7 +507,7 @@ pub struct BuildCard {
     pub version: Option<String>,
     /// That version is on the computer.
     pub installed: bool,
-    /// What INSTALL, UPDATE or GET IT downloads: the newest release its maker's repository or the
+    /// What INSTALL, UPDATE or REPAIR downloads: the newest release its maker's repository or the
     /// person's link offers, where it differs from the installed one or has not been installed yet.
     pub offer: Option<BuildOffer>,
     /// Installing or updating it asks first whether to take a build SixStar does not check.
@@ -595,7 +658,7 @@ pub struct More {
     pub graphics: Box<GraphicsSettings>,
     pub proton: ProtonSettings,
     pub folders: FolderSettings,
-    pub updates: UpdateSettings,
+    pub updates: Box<UpdateSettings>,
     pub sources: SourceSettings,
     pub advanced: AdvancedSettings,
     pub window: WindowSettings,
@@ -843,23 +906,41 @@ pub struct SourceSettings {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each says one thing of its own about the page"
+)]
 pub struct UpdateSettings {
     /// This launcher's version.
     pub launcher: String,
     /// The official larp the next start uses on this computer's card, and the chosen Proton build;
     /// `None` where there is none. While a repository link is set, the installed version of its
-    /// larp, that its files are missing or changed, or that it is not installed.
+    /// larp, or `None` while none is installed.
     pub larp: Option<String>,
     /// The repository the larp comes from while a link is set, named with its host, owner and
     /// repository; `None` for the official larp.
     pub larp_source: Option<String>,
+    /// That larp's files are missing or changed.
+    pub larp_damaged: bool,
+    /// Whoever makes the larp in use has nothing newer, as far as the last answer goes.
+    pub larp_current: bool,
     pub proton: Option<String>,
-    /// What the last or the running check found.
+    /// What the person has to know of the last check or of the list in use, a sentence a line.
     pub news: Option<String>,
+    /// The hosts are being asked.
+    pub checking: bool,
+    /// How long ago a host last answered; `None` before that and once a later check failed.
+    pub checked: Option<String>,
+    /// The last check was answered and the list in use counts: what has no offer is the newest.
+    pub current: bool,
+    /// The installed builds whose makers offered nothing newer when they were last asked.
+    pub current_builds: Vec<BuildRef>,
     pub daily: bool,
     pub changed: bool,
-    /// The newer larp and Proton the person can take. Play shows the first of them too.
+    /// The newer larp and Proton the person can take.
     pub offers: Vec<Offer>,
+    /// What the person took and the next Play brings.
+    pub taken: Vec<Offered>,
     pub new_launcher: Option<NewLauncher>,
 }
 
@@ -876,8 +957,6 @@ pub enum Offered {
 pub struct Offer {
     pub what: Offered,
     pub version: String,
-    /// Its name and version, and the question.
-    pub sentence: String,
     /// What else to know before taking it; empty where there is nothing.
     pub notes: String,
     /// The download, in bytes.
@@ -886,7 +965,7 @@ pub struct Offer {
     pub waits: bool,
     /// The download of this offer is under way: its button stops it instead of taking it.
     pub cancels: bool,
-    /// This is the larp of the person's own repository: its button says GET IT with its size.
+    /// This is the larp of the person's own repository.
     pub source_larp: bool,
     /// Why the last press did not take it.
     pub problem: Option<String>,
@@ -895,7 +974,11 @@ pub struct Offer {
 /// A newer version of this launcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewLauncher {
-    pub sentence: String,
+    /// `None` once the list names no newer one and only the last failure is left to say.
+    pub version: Option<String>,
+    /// What the list says is new in it, why this system cannot have it, or whether it was
+    /// installed; empty for none of them.
+    pub news: String,
     /// How far its download is, or how it ended.
     pub line: Option<String>,
     /// The line says why it failed.
@@ -924,11 +1007,18 @@ impl Default for UpdateSettings {
             launcher: env!("CARGO_PKG_VERSION").to_owned(),
             larp: None,
             larp_source: None,
+            larp_damaged: false,
+            larp_current: false,
             proton: None,
             news: None,
+            checking: false,
+            checked: None,
+            current: false,
+            current_builds: Vec::new(),
             daily: true,
             changed: false,
             offers: Vec::new(),
+            taken: Vec::new(),
             new_launcher: None,
         }
     }

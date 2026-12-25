@@ -1210,6 +1210,7 @@ fn a_path_larp_cannot_take_is_refused_with_the_character_named() {
         ("100%", "game.exe", Character::Percent),
         ("a\nb", "game.exe", Character::LineBreak),
         ("a\rb", "game.exe", Character::LineBreak),
+        ("shots 12:30", "game.exe", Character::Colon),
         ("plain", "100%.exe", Character::Percent),
     ] {
         let folder = sandbox.path("data").join(name).join("joined");

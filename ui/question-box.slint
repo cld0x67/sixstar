@@ -1,0 +1,132 @@
+// The box every question of the window stands in.
+
+import { Size, Theme } from "theme.slint";
+import { Opening } from "stars.slint";
+import { Press, TextButton } from "controls.slint";
+import { Glyph, Glyphs } from "glyphs.slint";
+
+/// The panel of a question in the middle of its page, as high as what it holds.
+export component QuestionPanel inherits Rectangle {
+    background: Theme.rail;
+    border-width: Size.edge;
+    border-color: Theme.white.with-alpha(34%);
+    border-radius: 3 * Size.px;
+}
+
+/// What a question asks, in the weight of a title.
+export component QuestionTitle inherits Text {
+    color: Theme.white;
+    font-size: 16 * Size.px;
+    font-weight: 600;
+    line-height-factor: 22 / 19.2;
+    letter-spacing: Theme.dashes(self.text);
+    wrap: word-wrap;
+}
+
+/// A question with two answers in place of the page; the safe one has the keyboard, and Escape
+/// gives it too.
+export component QuestionBox inherits Rectangle {
+    /// What the question is about.
+    in property <string> glyph: Glyphs.alert;
+    in property <string> title;
+    in property <string> text;
+    in property <string> safe-text;
+    in property <string> safe-name;
+    in property <string> risky-text;
+    in property <string> risky-name;
+    in property <bool> risky-enabled: true;
+    /// The opening has ended: the keyboard is the question's from then on.
+    private property <bool> opening-over: Opening.finished;
+    private property <length> pad: 22 * Size.px;
+
+    callback answered(risky: bool);
+
+    FocusScope {
+        enabled: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                Press.by-pointer = false;
+                root.answered(false);
+                return accept;
+            }
+            reject
+        }
+
+        QuestionPanel {
+            x: round((parent.width - self.width) / (2 * Size.px)) * Size.px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+            width: min(472 * Size.px, parent.width - 56 * Size.px);
+            height: answers.y + answers.height + 18 * Size.px;
+
+            Glyph {
+                x: root.pad;
+                y: head.y + (22 * Size.px - self.height) / 2;
+                size: 20 * Size.px;
+                path: root.glyph;
+                tint: Theme.error;
+            }
+
+            head := QuestionTitle {
+                x: root.pad + 34 * Size.px;
+                y: 20 * Size.px;
+                width: parent.width - self.x - root.pad;
+                height: self.preferred-height;
+                text: root.title;
+            }
+
+            words := Text {
+                x: head.x;
+                // A question without a title starts where the title would.
+                y: root.title == "" ? head.y : head.y + head.height + 6 * Size.px;
+                width: head.width;
+                height: self.preferred-height;
+                text: root.text;
+                color: root.title == "" ? Theme.white : Theme.body;
+                font-size: 14 * Size.px;
+                line-height-factor: 20 / 16.8;
+                letter-spacing: Theme.dashes(self.text);
+                wrap: word-wrap;
+            }
+
+            answers := HorizontalLayout {
+                x: parent.width - self.width - root.pad;
+                y: words.y + words.height + 18 * Size.px;
+                width: self.preferred-width;
+                height: 28 * Size.px;
+                spacing: 16 * Size.px;
+
+                safe := TextButton {
+                    height: 28 * Size.px;
+                    text: root.safe-text;
+                    name: root.safe-name;
+                    activated => {
+                        root.answered(false);
+                    }
+                }
+
+                TextButton {
+                    height: 28 * Size.px;
+                    text: root.risky-text;
+                    name: root.risky-name;
+                    enabled: root.risky-enabled;
+                    activated => {
+                        root.answered(true);
+                    }
+                }
+            }
+        }
+    }
+
+    // The opening holds the keyboard until it ends: the safe answer takes it then, and a
+    // question that comes after the opening takes it at once.
+    init => {
+        if (self.opening-over) {
+            safe.focus();
+        }
+    }
+    changed opening-over => {
+        if (self.opening-over) {
+            safe.focus();
+        }
+    }
+}

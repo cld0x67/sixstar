@@ -133,7 +133,7 @@ impl Record {
 
 impl Saves {
     pub(super) fn backups(&self) -> Result<Vec<Backup>> {
-        let folder = self.base().join("backups");
+        let folder = self.backups_folder();
         let mut list = Vec::new();
         if self.disk.missing(&folder)?.is_some() {
             return Ok(list);
@@ -160,12 +160,12 @@ impl Saves {
         if saved.set.title != self.id() {
             return Err(Error::Integrity);
         }
-        saved.receipt(&self.base().join("backups"), digest)
+        saved.receipt(&self.backups_folder(), digest)
     }
 
     pub(super) fn stage_backup(&self, build: &Build, kind: Kind, path: &Path) -> Result<Backup> {
         self.validate(build)?;
-        let backups = self.base().join("backups");
+        let backups = self.backups_folder();
         self.disk.ensure(&backups)?;
         let order = self
             .backups()?
@@ -463,12 +463,12 @@ pub(super) fn held(error: &io::Error) -> bool {
 }
 
 #[cfg(windows)]
-fn sharing_violation(error: &io::Error) -> bool {
+pub(super) fn sharing_violation(error: &io::Error) -> bool {
     super::tree::is_sharing_violation(error)
 }
 
 #[cfg(not(windows))]
-fn sharing_violation(_error: &io::Error) -> bool {
+pub(super) fn sharing_violation(_error: &io::Error) -> bool {
     false
 }
 

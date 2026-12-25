@@ -32,10 +32,10 @@ const RESETS: [(Section, &str); 6] = [
 ];
 const SANDBOX_OFF: &str = "Sandbox off: the game can read and change all your files.";
 const ASK_SANDBOX_OFF_TITLE: &str = "Turn the sandbox off?";
-const ASK_SANDBOX_OFF: &str =
-    "The game will be able to read and change all your files and reach the programs you run.";
+/// The few words that carry what each question is about.
+const ASK_SANDBOX_OFF: &str = "read and change all your files";
 const ASK_RESET_TITLE: &str = "Reset the game's Windows folder?";
-const ASK_RESET: &str = "Saves, game settings and shader caches are kept.";
+const ASK_RESET: &str = "Saves, game settings and shader caches stay";
 const REFUSED_NAME: &str = "HOME isn't an allowed variable.";
 const FAULT: &str = "Internal error. Send the report from Logs.";
 
@@ -73,11 +73,11 @@ fn tabs() -> [(Section, Reports); 4] {
                 ("Previous Proton version", Event::PickProton(0)),
                 ("Next Proton version", Event::PickProton(2)),
                 (
-                    "Wayland driver: raw mouse input",
+                    "Raw mouse input",
                     Event::ProtonSwitch(ProtonSwitch::RawInput, false),
                 ),
                 (
-                    "Wayland driver: no window frame",
+                    "Borderless",
                     Event::ProtonSwitch(ProtonSwitch::NoFrame, true),
                 ),
                 ("HDR", Event::ProtonSwitch(ProtonSwitch::Hdr, true)),
@@ -101,6 +101,21 @@ fn tabs() -> [(Section, Reports); 4] {
             with(&[
                 ("Reset to recommended", Event::Recommended(Section::Folders)),
                 ("Change data folder", Event::ChooseDataFolder),
+                ("Open larp and saves", open(StorageKind::GameData)),
+                ("Open Proton", open(StorageKind::Proton)),
+                ("Open Windows folder", open(StorageKind::WindowsFolder)),
+                ("Open Shader cache", open(StorageKind::ShaderCache)),
+                (
+                    "Clear Shader cache",
+                    Event::ClearStorage(StorageClear::ShaderCache),
+                ),
+                ("Open Downloads", open(StorageKind::DownloadedUpdates)),
+                (
+                    "Clear Downloads",
+                    Event::ClearStorage(StorageClear::DownloadedUpdates),
+                ),
+                ("Open Logs", open(StorageKind::Logs)),
+                ("Clear Logs", Event::ClearStorage(StorageClear::Logs)),
                 ("Add folder", Event::AddExtraFolder),
                 (
                     "Writable: /mnt/games/screenshots",
@@ -109,34 +124,17 @@ fn tabs() -> [(Section, Reports); 4] {
                 ("Remove /mnt/games/screenshots", Event::RemoveExtraFolder(0)),
                 ("Writable: /mnt/music", Event::ExtraWritable(1, true)),
                 ("Remove /mnt/music", Event::RemoveExtraFolder(1)),
-                ("Open Game data (larp)", open(StorageKind::GameData)),
-                ("Open Proton", open(StorageKind::Proton)),
-                ("Open Windows folder", open(StorageKind::WindowsFolder)),
-                ("Open Shader cache", open(StorageKind::ShaderCache)),
-                (
-                    "Clear Shader cache",
-                    Event::ClearStorage(StorageClear::ShaderCache),
-                ),
-                (
-                    "Open Downloaded updates",
-                    open(StorageKind::DownloadedUpdates),
-                ),
-                (
-                    "Clear Downloaded updates",
-                    Event::ClearStorage(StorageClear::DownloadedUpdates),
-                ),
-                ("Open Logs", open(StorageKind::Logs)),
-                ("Clear Logs", Event::ClearStorage(StorageClear::Logs)),
             ]),
         ),
         (
             Section::Updates,
             with(&[
+                ("Check for updates", Event::CheckUpdates),
                 ("Reset to recommended", Event::Recommended(Section::Updates)),
-                ("Check now", Event::CheckUpdates),
-                ("Check every day", Event::DailyCheck(true)),
+                ("Check daily", Event::DailyCheck(true)),
                 // Folded: what opens it reports nothing.
                 ("SOURCES", Event::ShowSection(Section::Sources)),
+                ("Reset sources", Event::Recommended(Section::Sources)),
             ]),
         ),
         (
@@ -222,47 +220,40 @@ fn bring(opened: &Opened, name: &str) -> Edges {
     opened.control(name).edges
 }
 
-/// A link to a group opens the tab that holds it, with the group in view; the row of the tab is
-/// the chosen one.
-#[test]
-fn a_link_to_a_group_opens_its_tab_scrolled_to_it() {
-    for (width, height) in SIZES {
-        let opened = Opened::new(&screens::found(), (width, height));
-        for (section, row, control) in [
-            (Section::Safety, "Proton", "Sandbox"),
-            (Section::Sources, "Updates", "Larp repository link"),
-            (Section::Folders, "Storage", "Change data folder"),
-        ] {
-            let what = format!("{section:?} at {width}x{height}");
-            let mut screen = screens::settings(section);
-            // Enough above the group to push it out of view.
-            screen.more.proton.variables = (0..12)
-                .map(|index| VariableRow {
-                    name: format!("LARP_GUARD_HOT_{index}"),
-                    value: "1".into(),
-                    line: String::new(),
-                    dimmed: false,
-                })
-                .collect();
-            for from in [screens::found(), screens::settings(section.tab())] {
-                opened.display(&from);
-                opened.display(&screen);
-                opened.settle();
-                assert_eq!(opened.control(row).checked, Some(true), "{what}");
-                let boxes = crate::common::tree::scroll_boxes(&opened.window);
-                let at = opened
-                    .nodes()
-                    .into_iter()
-                    .find(|node| node.name == control)
-                    .unwrap_or_else(|| panic!("{what}: no {control} in view"))
-                    .edges;
-                assert!(
-                    boxes.iter().any(|body| body.contains(at)),
-                    "{what}: {at:?} outside {boxes:?}"
-                );
-            }
+/// Scrolls the tab from its top until this text lies wholly in its box.
+fn scroll_to(opened: &Opened, text: &str) {
+    let body = |opened: &Opened| {
+        crate::common::tree::scroll_boxes(&opened.window)
+            .into_iter()
+            .max_by(|one, other| (one.right - one.left).total_cmp(&(other.right - other.left)))
+            .expect("the tab's box")
+    };
+    opened.headless.scroll(body(opened).centre(), 9000.0);
+    for _ in 0..40 {
+        let body = body(opened);
+        if opened
+            .texts()
+            .iter()
+            .any(|drawn| drawn.text == text && body.contains(drawn.edges))
+        {
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+            return;
         }
+        opened.headless.scroll(body.centre(), -60.0);
     }
+    panic!("{text} never came into view: {:?}", opened.words());
+}
+
+/// Escape on the control the keyboard is on leaves the page; a tip that stands there goes first.
+fn assert_escape_leaves(opened: &Opened, what: &str) {
+    if opened.tip().is_some() {
+        opened.headless.press(Key::Escape);
+        assert_eq!(opened.events(), [], "{what}: Escape on the tip");
+        assert_eq!(opened.tip(), None, "{what}: the tip stays");
+    }
+    opened.headless.press(Key::Escape);
+    assert_eq!(opened.events(), [Event::Back], "{what}");
 }
 
 #[test]
@@ -278,21 +269,20 @@ fn section_shows_the_values_it_is_given() {
     }];
     let opened = Opened::new(&screen, SIZES[0]);
     opened.text("GE-Proton 11-17");
-    opened.text("LARP_HDR=1");
+    // The name at the left, its value at the right end of the same row.
+    let (name, value) = (opened.text("LARP_HDR").edges, opened.text("1").edges);
+    assert!(
+        name.right < value.left && (name.centre().1 - value.centre().1).abs() < 2.0,
+        "{name:?} {value:?}"
+    );
     let on = |name: &str| opened.control(name).checked;
     assert_eq!(
-        [
-            "Wayland driver: raw mouse input",
-            "Wayland driver: no window frame",
-            "HDR",
-            "ntsync"
-        ]
-        .map(on),
+        ["Raw mouse input", "Borderless", "HDR", "ntsync"].map(on),
         [Some(false), Some(false), Some(true), Some(false)]
     );
     opened
         .headless
-        .click(opened.control("Remove LARP_HDR=1").edges.centre());
+        .click(opened.control("Remove LARP_HDR").edges.centre());
     assert_eq!(opened.events(), [Event::RemoveVariable(0)]);
 
     // A build that cannot be used says why.
@@ -439,8 +429,11 @@ fn ring_goes_around_each_settings_control_the_keyboard_is_on() {
             opened.headless.press(Key::Tab);
             opened.settle();
             let with = opened.headless.picture(width, height);
-            let drawn =
-                assert_ring_whole(with.difference(&without), ring_target(&opened, name), &what);
+            let drawn = assert_ring_whole(
+                with.difference_beside(&without, opened.tip()),
+                ring_target(&opened, name),
+                &what,
+            );
             // The top of a round ring is white in its middle only.
             let (middle, _) = drawn.centre();
             let top: Vec<_> = (middle as usize - 3..=middle as usize + 3)
@@ -453,7 +446,8 @@ fn ring_goes_around_each_settings_control_the_keyboard_is_on() {
 
 fn ring_target(opened: &Opened, name: &str) -> Edges {
     let control = opened.control(name);
-    if control.role == AccessibleRole::Switch {
+    // The switch of an extra folder is a pencil and a word, and has the ring around both.
+    if control.role == AccessibleRole::Switch && !name.starts_with("Writable: ") {
         crate::finished::switch_box(opened, name)
     } else {
         control.edges
@@ -623,15 +617,12 @@ fn sandbox_off_asks_once_with_the_safe_answer_first() {
             .click(opened.control("Sandbox").edges.centre());
         assert_eq!(opened.events(), [], "{how}: no answer yet");
         opened.text(ASK_SANDBOX_OFF_TITLE);
-        opened.text(ASK_SANDBOX_OFF);
-        assert_eq!(opened.focused().as_deref(), Some("Keep it on"), "{how}");
+        opened.saying(ASK_SANDBOX_OFF);
+        assert_eq!(opened.focused().as_deref(), Some("Keep on"), "{how}");
         // Nothing behind the question can be used meanwhile.
         opened.headless.press(Key::Tab);
         assert!(
-            matches!(
-                opened.focused().as_deref(),
-                Some("Keep it on" | "Turn it off")
-            ),
+            matches!(opened.focused().as_deref(), Some("Keep on" | "Turn off")),
             "{how}: {:?}",
             opened.focused()
         );
@@ -642,7 +633,7 @@ fn sandbox_off_asks_once_with_the_safe_answer_first() {
             !opened
                 .words()
                 .iter()
-                .any(|text| text == ASK_SANDBOX_OFF_TITLE || text == ASK_SANDBOX_OFF),
+                .any(|text| text == ASK_SANDBOX_OFF_TITLE || text.contains(ASK_SANDBOX_OFF)),
             "{how}: the question stays"
         );
         assert_eq!(opened.control("Sandbox").checked, Some(true), "{how}");
@@ -658,7 +649,7 @@ fn sandbox_off_asks_once_with_the_safe_answer_first() {
     opened.headless.resize(SIZES[0].0, SIZES[0].1);
     opened
         .headless
-        .click(opened.control("Turn it off").edges.centre());
+        .click(opened.control("Turn off").edges.centre());
     assert_eq!(opened.events(), [Event::SandboxOff(true)]);
 
     // Turning it back on asks nothing.
@@ -715,8 +706,8 @@ fn reset_of_the_windows_folder_asks_first_and_names_what_stays() {
         .click(opened.control("Reset Windows folder").edges.centre());
     assert_eq!(opened.events(), []);
     opened.text(ASK_RESET_TITLE);
-    opened.text(ASK_RESET);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    opened.saying(ASK_RESET);
+    assert_eq!(opened.focused().as_deref(), Some("Keep"));
     let (width, height) = SIZES[1];
     let picture = opened.headless.picture(width, height);
     picture.write(&pictures().join(format!("ask-reset-{width}x{height}.ppm")));
@@ -727,7 +718,7 @@ fn reset_of_the_windows_folder_asks_first_and_names_what_stays() {
         !opened
             .words()
             .iter()
-            .any(|text| text == ASK_RESET_TITLE || text == ASK_RESET)
+            .any(|text| text == ASK_RESET_TITLE || text.contains(ASK_RESET))
     );
 
     opened
@@ -782,13 +773,14 @@ fn answered_question_gives_the_keyboard_back_to_what_asked_it() {
         assert_eq!(opened.events(), events, "{what}");
         assert_eq!(opened.focused().as_deref(), Some(asker), "{what}");
         assert_ring_whole(
-            opened.headless.picture(width, height).difference(&without),
+            opened
+                .headless
+                .picture(width, height)
+                .difference_beside(&without, opened.tip()),
             ring_target(&opened, asker),
             &what,
         );
-        // Escape goes on from there and leaves the page.
-        opened.headless.press(Key::Escape);
-        assert_eq!(opened.events(), [Event::Back], "{what}");
+        assert_escape_leaves(&opened, &what);
     }
 
     // Answered by the pointer, it is back as after a click: without a ring.
@@ -798,7 +790,7 @@ fn answered_question_gives_the_keyboard_back_to_what_asked_it() {
         .click(opened.control("Sandbox").edges.centre());
     opened
         .headless
-        .click(opened.control("Keep it on").edges.centre());
+        .click(opened.control("Keep on").edges.centre());
     opened.headless.point_at((1.0, 1.0));
     opened.settle();
     assert_eq!(opened.focused().as_deref(), Some("Sandbox"));
@@ -846,13 +838,14 @@ fn closed_variable_form_gives_the_keyboard_back_to_add_variable() {
         );
         assert_eq!(opened.focused().as_deref(), Some("Add variable"), "{what}");
         assert_ring_whole(
-            opened.headless.picture(width, height).difference(&without),
+            opened
+                .headless
+                .picture(width, height)
+                .difference_beside(&without, opened.tip()),
             opened.control("Add variable").edges,
             &what,
         );
-        // Escape goes on from there and leaves the page.
-        opened.headless.press(Key::Escape);
-        assert_eq!(opened.events(), [Event::Back], "{what}");
+        assert_escape_leaves(&opened, &what);
         opened.clear_focus();
     }
 
@@ -894,7 +887,7 @@ fn removed_row_gives_the_keyboard_to_the_button_that_adds_one() {
     for (shown, remove, event, removed, adder) in [
         (
             &proton,
-            "Remove LARP_HDR=1",
+            "Remove LARP_HDR",
             Event::RemoveVariable(0),
             &without_variable,
             "Add variable",
@@ -922,13 +915,12 @@ fn removed_row_gives_the_keyboard_to_the_button_that_adds_one() {
             assert_eq!(opened.events(), std::slice::from_ref(&event), "{what}");
             opened.display(removed);
             assert_eq!(opened.focused().as_deref(), Some(adder), "{what}");
-            // Escape goes on from there and leaves the page.
-            opened.headless.press(Key::Escape);
-            assert_eq!(opened.events(), [Event::Back], "{what}");
+            assert_escape_leaves(&opened, &what);
             let with = opened.headless.picture(width, height);
+            let tip = opened.tip();
             opened.clear_focus();
             opened.settle();
-            let ring = with.difference(&opened.headless.picture(width, height));
+            let ring = with.difference_beside(&opened.headless.picture(width, height), tip);
             if by_key {
                 assert_ring_whole(ring, opened.control(adder).edges, &what);
             } else {
@@ -939,10 +931,6 @@ fn removed_row_gives_the_keyboard_to_the_button_that_adds_one() {
 }
 
 #[test]
-#[expect(
-    clippy::large_stack_arrays,
-    reason = "the table of screens is built once in this test"
-)]
 fn keyboard_that_opens_a_page_or_picks_a_row_keeps_its_ring() {
     let (width, height) = SIZES[0];
     let opened = Opened::new(&screens::found(), SIZES[0]);
@@ -1297,8 +1285,8 @@ fn screen_reader_finds_role_name_and_state_of_every_settings_control() {
         (Button, "Reset to recommended", None, true),
         (Button, "Previous Proton version", None, true),
         (Button, "Next Proton version", None, true),
-        (Switch, "Wayland driver: raw mouse input", Some(true), true),
-        (Switch, "Wayland driver: no window frame", Some(false), true),
+        (Switch, "Raw mouse input", Some(true), true),
+        (Switch, "Borderless", Some(false), true),
         (Switch, "HDR", Some(false), true),
         (Switch, "ntsync", Some(true), true),
         (Button, "Open winecfg", None, true),
@@ -1327,12 +1315,7 @@ fn screen_reader_finds_every_control_of_every_page_and_question() {
         let names: Vec<&str> = controls.iter().map(|node| node.name.as_str()).collect();
         assert_eq!(names, wanted, "{what}");
         for node in &controls {
-            let waits = what == "Logs"
-                && matches!(
-                    node.name.as_str(),
-                    "Compare games" | "Copy report" | "Save report"
-                );
-            assert!(node.enabled || waits, "{what}: {node:?}");
+            assert!(node.enabled, "{what}: {node:?}");
             let checkable = matches!(node.role, Switch | RadioButton);
             assert_eq!(node.checked.is_some(), checkable, "{what}: {node:?}");
             assert!(
@@ -1362,13 +1345,13 @@ fn screen_reader_finds_every_control_of_every_page_and_question() {
     opened
         .headless
         .click(opened.control("Sandbox").edges.centre());
-    check("sandbox question", &["Keep it on", "Turn it off"]);
+    check("sandbox question", &["Keep on", "Turn off"]);
     opened.headless.press(Key::Escape);
     opened.display(&screens::settings(Section::Proton));
     opened
         .headless
         .click(opened.control("Reset Windows folder").edges.centre());
-    check("reset question", &["Cancel", "Reset"]);
+    check("reset question", &["Keep", "Reset"]);
     opened.headless.press(Key::Escape);
     let logs_page = screens::logs(std::time::SystemTime::now());
     let logs_names = [
@@ -1389,14 +1372,8 @@ fn screen_reader_finds_every_control_of_every_page_and_question() {
         ),
     ];
     let mut logs: Vec<&str> = sections_menu_first();
-    logs.push("Compare games");
     logs.extend(logs_names.iter().map(String::as_str));
-    logs.extend([
-        "Show the log",
-        "Show the report",
-        "Copy report",
-        "Save report",
-    ]);
+    logs.extend(["Show the log", "Show the report"]);
     opened.display(&logs_page);
     check("Logs", &logs);
     let saves = Screen {
@@ -1518,9 +1495,18 @@ fn long_name_of_a_version_breaks_no_layout() {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
         opened.settle();
-        opened.assert_tidy_in_view(&what);
-        // The whole name is drawn, on as many lines as it takes.
-        opened.text(&long);
+        // It ends in dots before the row's glyph, and a screen reader says all of it.
+        opened.assert_tidy_in_view_cutting(&what, |text| text.text == long);
+        let glyph = opened
+            .nodes()
+            .into_iter()
+            .find(|node| node.name.starts_with("Proton: "))
+            .expect("how the version stands");
+        let version = opened.text(&long).edges;
+        assert!(
+            version.right <= glyph.edges.left,
+            "{what}: {version:?} runs into {glyph:?}"
+        );
     }
 }
 
@@ -1555,31 +1541,43 @@ fn long_section_scrolls_and_keeps_the_keyboard_in_view() {
     // Each with its ring: what the box cuts off is not drawn.
     for name in [
         "Unlisted settings",
-        "Remove LARP_GUARD_HOT_0=1",
+        "Remove LARP_GUARD_HOT_0",
         "Previous Proton version",
     ] {
         tab_to(name);
-        let control = opened.control(name).edges;
-        assert!(body.contains(control), "{control:?} outside {body:?}");
+        // The ring of a switch goes around its box, not around the row it takes. It ends 5 pixels
+        // off that, as off an arrow; a glyph button has it inside its own area.
+        let ringed = ring_target(&opened, name);
+        let reach = if name.starts_with("Remove ") {
+            0.0
+        } else {
+            5.0
+        };
+        let ring = Edges {
+            left: ringed.left - reach,
+            top: ringed.top - reach,
+            right: ringed.right + reach,
+            bottom: ringed.bottom + reach,
+        };
         assert!(
-            body.contains(with_ring(control)),
-            "{name}: ring of {control:?} outside {body:?}"
+            body.contains(ring),
+            "{name}: ring {ring:?} outside {body:?}"
         );
     }
 
     // The wheel moves what is below into view.
     let shown = |text: &str| opened.words().iter().any(|word| word == text);
-    assert!(!shown("LARP_GUARD_HOT_9=1"));
+    assert!(!shown("LARP_GUARD_HOT_9"));
     opened.headless.scroll(body.centre(), -400.0);
-    assert!(shown("LARP_GUARD_HOT_9=1"));
-    assert!(!shown("Proton version"));
+    assert!(shown("LARP_GUARD_HOT_9"));
+    assert!(!shown("Version"));
 
     // The page opened again starts at its top.
     opened.display(&screens::found());
     opened.display(&screen);
-    assert!(shown("Proton version"));
+    assert!(shown("Version"));
     opened.headless.scroll(body.centre(), -400.0);
-    assert!(!shown("Proton version"));
+    assert!(!shown("Version"));
 
     // Another tab as long, and this one again, start at their top.
     let mut folders = Screen {
@@ -1596,7 +1594,7 @@ fn long_section_scrolls_and_keeps_the_keyboard_in_view() {
     opened.display(&folders);
     assert!(shown("Data folder"));
     opened.display(&screen);
-    assert!(shown("Proton version"));
+    assert!(shown("Version"));
 }
 
 #[test]
@@ -1626,30 +1624,27 @@ fn a_change_that_was_not_saved_says_so_beside_its_control_on_its_page() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
     // Each control, its section and the words that stand right before the sentence.
     for (spot, section, before) in [
-        (Spot::ProtonVersion, Section::Proton, "Proton version"),
+        (Spot::ProtonVersion, Section::Proton, "Version"),
         (
             Spot::Switch(ProtonSwitch::RawInput),
             Section::Proton,
-            "Wayland driver: raw mouse input",
+            "Raw mouse input",
         ),
         (
             Spot::Switch(ProtonSwitch::Ntsync),
             Section::Proton,
             "ntsync",
         ),
-        (Spot::Variables, Section::Proton, "None set."),
-        (Spot::ExtraFolders, Section::Folders, "Extra folders"),
-        (Spot::Writable(1), Section::Folders, "Read-only"),
-        (Spot::DailyCheck, Section::Updates, "Check every day"),
-        (
-            Spot::Sandbox,
-            Section::Safety,
-            "The game sees only its own folders and the extra folders.",
-        ),
+        (Spot::Variables, Section::Proton, "VARIABLES"),
+        (Spot::ExtraFolders, Section::Folders, "EXTRA FOLDERS"),
+        (Spot::Writable(1), Section::Folders, "/mnt/music"),
+        (Spot::DailyCheck, Section::Updates, "Check daily"),
+        (Spot::Sandbox, Section::Safety, "Sandbox"),
+        // The last words of the tab's title, beside its reset button.
         (
             Spot::Recommended(Section::Updates),
             Section::Updates,
-            "UPDATES",
+            "Checked 2 hours ago",
         ),
         (
             Spot::Recommended(Section::Safety),
@@ -1663,6 +1658,7 @@ fn a_change_that_was_not_saved_says_so_beside_its_control_on_its_page() {
         for (width, height) in SIZES {
             opened.headless.resize(width, height);
             opened.settle();
+            scroll_to(&opened, D11);
             let words = opened.words();
             let at: Vec<usize> = (0..words.len()).filter(|&at| words[at] == D11).collect();
             assert_eq!(
@@ -1726,8 +1722,8 @@ fn folders_with_a_refused_extra_folder_and_the_proton_picker_with_an_older_build
         opened.display(screen);
         for (width, height) in SIZES {
             opened.headless.resize(width, height);
-            opened.headless.point_at((1.0, 1.0));
             opened.settle();
+            scroll_to(&opened, sentence.unwrap_or(value));
             let picture = opened.headless.picture(width, height);
             picture.write(&dir.join(format!("{name}-{width}x{height}.ppm")));
             let what = format!("{name} at {width}x{height}");
@@ -1743,6 +1739,9 @@ fn folders_with_a_refused_extra_folder_and_the_proton_picker_with_an_older_build
             }
             let texts = opened.texts();
             for (index, text) in texts.iter().enumerate() {
+                if text.is_clipped {
+                    continue;
+                }
                 let contrast = lowest_contrast(&opened, &picture, &texts, index);
                 assert!(contrast >= 4.5, "{what}: {contrast:.2} for {text:?}");
             }

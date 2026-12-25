@@ -6,6 +6,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::screen::Event;
 use super::view::printable;
+use super::words;
 use crate::markup::{AppWindow, BackupView, SavesView, SetCardView};
 
 /// Which set or backup a save-set action is about, by the receipt the card showed.
@@ -75,6 +76,8 @@ pub enum SaveAction {
     ImportChoose,
     /// Closes the box to type a path in, keeping what it held.
     CancelTyping,
+    /// Waits no longer for the desktop's window that was asked for a path.
+    CancelChoosing,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -96,7 +99,10 @@ pub enum SaveState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupRow {
     pub id: String,
+    /// When it was made, to the second.
     pub date: String,
+    /// How long ago that was, told apart from every other row's.
+    pub ago: String,
     pub bytes: u64,
     pub detail: String,
     pub set: String,
@@ -187,6 +193,10 @@ pub struct SavesPage {
     pub open: String,
     /// Counts the cards asked to open, so the same card opens twice.
     pub open_serial: u32,
+    /// `rows` and `sets` are what a look at the disk found. They stay so while the page cannot look.
+    pub seen: bool,
+    /// A window of the desktop was asked for a path and has not answered.
+    pub choosing: bool,
     pub notice: Option<String>,
     /// Counts the answers to what the person pressed, each of which the page brings into view.
     pub answers: i32,
@@ -211,6 +221,8 @@ impl Default for SavesPage {
             question: None,
             open: String::new(),
             open_serial: 0,
+            seen: false,
+            choosing: false,
             notice: None,
             answers: 0,
         }
@@ -218,7 +230,6 @@ impl Default for SavesPage {
 }
 
 pub(crate) fn size(bytes: u64) -> String {
-    // PLACEHOLDER(copy): backup sizes, including files smaller than one kilobyte.
     if bytes < 1024 {
         return format!("{bytes} B");
     }
@@ -238,6 +249,7 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
     view.set_automatic(page.automatic);
     view.set_private_set(page.private);
     view.set_ready(page.state == SaveState::Ready);
+    view.set_can_back_up(page.state == SaveState::Ready && page.progress);
     view.set_missing(page.state == SaveState::Missing);
     view.set_retry(page.state == SaveState::Failed);
     view.set_available(matches!(
@@ -247,39 +259,61 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
     view.set_can_change(matches!(page.state, SaveState::Ready | SaveState::Missing));
     view.set_build(printable(&page.build).into());
     view.set_stored(printable(&page.stored.join(", ")).into());
-    // PLACEHOLDER(copy): the state of this folder and how to recover.
-    let line = match &page.state {
-        SaveState::Unavailable(why) => why.as_str(),
-        SaveState::ChooseGame => "Choose the game folder and exe on Play first.",
-        SaveState::Reading => "Checking saves...",
-        SaveState::Working => "Saving...",
-        SaveState::Playing => "Save changes are unavailable until the game closes.",
-        SaveState::Busy => "Save changes are unavailable while SixStar is busy.",
-        SaveState::Missing => {
-            "Separate saves are missing. Restore a backup or switch to shared saves."
-        }
-        SaveState::Failed => "Can't read the saves.",
-        SaveState::Ready if page.private => "This build uses separate saves.",
-        SaveState::Ready => "Builds share progress by default.",
+    // What the page says of itself, and whether nothing is wrong with it.
+    let (line, calm) = match &page.state {
+        SaveState::Unavailable(why) => (why.as_str(), false),
+        SaveState::ChooseGame => ("Choose the game folder and exe on Play first.", true),
+        SaveState::Playing => ("Saves can't change until the game closes.", true),
+        SaveState::Busy => ("Saves can't change while SixStar is busy.", true),
+        SaveState::Missing => (
+            "Separate saves are missing. Restore a backup or switch to shared saves.",
+            false,
+        ),
+        SaveState::Failed => ("Can't read the saves.", false),
+        SaveState::Reading | SaveState::Working | SaveState::Ready => ("", true),
     };
-    view.set_status(page.notice.as_deref().unwrap_or(line).into());
-    // PLACEHOLDER(copy): no completed backup, and when the first one comes.
-    let no_backups = match (page.progress, page.automatic) {
-        (false, _) => "No backups yet. Save in the game first.",
-        (true, true) => "No backups yet. The first one comes after your next game.",
-        (true, false) => "No backups yet.",
+    let notice = page.notice.as_deref();
+    view.set_status(notice.unwrap_or(line).into());
+    view.set_status_good(notice.is_some_and(words::is_saves_done));
+    view.set_status_calm(notice.is_none() && calm);
+    // A row that says what it does needs no second sign of it over the page.
+    let row_works = !page.set_work.is_empty()
+        || page.rows.iter().any(|row| !row.work.is_empty())
+        || page.sets.iter().any(|card| !card.work.is_empty());
+    let busy = match page.state {
+        SaveState::Reading if !row_works => "Checking saves",
+        SaveState::Working if !row_works => "Saving",
+        _ => "",
+    };
+    view.set_busy(busy.into());
+    let known = matches!(page.state, SaveState::Ready | SaveState::Missing);
+    let (no_backups, no_sets) = match &page.state {
+        SaveState::Ready | SaveState::Missing if !page.progress => {
+            ("Nothing to back up yet", "No other saves")
+        }
+        // Nobody has looked at the disk, and nobody can now.
+        SaveState::Playing if !page.seen => {
+            ("Can't be read while playing", "Can't be read while playing")
+        }
+        SaveState::Busy | SaveState::Failed | SaveState::Unavailable(_) if !page.seen => {
+            ("Can't be read now", "Can't be read now")
+        }
+        SaveState::ChooseGame => ("No game chosen", "No game chosen"),
+        SaveState::Reading | SaveState::Working if !page.seen => ("", ""),
+        _ => ("No backups yet", "No other saves"),
     };
     view.set_no_backups(no_backups.into());
-    let bytes = page
-        .rows
-        .iter()
-        .fold(0_u64, |sum, row| sum.saturating_add(row.bytes));
-    // PLACEHOLDER(copy): number and total size of the backups.
-    let count = page.rows.len();
-    let noun = if count == 1 { "backup" } else { "backups" };
-    let total = match page.state {
-        SaveState::Ready | SaveState::Missing => format!("{count} {noun}  /  {}", size(bytes)),
-        _ => String::new(),
+    view.set_no_sets(no_sets.into());
+    view.set_unread(!known && !page.seen && page.state != SaveState::ChooseGame);
+    view.set_choosing(page.choosing);
+    let total = if page.rows.is_empty() {
+        String::new()
+    } else {
+        size(
+            page.rows
+                .iter()
+                .fold(0_u64, |sum, row| sum.saturating_add(row.bytes)),
+        )
     };
     view.set_total(total.into());
     let views: Vec<BackupView> = page
@@ -288,6 +322,7 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
         .map(|row| BackupView {
             id: row.id.as_str().into(),
             date: row.date.as_str().into(),
+            ago: row.ago.as_str().into(),
             size: size(row.bytes).into(),
             detail: printable(&row.detail).into(),
             set: printable(&row.set).into(),
@@ -334,18 +369,25 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
             done: printable(&card.done).into(),
         })
         .collect();
+    view.set_has_others(cards.iter().any(|card| !card.in_play));
+    let current = cards.iter().find(|card| card.in_play).cloned();
+    view.set_current(current.unwrap_or_else(|| SetCardView {
+        title: if page.private {
+            slint::format!("{} saves", printable(&page.build))
+        } else {
+            words::SHARED_SAVES.into()
+        },
+        ..SetCardView::default()
+    }));
     show_cards(&view, cards);
-    let open = view.get_open_card();
-    if !open.is_empty() {
-        let listed = page.sets.iter().any(|card| card.key == open.as_str())
-            || page
-                .rows
-                .iter()
-                .any(|row| open.as_str() == format!("backup:{}", row.id));
-        if !listed {
-            view.set_open_card("".into());
-        }
-    }
+    let asked = view.get_asked_card();
+    let listed = page.sets.iter().any(|card| card.key == asked.as_str())
+        || page
+            .rows
+            .iter()
+            .any(|row| asked.strip_prefix("backup:") == Some(row.id.as_str()));
+    // While the page reads its lists anew they are empty for a moment, and nothing is gone.
+    view.set_asked_gone(!asked.is_empty() && known && !listed);
     view.set_sets_work(printable(&page.set_work).into());
     view.set_sets_problem(printable(&page.set_problem).into());
     match &page.typing {
@@ -362,20 +404,35 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
     }
     match &page.question {
         Some(question) => {
-            view.set_question(printable(&question.text).into());
+            // Its first sentence asks, and a name in it can hold a question mark of its own.
+            let text = printable(&question.text);
+            let (title, body) = match text.rsplit_once("? ") {
+                Some((title, body)) => (slint::format!("{title}?"), body),
+                None => (SharedString::from(&*text), ""),
+            };
+            view.set_question(title);
+            view.set_question_text(body.into());
             view.set_question_risky_text(question.risky_text.as_str().into());
             view.set_question_risky_name(question.risky_name.as_str().into());
             view.set_question_card(question.card.as_str().into());
+            // The act of the card whose press led to it, as the page names its acts.
+            let act = match question.risky_name.as_str() {
+                "Delete" => "delete",
+                "Use" => "use",
+                "Replace" => "export",
+                _ => "",
+            };
+            view.set_question_act(act.into());
         }
         None => {
             view.set_question("".into());
+            view.set_question_text("".into());
             view.set_question_risky_text("".into());
             view.set_question_risky_name("".into());
             view.set_question_card("".into());
+            view.set_question_act("".into());
         }
     }
-    view.set_card_to_open(page.open.as_str().into());
-    view.set_open_serial(i32::try_from(page.open_serial).unwrap_or(i32::MAX));
     view.set_answers(page.answers);
     view.set_rows_signature(signature.clone().into());
     if view.get_asking() {
@@ -585,6 +642,8 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_export_choose(move |request| export_choose(request, SaveAction::ExportDialog));
     let cancel_typing = send();
     view.on_cancel_typing(move |request| cancel_typing(request, SaveAction::CancelTyping));
+    let cancel_choosing = send();
+    view.on_cancel_choosing(move |request| cancel_choosing(request, SaveAction::CancelChoosing));
 }
 
 #[cfg(test)]

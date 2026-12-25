@@ -439,6 +439,8 @@ export component Field inherits Rectangle {
     in property <string> name;
     /// What stands in the box when it is made.
     in property <string> initial: "";
+    /// What belongs in the box, shown while it is empty.
+    in property <string> hint;
     out property <string> text: input.text;
 
     callback accepted();
@@ -457,6 +459,18 @@ export component Field inherits Rectangle {
     // Around the box to type in, so that it sees the pointer over it too.
     hover := TouchArea {
         mouse-cursor: MouseCursor.text;
+
+        if root.hint != "" && input.text == "": Text {
+            x: 8 * Size.px;
+            width: parent.width - 2 * self.x;
+            text: root.hint;
+            color: Theme.muted;
+            font-size: 14 * Size.px;
+            letter-spacing: Theme.dashes(self.text);
+            overflow: elide;
+            // The box says its name.
+            accessible-role: none;
+        }
 
         input := TextBox {
             x: 8 * Size.px;
@@ -553,6 +567,9 @@ export component PathEntry inherits PathField {
     in property <bool> in-front;
     /// The keyboard is on what asked for the box, which then takes it.
     in property <bool> awaited: self.has-focus;
+    /// How far its sentence, which says why there is no window to choose in, reaches below the
+    /// field: a box that opens in a list that scrolls brings it into view as well.
+    in property <length> said-below: 0px;
     private property <bool> box-focus;
     /// The last press that was one of the arrow beside the open box, as `BoxLeaving` counts them.
     private property <int> arrow-pressed: -1;
@@ -616,8 +633,8 @@ export component PathEntry inherits PathField {
         init => {
             if (root.awaited) {
                 self.take-typing();
-                FocusSpot.reveal(
-                    self.absolute-position.x, self.absolute-position.y, self.height);
+                FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y,
+                    self.height + root.said-below);
             }
             root.box-focus = self.has-focus;
             self.had-focus = self.has-focus;
@@ -766,8 +783,8 @@ export component ArrowButton inherits Control {
         Chevron {
             x: (parent.width - self.width) / 2
                 + (root.left ? -1 * Size.px - root.step : 1 * Size.px + root.step);
-            width: 8 * Size.px;
-            height: 14 * Size.px;
+            width: max(8 * Size.px, 0.22 * root.width);
+            height: 1.75 * self.width;
             left: root.left;
         }
     }
@@ -794,39 +811,6 @@ export component SelectedBar inherits Rectangle {
         Theme.white.with-alpha(7.9%) 88%,
         Theme.white.with-alpha(2.1%) 92%,
         Theme.white.with-alpha(0%) 96%);
-}
-
-export component PlayBar inherits Control {
-    in property <string> text;
-    private property <length> nudge: self.has-hover ? 4 * Size.px : 0px;
-
-    animate nudge { duration: Motion.duration; easing: Motion.easing; }
-
-    Rectangle {
-        visible: !root.enabled;
-        background: Theme.fade(Theme.white, 10%, 80%);
-    }
-
-    SelectedBar {
-        visible: root.enabled;
-    }
-
-    Text {
-        x: Size.at(20, 26);
-        text: root.text;
-        color: root.enabled ? Theme.ink : Theme.body;
-        font-size: Size.at3(23, 26, 36);
-        font-weight: 600;
-        letter-spacing: Theme.dashes(self.text);
-        accessible-role: none;
-    }
-
-    Chevron {
-        visible: root.enabled;
-        x: parent.width - self.width - 7 * Size.px + root.nudge;
-        width: 9 * Size.px;
-        height: 16 * Size.px;
-    }
 }
 
 /// The square switch of 40 by 22: white with a dark square while on, an outline with a light
@@ -856,65 +840,6 @@ export component SwitchBox inherits Rectangle {
         background: root.on ? Theme.ink : root.hover ? Theme.white : Theme.body;
 
         animate x, width, background { duration: Motion.duration; easing: Motion.easing; }
-    }
-}
-
-export component SwitchRow inherits Control {
-    in property <string> line;
-    in property <bool> on;
-    in property <bool> last;
-
-    height: max(
-        53 * Size.px,
-        28 * Size.px + (root.line == "" ? 0px : line-text.preferred-height) + 10 * Size.px
-    );
-    ring-x: box.x;
-    ring-y: box.y;
-    ring-width: box.width;
-    ring-height: box.height;
-    accessible-role: switch;
-    accessible-description: root.line;
-    accessible-checkable: true;
-    accessible-checked: root.on;
-
-    Text {
-        x: 0;
-        // Alone, the name stands at the middle of its switch.
-        y: root.line == "" ? box.y + (box.height - self.height) / 2 : 8 * Size.px;
-        width: box.x - 10 * Size.px;
-        height: 20 * Size.px;
-        text: root.name;
-        color: Theme.white;
-        font-size: Size.at(15, 16);
-        font-weight: 600;
-        letter-spacing: Theme.dashes(self.text);
-        overflow: elide;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-
-    line-text := BalancedLine {
-        x: 0;
-        y: 28 * Size.px;
-        room: box.x - 10 * Size.px;
-        text: root.line;
-        font-size: Size.at(12, 14);
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-
-    box := SwitchBox {
-        x: parent.width - self.width;
-        y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-        on: root.on;
-        hover: root.has-hover;
-        pressed: root.pressed;
-    }
-
-    Hairline {
-        visible: !root.last;
-        y: parent.height - self.height;
-        strength: 18%;
     }
 }
 
@@ -956,7 +881,8 @@ export component RailRow inherits Control {
     in property <bool> icon-filled;
     in property <bool> chosen;
     /// How much of the open row's white it shows.
-    private property <float> strength: self.chosen ? 1 : self.has-hover || self.pressed ? 0.18 : 0;
+    private property <float> strength: self.chosen ? 1 : self.pressed ? 0.36
+        : self.has-hover ? 0.18 : 0;
     private property <color> ink: self.chosen ? Theme.ink : Theme.white;
 
     accessible-role: tab;

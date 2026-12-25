@@ -7,10 +7,11 @@ use std::thread;
 #[cfg(target_os = "linux")]
 use i_slint_core::{MotionPreference, context};
 use sixstar::ui::{Access, Screen, Section, Stage};
+use slint::ComponentHandle;
 
 use crate::common::screens::{self, SIZES};
 use crate::common::tree::{self, DrawnText, Edges};
-use crate::common::{Picture, Rgb};
+use crate::common::{HeadlessWindow, Picture, Rgb};
 use crate::opened::Opened;
 
 /// Contrast as WCAG 2 defines it.
@@ -49,21 +50,33 @@ fn contrast_knows_the_published_values() {
 /// A ring pixel is left out when another text's letters stand on it, or when a shape that reaches
 /// none of this text's letters paints it, as a bar, a line or a ring beside the text does:
 /// neither is what lies behind it.
+///
+/// Where the window cuts a text off, as on Play's bar, whose words change their colour where its
+/// filled part ends, the ring has no side: the pixels there are a cut letter's own.
 pub(crate) fn lowest_contrast(
     opened: &Opened,
     picture: &Picture,
     texts: &[DrawnText],
     index: usize,
 ) -> f64 {
+    lowest_contrast_in(&opened.window, picture, texts, index)
+}
+
+fn lowest_contrast_in(
+    window: &impl ComponentHandle,
+    picture: &Picture,
+    texts: &[DrawnText],
+    index: usize,
+) -> f64 {
     let text = &texts[index];
-    let edges = text.ink;
-    let (left, right) = (edges.left.floor() as usize - 1, edges.right.ceil() as usize);
+    let line = text.line;
+    let (left, right) = (line.left.floor() as usize - 1, line.right.ceil() as usize);
     let (top, bottom) = (
-        (edges.top.floor() as usize).saturating_sub(2),
-        (edges.bottom.ceil() as usize + 1).min(picture.height - 1),
+        (line.top.floor() as usize).saturating_sub(2),
+        (line.bottom.ceil() as usize + 1).min(picture.height - 1),
     );
     let (left, top, right, bottom) =
-        tree::backing(&opened.window, text).map_or((left, top, right, bottom), |fill| {
+        tree::backing(window, text).map_or((left, top, right, bottom), |fill| {
             (
                 left.max(fill.left.ceil() as usize),
                 top.max(fill.top.ceil() as usize),
@@ -77,17 +90,24 @@ pub(crate) fn lowest_contrast(
         right: right as f32 + 1.0,
         bottom: bottom as f32 + 1.0,
     };
-    let beside = tree::painted_beside(&opened.window, text, ring);
-    let rows = (top..=bottom).flat_map(move |y| [(left, y), (right, y)]);
-    let columns = (left..=right).flat_map(move |x| [(x, top), (x, bottom)]);
+    let beside = tree::painted_beside(window, text, ring);
+    let sides = [
+        (left as f32 + 1.0 <= line.left).then_some(left),
+        (line.right <= right as f32).then_some(right),
+    ];
+    let columns = sides
+        .into_iter()
+        .flatten()
+        .flat_map(move |x| (top..=bottom).map(move |y| (x, y)));
+    let rows = (left..=right).flat_map(move |x| [(x, top), (x, bottom)]);
     let inside = |&(x, y): &(usize, usize)| {
         let (x, y) = (x as f32, y as f32);
         texts.iter().enumerate().any(|(other, drawn)| {
             other != index
-                && drawn.ink.left <= x
-                && x < drawn.ink.right
-                && drawn.ink.top <= y
-                && y < drawn.ink.bottom
+                && drawn.line.left <= x
+                && x < drawn.line.right
+                && drawn.line.top <= y
+                && y < drawn.line.bottom
         })
     };
     let covered =
@@ -105,6 +125,180 @@ pub(crate) fn lowest_contrast(
         text.text
     );
     lowest
+}
+
+/// Three texts on grounds of any colour: one on the page, one in a button as high as the button,
+/// and one across the end of a bar's filled part.
+#[allow(
+    clippy::allow_attributes,
+    clippy::clone_on_ref_ptr,
+    clippy::unwrap_used,
+    let_underscore_drop,
+    missing_debug_implementations,
+    unreachable_pub,
+    reason = "generated code"
+)]
+mod grounds {
+    slint::slint! {
+        #[edition = "1.19"]
+        import "../../ui/fonts/barlow/Barlow-Regular.ttf";
+
+        component Words inherits Rectangle {
+            in property <color> tint;
+            in property <length> bar-x;
+
+            clip: true;
+
+            Text {
+                x: root.bar-x + 20px;
+                text: "Across the end";
+                color: root.tint;
+                font-size: 25px;
+            }
+        }
+
+        export component Grounds inherits Window {
+            in property <color> page;
+            in property <color> page-words;
+            in property <color> button;
+            in property <color> button-words;
+            in property <color> button-border;
+            in property <color> filled;
+            in property <color> filled-words;
+            in property <color> rest;
+            in property <color> rest-words;
+
+            default-font-family: "Barlow";
+            background: root.page;
+
+            Text {
+                x: 20px;
+                y: 20px;
+                text: "On the page";
+                color: root.page-words;
+                font-size: 14px;
+            }
+
+            Rectangle {
+                x: 20px;
+                y: 60px;
+                width: 160px;
+                height: 32px;
+                background: root.button;
+                border-width: 1px;
+                border-color: root.button-border;
+
+                Text {
+                    x: 12px;
+                    height: parent.height;
+                    text: "In a button";
+                    color: root.button-words;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                property <length> end: 90.088px;
+
+                x: 20px;
+                y: 110px;
+                width: 300px;
+                height: 60px;
+
+                Words {
+                    x: parent.end;
+                    width: parent.width - self.x;
+                    background: root.rest;
+                    tint: root.rest-words;
+                    bar-x: -self.x;
+                }
+
+                Words {
+                    x: 0;
+                    width: parent.end;
+                    background: root.filled;
+                    tint: root.filled-words;
+                    bar-x: 0px;
+                }
+            }
+        }
+    }
+}
+
+/// What the helper reads for each text of [`grounds::Grounds`] and what its two colours make: the
+/// words on the page, in the button, on the bar's rest and on its filled part, all readable but
+/// the `unreadable` one.
+fn read_on_grounds(
+    headless: &HeadlessWindow,
+    window: &grounds::Grounds,
+    unreadable: Option<usize>,
+) -> [(f64, f64); 4] {
+    const DARK: Rgb = [0x24, 0x24, 0x30];
+    const BRIGHT: Rgb = [0xF9, 0xF9, 0xF9];
+    const FAINT_ON_DARK: Rgb = [0x50, 0x50, 0x58];
+    const FAINT_ON_BRIGHT: Rgb = [0xD0, 0xD0, 0xD0];
+
+    let grounds = [DARK, DARK, DARK, BRIGHT];
+    let mut words = [BRIGHT, BRIGHT, BRIGHT, DARK];
+    if let Some(at) = unreadable {
+        words[at] = [FAINT_ON_DARK, FAINT_ON_DARK, FAINT_ON_DARK, FAINT_ON_BRIGHT][at];
+    }
+    let color = |[red, green, blue]: Rgb| slint::Color::from_rgb_u8(red, green, blue);
+    let [page, button, rest, filled] = grounds.map(color);
+    window.set_page(page);
+    window.set_button(button);
+    window.set_button_border(color(BRIGHT));
+    window.set_rest(rest);
+    window.set_filled(filled);
+    let [on_page, in_button, on_rest, on_filled] = words.map(color);
+    window.set_page_words(on_page);
+    window.set_button_words(in_button);
+    window.set_rest_words(on_rest);
+    window.set_filled_words(on_filled);
+
+    let picture = headless.picture(340, 190);
+    let texts = tree::texts(window);
+    let shown: Vec<&str> = texts.iter().map(|text| text.text.as_str()).collect();
+    assert_eq!(
+        shown,
+        [
+            "On the page",
+            "In a button",
+            "Across the end",
+            "Across the end"
+        ]
+    );
+    std::array::from_fn(|at| {
+        (
+            lowest_contrast_in(window, &picture, &texts, at),
+            contrast(words[at], grounds[at]),
+        )
+    })
+}
+
+/// The contrast of a text that nobody can read shows as what it is, wherever it stands: on the
+/// page, in a button as high as the text's own box whose bright border is no part of its ground,
+/// and on either side of the end of a bar's filled part. The texts beside it keep theirs.
+#[test]
+fn an_unreadable_text_is_found_on_the_page_in_a_button_and_across_a_bars_end() {
+    let headless = HeadlessWindow::install();
+    let window = grounds::Grounds::new().expect("create the window");
+    window.show().expect("show the window");
+    for unreadable in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let read = read_on_grounds(&headless, &window, unreadable);
+        for (at, (measured, real)) in read.into_iter().enumerate() {
+            assert!(
+                (measured - real).abs() < 0.01,
+                "{unreadable:?}, text {at}: {measured:.2} instead of {real:.2}"
+            );
+            assert_eq!(
+                measured < 4.5,
+                unreadable == Some(at),
+                "{unreadable:?}, text {at}: {measured:.2}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -177,12 +371,12 @@ fn a_text_on_a_fill_of_its_own_is_read_against_that_fill() {
 fn button_under_the_pointer_turns_pink() {
     // A text button of Settings whose word no other one shares.
     let opened = Opened::new(&screens::settings(Section::Proton), SIZES[0]);
-    assert_eq!(opened.text("OPEN WINECFG").color, [0xF9, 0xF9, 0xF9]);
+    assert_eq!(opened.text("OPEN").color, [0xF9, 0xF9, 0xF9]);
     opened
         .headless
         .point_at(opened.control("Open winecfg").edges.centre());
     opened.settle();
-    assert_eq!(opened.text("OPEN WINECFG").color, [0xFE, 0xC4, 0xD7]);
+    assert_eq!(opened.text("OPEN").color, [0xFE, 0xC4, 0xD7]);
 }
 
 /// Linux's window alone: Windows and macOS stand their permanent lines above the title.
@@ -220,23 +414,20 @@ fn text_without_room_ends_in_dots_and_never_in_half_a_letter() {
     };
     let digits = "0123456789".repeat(20);
     let cut = log(digits.clone());
-    let fits = |count: usize| {
-        let dotted = log(format!("{}\u{2026}", &digits[..count]));
-        cut.difference(&dotted).is_none()
-    };
-    // The longest run of whole letters that fits before the dots.
-    let (mut low, mut high) = (20_usize, 80_usize);
-    assert!(fits(low), "even twenty letters do not fit");
-    assert!(!fits(high), "eighty letters fit in the box");
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        if fits(middle) {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    assert!(fits(low), "{low} letters do not fit before the dots");
+    // The longest run of whole letters that fits with the dots after it.
+    let (count, whole) = (20..80)
+        .rev()
+        .find_map(|count| {
+            let line = format!("{}\u{2026}", &digits[..count]);
+            let picture = log(line.clone());
+            (!opened.text(&line).is_cut).then_some((count, picture))
+        })
+        .expect("twenty letters and the dots fit in the box");
+    assert_eq!(
+        cut.difference(&whole),
+        None,
+        "not {count} whole letters and the dots"
+    );
 }
 
 fn with_other_switches(screen: Screen) -> Screen {

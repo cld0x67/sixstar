@@ -31,7 +31,7 @@ use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SO
 use crate::engine::launch;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::list::CardMaker;
-use crate::engine::list::{Date, Destination, Fault, Recompile, Refused};
+use crate::engine::list::{Date, Destination, Fault, Recompile, Refused, Setting};
 use crate::engine::preset::{self, Short};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::OtherCards;
@@ -46,15 +46,14 @@ use crate::engine::steam;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::storage;
 use crate::engine::update::{
-    Checked, Installation, LauncherError, PackageManager, RelaunchError, ReplaceError, ReplaceStep,
-    Unclear,
+    Checked, Installation, LauncherError, PackageManager, RelaunchError, ReplaceError, Unclear,
 };
 use crate::engine::watch;
 #[cfg(target_os = "linux")]
 use crate::engine::{audio, sandbox};
 use crate::ui::screen::{
-    BuildOffer, BuildWork, Offered, Platform, Progress, Section, Source, SourceKind, SteamLine,
-    StorageClear, StorageKind, UntestedCard, Which,
+    Access, BuildOffer, BuildWork, Fence, Given, Offered, Platform, Progress, Section, Source,
+    SourceKind, SteamLine, StorageClear, StorageKind, UntestedCard, Which,
 };
 use crate::ui::view::printable;
 
@@ -106,6 +105,79 @@ pub(crate) fn no_sandbox(platform: Platform) -> Option<String> {
     ))
 }
 
+/// The permanent line while the sandbox does not hold the game, or will not at the next start.
+pub(crate) fn sandbox_line(fence: Fence) -> &'static str {
+    match fence {
+        Fence::On => "",
+        Fence::Off => "Sandbox off: the game can read and change all your files.",
+        Fence::OnNext => {
+            "This game runs without the sandbox: it can read and change all your files."
+        }
+        Fence::OffNext => {
+            "Sandbox off from the next start: the game can then read and change all your files."
+        }
+    }
+}
+
+/// The tip of the sandbox's switch: what the game reaches as things are.
+pub(crate) fn sandbox_tip(fence: Fence) -> &'static str {
+    match fence {
+        Fence::On => "The game sees only its own folders and your extra folders.",
+        Fence::Off => "The game can read and change all your files.",
+        Fence::OnNext => {
+            "Counts from the next start: this game can read and change all your files."
+        }
+        Fence::OffNext => "Counts from the next start: this game stays in the sandbox.",
+    }
+}
+
+/// The tip of the switch for `access`: what the game gets as things are. The switch counts only in
+/// the sandbox, and only for a game started since.
+pub(crate) fn access_tip(
+    access: Access,
+    on: bool,
+    sandbox_off: bool,
+    given: Option<&Given>,
+) -> &'static str {
+    match (given.map(|given| given.uses(access)), on || sandbox_off) {
+        (Some(true), false) => return "Counts from the next start: this game can still use it.",
+        (Some(false), true) => return "Counts from the next start: this game can't use it.",
+        (Some(_) | None, _) if sandbox_off => return "The sandbox is off, so the game can use it.",
+        (Some(_) | None, _) => {}
+    }
+    match (access, on) {
+        (Access::Sound, true) => "The game plays sound.",
+        (Access::Sound, false) => "The game stays silent.",
+        (Access::Controller, true) => {
+            "The game sees controllers plugged in before Play, no later ones."
+        }
+        (Access::Controller, false) => "The game sees no controllers.",
+        (Access::Network, true) => "The game can go online.",
+        (Access::Network, false) => "The game can't go online.",
+        (Access::Microphone, true) => "The game can hear your microphone.",
+        (Access::Microphone, false) => "The game can't hear your microphone.",
+    }
+}
+
+/// The tip on whether the game may write to the extra folder `path`, as things are.
+pub(crate) fn folder_tip(
+    path: &Path,
+    writable: bool,
+    sandbox_off: bool,
+    given: Option<&Given>,
+) -> &'static str {
+    let writes = writable || sandbox_off;
+    match given.map(|given| given.writes(path)) {
+        Some(Some(true)) if !writes => {
+            "Counts from the next start: this game can still change this folder."
+        }
+        Some(given) if given != Some(writes) => "Counts from the next start.",
+        _ if sandbox_off => "The sandbox is off, so the game can change this folder.",
+        _ if writable => "The game may change and delete the files in this folder.",
+        _ => "The game can read this folder and change nothing in it.",
+    }
+}
+
 /// The permanent mark of a system nobody played the game on through SixStar; `None` on Linux.
 pub(crate) fn untested_system(platform: Platform) -> Option<String> {
     system_name(platform).map(|system| format!("Untested on {system}."))
@@ -127,12 +199,10 @@ fn system_name(platform: Platform) -> Option<&'static str> {
 /// In the slot whose Choose found no window of the system's to choose in: the path box stands
 /// there instead.
 #[cfg(not(target_os = "linux"))]
-// PLACEHOLDER(copy): the path box's sentence where no window of the system's to choose in opened.
 pub(crate) const CHOOSER_UNOPENED: &str = "The file window didn't open. Type the path instead.";
 
 /// Beside Play on macOS, where the game's start comes after this version.
 #[cfg(not(any(target_os = "linux", windows)))]
-// PLACEHOLDER(copy): the macOS port steps beside Play.
 pub(crate) const MAC_PORT_STEPS: &str = "Playing on macOS comes in a later \
                                          version. Until then, a macOS port of larp runs the game \
                                          with CrossOver Preview, Rosetta 2 and Apple's Command \
@@ -141,7 +211,6 @@ pub(crate) const MAC_PORT_STEPS: &str = "Playing on macOS comes in a later \
 /// Beside the shader-heap advice once its fix did not run or did not hold: the command that does
 /// it by hand.
 #[cfg(windows)]
-// PLACEHOLDER(copy): the command that raises the shader heap by hand.
 pub(crate) fn heap_by_hand(command: &str) -> String {
     format!(
         "The shader heap wasn't raised. Run this in a terminal opened as \
@@ -287,18 +356,15 @@ pub(crate) fn problem(problem: &Problem) -> String {
             size(*needed, Up),
             size(*missing, Up)
         ),
-        // PLACEHOLDER(copy): the sandbox's line when NVIDIA's kernel mode setting is off.
         Problem::NvidiaModesetOff => format!(
             "The sandbox needs NVIDIA's kernel mode setting, which is off. Add \
              nvidia-drm.modeset=1 to the kernel's command line and restart, {TURN_SANDBOX_OFF}"
         ),
-        // PLACEHOLDER(copy): the sandbox's line when an NVIDIA device node is missing.
         Problem::NvidiaDeviceMissing { node } => format!(
             "The sandbox needs NVIDIA's device {}, which is missing. Restart the \
              computer, {TURN_SANDBOX_OFF}",
             node.display()
         ),
-        // PLACEHOLDER(copy): the sandbox's line when an NVIDIA device node only a group may open.
         Problem::NvidiaDeviceLocked { node } => format!(
             "The sandbox can't open NVIDIA's device {}, which only a group of \
              users may open. Set the nvidia module's NVreg_DeviceFileMode to 0666 and restart, \
@@ -367,41 +433,33 @@ pub(crate) fn problem(problem: &Problem) -> String {
         }
         Problem::NoNtsync { old_kernel: false } => "The game runs faster with ntsync.".to_owned(),
         Problem::NoDesktopPortal { package } => no_portal(*package),
-        // PLACEHOLDER(copy): the line for an NVIDIA driver the game crashes and hangs more
-        // often on.
         Problem::FaultyNvidiaDriver { found, wanted } => format!(
             "Your NVIDIA driver is {found}, on which the game crashes and hangs \
              more often. Update to {wanted} or newer."
         ),
-        // PLACEHOLDER(copy): the line for NVIDIA's shader cache grown past 4 GB.
         Problem::FullNvidiaShaderCache { folder, size: held } => format!(
             "NVIDIA's shader cache in {} has grown to {}, and past 4 GB the game \
              stutters again. Delete the folder; the next start builds it anew.",
             folder.display(),
             size(*held, Down)
         ),
-        // PLACEHOLDER(copy): the line that HDR is untested on NVIDIA cards.
         Problem::HdrOnNvidia => "HDR is untested on NVIDIA cards. Turn it on \
                                  only where your desktop shows HDR."
             .to_owned(),
-        // PLACEHOLDER(copy): the line for the missing Microsoft Visual C++ runtime.
         Problem::NoVisualCppRuntime { missing } => format!(
             "Microsoft's Visual C++ runtime is missing ({}). Install the \
              Microsoft Visual C++ 2015-2022 Redistributable (x64).",
             missing.join(", ")
         ),
-        // PLACEHOLDER(copy): the line for larp's folder missing a part of larp's package.
         Problem::IncompleteLarp { missing } => format!(
             "larp's folder is missing {missing}. Restore it in Windows Security \
              > Protection history."
         ),
-        // PLACEHOLDER(copy): the line when Windows couldn't say whether the card has everything
-        // the game needs.
         Problem::CapabilitiesUnknown { card } => format!(
             "Windows couldn't say whether the {card} has everything the game \
              needs. larp checks again when it starts."
         ),
-        // PLACEHOLDER(copy): the shader-heap advice with the button that raises it.
+        // FIX stands beside it.
         Problem::SmallShaderHeap {
             found,
             wanted,
@@ -411,33 +469,27 @@ pub(crate) fn problem(problem: &Problem) -> String {
              crash the game after loading. Raise it to {wanted} MB: Windows asks for \
              administrator rights once."
         ),
-        // PLACEHOLDER(copy): the shader-heap advice for another program's profile, without a
-        // button.
+        // Another program's profile is not SixStar's to change: no button.
         Problem::SmallShaderHeap {
             found, larp: None, ..
         } => format!(
             "NVIDIA's driver gives larp a {found} MB shader heap through \
              another program's profile, which can crash the game after loading."
         ),
-        // PLACEHOLDER(copy): the line when Windows may start the game on the graphics built into
-        // the processor.
         Problem::NotHighPerformance { larp } => format!(
             "Windows may start the game on the graphics built into the \
              processor. Set {} to High performance in Settings > System > Display > Graphics.",
             larp.display()
         ),
-        // PLACEHOLDER(copy): the line when Windows has no page file.
         Problem::PageFileOff => "Windows has no page file, so the game can run \
                                  out of memory. Set the page file to System managed size."
             .to_owned(),
-        // PLACEHOLDER(copy): the line when the page file can grow too little.
         Problem::SmallPageFile { maximum, wanted } => format!(
             "The page file can grow to {}, and the game may need {}. Set it to \
              System managed size.",
             size(*maximum, Down),
             size(*wanted, Up)
         ),
-        // PLACEHOLDER(copy): the line when the page file's drive has too little free space.
         Problem::PageFileDriveFull { free, wanted } => format!(
             "The page file's drive has {} free, and the game may need {} there. \
              Free {} more.",
@@ -445,13 +497,10 @@ pub(crate) fn problem(problem: &Problem) -> String {
             size(*wanted, Up),
             size(wanted.saturating_sub(*free), Up)
         ),
-        // PLACEHOLDER(copy): the line when hardware-accelerated GPU scheduling is off.
         Problem::GpuSchedulingOff => "DLSS frame generation needs \
                                       Hardware-accelerated GPU scheduling. Turn it on in Settings \
                                       > System > Display > Graphics."
             .to_owned(),
-        // PLACEHOLDER(copy): the line when the NVIDIA driver is too old for DLSS 4 frame
-        // generation.
         Problem::OldDriverForDlss { found, wanted } => format!(
             "Your NVIDIA driver is {found}. Update to {wanted} or newer for \
              DLSS 4 frame generation and fewer driver resets."
@@ -471,12 +520,10 @@ pub(crate) fn no_portal(package: Option<&str>) -> String {
 
 /// The sentence in a path box whose desktop chooser failed before answering with a file.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): the box to type a path in where the desktop's chooser failed.
 pub(crate) const CHOOSER_FAILED: &str = "The file chooser failed.";
 
 /// The sentence in a path box whose desktop chooser answered with no local file.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): the box to type a path in where the desktop's chooser gave no local file.
 pub(crate) const CHOOSER_NO_LOCAL_FILE: &str = "The file chooser didn't return a local file.";
 
 #[cfg(any(target_os = "linux", windows))]
@@ -569,11 +616,17 @@ pub(crate) fn stop(stop: &Stop, which: Which) -> Option<String> {
         Which::Exe => "file",
     };
     Some(match stop {
-        Stop::Refused(refused) => format!(
-            "Can't pass a path with {} to larp. Rename that folder, or move the game somewhere \
-             else.",
-            character(refused.character)
-        ),
+        Stop::Refused(refused) => match refused.character {
+            Character::Colon => format!(
+                "{} holds a colon. Rename it, or move the game somewhere else.",
+                shown_path(&refused.path, None)
+            ),
+            other => format!(
+                "Can't pass a path with {} to larp. Rename that folder, or move the game \
+                 somewhere else.",
+                character(other)
+            ),
+        },
         Stop::Missing(_) => format!("{thing} not found."),
         Stop::Unreadable {
             kind: std::io::ErrorKind::PermissionDenied,
@@ -593,6 +646,7 @@ fn character(character: Character) -> &'static str {
         Character::Quote => "a double quote",
         Character::Percent => "a percent sign",
         Character::LineBreak => "a line break",
+        Character::Colon => "a colon",
     }
 }
 
@@ -601,7 +655,6 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
     use crate::engine::state::DataFolderError as Data;
     let choose = "Choose a different one in Settings.";
     match error {
-        // PLACEHOLDER(copy): with the start of a full path as the system writes it.
         StartError::DataFolder(Data::NotAbsolute { .. }) if cfg!(windows) => {
             "The data folder needs a full path, starting with a drive such as \
              C:\\. Choose it again in Settings."
@@ -633,7 +686,6 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
                                                               folder. Choose a different one in \
                                                               Settings."
             .to_owned(),
-        // PLACEHOLDER(copy): the line when the data folder's drive can't make links.
         StartError::DataFolder(Data::NoLinks { path }) => format!(
             "The data folder {} is on a drive that can't make links, such as a \
              FAT or exFAT drive: downloads can't unpack there. Choose another data folder in \
@@ -643,6 +695,7 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
         StartError::DataFolder(Data::Io { .. }) => {
             "Can't open the data folder. Choose a different one in Settings.".to_owned()
         }
+        StartError::DataFolder(Data::Colon { path }) => colon_folder(path, home),
         StartError::ConfigFolder { path, .. } => {
             format!("Can't open the settings folder {}.", shown_path(path, home))
         }
@@ -668,7 +721,6 @@ pub(crate) fn folder_error(error: &FolderError) -> String {
         FolderError::NoHome { .. } => {
             "Can't find your home folder. Start SixStar from your desktop's menu.".to_owned()
         }
-        // PLACEHOLDER(copy): the line when SixStar can't find its settings or data folder.
         FolderError::WindowsVariable { folder, .. } | FolderError::HomeVariable { folder, .. } => {
             let what = if *folder == "config" {
                 "settings"
@@ -719,13 +771,21 @@ fn shown_path(path: &Path, home: Option<&Path>) -> String {
 
 /// The saved path Play keeps using when a typed path is refused in its place.
 pub(crate) fn still_using(path: &Path) -> String {
-    // PLACEHOLDER(copy): the Play page names the saved path Play keeps using after a refused one.
     format!("Play still uses {}.", shown_path(path, None))
 }
 
 /// Beside Play while an extra folder says why the sandbox would refuse it.
 #[cfg(target_os = "linux")]
 pub(crate) const EXTRA_FOLDER_TO_FIX: &str = "An extra folder needs fixing in Settings.";
+
+/// Why a folder whose path holds a colon is refused: Proton's container takes its folders as one
+/// list split at `:`. Names the path that holds the colon, the target when a link led to it.
+fn colon_folder(path: &Path, home: Option<&Path>) -> String {
+    format!(
+        "{} holds a colon. Choose a different folder.",
+        shown_path(path, home)
+    )
+}
 
 /// Why the sandbox would refuse an extra folder, beside it on the Folders page. `home` and
 /// `config` are the folders the sandbox was told to keep from the game.
@@ -737,9 +797,10 @@ pub(crate) fn extra_folder(error: &sandbox::Error, home: &Path, config: &Path) -
         Error::NotAFullPath(path) => {
             format!("{} isn't a full path. It must start with /.", shown(path))
         }
+        Error::Colon(path) => colon_folder(path, None),
         Error::Missing(path) => format!("{} not found.", shown(path)),
         Error::Unreadable { path, .. } => format!("Can't open {}.", shown(path)),
-        // PLACEHOLDER(copy): an extra may not expose the backup store, even read-only.
+        // An extra folder may not show the game the backups, even read-only.
         Error::Protected { folder, protected } => {
             let what = if protected == home {
                 "your whole home folder"
@@ -783,7 +844,8 @@ pub(crate) fn refused_proton(error: &SetupError, name: &str) -> Option<String> {
             "GE-Proton {} needs an unsupported older runtime. Pick GE-Proton 11 or newer.",
             name.strip_prefix("GE-Proton").unwrap_or(name)
         )),
-        SetupError::ProtonGone { .. } => Some(format!("{name} not found.")),
+        SetupError::ProtonGone { .. } => Some(format!("{name} not found. Pick another version.")),
+        SetupError::Colon { path } => Some(proton_colon(path)),
         SetupError::Mods(_)
         | SetupError::Cancelled
         | SetupError::NoPython { .. }
@@ -798,6 +860,15 @@ pub(crate) fn refused_proton(error: &SetupError, name: &str) -> Option<String> {
     }
 }
 
+/// Why a Proton whose path holds a colon cannot be used; names the path that holds it.
+#[cfg(target_os = "linux")]
+pub(crate) fn proton_colon(path: &Path) -> String {
+    format!(
+        "{} holds a colon. Move it, or pick another Proton.",
+        shown_path(path, None)
+    )
+}
+
 /// A variable the table of settings does not take, beside the field it was typed into.
 pub(crate) fn refused_variable(name: &str) -> String {
     format!("{name} isn't an allowed variable.")
@@ -805,9 +876,10 @@ pub(crate) fn refused_variable(name: &str) -> String {
 
 /// R15: a start beside a game of the same data folder.
 pub(crate) const ALREADY_RUNNING: &str = "The game is already running. Stop it first.";
-/// D9: the window opened while a start from outside it runs the game.
-pub(crate) const RUNNING_ELSEWHERE: &str = "The game is running from another SixStar window, \
-                                            Steam or Lutris. Close it there first.";
+/// D9: the window opened while a start from outside it runs the game: from another window, Steam,
+/// Lutris or a terminal.
+pub(crate) const RUNNING_ELSEWHERE: &str =
+    "The game was started outside this window. Close the game first.";
 /// B12: the desktop gave the game's window the plain connection.
 #[cfg(target_os = "linux")]
 pub(crate) const PLAIN_WINDOW: &str = "Your desktop can't restrict the game's window, so the \
@@ -821,8 +893,7 @@ pub(crate) const NO_MICROPHONE: &str = "Can't open your microphone, so the game 
 /// G21: the reset of the Windows folder makes it anew.
 #[cfg(target_os = "linux")]
 pub(crate) const WINDOWS_FOLDER: &str = "Setting up the game's Windows folder.";
-// PLACEHOLDER(copy): a start refused while Wine's settings window is open; no row of
-// `window-sentences.md` covers it.
+/// A start refused while Wine's settings window is open.
 #[cfg(target_os = "linux")]
 pub(crate) const WINECFG_OPEN: &str = "winecfg is open. Close it to play.";
 
@@ -841,7 +912,7 @@ pub(crate) fn part_name(part: setup::Part, version: &str) -> String {
 fn part_label(part: setup::Part) -> &'static str {
     match part {
         setup::Part::Larp => "larp",
-        // PLACEHOLDER(copy): the step of a build whose name nobody knows.
+        // For a build whose name nobody knows.
         setup::Part::Build => "Build",
         setup::Part::ControllerSupport => "Controller support",
     }
@@ -870,7 +941,7 @@ fn part_label(part: setup::Part) -> &'static str {
     use setup::Part;
     match part {
         Part::Larp => "larp",
-        // PLACEHOLDER(copy): the step of a build whose name nobody knows.
+        // For a build whose name nobody knows.
         Part::Build => "Build",
         Part::Proton => "Proton",
         Part::Umu => "umu",
@@ -893,16 +964,12 @@ pub(crate) fn build_step(name: &str, version: &str) -> String {
 }
 
 /// The name of larp's official release on its card, beside the builds the signed list names.
-// PLACEHOLDER(copy): the name of larp's own release on its card.
 pub(crate) const OFFICIAL_BUILD: &str = "larp (official)";
-// PLACEHOLDER(copy): the line under the name of larp's own release on the Builds page.
-pub(crate) const OFFICIAL_LINE: &str = "Checked against SixStar's signed list.";
-// PLACEHOLDER(copy): a build's state on its card, without a version.
+/// A build's state without a version.
 pub(crate) const NOT_INSTALLED: &str = "Not installed";
 
-/// A build's version and whether it is on the computer, as its card says them.
+/// A build's version and whether it is on the computer.
 pub(crate) fn build_state(version: Option<&str>, installed: bool) -> String {
-    // PLACEHOLDER(copy): a build's state on its card.
     let state = if installed {
         "Installed"
     } else {
@@ -915,46 +982,51 @@ pub(crate) fn build_state(version: Option<&str>, installed: bool) -> String {
     }
 }
 
-/// The same with the newer release its maker offers, with the file the maker changed under the
-/// installed version, or with its files missing or changed when a fresh install repairs it, on the
-/// Builds page.
-pub(crate) fn build_state_with_offer(state: &str, offer: &BuildOffer) -> String {
-    // PLACEHOLDER(copy): a build's state with the newer release on offer, with the file its maker
-    // changed under the installed version, and with its files missing or changed so that a fresh
-    // install repairs it.
+/// What there is to know about the offer for an installed build, and whether it is calm: nothing
+/// is wrong with the build.
+pub(crate) fn build_offer_note(offer: &BuildOffer) -> (&'static str, bool) {
     if offer.repair {
-        format!("{state} · files missing or changed")
+        (FILES_DAMAGED, false)
     } else if offer.changed {
-        format!("{state} · the maker changed the file")
+        (FILE_CHANGED, false)
     } else {
-        format!("{state} · {} available", offer.version)
+        ("Shaders compile again (10-30 min).", true)
     }
 }
 
-/// INSTALL or UPDATE of a build's release with the size it downloads, when its size is known.
-pub(crate) fn build_install(update: bool, size: Option<u64>) -> String {
-    // PLACEHOLDER(copy): the button that installs or updates a build.
-    let action = if update { "UPDATE" } else { "INSTALL" };
+/// What the main act of a build's card does. Each of them downloads the build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuildAct {
+    Install,
+    Update,
+    /// The version it has, once more, because its files are missing or changed.
+    Repair,
+}
+
+/// The word of a build's main act with the size it downloads, when its size is known.
+pub(crate) fn build_install(act: BuildAct, size: Option<u64>) -> String {
+    let word = match act {
+        BuildAct::Install => "INSTALL",
+        BuildAct::Update => "UPDATE",
+        BuildAct::Repair => "REPAIR",
+    };
     match size {
-        Some(size) => format!("{action} {}", size_of_download(size)),
-        None => action.to_owned(),
+        Some(size) => format!("{word} {}", size_of_download(size)),
+        None => word.to_owned(),
     }
 }
 
-/// What a screen reader calls INSTALL or UPDATE of the build `name`.
-pub(crate) fn build_install_name(update: bool, name: &str) -> String {
-    // PLACEHOLDER(copy): what a screen reader calls the button that installs or updates a build.
-    if update {
-        format!("Update {name}")
-    } else {
-        format!("Install {name}")
+/// What a screen reader calls the main act of the build `name`.
+pub(crate) fn build_install_name(act: BuildAct, name: &str) -> String {
+    match act {
+        BuildAct::Install => format!("Install {name}"),
+        BuildAct::Update => format!("Update {name}"),
+        BuildAct::Repair => format!("Repair {name}"),
     }
 }
 
 /// The name of a Sources page row: a download part or the list hosts.
 pub(crate) fn source_part_name(kind: SourceKind) -> &'static str {
-    // PLACEHOLDER(copy): the names of the download parts and of the list hosts on the Sources
-    // page.
     match kind {
         SourceKind::Larp => "larp (official)",
         SourceKind::Proton => "Proton",
@@ -962,7 +1034,7 @@ pub(crate) fn source_part_name(kind: SourceKind) -> &'static str {
         SourceKind::Runtime => "umu's runtime",
         SourceKind::Sdl3 => "SDL3.dll",
         SourceKind::D3dCompiler => "d3dcompiler_47.dll",
-        SourceKind::Hosts => "List hosts",
+        SourceKind::Hosts => "Update hosts",
     }
 }
 
@@ -973,7 +1045,6 @@ pub(crate) fn larp_source_name(repository: &str) -> String {
 
 /// The link's host and owner, as the larp's card names it in place of "official".
 pub(crate) fn larp_card_name(repository: &str) -> String {
-    // PLACEHOLDER(copy): the name on larp's card while a repository link is set.
     let name = crate::engine::builds::repository_name(repository);
     let (host, rest) = name.split_once('/').unwrap_or((name, ""));
     let owner = rest.split('/').next().unwrap_or("");
@@ -987,58 +1058,53 @@ pub(crate) fn larp_card_name(repository: &str) -> String {
 /// The larp from a repository, named with its host, owner and repository, for sentences about a
 /// download.
 pub(crate) fn larp_build_label(repository: &str) -> String {
-    // PLACEHOLDER(copy): the larp from a repository, named in a sentence about its download.
     format!("larp ({})", larp_source_name(repository))
 }
 
-// PLACEHOLDER(copy): how larp's official releases stand on the Sources page.
+/// The tip on how larp's official releases stand among the sources.
 pub(crate) const LARP_SOURCE_OFFICIAL: &str = "Checked against SixStar's signed list.";
-// PLACEHOLDER(copy): how the larp from a link stands while its repository is looked at.
+/// The larp from a link while its repository is looked at.
 #[cfg(target_os = "linux")]
 pub(crate) const LARP_SOURCE_CHECKING: &str = "Checking the repository…";
-// PLACEHOLDER(copy): how the larp from a link stands before it is downloaded.
+/// The larp from a link before it is downloaded.
 #[cfg(target_os = "linux")]
 pub(crate) const LARP_SOURCE_NOT_DOWNLOADED: &str = "Not downloaded yet";
-// PLACEHOLDER(copy): how the larp from a link stands before the warning was answered.
+/// The larp from a link before the warning was answered.
 #[cfg(target_os = "linux")]
 pub(crate) const LARP_SOURCE_NOT_CONFIRMED: &str = "Not confirmed yet";
-// PLACEHOLDER(copy): why a larp from a repository cannot start on this system yet.
+/// Why a larp from a repository cannot start on this system yet.
 pub(crate) const LARP_SOURCE_UNSUPPORTED: &str =
     "A larp from a repository can't start on this system yet. The official larp starts instead.";
 /// A larp from a repository whose host and owner are not known any more, on the saves page and in
 /// the run's steps.
-// PLACEHOLDER(copy): a separate save set of a larp from a repository no longer in the settings.
 pub(crate) const LARP_YOUR_REPOSITORY: &str = "larp (your repository)";
 
 /// How the Sources page says the larp of a repository link is installed.
 #[cfg(target_os = "linux")]
 pub(crate) fn larp_source_installed(version: &str) -> String {
-    // PLACEHOLDER(copy): the Sources page's larp source once its larp is installed.
     format!("{version} installed")
 }
 
-/// How the Sources and Updates pages say the larp of a repository link has files missing or
-/// changed.
+/// How the Sources page says the larp of a repository link has files missing or changed.
+#[cfg(target_os = "linux")]
 pub(crate) fn larp_source_damaged(version: &str) -> String {
-    // PLACEHOLDER(copy): the Sources and Updates pages' larp source once its files are missing or
-    // changed.
     format!("{version} · files missing or changed")
 }
 
 /// Why the Sources page refuses a repository link before anything is saved.
 pub(crate) fn larp_link_refused() -> String {
-    // PLACEHOLDER(copy): the refusal beside the larp repository link field.
     "That isn't a repository link. Use one like https://host/owner/name.".to_owned()
 }
 
 /// Why the Sources page refuses an address or a host beside its field.
 pub(crate) fn source_refused(error: &SourceError) -> String {
-    // PLACEHOLDER(copy): the refusals beside an address or host field of the Sources page.
     match error {
         SourceError::Address(_) => {
             "That isn't a web address. Use one that starts with https://.".to_owned()
         }
-        SourceError::Host(_) => "A list host must be an https address ending in /.".to_owned(),
+        SourceError::Host(_) => {
+            "That isn't an update host. Use an https:// address that ends in /.".to_owned()
+        }
         SourceError::Repository(_) => larp_link_refused(),
     }
 }
@@ -1049,42 +1115,31 @@ pub(crate) fn larp_source_warning(repository: &str, sandbox_off: bool) -> String
     let name = larp_source_name(repository);
     #[cfg(target_os = "linux")]
     {
-        // PLACEHOLDER(copy): the warning before a larp repository is used, with the sandbox on or
-        // off.
         let runs = if sandbox_off {
             "Its files run on your computer without the sandbox."
         } else {
             "Its files run on your computer inside the sandbox."
         };
-        format!(
-            "The larp from {name} isn't the official release and isn't checked against SixStar's \
-             signed list. {runs}"
-        )
+        format!("{name} isn't the official larp, and SixStar doesn't check it. {runs}")
     }
     #[cfg(windows)]
     {
         let _ = sandbox_off;
-        // PLACEHOLDER(copy): the warning before a larp repository is used on Windows.
         format!(
-            "The larp from {name} isn't the official release and isn't checked against SixStar's \
-             signed list. A larp from a repository can't start on Windows yet."
+            "{name} isn't the official larp, and SixStar doesn't check it. It can't start on \
+             Windows yet."
         )
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = sandbox_off;
-        // PLACEHOLDER(copy): the warning before a larp repository is used where it cannot start.
-        format!(
-            "The larp from {name} isn't the official release and isn't checked against SixStar's \
-             signed list."
-        )
+        format!("{name} isn't the official larp, and SixStar doesn't check it.")
     }
 }
 
 /// Why a look at the larp repository link found no release to offer, under the source row and on
 /// the Updates page; `None` when the look was cancelled.
 pub(crate) fn larp_lookup_error(error: &LookupError, name: &str) -> Option<String> {
-    // PLACEHOLDER(copy): why a larp repository look found no release to offer.
     Some(match error {
         LookupError::Cancelled => return None,
         LookupError::Repository { detail, .. } => {
@@ -1094,7 +1149,6 @@ pub(crate) fn larp_lookup_error(error: &LookupError, name: &str) -> Option<Strin
                 larp_link_refused()
             }
         }
-        // PLACEHOLDER(copy): why a repository's host was refused as private.
         LookupError::PrivateNetwork { address } => host_of(address).map_or_else(
             || {
                 format!(
@@ -1111,10 +1165,16 @@ pub(crate) fn larp_lookup_error(error: &LookupError, name: &str) -> Option<Strin
             || format!("Can't reach {name}. Check your network, then try again."),
             |host| format!("{host} is unreachable. Check your network, then try again."),
         ),
-        LookupError::Status { address, status } => host_of(address).map_or_else(
-            || format!("{name} didn't answer properly (HTTP {status}). Try again later."),
-            |host| format!("{host} didn't answer properly (HTTP {status}). Try again later."),
-        ),
+        LookupError::Status { address, status } => {
+            let says = |host: &str| {
+                if refuses_this_computer(*status) {
+                    format!("{host} refuses this computer (HTTP {status}). Pick another link.")
+                } else {
+                    format!("{host} didn't answer properly (HTTP {status}). Try again later.")
+                }
+            };
+            host_of(address).map_or_else(|| says(name), |host| says(&host))
+        }
         LookupError::Slow { .. } => format!("{name} took too long to answer. Try again later."),
         LookupError::Unreadable {
             address, refused, ..
@@ -1137,111 +1197,28 @@ pub(crate) fn larp_lookup_error(error: &LookupError, name: &str) -> Option<Strin
             format!("{name} {version} has no larp file for this computer. Pick another link.")
         }
         LookupError::SeveralArchives { version, .. } => format!(
-            "{name} {version} has more than one larp file for this computer, so SixStar can't \
-             pick one. Pick another link."
+            "{name} {version} has more than one larp file for this computer. Pick another link."
         ),
     })
 }
 
-/// The line under the name of the larp from a repository on its card.
-// PLACEHOLDER(copy): the line under the name of the larp from a repository on its card.
+/// The tip of the shield beside a larp from a repository, on the Updates tab under Sources.
 pub(crate) const LINK_BUILD_LINE: &str = "Not checked against SixStar's signed list.";
 
-/// Beside the larp's version on the Updates page while a repository link is set.
-pub(crate) fn updates_larp_source(repository: &str) -> String {
-    // PLACEHOLDER(copy): where the larp comes from on the Updates page.
-    format!("From {}", larp_source_name(repository))
-}
-
-/// The sentence of a larp from a repository that Play and Updates offer: a first download, a
-/// newer release, or a changed file under the same version.
+/// Under an offer of a larp from a repository: that its file changed under the version in use, or
+/// what a newer one costs. A first download has nothing to add.
 #[cfg(target_os = "linux")]
-pub(crate) fn larp_source_offer(
-    name: &str,
-    version: &str,
-    from: Option<&str>,
-    changed: bool,
-) -> String {
-    // PLACEHOLDER(copy): the sentence of an offer of a larp from the person's repository.
+pub(crate) fn larp_source_offer_notes(from: Option<&str>, changed: bool) -> &'static str {
     match (from, changed) {
-        (Some(_), true) => {
-            format!("The larp file for {version} from {name} changed! Get the new copy?")
-        }
-        (Some(_), false) => {
-            format!("A new version of larp from {name} is available ({version})! Install update?")
-        }
-        (None, _) => format!("larp from {name} is available ({version})!"),
+        (Some(_), true) => FILE_CHANGED,
+        (Some(_), false) => "Shaders may compile again.",
+        (None, _) => "",
     }
 }
 
-/// Under an offer of a larp from a repository: the larp in use keeps working until the new one is
-/// whole.
-#[cfg(target_os = "linux")]
-pub(crate) fn larp_source_offer_notes(from: Option<&str>, changed: bool) -> String {
-    // PLACEHOLDER(copy): under an offer of a larp from the person's repository.
-    match (from, changed) {
-        (Some(_), true) => {
-            "The larp you have keeps working until you install the changed file.".to_owned()
-        }
-        (Some(_), false) => {
-            "The larp you have keeps working until the new one is installed.".to_owned()
-        }
-        (None, _) => String::new(),
-    }
-}
-
-/// The button of an offer of a larp from a repository, naming its size.
-pub(crate) fn larp_source_get(size: u64) -> String {
-    // PLACEHOLDER(copy): the button of an offer of a larp from the person's repository.
-    format!("GET IT {}", size_of_download(size))
-}
-
-/// What a screen reader calls that button.
-pub(crate) fn larp_source_get_name(version: &str) -> String {
-    // PLACEHOLDER(copy): what a screen reader calls the button of an offer of a larp from the
-    // person's repository.
-    format!("Get larp {version} from your repository")
-}
-
-/// The button that stops a download of a larp from a repository.
-// PLACEHOLDER(copy): the button that stops a larp's download.
-pub(crate) const LARP_CANCEL: &str = "CANCEL";
-
-/// What a screen reader calls the button that stops a download of a larp from a repository.
-pub(crate) fn larp_cancel_name(version: &str) -> String {
-    // PLACEHOLDER(copy): what a screen reader calls the button that stops a larp's download.
-    format!("Cancel the download of larp {version}")
-}
-
-/// The larp from a repository that was on disk before a download that did not finish.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PreviousLarp {
-    Absent,
-    Whole,
-    Damaged,
-}
-
-/// Why a download of the larp from a repository stopped when the person cancelled it; `previous`
-/// is the larp that was there before it.
-pub(crate) fn larp_download_cancelled(name: &str, previous: PreviousLarp) -> String {
-    // PLACEHOLDER(copy): the download of a larp from a repository was cancelled.
-    match previous {
-        PreviousLarp::Whole => {
-            format!("The download of {name} was cancelled. The larp you have keeps working.")
-        }
-        PreviousLarp::Damaged => {
-            // PLACEHOLDER(copy): the repair of a larp from a repository with files missing or
-            // changed was cancelled.
-            format!(
-                "The download of {name} was cancelled. The larp still has to be installed again."
-            )
-        }
-        PreviousLarp::Absent => {
-            // PLACEHOLDER(copy): the first download of a larp from a repository was cancelled.
-            format!("The download of {name} was cancelled. Nothing is installed yet.")
-        }
-    }
-}
+/// The person cancelled a download of the larp from a repository. Its card says beside this what is
+/// installed, and whether files of it are missing.
+pub(crate) const LARP_DOWNLOAD_CANCELLED: &str = "Download cancelled.";
 
 /// Why the window's Play or a tool could not choose the files of a start.
 #[cfg(any(target_os = "linux", windows))]
@@ -1249,25 +1226,20 @@ pub(crate) fn start_files_error(error: &BuildsStartError, maker: Option<Maker>) 
     match error {
         BuildsStartError::Files(error) => files_error(error, maker),
         BuildsStartError::LarpNotInstalled { repository } => {
-            // PLACEHOLDER(copy): Play refused because the link's larp isn't installed yet.
             format!(
                 "The larp from {} isn't installed yet. Install it on the Builds page.",
                 larp_source_name(repository)
             )
         }
         BuildsStartError::LarpIncomplete { repository } => {
-            // PLACEHOLDER(copy): Play refused because files of the link's larp are missing or
-            // changed.
             format!(
-                "The larp from {} has missing or changed files. Install it again on the Builds \
-                 page.",
+                "The larp from {} has missing or changed files. Repair it on the Builds page.",
                 larp_source_name(repository)
             )
         }
         BuildsStartError::LarpNotConfirmed { repository } => {
-            // PLACEHOLDER(copy): Play refused because the link's larp wasn't confirmed.
             format!(
-                "Confirm the larp from {} in Settings > Sources first.",
+                "Confirm the larp from {} in Settings > Updates, under Sources.",
                 larp_source_name(repository)
             )
         }
@@ -1276,9 +1248,9 @@ pub(crate) fn start_files_error(error: &BuildsStartError, maker: Option<Maker>) 
 
 /// What a build's install or removal is doing, under its card.
 pub(crate) fn build_work(work: BuildWork) -> String {
-    // PLACEHOLDER(copy): what an install or a removal of a build is doing.
     match work {
-        BuildWork::LookingUp | BuildWork::Starting => "Checking for updates…".to_owned(),
+        // The card's spinner says it.
+        BuildWork::LookingUp => String::new(),
         BuildWork::Installing(Progress::Active { done, total }) if total > 0 => {
             format!("Downloading: {}%", share_percent(done, total))
         }
@@ -1289,7 +1261,9 @@ pub(crate) fn build_work(work: BuildWork) -> String {
         BuildWork::Installing(Progress::Unpacking | Progress::Preparing | Progress::Done) => {
             "Unpacking…".to_owned()
         }
-        BuildWork::Installing(Progress::Waiting) => "Starting the download…".to_owned(),
+        BuildWork::Starting | BuildWork::Installing(Progress::Waiting) => {
+            "Starting the download…".to_owned()
+        }
         BuildWork::Removing => "Removing…".to_owned(),
     }
 }
@@ -1299,18 +1273,17 @@ fn size_of_download(bytes: u64) -> String {
     size(bytes, Round::Up)
 }
 
-// PLACEHOLDER(copy): why builds can't be installed, updated, removed or checked while the game
-// runs.
+/// Why builds can't be installed, updated, removed or checked while the game runs.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILDS_WHILE_PLAYING: &str = "Builds can't change while the game is running.";
-// PLACEHOLDER(copy): the same while Play gets the game ready, or a reset or winecfg runs.
+/// The same while Play gets the game ready, or a reset or winecfg runs.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILDS_WHILE_SETTING_UP: &str =
     "Builds can't change while the game is getting ready.";
-// PLACEHOLDER(copy): beside Play while a build is installed or removed.
+/// Beside Play while a build is installed or removed.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_WORK_UNDERWAY: &str = "A build is being installed or removed.";
-// PLACEHOLDER(copy): on the card of the chosen build that the signed list no longer names.
+/// On the card of the chosen build that the signed list no longer names.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_NOT_LISTED: &str = "This build is no longer offered. Pick another one.";
 
@@ -1322,7 +1295,6 @@ pub(crate) fn build_for_other_cards(cards: &OtherCards) -> String {
             "This build needs {}. Pick another one.",
             card_of_any(makers)
         ),
-        // PLACEHOLDER(copy): on the card of the chosen build that isn't for this card's maker.
         OtherCards::NotOf(maker) => format!(
             "This build isn't for {} cards. Pick another one.",
             listed_maker(*maker)
@@ -1352,7 +1324,7 @@ fn listed_maker(maker: CardMaker) -> &'static str {
     }
 }
 
-// PLACEHOLDER(copy): a build's look-up, install or removal failed.
+/// A build's look-up, install or removal failed for a reason the person can do nothing about.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_FAULT: &str =
     "A build step failed. Open Logs, and send the report from there.";
@@ -1360,8 +1332,26 @@ pub(crate) const BUILD_FAULT: &str =
 /// Play refused: the chosen build is not installed, or its files are gone.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn build_not_installed(name: &str) -> String {
-    // PLACEHOLDER(copy): Play refused because the chosen build isn't installed.
     format!("{name} isn't installed. Install it on the Builds page, or pick another build.")
+}
+
+/// Play refused: the chosen build is no longer offered.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn build_no_longer_offered(name: &str) -> String {
+    format!(
+        "{} is no longer offered. Pick another build.",
+        printable(name)
+    )
+}
+
+/// Why the safety backup before a start failed: the backups folder it writes into is named so
+/// the person can check that one.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn backup_failed(folder: &Path, home: Option<&Path>) -> String {
+    format!(
+        "Couldn't write the backup to {}. Check the folder permissions.",
+        shown_path(folder, home)
+    )
 }
 
 /// The host of an address, for a sentence that names where a download comes from.
@@ -1370,11 +1360,16 @@ fn host_of(address: &str) -> Option<String> {
     address.host_str().map(str::to_owned)
 }
 
+/// Whether a maker's host answered with a status that refuses this computer, not a passing
+/// failure.
+fn refuses_this_computer(status: u16) -> bool {
+    matches!(status, 403 | 410 | 451)
+}
+
 /// Why the look-up of the build `name` found nothing to offer, under its card. A release refused
 /// for its downloads names itself and its build as the engine read them.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn lookup_error(error: &LookupError, name: &str) -> String {
-    // PLACEHOLDER(copy): a build's look-up failed.
     let from = |address: &str, sentence: fn(&str) -> String| {
         host_of(address).map_or_else(|| BUILD_FAULT.to_owned(), |host| sentence(&host))
     };
@@ -1389,11 +1384,21 @@ pub(crate) fn lookup_error(error: &LookupError, name: &str) -> String {
         LookupError::NoConnection { address, .. } => from(address, |host| {
             format!("{host} is unreachable. Check your network.")
         }),
-        LookupError::Status { address, .. }
-        | LookupError::Slow { address, .. }
-        | LookupError::Unreadable { address, .. } => from(address, |host| {
-            format!("{host} didn't answer properly. Try again later.")
-        }),
+        LookupError::Status { address, status } => host_of(address).map_or_else(
+            || BUILD_FAULT.to_owned(),
+            |host| {
+                if refuses_this_computer(*status) {
+                    format!("{host} refuses this computer (HTTP {status}). Pick another build.")
+                } else {
+                    format!("{host} didn't answer properly. Try again later.")
+                }
+            },
+        ),
+        LookupError::Slow { address, .. } | LookupError::Unreadable { address, .. } => {
+            from(address, |host| {
+                format!("{host} didn't answer properly. Try again later.")
+            })
+        }
         LookupError::NoRelease { .. } => format!("{name} has no release to install yet."),
         LookupError::Cancelled
         | LookupError::Repository { .. }
@@ -1405,7 +1410,6 @@ pub(crate) fn lookup_error(error: &LookupError, name: &str) -> String {
 /// Why the install of the build `name` failed, under its card; the version before stays.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
-    // PLACEHOLDER(copy): a build's install or update failed.
     let full =
         || format!("The drive filled up while getting {name}. Free some space, then try again.");
     match error {
@@ -1416,8 +1420,6 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
             FetchError::NoConnection { detail, .. }
                 if detail.contains(crate::engine::fetch::PRIVATE_NETWORK) =>
             {
-                // PLACEHOLDER(copy): a build's download address names this computer or a private
-                // network.
                 format!("The download address of {name} names this computer or a private network.")
             }
             FetchError::NoConnection { address, .. } => host_of(address).map_or_else(
@@ -1427,9 +1429,15 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
             FetchError::Cut { .. } => {
                 format!("The download of {name} broke off. Install it again to go on.")
             }
-            FetchError::Status { address, .. } => host_of(address).map_or_else(
+            FetchError::Status { address, status } => host_of(address).map_or_else(
                 || BUILD_FAULT.to_owned(),
-                |host| format!("{host} won't send {name} right now. Try again later."),
+                |host| {
+                    if refuses_this_computer(*status) {
+                        format!("{host} refuses this computer (HTTP {status}). Pick another build.")
+                    } else {
+                        format!("{host} won't send {name} right now. Try again later.")
+                    }
+                },
             ),
             FetchError::NoSpace { missing, .. } => format!(
                 "{name} needs {} more space. Free some space, then try again.",
@@ -1487,7 +1495,6 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
 /// Why the removal of the build `name` failed, under its card.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn remove_error(error: &InstallError, name: &str) -> String {
-    // PLACEHOLDER(copy): a build's removal failed.
     match error {
         InstallError::Busy => BUILD_BUSY.to_owned(),
         InstallError::InUse { .. } => build_in_use(name),
@@ -1508,18 +1515,16 @@ pub(crate) fn remove_error(error: &InstallError, name: &str) -> String {
 /// A file of the build `name` stayed open in another program past the wait.
 #[cfg(any(target_os = "linux", windows))]
 fn build_in_use(name: &str) -> String {
-    // PLACEHOLDER(copy): a build's install, update or removal stopped because a file is in use.
     format!(
         "{name} couldn't be changed because a file is still in use. Close what's using it, then try again."
     )
 }
 
-// PLACEHOLDER(copy): another install or removal of a build holds the data folder.
+/// Another install or removal of a build holds the data folder.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_BUSY: &str =
     "Another build is being installed or removed. Try again once it's done.";
-// PLACEHOLDER(copy): why a build cannot be installed, removed or looked at while Storage clears
-// the data folder.
+/// Why a build cannot be installed, removed or looked at while Storage clears the data folder.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILDS_WHILE_CLEARING: &str = "Builds wait while files are cleared.";
 
@@ -1536,9 +1541,25 @@ pub(crate) fn time_to_game(downloads: Option<std::time::Duration>) -> String {
     }
 }
 
-/// Under Play's bar while every shader compiles.
+/// The same where no wait for shaders is known to follow; nothing until the rate says the minutes.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn time_to_files(downloads: Option<std::time::Duration>) -> Option<String> {
+    let minutes = downloads?.as_secs().div_ceil(60).max(1);
+    Some(format!("~{minutes} min to download."))
+}
+
+/// Under Play's bar while every shader compiles, before anybody has played.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const FIRST_START: &str = "The first start takes 10 to 30 minutes.";
+
+/// The same once a new version makes shaders compile again; `None` where none do.
+pub(crate) fn shaders_again(shaders: Recompile) -> Option<&'static str> {
+    match shaders {
+        Recompile::Full => Some(ALL_SHADERS_AGAIN),
+        Recompile::Partial => Some(SOME_SHADERS_AGAIN),
+        Recompile::None => None,
+    }
+}
 
 /// Under Play's bar, as "312 of 760 MB": the bytes that are there, in the unit of all of them.
 pub(crate) fn amount_of(done: u64, total: u64) -> String {
@@ -1626,11 +1647,11 @@ pub(crate) struct Known<'a> {
     pub(crate) report: Option<&'a hardware::Report>,
 }
 
-/// No host answered before the first byte of the first start.
+/// No host answered before the first byte of what this start still needs, the first one or not.
 #[cfg(any(target_os = "linux", windows))]
 fn offline(missing: u64) -> String {
     format!(
-        "You're offline. First launch needs a {} download.",
+        "You're offline. The game needs a {} download first.",
         size(missing, Round::Up)
     )
 }
@@ -1642,7 +1663,6 @@ fn offline(missing: u64) -> String {
 pub(crate) fn setup_error(error: &SetupError) -> String {
     match error {
         SetupError::Cancelled => STOPPED.to_owned(),
-        // PLACEHOLDER(copy): a setup refused while another operation uses the data folder.
         SetupError::Busy => "Couldn't get the game ready: another operation is using the data \
                              folder. Try again when it finishes."
             .to_owned(),
@@ -1662,7 +1682,6 @@ pub(crate) fn setup_error(error: &SetupError) -> String {
 /// A file of the setup stayed open in another program past the wait.
 #[cfg(any(target_os = "linux", windows))]
 fn setup_in_use() -> String {
-    // PLACEHOLDER(copy): the setup stopped because a file is in use.
     "A file is still in use. Close what's using it, then try again.".to_owned()
 }
 
@@ -1671,7 +1690,7 @@ fn setup_in_use() -> String {
 #[cfg(target_os = "linux")]
 pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
     match error {
-        // PLACEHOLDER(copy): nothing was chosen on the way to a start.
+        // Nothing was chosen on the way to a start, as `mod_error` would say.
         SetupError::Mods(crate::engine::mods::Error::Changed) => {
             "The mod files changed just now. Press Play again.".to_owned()
         }
@@ -1683,15 +1702,15 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
             version,
             source,
         } => fetch_error(*part, version, source),
-        SetupError::ProtonGone { path } | SetupError::OtherRuntime { proton: path, .. } => {
-            refused_proton(
-                error,
-                &path
-                    .file_name()
-                    .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy()),
-            )
-            .unwrap_or_else(|| FAULT.to_owned())
-        }
+        SetupError::ProtonGone { path }
+        | SetupError::OtherRuntime { proton: path, .. }
+        | SetupError::Colon { path } => refused_proton(
+            error,
+            &path
+                .file_name()
+                .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy()),
+        )
+        .unwrap_or_else(|| FAULT.to_owned()),
         SetupError::ProtonFailed { .. } => "Proton didn't start. Open Logs to see why, or pick a \
                                             different Proton in Settings."
             .to_owned(),
@@ -1704,24 +1723,42 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
     }
 }
 
+/// The save set every build plays that has none of its own.
+pub(crate) const SHARED_SAVES: &str = "Shared saves";
+/// A backup worked.
+pub(crate) const SAVES_BACKED_UP: &str = "Saves backed up.";
+/// A restore worked.
+pub(crate) const SAVES_RESTORED: &str = "Saves restored.";
+/// A save set took the place of the saves in use.
+pub(crate) const SAVES_USED: &str = "Save set in use.";
+
+/// Whether the sentence on Saves says that an act worked.
+pub(crate) fn is_saves_done(sentence: &str) -> bool {
+    matches!(sentence, SAVES_BACKED_UP | SAVES_RESTORED | SAVES_USED)
+}
+
+/// Where a mod comes from, on its badge: a mod SixStar's list names.
+pub(crate) const MOD_CURATED: &str = "Curated";
+/// One the person added.
+#[cfg(target_os = "linux")]
+pub(crate) const MOD_LOCAL: &str = "Local";
+/// One the list named when it was installed, and names no longer.
+pub(crate) const MOD_DELISTED: &str = "Previously listed";
+
 /// The sentence for a mod path typed without the full path it needs.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): the typed mod path needs to start with a full path.
 pub(crate) const MOD_FULL_PATH: &str = "The mod path needs a full path, starting with /.";
 
 /// The sentence for a typed mod file that is not there.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): the typed mod file does not exist.
 pub(crate) const MOD_FILE_MISSING: &str = "File not found.";
 
 /// The sentence for a typed mod folder that is not there.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): the typed mod folder does not exist.
 pub(crate) const MOD_FOLDER_MISSING: &str = "Folder not found.";
 
 /// The sentence for a mod path of the other kind than the choice asked for.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): FILE got a folder, or FOLDER got a file.
 pub(crate) fn mod_wrong_kind(folder: bool) -> String {
     if folder {
         "Choose a folder with a .dll or .asi file inside, not a file.".to_owned()
@@ -1730,7 +1767,7 @@ pub(crate) fn mod_wrong_kind(folder: bool) -> String {
     }
 }
 
-// PLACEHOLDER(copy): each refusal belongs to the mod that caused it.
+/// Why a mod was refused, on the card of the mod that caused it.
 #[cfg(target_os = "linux")]
 pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
     use crate::engine::mods::Error;
@@ -1751,7 +1788,7 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
         }
         Error::Limit => "This mod exceeds the size or file limit. Choose a smaller package.",
         Error::Package | Error::Download(FetchError::Archive { .. }) => {
-            "The mod package is incomplete or unsafe."
+            "The mod package is incomplete or unsafe. Try another copy."
         }
         Error::Store => {
             "Your list of mods is damaged. Delete the folder tools/.mods in your data folder to \
@@ -1990,13 +2027,10 @@ pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_
             );
             in_the_way(common.as_deref().unwrap_or(known.data_folder), known.home)
         }
-        // PLACEHOLDER(copy): the line when the data folder and the game's files are on different
-        // drives.
         JoinError::CrossDrive { .. } => "SixStar's data folder is on another \
                                          drive than the game's files. Move the data folder to \
                                          the game's drive in Storage, or turn on Developer Mode."
             .to_owned(),
-        // PLACEHOLDER(copy): the line when Windows won't let SixStar link the game's files.
         JoinError::Symlink(_) => "Windows won't let SixStar link the game's \
                                   files without Developer Mode or administrator rights. Turn on \
                                   Developer Mode, then press Play."
@@ -2087,8 +2121,30 @@ pub(crate) fn plan_error(error: &launch::PlanError, known: &Known<'_>) -> String
         launch::PlanError::Refused(refused) => {
             stop(&Stop::Refused(refused.clone()), Which::Folder).unwrap_or_else(|| FAULT.to_owned())
         }
-        launch::PlanError::NotUnicode { .. } | launch::PlanError::Colon { .. } => FAULT.to_owned(),
+        launch::PlanError::Colon { path } if is_extra(path, known.extra) => {
+            colon_folder(path, None)
+        }
+        launch::PlanError::Colon { path } => stop(
+            &Stop::Refused(crate::engine::find::Refused {
+                path: path.clone(),
+                character: Character::Colon,
+            }),
+            Which::Folder,
+        )
+        .unwrap_or_else(|| FAULT.to_owned()),
+        launch::PlanError::NotUnicode { .. } => FAULT.to_owned(),
     }
+}
+
+/// Whether `path` is an extra folder or the target a link at one leads to.
+#[cfg(target_os = "linux")]
+fn is_extra(path: &Path, extra: &[std::path::PathBuf]) -> bool {
+    extra.iter().any(|folder| {
+        path == folder
+            || path.starts_with(folder)
+            || std::fs::canonicalize(folder)
+                .is_ok_and(|real| path == real || path.starts_with(&real))
+    })
 }
 
 /// R15, B1 to B11 and A1 to A4 for a game that did not start.
@@ -2143,6 +2199,7 @@ fn sandbox_error(error: &sandbox::Error, known: &Known<'_>) -> String {
         {
             EXTRA_FOLDER_TO_FIX.to_owned()
         }
+        Error::Colon(path) => colon_folder(path, known.home),
         Error::Protected { folder, .. } if extra(folder) => EXTRA_FOLDER_TO_FIX.to_owned(),
         Error::Overlap { folder, other } if extra(folder) || extra(other) => {
             EXTRA_FOLDER_TO_FIX.to_owned()
@@ -2173,14 +2230,10 @@ fn sandbox_error(error: &sandbox::Error, known: &Known<'_>) -> String {
 #[cfg(target_os = "linux")]
 pub(crate) fn breach(breach: &sandbox::Breach) -> &'static str {
     match breach {
-        // PLACEHOLDER(copy): the line after a game stopped because a new device took a
-        // controller's place.
         sandbox::Breach::Taken { .. } => {
             "The game was stopped because a keyboard, mouse or other new device \
              took a controller's place."
         }
-        // PLACEHOLDER(copy): the line after a game stopped because its controllers could no
-        // longer be watched.
         sandbox::Breach::Lost => {
             "The game was stopped because its controllers could no longer be \
              watched."
@@ -2191,7 +2244,6 @@ pub(crate) fn breach(breach: &sandbox::Breach) -> &'static str {
 /// Beside Play while a game runs without the controllers plugged in, because they could not be
 /// watched.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): the line beside Play while the game runs without controllers.
 pub(crate) const PADS_UNWATCHED: &str =
     "The game started without controllers because they couldn't be watched.";
 
@@ -2218,7 +2270,6 @@ fn sound_error(error: &audio::Error) -> String {
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> String {
     match (error, maker) {
-        // PLACEHOLDER(copy): Play refused because the chosen build needs another maker's card.
         (
             setup::FilesError::BuildNotForCard {
                 name,
@@ -2226,7 +2277,6 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
             },
             _,
         ) => format!("{name} needs {}. Pick another build.", card_of_any(makers)),
-        // PLACEHOLDER(copy): Play refused because the chosen build isn't for this card's maker.
         (
             setup::FilesError::BuildNotForCard {
                 name,
@@ -2250,21 +2300,14 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
             },
             _,
         ) => build_not_installed(name),
-        // PLACEHOLDER(copy): Play refused because the chosen build's files are missing or changed.
         (setup::FilesError::BuildIncomplete { name }, _) => {
-            format!("{name}'s files are missing or changed. Install it again on the Builds page.")
+            format!("{name}'s files are missing or changed. Repair it on the Builds page.")
         }
         #[cfg(windows)]
         (setup::FilesError::InUse { id, name }, _) => {
             build_in_use(name.as_deref().unwrap_or(id.as_str()))
         }
-        // PLACEHOLDER(copy): Play refused because the chosen build is no longer offered.
-        (setup::FilesError::BuildNotInstalled { id, name: None }, _) => {
-            format!(
-                "{} is no longer offered. Pick another build.",
-                printable(id)
-            )
-        }
+        (setup::FilesError::BuildNotInstalled { id, name: None }, _) => build_no_longer_offered(id),
         _ => FAULT.to_owned(),
     }
 }
@@ -2285,10 +2328,18 @@ pub(crate) fn meaning(known: watch::Known) -> String {
     format!("larp says: {}", known.larp_words())
 }
 
-/// Beside the button that changes the one setting of this name, as Settings names it, and starts
-/// again.
-pub(crate) fn fix_changes(setting: &str) -> String {
-    format!("Changes {setting}.")
+/// Beside the button that gives one setting this value and starts again, both as the Graphics tab
+/// shows them.
+pub(crate) fn fix_changes(setting: &Setting) -> String {
+    let label = setting
+        .allowed()
+        .and_then(|allowed| allowed.f10.as_ref())
+        .map_or_else(|| setting.name(), |option| option.label);
+    let value = match setting.value() {
+        "default" => graphics_default_value(),
+        value => value,
+    };
+    format!("{label}: {value}")
 }
 
 /// R14, once the report of a crash is on the clipboard.
@@ -2379,7 +2430,6 @@ pub(crate) fn preset_gone(gone: &str, new: &str) -> String {
 }
 
 /// U19: the own preset named `gone` is no longer there, and `new` counts.
-// PLACEHOLDER(copy): why another preset was picked when the person's own preset is gone.
 pub(crate) fn own_preset_gone(gone: &str, new: &str) -> String {
     format!("{gone} is no longer available. {new} was picked for your card.")
 }
@@ -2405,7 +2455,6 @@ pub(crate) fn frames(frames: &preset::Frames) -> String {
         measured,
         ..
     } = frames;
-    // PLACEHOLDER(copy): the measured frames of the preset, on this card and on another one.
     if *measured {
         format!("{frames:.0} FPS average, measured on this card ({card}).")
     } else {
@@ -2427,24 +2476,22 @@ pub(crate) fn unusable_change(setting: &str) -> String {
     format!("Your change to {setting} isn't supported in this version.")
 }
 
-/// U1.
-pub(crate) const CHECKING_UPDATES: &str = "Checking for updates.";
 /// U6.
 pub(crate) const NEWER_SIXSTAR_NEEDED: &str =
     "Latest updates require a newer SixStar. Download it from the SixStar page.";
 /// U8.
 pub(crate) const UPDATES_DAMAGED: &str =
-    "Saved updates are damaged. Using the built-in ones. Press Check now to get fresh ones.";
+    "Saved updates are damaged. SixStar uses the built-in ones until you check again.";
 /// U10.
 pub(crate) const UNKNOWN_SETTINGS: &str = "Some new presets or fixes require a newer SixStar.";
 /// U23.
 pub(crate) const ANSWER_NOT_SAVED: &str = "Couldn't save your answer.";
 /// U14.
-const ALL_SHADERS_AGAIN: &str = "All shaders compile again on next launch (10-30min).";
+const ALL_SHADERS_AGAIN: &str = "All shaders compile again, for 10 to 30 minutes.";
 /// U14, for a part of them.
-const SOME_SHADERS_AGAIN: &str = "Some shaders compile again on next launch.";
+const SOME_SHADERS_AGAIN: &str = "Some shaders compile again.";
 /// U13, for a version larp calls a test build.
-const TEST_BUILD: &str = "larp marks it as a test build.";
+const TEST_BUILD: &str = "larp calls it a test build.";
 
 /// U9.
 pub(crate) fn no_updates_since(date: Date) -> String {
@@ -2470,18 +2517,12 @@ pub(crate) fn no_updates_since(date: Date) -> String {
             || format!("{year}-{month:02}-{day:02}"),
             |month| format!("{day} {month} {year}"),
         );
-    format!("No updates received since {date}. Check your network, then press Check now.")
+    format!("No updates received since {date}. Check your network, then check again.")
 }
 
-/// How a check for updates ended, U2 to U7, U11 and U12. `waiting`: versions the person can take
-/// stand beside it, so not everything is up to date. `daily`: the next check comes by itself.
-/// `None` where those versions alone are the news.
-pub(crate) fn checked(
-    checked: &Checked,
-    waiting: bool,
-    daily: bool,
-    now: SystemTime,
-) -> Option<String> {
+/// What a check for updates brought beside the versions to take, or why it failed, U2 to U7, U11 and
+/// U12. `daily`: the next check comes by itself. `None` where there is nothing to say.
+pub(crate) fn checked(checked: &Checked, daily: bool) -> Option<String> {
     let retrying = |sentence: &str| {
         if daily {
             format!("{sentence} Retrying tomorrow.")
@@ -2491,30 +2532,17 @@ pub(crate) fn checked(
     };
     Some(match checked {
         Checked::New(news) => {
-            let presets = news.presets.then(|| "new presets".to_owned());
-            let fixes = match news.fixes {
-                0 => None,
-                1 => Some("1 crash fix".to_owned()),
-                count => Some(format!("{count} crash fixes")),
+            let what = match (news.presets, news.fixes) {
+                (false, 0) => return None,
+                (true, 0) => "new presets".to_owned(),
+                (false, 1) => "1 new crash fix".to_owned(),
+                (false, count) => format!("{count} new crash fixes"),
+                (true, 1) => "new presets and 1 crash fix".to_owned(),
+                (true, count) => format!("new presets and {count} crash fixes"),
             };
-            // PLACEHOLDER(copy): what a newer list brought, in U2.
-            let what: Vec<String> = presets.into_iter().chain(fixes).collect();
-            let what = match (what.as_slice(), waiting) {
-                ([], true) => return None,
-                ([], false) => "the update list".to_owned(),
-                (what, _) => what.join(", "),
-            };
-            format!("Updated today: {what}! Applies from the next launch.")
+            format!("From the next start: {what}.")
         }
-        Checked::UpToDate { at } => {
-            let when = ago(*at, now).to_lowercase();
-            if waiting {
-                // PLACEHOLDER(copy): nothing newer was found while a version waits to be taken.
-                format!("Last checked {when}.")
-            } else {
-                format!("You're all up to date. Last checked {when}.")
-            }
-        }
+        Checked::UpToDate { .. } => return None,
         Checked::Refused(refusals) => {
             let one = |is: fn(&Refused) -> bool| refusals.iter().any(|refusal| is(&refusal.why));
             if one(|why| matches!(why, Refused::NewerFormat { .. })) {
@@ -2537,7 +2565,6 @@ pub(crate) fn checked(
             }) {
                 "The update list has an invalid signature and was ignored.".to_owned()
             } else {
-                // PLACEHOLDER(copy): U5 with the daily check off, as U11 has it.
                 retrying("Can't read the update list.")
             }
         }
@@ -2554,75 +2581,70 @@ pub(crate) fn offered(what: Offered) -> &'static str {
     }
 }
 
-/// U13.
-pub(crate) fn offer(what: Offered, version: &str) -> String {
-    format!(
-        "A new version of {} is available ({version})! Install update?",
-        offered(what)
-    )
-}
-
-/// U14 and what larp calls a test build, under U13.
+/// U14 and what larp calls a test build, under the row of the offer.
 pub(crate) fn offer_notes(shaders: Recompile, test_build: bool) -> String {
-    let shaders = match shaders {
-        Recompile::Full => Some(ALL_SHADERS_AGAIN),
-        Recompile::Partial => Some(SOME_SHADERS_AGAIN),
-        Recompile::None => None,
-    };
-    [test_build.then_some(TEST_BUILD), shaders]
+    [test_build.then_some(TEST_BUILD), shaders_again(shaders)]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-// PLACEHOLDER(copy): under an offer the person took while the game runs.
+/// Under an offer the person took while the game runs, where SixStar itself installs it then: the
+/// larp of a repository link. What Play installs says [`COMES_WITH_PLAY`].
 pub(crate) const OFFER_WAITS: &str = "Installs after the game ends.";
 
 /// Beside Play once an offer is taken: Play brings it.
 pub(crate) fn offer_taken(what: Offered, version: &str) -> String {
-    // PLACEHOLDER(copy): what Play installs next.
     format!("Press Play to install {} {version}.", offered(what))
 }
 
-/// What a screen reader calls the button of an offer.
-pub(crate) fn install_name(what: Offered, version: &str) -> String {
-    // PLACEHOLDER(copy): the name of an offer's button.
-    format!("Install {} {version}", offered(what))
+/// What a screen reader calls the button that brings `name` up to `version`.
+pub(crate) fn update_name(name: &str, version: &str) -> String {
+    format!("Update {name} to {version}")
 }
 
-/// U15.
-pub(crate) fn new_launcher(version: &str, news: &str) -> String {
-    if news.is_empty() {
-        format!("A new version of SixStar is available ({version})!")
-    } else {
-        format!("A new version of SixStar is available ({version})! {news}")
-    }
+/// What a screen reader calls the button that stops the download of `name`.
+pub(crate) fn cancel_name(name: &str) -> String {
+    format!("Cancel the download of {name}")
 }
 
-/// U15-download with its size.
-pub(crate) fn download(bytes: u64) -> String {
-    // PLACEHOLDER(copy): the button that downloads the newer launcher, naming the download.
-    format!("DOWNLOAD {}", size_of_download(bytes))
+/// How long ago the hosts last answered a check, beside the button that asks them.
+pub(crate) fn checked_ago(at: SystemTime, now: SystemTime) -> String {
+    format!("Checked {}", ago(at, now).to_lowercase())
 }
 
-// PLACEHOLDER(copy): what a screen reader calls the two buttons of the newer launcher.
-pub(crate) const DOWNLOAD_NAME: &str = "Download the new SixStar";
-pub(crate) const CANCEL_DOWNLOAD_NAME: &str = "Cancel the download";
+/// Under a version whose files are not as they were installed: the button beside it brings them
+/// again.
+pub(crate) const FILES_DAMAGED: &str = "Files are missing or changed.";
 
-/// U21: a file replaced the running launcher.
-pub(crate) fn updated(version: &str) -> String {
-    format!("SixStar updated to {version} successfully! Relaunch to use the new version.")
+/// The same of the larp of a repository link while its repository has not offered it again: a check
+/// brings the button.
+pub(crate) const LARP_DAMAGED: &str =
+    "Files are missing or changed. Check for updates to repair them.";
+
+/// Under a version whose maker put another file in its place.
+pub(crate) const FILE_CHANGED: &str = "Its maker changed the file of this version.";
+
+/// Under a version the person took: its files are not here yet.
+pub(crate) const COMES_WITH_PLAY: &str = "Installs with the next Play.";
+
+/// Beside a Proton of the person's own: the newer one that SixStar tested.
+pub(crate) fn other_proton(version: &str) -> String {
+    format!("SixStar tested {version}.")
 }
+
+/// U21, under the version: a file replaced the running launcher's.
+pub(crate) const REPLACED: &str = "Installed.";
 
 /// U21: the button of the updated notice; buttons stand in capitals.
 pub(crate) const RELAUNCH: &str = "RELAUNCH";
 
-// PLACEHOLDER(copy): what a screen reader calls the Relaunch button.
+/// What a screen reader calls it.
 pub(crate) const RELAUNCH_NAME: &str = "Relaunch SixStar";
 
-// PLACEHOLDER(copy): the line of a package install's newer version notice, naming the package
-// manager or, where none is known, "your package manager".
+/// What brings a package install its newer version: the package manager, by name where one is
+/// known.
 pub(crate) fn package_update(manager: Option<PackageManager>) -> String {
     match manager {
         Some(manager) => format!("Update it with {}.", manager.name()),
@@ -2632,7 +2654,6 @@ pub(crate) fn package_update(manager: Option<PackageManager>) -> String {
 
 /// Why Relaunch waits, beside its dimmed button.
 pub(crate) fn relaunch_waits(what: RelaunchWait) -> String {
-    // PLACEHOLDER(copy): the line beside the dimmed Relaunch button, naming what it waits for.
     match what {
         RelaunchWait::GameRuns => "Relaunch waits while the game runs.".to_owned(),
         RelaunchWait::GameGettingReady => "Relaunch waits while the game gets ready.".to_owned(),
@@ -2677,291 +2698,174 @@ pub(crate) struct Failure {
     pub(crate) retry: bool,
 }
 
-// PLACEHOLDER(copy): a replacement failed and the list in use names no newer SixStar for this
-// system any more, so there is nothing to try again.
-pub(crate) const OFFER_GONE: &str =
-    "This update isn't offered any more; your old SixStar is still here.";
+/// The row's state once a replacement failed, in the place of the version's news: the old launcher
+/// is still the one at the path. The sentence of the failure says only why.
+pub(crate) const NOT_REPLACED: &str = "Update not installed.";
 
-// PLACEHOLDER(copy): Relaunch would close the window over a change that could not be saved.
+/// A replacement failed and the list in use names no newer SixStar for this system any more, so
+/// there is nothing to try again.
+pub(crate) const OFFER_GONE: &str = "This update is no longer offered.";
+
+/// Relaunch would close the window over a change that could not be saved.
 pub(crate) const RELAUNCH_UNSAVED: &str = "Your last change isn't saved, and Relaunch would lose it. Check the settings folder and try Relaunch again.";
 
-/// U21: every way a replacement fails, in a sentence that says the old SixStar is still here and
-/// what the person can do. `None` for a download the person cancelled, which shows no error, and
-/// for the listed update another launcher already put at the path, which the window starts with
-/// Relaunch.
+/// The bytes of the new launcher are not the listed ones.
+const UPDATE_DAMAGED: &str = "The download was damaged. Try again.";
+/// Another window downloads or replaces the launcher, or this one still removes the last backup.
+const UPDATE_BUSY: &str = "Another SixStar update is still running. Try again in a moment.";
+/// The file at SixStar's path is no longer this program.
+const LAUNCHER_MOVED: &str =
+    "The SixStar file was moved or replaced. Close this window and start SixStar again.";
+/// The system refused a step for a reason that only the log names.
+const REPLACE_FAILED: &str = "SixStar couldn't replace its own file. Try again, or download the \
+                              new version from the SixStar page.";
+/// Another program holds the downloaded launcher open past the wait.
+const LAUNCHER_FILE_OPEN: &str =
+    "The new SixStar's file is still open in another program. Close it and try again.";
+
+/// U21: what stands in the way of a replacement and what the person can do; the exact cause goes to
+/// the log. `None` for a download the person cancelled, which shows no error, and for the listed
+/// update another launcher already put at the path, which the window starts with Relaunch.
 pub(crate) fn replace_error(error: &ReplaceError, home: Option<&Path>) -> Option<Failure> {
-    let says = |sentence: String, retry: bool| Some(Failure { sentence, retry });
-    match error {
-        ReplaceError::OfferChanged => says(
-            // PLACEHOLDER(copy): the offer on screen changed before the click was taken; the new
-            // one stands over this line.
-            "The update changed before your click; nothing was downloaded. The new version is above."
+    let (sentence, retry) = match error {
+        // The listed update already lies at the path, put there by another launcher: the window
+        // starts it with Relaunch instead of showing a failure.
+        ReplaceError::AlreadyReplaced { .. } => return None,
+        ReplaceError::Download(error) => (replace_download(error, home)?, true),
+        ReplaceError::NotReplaceable { installation } => not_replaceable(installation, home),
+        ReplaceError::OfferChanged => (
+            "The update changed just now. Check the new version, then try again.".to_owned(),
+            true,
+        ),
+        ReplaceError::UnderWay => (UPDATE_BUSY.to_owned(), true),
+        ReplaceError::PendingElsewhere { path } => (
+            format!(
+                "Another SixStar at {} has an update waiting. Start that one once, then try again.",
+                shown_path(path, home)
+            ),
+            true,
+        ),
+        ReplaceError::RecordUnreadable { newer: true, .. } => (
+            "A newer SixStar has an update waiting. Start that one once, then try again."
                 .to_owned(),
-            true,
-        ),
-        ReplaceError::NotReplaceable { installation } => match installation {
-            Installation::Unclear {
-                reason: Unclear::NotWritable,
-                ..
-            } => says(
-                // PLACEHOLDER(copy): the SixStar folder cannot be written to.
-                "The SixStar folder can't be written; your old SixStar is still here. Check its permissions and try again.".to_owned(),
-                true,
-            ),
-            Installation::Unclear {
-                reason: Unclear::Linked,
-                ..
-            } => says(
-                // PLACEHOLDER(copy): this SixStar file has more than one hard link.
-                "Another file is linked to this SixStar; it can't replace itself here. Remove the link and try again.".to_owned(),
-                true,
-            ),
-            Installation::Package { manager, .. } => says(
-                // PLACEHOLDER(copy): SixStar is managed by a package manager, or its file belongs to
-                // another account.
-                match manager {
-                    Some(manager) => format!(
-                        "Your old SixStar is still here, and {manager} updates it. Update it with {manager} instead.",
-                        manager = manager.name()
-                    ),
-                    None => "Your old SixStar is still here, and it can't replace its own file. Update it the way it was installed.".to_owned(),
-                },
-                false,
-            ),
-            Installation::Development { .. } => says(
-                // PLACEHOLDER(copy): a development build does not update itself.
-                "This SixStar is a development build; it doesn't replace itself. Run a release build instead.".to_owned(),
-                false,
-            ),
-            Installation::Unclear {
-                reason: Unclear::Bundle,
-                ..
-            } => says(
-                // PLACEHOLDER(copy): SixStar lies inside an app bundle.
-                "This SixStar is inside an app bundle; it can't replace itself. Download the new version from the SixStar page.".to_owned(),
-                false,
-            ),
-            Installation::Unclear {
-                reason: Unclear::PathChanged,
-                ..
-            } => says(
-                // PLACEHOLDER(copy): the file at SixStar's path is no longer this program.
-                "The SixStar file was moved or replaced; your old SixStar is still here in this window. Close this window and start SixStar again.".to_owned(),
-                false,
-            ),
-            Installation::Replaceable { .. } => says(
-                // PLACEHOLDER(copy): its installation could not be told just now.
-                "The update isn't possible just now; your old SixStar is still here. Try again.".to_owned(),
-                true,
-            ),
-        },
-        ReplaceError::UnderWay => says(
-            // PLACEHOLDER(copy): another replacement holds the lock, or this window still removes the
-            // backup of the last one.
-            "Another SixStar update is still finishing; your old SixStar is still here. Try again in a moment.".to_owned(),
-            true,
-        ),
-        ReplaceError::Lock { path, .. } => says(
-            // PLACEHOLDER(copy): the update lock file could not be opened.
-            format!(
-                "The update lock at {} can't be opened; your old SixStar is still here. Check the settings folder and try again.",
-                shown_path(path, home)
-            ),
-            true,
-        ),
-        ReplaceError::PendingElsewhere { path } => says(
-            // PLACEHOLDER(copy): another copy of SixStar has a pending update.
-            format!(
-                "Another SixStar at {} has an update waiting. Start it once, then try again; this one is unchanged.",
-                shown_path(path, home)
-            ),
-            true,
-        ),
-        ReplaceError::RecordUnreadable { newer: true, .. } => says(
-            // PLACEHOLDER(copy): a newer SixStar wrote the update record.
-            "The saved update record is from a newer SixStar this one can't read. Start the newer SixStar and try again; your old SixStar is still here.".to_owned(),
             true,
         ),
         ReplaceError::RecordUnreadable {
             newer: false, path, ..
-        } => says(
-            // PLACEHOLDER(copy): the update record is damaged or cannot be opened.
+        } => (
             format!(
-                "The update record at {} can't be read; your old SixStar is still here. Delete that file and try again.",
+                "{} can't be read. Delete it and try again.",
                 shown_path(path, home)
             ),
             true,
         ),
-        ReplaceError::Read { .. } => says(
-            // PLACEHOLDER(copy): SixStar's own file could not be read.
-            "This SixStar file can't be read; your old SixStar is still here. Try again; if it keeps failing, download the new version from the SixStar page.".to_owned(),
+        ReplaceError::TemporaryTaken { path } => (
+            format!(
+                "{} is in the way. Move it and try again.",
+                shown_path(path, home)
+            ),
             true,
         ),
-        ReplaceError::PathChanged { .. } => says(
-            // PLACEHOLDER(copy): the file at SixStar's path changed while updating.
-            "The SixStar file was moved or replaced while updating; the update stopped. This window still works; close this window and start SixStar again.".to_owned(),
-            false,
-        ),
-        // The listed update already lies at the path, put there by another launcher: the window
-        // starts it with Relaunch instead of showing a failure.
-        ReplaceError::AlreadyReplaced { .. } => None,
-        ReplaceError::Displaced { path, kept, .. } => says(
-            // PLACEHOLDER(copy): Windows: the old file was moved aside and could not be moved back.
+        ReplaceError::Lock { path, .. } => (unwritable(path.parent().unwrap_or(path), home), true),
+        ReplaceError::NotWritable { path } => (unwritable(path, home), true),
+        ReplaceError::DiskFull { path } => (no_space(path, home), true),
+        ReplaceError::WrongBytes { .. } | ReplaceError::TemporaryChanged { .. } => {
+            (UPDATE_DAMAGED.to_owned(), true)
+        }
+        ReplaceError::Read { .. } | ReplaceError::Io { .. } => (REPLACE_FAILED.to_owned(), true),
+        ReplaceError::PathChanged { .. } => (LAUNCHER_MOVED.to_owned(), false),
+        // Windows: the old file was moved aside and could not be moved back. Without both names the
+        // person could not start SixStar again.
+        ReplaceError::Displaced { path, kept, .. } => (
             format!(
                 "The new version can't be put in place, and your old SixStar is now at {}. This window still works; rename that file to {} before you close it.",
                 shown_path(kept, home),
-                shown_path(Path::new(path.file_name().unwrap_or(path.as_os_str())), None)
+                shown_path(
+                    Path::new(path.file_name().unwrap_or(path.as_os_str())),
+                    None
+                )
             ),
             false,
         ),
-        ReplaceError::TemporaryTaken { path } => says(
-            // PLACEHOLDER(copy): a foreign file sits at the new version's temporary name.
-            format!(
-                "Another file is in the way at {}; your old SixStar is still here. Move it and try again.",
-                shown_path(path, home)
+    };
+    Some(Failure { sentence, retry })
+}
+
+/// Why this copy of SixStar cannot replace itself and what to use instead, and whether trying again
+/// can help.
+fn not_replaceable(installation: &Installation, home: Option<&Path>) -> (String, bool) {
+    match installation {
+        Installation::Package { manager, .. } => (package_update(*manager), false),
+        Installation::Development { .. } => (
+            "This is a development build. Use a release build instead.".to_owned(),
+            false,
+        ),
+        // It became replaceable since.
+        Installation::Replaceable { .. } => (REPLACE_FAILED.to_owned(), true),
+        Installation::Unclear { path, reason } => match reason {
+            Unclear::PathChanged => (LAUNCHER_MOVED.to_owned(), false),
+            Unclear::Linked => (
+                "Another file is linked to this SixStar. Remove the link and try again.".to_owned(),
+                true,
             ),
-            true,
-        ),
-        ReplaceError::TemporaryChanged { .. } => says(
-            // PLACEHOLDER(copy): the new file changed before it could replace SixStar.
-            "The new version changed before it could replace SixStar; your old SixStar is still here. Try again.".to_owned(),
-            true,
-        ),
-        ReplaceError::DiskFull { path } => says(
-            // PLACEHOLDER(copy): the drive of SixStar's own folder or of the settings folder is full
-            // while replacing SixStar.
-            format!(
-                "There's no space left for {}; your old SixStar is still here. Free some space and try again.",
-                shown_path(path, home)
+            Unclear::Bundle => (
+                "SixStar can't replace itself inside an app bundle. Download the new version from \
+                 the SixStar page."
+                    .to_owned(),
+                false,
             ),
-            true,
-        ),
-        ReplaceError::NotWritable { path } => says(
-            // PLACEHOLDER(copy): a file of the replacement, beside SixStar or in the settings folder,
-            // could not be written.
-            format!(
-                "{} can't be written; your old SixStar is still here. Check the folder's permissions and try again.",
-                shown_path(path, home)
-            ),
-            true,
-        ),
-        ReplaceError::WrongBytes { .. } => says(
-            // PLACEHOLDER(copy): the new file does not match the signed list.
-            "The new version didn't match the signed list; your old SixStar is still here. Try again.".to_owned(),
-            true,
-        ),
-        ReplaceError::Download(launcher) => replace_download(launcher, home),
-        ReplaceError::Io { step, .. } => says(
-            // PLACEHOLDER(copy): the step of the replacement that could not finish.
-            match step {
-                ReplaceStep::Offer => {
-                    "The update check failed; your old SixStar is still here. Try again."
-                }
-                ReplaceStep::Lock => {
-                    "Getting ready to update failed; your old SixStar is still here. Try again."
-                }
-                ReplaceStep::Download => {
-                    "The download didn't finish; your old SixStar is still here. Try again."
-                }
-                ReplaceStep::Record => {
-                    "The update's progress can't be saved; your old SixStar is still here. Try again."
-                }
-                ReplaceStep::Temporary => {
-                    "The new version can't be written; your old SixStar is still here. Try again."
-                }
-                ReplaceStep::Backup => {
-                    "A copy of the old SixStar can't be kept; nothing changed. Free some space and try again."
-                }
-                ReplaceStep::Swap => {
-                    "The new version can't be put in place; your old SixStar is still here. Try again; if it keeps failing, download the new version from the SixStar page."
-                }
-            }
-            .to_owned(),
-            true,
-        ),
+            Unclear::NotWritable => (unwritable(path.parent().unwrap_or(path), home), true),
+        },
     }
 }
 
 /// Why the download inside a replacement did not come; `None` for one the person cancelled.
-fn replace_download(error: &LauncherError, home: Option<&Path>) -> Option<Failure> {
-    let says = |sentence: String, retry: bool| Some(Failure { sentence, retry });
-    match error {
-        LauncherError::NoFile => says(
-            // PLACEHOLDER(copy): the list names no launcher file for this system.
-            "The list names no download for this system; your old SixStar is still here. Check for updates again.".to_owned(),
-            true,
-        ),
-        LauncherError::Damaged { .. } => says(
-            // PLACEHOLDER(copy): the downloaded launcher's bytes did not match the signed list.
-            "The downloaded SixStar was damaged and deleted; your old SixStar is still here. Try again.".to_owned(),
-            true,
-        ),
-        LauncherError::Place { path, .. } => {
-            let folder = path.parent().unwrap_or(path);
-            says(
-                // PLACEHOLDER(copy): the new version could not be placed in the data folder.
-                format!(
-                    "The new version can't be saved to {}; your old SixStar is still here. Check the folder and try again.",
-                    shown_path(folder, home)
-                ),
-                true,
-            )
-        }
+fn replace_download(error: &LauncherError, home: Option<&Path>) -> Option<String> {
+    Some(match error {
+        LauncherError::NoFile => NO_LAUNCHER_FILE.to_owned(),
+        LauncherError::Damaged { .. } => UPDATE_DAMAGED.to_owned(),
+        LauncherError::Place { path, .. } => unwritable(path.parent().unwrap_or(path), home),
         LauncherError::Fetch { source, .. } => match source {
-            FetchError::Cancelled => None,
-            FetchError::NoConnection { address, .. } | FetchError::Status { address, .. } => {
-                says(
-                    // PLACEHOLDER(copy): the update host could not be reached during a replacement.
-                    host_of(address).map_or_else(
-                        || "The update server didn't answer; your old SixStar is still here. Check your network and try again.".to_owned(),
-                        |host| format!(
-                            "{host} is unreachable; your old SixStar is still here. Check your network and try again."
-                        ),
-                    ),
-                    true,
-                )
+            FetchError::Cancelled => return None,
+            FetchError::NoConnection { address, .. } => host_of(address).map_or_else(
+                || "The update server is unreachable. Check your network.".to_owned(),
+                |host| format!("{host} is unreachable. Check your network."),
+            ),
+            FetchError::Status { address, .. } => host_of(address).map_or_else(
+                || "The update server didn't answer properly. Try again later.".to_owned(),
+                |host| format!("{host} didn't answer properly. Try again later."),
+            ),
+            FetchError::Cut { .. } => "The download broke off. Try again.".to_owned(),
+            FetchError::Busy { .. } => UPDATE_BUSY.to_owned(),
+            FetchError::NoSpace { path, .. } | FetchError::DiskFull { path } => {
+                no_space(path, home)
             }
-            FetchError::Cut { .. } => says(
-                // PLACEHOLDER(copy): the download of the new version broke off.
-                "The download broke off; your old SixStar is still here. Try again.".to_owned(),
-                true,
-            ),
-            FetchError::Busy { .. } => says(
-                // PLACEHOLDER(copy): another SixStar is getting the same download file.
-                "Another SixStar is downloading the new version; your old SixStar is still here. Try again when it finishes.".to_owned(),
-                true,
-            ),
-            FetchError::NoSpace { path, .. } | FetchError::DiskFull { path } => says(
-                // PLACEHOLDER(copy): the data folder's drive is full while downloading the new
-                // version.
-                format!(
-                    "There's no space left for {}; your old SixStar is still here. Free some space and try again.",
-                    shown_path(path, home)
-                ),
-                true,
-            ),
-            FetchError::File { .. } => says(
-                // PLACEHOLDER(copy): the new version could not be written into the data folder.
-                "The new version can't be written; your old SixStar is still here. Check the data folder and try again.".to_owned(),
-                true,
-            ),
-            FetchError::InUse { .. } => says(
-                // PLACEHOLDER(copy): a file of the new version is still open in another program.
-                "The new version's file is still open in another program; your old SixStar is still here. Close it and try again.".to_owned(),
-                true,
-            ),
+            FetchError::File { path, .. } => unwritable(path, home),
+            FetchError::InUse { .. } => LAUNCHER_FILE_OPEN.to_owned(),
             FetchError::WrongSize { .. }
             | FetchError::WrongSha256 { .. }
-            | FetchError::Archive { .. }
-            | FetchError::NotHttps { .. }
+            | FetchError::Archive { .. } => UPDATE_DAMAGED.to_owned(),
+            FetchError::NotHttps { .. }
             | FetchError::BadName { .. }
-            | FetchError::NoAddress { .. } => says(
-                // PLACEHOLDER(copy): the download of the new version ended wrongly.
-                "The download didn't finish; your old SixStar is still here. Try again.".to_owned(),
-                true,
-            ),
+            | FetchError::NoAddress { .. } => REPLACE_FAILED.to_owned(),
         },
-    }
+    })
+}
+
+/// A file or folder of a replacement that cannot be written.
+fn unwritable(path: &Path, home: Option<&Path>) -> String {
+    format!(
+        "Can't write to {}. Check the folder's permissions and try again.",
+        shown_path(path, home)
+    )
+}
+
+/// A file or folder of a replacement whose drive is full.
+fn no_space(path: &Path, home: Option<&Path>) -> String {
+    format!(
+        "Not enough space at {}. Free up space and try again.",
+        shown_path(path, home)
+    )
 }
 
 /// U21: every way Relaunch fails to start the new file, saying what stays and what the person can
@@ -2969,18 +2873,15 @@ fn replace_download(error: &LauncherError, home: Option<&Path>) -> Option<Failur
 pub(crate) fn relaunch_error(error: &RelaunchError, home: Option<&Path>) -> Failure {
     match error {
         RelaunchError::NoRecord => Failure {
-            // PLACEHOLDER(copy): no update record waits to be started.
             sentence: "The update is no longer waiting to start; this window stays open. Close it and open SixStar yourself.".to_owned(),
             retry: false,
         },
         RelaunchError::RecordUnreadable { .. } => Failure {
-            // PLACEHOLDER(copy): the update record cannot be read at Relaunch.
             sentence: "The update record can't be read; the new version wasn't started. This window still works; close it and open SixStar yourself.".to_owned(),
             retry: false,
         },
         RelaunchError::Changed { path } => Failure {
-            // PLACEHOLDER(copy): the file at the recorded path is not the update that was put
-            // there. Another window's newer update is fine to start; any other file is not.
+            // Another window's newer update is fine to start; any other file is not.
             sentence: format!(
                 "The file at {} isn't the update SixStar put there; it wasn't started. This window still works. If another SixStar window updated it, start SixStar again; otherwise put the update file back.",
                 shown_path(path, home)
@@ -2988,8 +2889,7 @@ pub(crate) fn relaunch_error(error: &RelaunchError, home: Option<&Path>) -> Fail
             retry: true,
         },
         RelaunchError::Missing { path } => Failure {
-            // PLACEHOLDER(copy): nothing lies at the recorded path any more, as when the drive was
-            // unplugged.
+            // As when the drive was unplugged.
             sentence: format!(
                 "The new SixStar isn't at {} any more; it wasn't started. This window still works; bring the file or its drive back and try Relaunch again.",
                 shown_path(path, home)
@@ -2997,7 +2897,6 @@ pub(crate) fn relaunch_error(error: &RelaunchError, home: Option<&Path>) -> Fail
             retry: true,
         },
         RelaunchError::Read { path, .. } => Failure {
-            // PLACEHOLDER(copy): the new version could not be read at Relaunch.
             sentence: format!(
                 "The new version at {} can't be read; it wasn't started. This window still works; check the file can be read and try Relaunch again.",
                 shown_path(path, home)
@@ -3005,7 +2904,6 @@ pub(crate) fn relaunch_error(error: &RelaunchError, home: Option<&Path>) -> Fail
             retry: true,
         },
         RelaunchError::Spawn { path, .. } => Failure {
-            // PLACEHOLDER(copy): the new version could not be started at Relaunch.
             sentence: format!(
                 "The new SixStar at {} can't start. This window still works; check the file can run, then try Relaunch again or start it yourself.",
                 shown_path(path, home)
@@ -3015,43 +2913,37 @@ pub(crate) fn relaunch_error(error: &RelaunchError, home: Option<&Path>) -> Fail
     }
 }
 
-/// The name of a part of Settings in its list.
-pub(crate) fn section(section: Section) -> &'static str {
-    match section {
+/// The name of a tab of Settings in their list; `None` for a group, which stands inside a tab under
+/// a heading of its own.
+pub(crate) fn tab(section: Section) -> Option<&'static str> {
+    Some(match section {
         Section::Graphics => "Graphics",
         Section::Proton => "Proton",
-        Section::Safety => "Safety",
         Section::Storage => "Storage",
-        Section::Folders => "Folders",
         Section::Updates => "Updates",
-        Section::Sources => "Sources",
         Section::Launcher => "Launcher",
-    }
+        Section::Safety | Section::Folders | Section::Sources => return None,
+    })
 }
 
 /// U16.
-pub(crate) fn getting_launcher(version: &str, percent: u8) -> String {
-    format!("Getting SixStar {version}: {percent}%.")
+pub(crate) fn getting_launcher(percent: u8) -> String {
+    format!("Downloading: {percent}%")
 }
 
 /// In place of the download's button while a clear holds the data folder.
-// PLACEHOLDER(copy): why the newer launcher cannot be downloaded during a clear.
-pub(crate) const LAUNCHER_WAITS: &str = "Clearing files. The download waits until it finishes.";
+pub(crate) const LAUNCHER_WAITS: &str = "The download waits until the files are cleared.";
 
 /// U17, as it stands while the new launcher is a file beside this one.
 pub(crate) fn launcher_saved(version: &str, folder: &Path, home: Option<&Path>) -> String {
-    // PLACEHOLDER(copy): the approved sentence for a launcher that replaces its own file does not
-    // hold for one that is only downloaded.
     format!(
         "SixStar {version} saved to {}. Close this window and start the shiny new file.",
         shown_path(folder, home)
     )
 }
 
-/// U21.
-pub(crate) fn no_launcher_file(version: &str) -> String {
-    format!("No SixStar {version} download for this system yet.")
-}
+/// U21, under the version.
+pub(crate) const NO_LAUNCHER_FILE: &str = "No download for this system yet.";
 
 /// U18, U21 and U22, or why the download did not come. `None` for one the person cancelled.
 pub(crate) fn launcher_error(error: &LauncherError, home: Option<&Path>) -> Option<String> {
@@ -3072,7 +2964,6 @@ pub(crate) fn launcher_error(error: &LauncherError, home: Option<&Path>) -> Opti
                     |host| format!("{host} is unreachable. Check your network."),
                 )
             }
-            // PLACEHOLDER(copy): the download of the newer launcher broke off.
             FetchError::Cut { .. } => {
                 format!("The SixStar {version} download was cut off. Try again.")
             }
@@ -3083,11 +2974,7 @@ pub(crate) fn launcher_error(error: &LauncherError, home: Option<&Path>) -> Opti
                 "The data folder's drive is full.".to_owned()
             }
             FetchError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
-            FetchError::InUse { .. } => {
-                // PLACEHOLDER(copy): a file of the new launcher is still open in another program.
-                "The new SixStar's file is still open in another program. Close it and try again."
-                    .to_owned()
-            }
+            FetchError::InUse { .. } => LAUNCHER_FILE_OPEN.to_owned(),
             FetchError::WrongSize { .. }
             | FetchError::WrongSha256 { .. }
             | FetchError::Archive { .. }
@@ -3117,7 +3004,6 @@ pub(crate) fn source(source: Source, preset: Option<&str>) -> String {
 }
 
 /// Why an own preset's name or operation was refused, beside the name field.
-// PLACEHOLDER(copy): each refusal of the Save as preset and Rename forms.
 pub(crate) fn preset_error(error: preset::PresetError) -> String {
     match error {
         preset::PresetError::EmptyName => "Enter a name for the preset.".to_owned(),
@@ -3136,7 +3022,6 @@ pub(crate) fn preset_error(error: preset::PresetError) -> String {
 }
 
 /// Where an exported settings file was saved, its folder with the home part shown as `~`.
-// PLACEHOLDER(copy): the line under the preset card after an export.
 pub(crate) fn export_saved(path: &Path, home: Option<&Path>) -> String {
     let folder = path
         .parent()
@@ -3146,7 +3031,6 @@ pub(crate) fn export_saved(path: &Path, home: Option<&Path>) -> String {
 }
 
 /// Why the exported settings file was not written.
-// PLACEHOLDER(copy): the line under the preset card when an export cannot be written.
 pub(crate) fn export_failed(error: &io::Error) -> String {
     match error.kind() {
         std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
@@ -3168,30 +3052,24 @@ pub(crate) enum ImportProblem {
     NotSettings,
 }
 
-// PLACEHOLDER(copy): the line under the preset card when an import file is refused.
+/// The same in the line under the preset card.
 pub(crate) fn import_failed(problem: ImportProblem) -> String {
     match problem {
-        ImportProblem::Unreadable => "Couldn't read that file. Nothing changed.".to_owned(),
-        ImportProblem::TooLarge => {
-            "That file is too large to be a settings file. Nothing changed.".to_owned()
-        }
-        ImportProblem::NotSettings => {
-            "That file isn't a settings file. Nothing changed.".to_owned()
-        }
+        ImportProblem::Unreadable => "Couldn't read that file.",
+        ImportProblem::TooLarge => "That file is too large to be a settings file.",
+        ImportProblem::NotSettings => "That file isn't a settings file.",
     }
+    .to_owned()
 }
 
-// PLACEHOLDER(copy): the reason after the count when an import skipped a name the Proton page's
-// switches own.
+/// Why an import skipped a name that the Proton page's switches own.
 const IMPORT_PROTON_SWITCHES: &str = "The Proton page sets HDR, ntsync and its other switches.";
 
-// PLACEHOLDER(copy): the line when a settings file held no setting the launcher takes, only names
-// it knew and left out.
+/// For a settings file that held only names the launcher leaves out, or none.
 const NOTHING_IMPORTED: &str = "Nothing was imported.";
 
-/// The line under the preset card after an import. `proton_switches` says a skipped name is one
-/// the Proton page's switches own.
-// PLACEHOLDER(copy): the line under the preset card after an import.
+/// The line under the preset after an import. `proton_switches` says a skipped name is one the
+/// Proton page's switches own.
 pub(crate) fn import_done(
     imported: usize,
     skipped: usize,
@@ -3207,12 +3085,8 @@ pub(crate) fn import_done(
     };
     let custom = if custom == 0 {
         String::new()
-    } else if custom == 1 {
-        // PLACEHOLDER(copy): the line after an import, for the one setting the page doesn't know.
-        " 1 of them isn't on this page and stands under YOUR OWN SETTINGS.".to_owned()
     } else {
-        // PLACEHOLDER(copy): the line after an import, for the settings the page doesn't know.
-        format!(" {custom} of them aren't on this page and stand under YOUR OWN SETTINGS.")
+        format!(" {custom} under {OWN_SETTINGS}, at the end.")
     };
     let reason = if proton_switches {
         format!(" {IMPORT_PROTON_SWITCHES}")
@@ -3227,7 +3101,7 @@ pub(crate) fn import_done(
         };
     }
     if skipped == 0 {
-        format!("Imported {}!{custom}", setting(imported))
+        format!("Imported {}.{custom}", setting(imported))
     } else if proton_switches {
         format!(
             "Imported {}. {} left out. {IMPORT_PROTON_SWITCHES}{custom}",
@@ -3244,7 +3118,6 @@ pub(crate) fn import_done(
 }
 
 /// Why keeping or going back did not work, in the changed-in-game question.
-// PLACEHOLDER(copy): the changed-in-game question when its answer could not be carried out.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn changes_error(error: &crate::engine::launch::graphics::Error) -> String {
     match error {
@@ -3258,25 +3131,19 @@ pub(crate) fn changes_error(error: &crate::engine::launch::graphics::Error) -> S
     }
 }
 
-/// The line beside Play when a start was refused because of the game's settings files.
-// PLACEHOLDER(copy): a start refused by a link or folder in the way of the game's settings files.
+/// The lines beside Play when a start was refused because of the game's settings files.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const GRAPHICS_IN_THE_WAY: &str = "A link or folder is in the way of the game's settings files. Move it out, then press Play again.";
-// PLACEHOLDER(copy): a start refused because a game's settings file is too large to read.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const GRAPHICS_TOO_LARGE: &str =
     "The game's settings file is too large to read. Shrink or remove it, then press Play again.";
-// PLACEHOLDER(copy): a start refused because a game's settings files can't be read.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const GRAPHICS_UNREADABLE: &str = "The game's settings files can't be read. Check them in the data folder, then press Play again.";
-// PLACEHOLDER(copy): a start refused because the drive is full.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const GRAPHICS_FULL: &str = "The drive is full, so the game's settings files weren't written. Free some space, then press Play again.";
-// PLACEHOLDER(copy): a start refused because the game's settings files changed while starting.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const GRAPHICS_CHANGED: &str =
     "The game's settings files changed while the game was starting. Press Play again.";
-// PLACEHOLDER(copy): a start refused because the game's settings files couldn't be written.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const GRAPHICS_UNWRITABLE: &str =
     "Couldn't write the game's settings files. Check the data folder, then press Play again.";
@@ -3367,7 +3234,6 @@ pub(crate) fn setting_tip(key: &str, by: Source, preset: Option<&str>) -> String
 }
 
 /// The value shown for larp's own default marker.
-// PLACEHOLDER(copy): the value of an option whose default is the title's own.
 pub(crate) fn graphics_default_value() -> &'static str {
     "Default"
 }
@@ -3403,7 +3269,6 @@ pub(crate) fn custom_setting_tip(destination: Destination, by: Source) -> String
 }
 
 /// What a start or the page says of an entry one of the lists still refuses.
-// PLACEHOLDER(copy): the reason after "Left out: " for a saved entry a list refuses.
 pub(crate) fn left_out_fault(fault: &Fault) -> String {
     match fault {
         Fault::Shape(shape) if shape.starts_with("the batch file") => {
@@ -3422,20 +3287,10 @@ pub(crate) fn left_out_fault(fault: &Fault) -> String {
         } => "larp's file can't hold that setting name.".to_owned(),
         Fault::Word { field, .. } => format!("That {field} isn't a plain word."),
         Fault::UnknownSetting(name) => {
-            format!("SixStar doesn't know the setting {}", printable_name(name))
+            format!("SixStar doesn't know the setting \"{}\".", printable(name))
         }
         Fault::Value { name, .. } => format!("The setting {name} doesn't take that value."),
-        // PLACEHOLDER(copy): what is said of an entry a list refuses for another reason.
         _ => "That entry can't be used.".to_owned(),
-    }
-}
-
-fn printable_name(name: &str) -> String {
-    let name = printable(name);
-    if name.is_empty() {
-        String::new()
-    } else {
-        format!("\"{name}\"")
     }
 }
 
@@ -3443,7 +3298,6 @@ fn printable_name(name: &str) -> String {
 pub(crate) fn setting_left_out(fault: &Fault) -> String {
     match fault {
         Fault::UnknownSetting(_) => {
-            // PLACEHOLDER(copy): the reason a saved setting of the person's is left out.
             "SixStar doesn't know this setting. Turn on Unlisted settings to use it.".to_owned()
         }
         other => left_out_fault(other),
@@ -3454,38 +3308,36 @@ pub(crate) fn setting_left_out(fault: &Fault) -> String {
 pub(crate) fn setting_refused(fault: &Fault) -> String {
     match fault {
         Fault::UnknownSetting(_) => {
-            // PLACEHOLDER(copy): the reason the form refuses a setting name the table lacks.
             "SixStar doesn't know this setting. Turn on Unlisted settings to add it.".to_owned()
         }
         other => left_out_fault(other),
     }
 }
 
-// PLACEHOLDER(copy): the reason the form refuses a setting the Graphics page has no row for.
+/// Why the form refuses a setting the Graphics page has no row for.
 pub(crate) const SETTING_NOT_ON_PAGE: &str = "That setting isn't on the Graphics page.";
 
-// PLACEHOLDER(copy): the line under a variable entry that SixStar's own value wins over.
+/// Under a variable whose value SixStar's own wins over.
 #[cfg(target_os = "linux")]
 pub(crate) const VARIABLE_TAKEN: &str = "SixStar sets this one itself. Yours isn't used.";
 
-// PLACEHOLDER(copy): the line under a variable entry that goes into larp's settings file.
+/// Under a variable that goes into larp's settings file.
 #[cfg(target_os = "linux")]
 pub(crate) const VARIABLE_FILE: &str = "Sets larp's setting in its settings file.";
 
-// PLACEHOLDER(copy): what stands before the reason of an entry left out of a start.
+/// Before the reason of an entry left out of a start.
 pub(crate) const LEFT_OUT: &str = "Left out: ";
 
 /// Why a saved variable entry of the Proton page is left out of a start.
 #[cfg(target_os = "linux")]
 pub(crate) fn variable_left_out(fault: &Fault) -> String {
     match fault {
-        Fault::UnknownSetting(name) => refused_variable(&printable(name)),
+        Fault::UnknownSetting(_) => "not an allowed variable.".to_owned(),
         other => left_out_fault(other),
     }
 }
 
 /// A build label in the Proton picker: `untested` stands behind the name the list would refuse.
-// PLACEHOLDER(copy): the mark behind a Proton the list would refuse, while the switch is on.
 pub(crate) fn proton_build_label(name: &str, untested: bool) -> String {
     if untested {
         format!("{name} untested")
@@ -3495,7 +3347,6 @@ pub(crate) fn proton_build_label(name: &str, untested: bool) -> String {
 }
 
 /// The line a copied report holds for the lists switch and what a start let through.
-// PLACEHOLDER(copy): the copied report's line for the lists switch and what its start let through.
 pub(crate) fn report_lists(let_through: &crate::engine::list::LetThrough) -> String {
     format!("off, let through: {let_through}")
 }
@@ -3517,6 +3368,59 @@ pub(crate) fn ago(then: SystemTime, now: SystemTime) -> String {
     } else {
         format!("{count} {many} ago")
     }
+}
+
+/// How long ago `then` was, to the next smaller unit: "3 hours 12 minutes ago".
+#[cfg(any(target_os = "linux", windows))]
+fn ago_closer(then: SystemTime, now: SystemTime) -> String {
+    let seconds = now.duration_since(then).map_or(0, |since| since.as_secs());
+    let units = [
+        (86_400, "day"),
+        (3600, "hour"),
+        (60, "minute"),
+        (1, "second"),
+    ];
+    let first = units
+        .iter()
+        .position(|&(unit, _)| seconds >= unit)
+        .unwrap_or(units.len() - 1);
+    let mut left = seconds;
+    let mut parts = Vec::new();
+    for &(unit, name) in units.iter().skip(first).take(2) {
+        let count = left / unit;
+        left %= unit;
+        if count > 0 || parts.is_empty() {
+            let plural = if count == 1 { "" } else { "s" };
+            parts.push(format!("{count} {name}{plural}"));
+        }
+    }
+    format!("{} ago", parts.join(" "))
+}
+
+/// How long ago each of `times` was, in as few words as tell them all apart. Those that not even
+/// the closer words tell apart go by the exact time beside them.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn told_apart(times: &[(SystemTime, String)], now: SystemTime) -> Vec<String> {
+    let short: Vec<String> = times.iter().map(|&(then, _)| ago(then, now)).collect();
+    let closer: Vec<String> = times
+        .iter()
+        .map(|&(then, _)| ago_closer(then, now))
+        .collect();
+    let alone =
+        |all: &[String], word: &String| all.iter().filter(|other| *other == word).count() == 1;
+    times
+        .iter()
+        .zip(short.iter().zip(&closer))
+        .map(|((_, exact), (short_word, closer_word))| {
+            if alone(&short, short_word) {
+                short_word.clone()
+            } else if alone(&closer, closer_word) {
+                closer_word.clone()
+            } else {
+                exact.clone()
+            }
+        })
+        .collect()
 }
 
 /// A size on the Storage page: "0 B", "512 B", "34 MB", "2.4 GB", never more than there is.
@@ -3564,53 +3468,67 @@ fn storage_size_of(tenths_of_byte: u128) -> String {
     }
 }
 
-/// The large total under the Storage page's line: "8.4 GB used". It is the sum of the sizes its
-/// rows show, so that the rows always add up to it.
-// PLACEHOLDER(copy): the Storage page's total line.
+/// The total beside the Storage tab's bar: "8.4 GB". It is the sum of the sizes its rows show, so
+/// that the rows always add up to it.
 pub(crate) fn storage_total(sizes: impl IntoIterator<Item = u64>) -> String {
-    let tenths: u128 = sizes.into_iter().map(storage_shown).sum();
-    format!("{} used", storage_size_of(tenths))
+    storage_size_of(sizes.into_iter().map(storage_shown).sum())
 }
 
-/// The name and quiet line of one part of the data folder, as the Storage page lists them.
-// PLACEHOLDER(copy): the six part names and their quiet lines.
+/// The name of one part of the data folder on the Storage tab, and the tip that says what it holds.
 pub(crate) fn storage_part(part: StorageKind) -> (&'static str, &'static str) {
     match part {
-        StorageKind::GameData => ("Game data (larp)", "larp and its files"),
-        StorageKind::Proton => ("Proton", "downloaded Proton builds"),
-        StorageKind::WindowsFolder => ("Windows folder", "the Windows folder for the game"),
-        StorageKind::ShaderCache => ("Shader cache", "rebuilt as you play"),
-        StorageKind::DownloadedUpdates => ("Downloaded updates", "kept for the next Play"),
-        StorageKind::Logs => ("Logs", "run logs and crash reports"),
+        // A click on it opens the folder of the saves.
+        StorageKind::GameData => (
+            "larp and saves",
+            "larp, its builds, your mods, your saves and their backups.",
+        ),
+        StorageKind::Proton => ("Proton", "The Proton versions SixStar downloaded."),
+        StorageKind::WindowsFolder => (
+            "Windows folder",
+            "The Windows that Proton made for the game.",
+        ),
+        StorageKind::ShaderCache => ("Shader cache", "The shaders the game compiled."),
+        StorageKind::DownloadedUpdates => ("Downloads", "Old and unfinished downloads."),
+        StorageKind::Logs => ("Logs", "What the game and the setup wrote down."),
     }
 }
 
-/// The question CLEAR asks: its title, what goes and what stays with the bytes it frees, and the
-/// name a screen reader calls its confirming answer.
-// PLACEHOLDER(copy): the clear questions and their answers.
+/// The tip of the button that clears a part: what comes back by itself.
+pub(crate) fn storage_clear_tip(part: StorageClear) -> &'static str {
+    match part {
+        StorageClear::ShaderCache => {
+            "Clear shader cache. The game compiles it again, for 10 to 30 minutes."
+        }
+        StorageClear::DownloadedUpdates => "Clear downloads. What the next start needs stays.",
+        StorageClear::Logs => "Clear logs. They don't come back.",
+    }
+}
+
+/// The question before a part is cleared: its title, what goes and what stays with the bytes it
+/// frees, and the name a screen reader calls its confirming answer.
 pub(crate) fn storage_ask(part: StorageClear, bytes: u64) -> (String, String, String) {
     let size = storage_size(bytes);
     match part {
         StorageClear::ShaderCache => (
-            "Clear shader cache?".to_owned(),
+            "Clear the shader cache?".to_owned(),
             format!(
-                "Frees {size}. The shader cache is deleted and the game rebuilds it on the next \
-                 Play.\nYour saves, settings and every other part stay."
+                "Frees {size}. The game compiles its shaders again on the next start, for 10 to \
+                 30 minutes. Your saves stay."
             ),
             "Clear shader cache".to_owned(),
         ),
         StorageClear::DownloadedUpdates => (
-            "Clear downloaded updates?".to_owned(),
+            "Clear the downloads?".to_owned(),
             format!(
-                "Frees {size}. Older downloads and unfinished ones are deleted.\nVersions the \
-                 next Play uses, your saves and settings stay."
+                "Frees {size}. Old and unfinished downloads are deleted. What the next start uses \
+                 stays."
             ),
-            "Clear downloaded updates".to_owned(),
+            "Clear downloads".to_owned(),
         ),
         StorageClear::Logs => (
-            "Clear logs?".to_owned(),
-            "Run logs and the setup log are deleted.\nYour play time, the last game's stats, \
-             your saves and settings stay."
+            "Clear the logs?".to_owned(),
+            "The logs of your games and of the setup are deleted for good. Your play time and \
+             saves stay."
                 .to_owned(),
             "Clear logs".to_owned(),
         ),
@@ -3618,7 +3536,6 @@ pub(crate) fn storage_ask(part: StorageClear, bytes: u64) -> (String, String, St
 }
 
 /// The line after a clear: how much space it freed.
-// PLACEHOLDER(copy): the line after a clear.
 pub(crate) fn storage_freed(freed: u64) -> String {
     if freed == 0 {
         "Nothing was freed.".to_owned()
@@ -3628,27 +3545,29 @@ pub(crate) fn storage_freed(freed: u64) -> String {
 }
 
 /// What the Storage page shows in a row whose part is being cleared.
-// PLACEHOLDER(copy): the Storage row while its part is cleared.
 pub(crate) const STORAGE_CLEARING: &str = "Clearing…";
-// PLACEHOLDER(copy): when no file manager answers the Storage row's click.
+/// When no file manager answers the Storage row's click.
 pub(crate) const STORAGE_OPEN_FAILED: &str = "Couldn't open the folder in the file manager.";
-// PLACEHOLDER(copy): why CLEAR is dimmed while the game runs.
-pub(crate) const STORAGE_WHILE_PLAYING: &str = "CLEAR waits while the game runs.";
-// PLACEHOLDER(copy): why CLEAR is dimmed while SixStar gets things ready or downloads.
-pub(crate) const STORAGE_BUSY: &str = "CLEAR waits while SixStar gets things ready or downloads.";
-// PLACEHOLDER(copy): beside Play while a clear holds the data folder.
+/// Why nothing can be cleared while the game runs.
+pub(crate) const STORAGE_WHILE_PLAYING: &str = "Clearing waits until the game ends.";
+/// Why nothing can be cleared while SixStar gets a game ready, downloads, or changes a build, a mod
+/// or the saves, in this window or another.
+pub(crate) const STORAGE_BUSY: &str = "Clearing waits until SixStar finishes its work.";
+/// The same while Wine's settings window is open: only the person ends that.
+#[cfg(target_os = "linux")]
+pub(crate) const STORAGE_WHILE_WINECFG: &str = "Clearing waits until you close winecfg.";
+/// Beside Play while a clear holds the data folder.
 pub(crate) const STORAGE_CLEARING_PLAY: &str = "Clearing files. Play waits until it finishes.";
 
-#[cfg(any(target_os = "linux", windows))]
 /// What a clear could not remove, with whose path it is and why it stayed.
-// PLACEHOLDER(copy): what a clear could not remove and why.
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn storage_stayed(path: &Path, why: storage::Reason) -> String {
     let shown = super::view::printable(&path.to_string_lossy());
     format!("Couldn't remove {shown}: {}.", reason_words(why))
 }
 
+/// Why an entry stayed, in a person's words.
 #[cfg(any(target_os = "linux", windows))]
-// PLACEHOLDER(copy): why each kept entry stayed, in a person's words.
 fn reason_words(why: storage::Reason) -> &'static str {
     match why {
         storage::Reason::Link => "it's a link, so SixStar didn't follow it",
@@ -3671,7 +3590,6 @@ fn reason_words(why: storage::Reason) -> &'static str {
 
 /// A system error as it reads after "Couldn't clear {path}: {reason}."
 #[cfg(any(target_os = "linux", windows))]
-// PLACEHOLDER(copy): a system error's reason in a sentence.
 fn io_words(kind: std::io::ErrorKind) -> &'static str {
     use std::io::ErrorKind;
     match kind {
@@ -3683,16 +3601,15 @@ fn io_words(kind: std::io::ErrorKind) -> &'static str {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 /// Why a clear did not run.
-// PLACEHOLDER(copy): why a clear did not run.
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn storage_clear_problem(error: &storage::Error) -> String {
     match error {
         storage::Error::Cancelled => "Clearing was stopped.".to_owned(),
         storage::Error::Busy => {
             "Couldn't clear: the game or another operation is using the data folder.".to_owned()
         }
-        storage::Error::NoList | storage::Error::Usage(_) => "Couldn't clear downloaded updates: \
+        storage::Error::NoList | storage::Error::Usage(_) => "Couldn't clear the downloads: \
             SixStar can't tell which versions a start still uses."
             .to_owned(),
         storage::Error::File { path, source } => format!(
@@ -3703,9 +3620,8 @@ pub(crate) fn storage_clear_problem(error: &storage::Error) -> String {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 /// Why the sizes could not be counted.
-// PLACEHOLDER(copy): why the sizes could not be counted.
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn storage_measure_problem(error: &storage::Error) -> String {
     match error {
         storage::Error::Cancelled => "Counting was stopped.".to_owned(),
@@ -3718,32 +3634,29 @@ pub(crate) fn storage_measure_problem(error: &storage::Error) -> String {
     }
 }
 
-// PLACEHOLDER(copy): the Flatpak Steam permission sentence and its command.
-pub(crate) const STEAM_FLATPAK: &str = "Flatpak Steam needs permission to start SixStar on your computer. Run this command, then \
-     restart Steam:";
-// PLACEHOLDER(copy): the command that grants Flatpak Steam the permission its shortcut needs.
+pub(crate) const STEAM_FLATPAK: &str =
+    "Flatpak Steam needs permission to start SixStar. Run this, then restart Steam:";
+/// Grants Flatpak Steam the permission its shortcut needs.
 pub(crate) const STEAM_FLATPAK_COMMAND: &str =
     "flatpak override --user --talk-name=org.freedesktop.Flatpak com.valvesoftware.Steam";
-// PLACEHOLDER(copy): when Add to Steam cannot name SixStar's own program file.
+/// Add to Steam cannot name SixStar's own program file.
 pub(crate) const STEAM_NO_FILE: &str =
     "Couldn't add SixStar: it couldn't find its own program file. Start SixStar again.";
 
-#[cfg(any(target_os = "linux", windows))]
 /// What Add to Steam says after a press: the lines under its button, the Flatpak command when its
 /// permission is missing, and whether every Steam account already holds SixStar's entry.
-// PLACEHOLDER(copy): every sentence Add to Steam shows for its outcomes.
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn steam_report(report: &steam::Report) -> (Vec<SteamLine>, String, bool) {
     use crate::engine::steam::{FlatpakGrant, Outcome};
     let mut lines = Vec::new();
     if !report.found {
         lines.push(SteamLine {
-            text: "SixStar found no Steam installation.".to_owned(),
+            text: "No Steam installation found.".to_owned(),
             error: false,
         });
         return (lines, String::new(), false);
     }
     for folder in &report.folder_failures {
-        // PLACEHOLDER(copy): a Steam folder whose accounts could not be read.
         let shown_root = super::view::printable(&folder.root.to_string_lossy());
         let shown_root = if folder.flatpak {
             format!("{shown_root} (Flatpak)")
@@ -3762,7 +3675,7 @@ pub(crate) fn steam_report(report: &steam::Report) -> (Vec<SteamLine>, String, b
     if users.is_empty() {
         if report.folder_failures.is_empty() {
             lines.push(SteamLine {
-                text: "SixStar found Steam, but no Steam accounts in it.".to_owned(),
+                text: "No Steam account found. Sign in to Steam once.".to_owned(),
                 error: false,
             });
         }
@@ -3780,19 +3693,17 @@ pub(crate) fn steam_report(report: &steam::Report) -> (Vec<SteamLine>, String, b
         .any(|user| matches!(user.outcome, Outcome::Added | Outcome::Corrected));
     if users.len() == 1 {
         let outcome = &users[0].outcome;
-        lines.push(SteamLine {
-            text: match outcome {
-                Outcome::Added => {
-                    "Added to your Steam library! Steam shows it after its next start.".to_owned()
-                }
-                Outcome::Corrected => {
-                    "Updated in your Steam library. Steam shows it after its next start.".to_owned()
-                }
-                Outcome::AlreadyThere => "SixStar is already in your Steam library.".to_owned(),
-                Outcome::Failed(failure) => steam_failure(failure),
-            },
+        let text = match outcome {
+            Outcome::Added => Some("Steam shows it after its next start.".to_owned()),
+            Outcome::Corrected => Some("Updated. Steam shows it after its next start.".to_owned()),
+            // The row's check says it.
+            Outcome::AlreadyThere => None,
+            Outcome::Failed(failure) => Some(steam_failure(failure)),
+        };
+        lines.extend(text.map(|text| SteamLine {
+            text,
             error: matches!(outcome, Outcome::Failed(_)),
-        });
+        }));
     } else {
         for user in users {
             let who = if user.flatpak {
@@ -3845,14 +3756,14 @@ pub(crate) fn steam_report(report: &steam::Report) -> (Vec<SteamLine>, String, b
     (lines, command, settled)
 }
 
+/// Why nothing was added for the one account there is.
 #[cfg(any(target_os = "linux", windows))]
-// PLACEHOLDER(copy): Add to Steam's sentences for one account that failed.
 fn steam_failure(failure: &steam::Failure) -> String {
     use crate::engine::steam::Failure;
     match failure {
         Failure::SteamRunning => "Steam is running. Close it, then try again.".to_owned(),
         Failure::SteamUnknown { .. } => {
-            "SixStar couldn't tell whether Steam is running. Nothing was changed.".to_owned()
+            "Couldn't tell whether Steam is running, so nothing was added.".to_owned()
         }
         Failure::Changed(_) => {
             format!("Can't add SixStar: {}. Try again.", steam_problem(failure))
@@ -3861,8 +3772,8 @@ fn steam_failure(failure: &steam::Failure) -> String {
     }
 }
 
+/// One account's failure after "Steam account {id}: ".
 #[cfg(any(target_os = "linux", windows))]
-// PLACEHOLDER(copy): one account's failure after "Steam account {id}: ".
 fn steam_failure_clause(failure: &steam::Failure) -> String {
     use crate::engine::steam::Failure;
     match failure {
@@ -3877,8 +3788,8 @@ fn steam_failure_clause(failure: &steam::Failure) -> String {
     }
 }
 
+/// Why a shortcuts file could not be read or written, naming its path.
 #[cfg(any(target_os = "linux", windows))]
-// PLACEHOLDER(copy): why a shortcut file could not be read or written, naming its path.
 fn steam_problem(failure: &steam::Failure) -> String {
     use crate::engine::steam::Failure;
     let shown = |path: &Path| super::view::printable(&path.to_string_lossy());
@@ -3889,7 +3800,6 @@ fn steam_problem(failure: &steam::Failure) -> String {
                 shown(path)
             )
         }
-        // PLACEHOLDER(copy): a shortcuts file larger than the size SixStar reads.
         Failure::TooLarge(path) => {
             format!(
                 "{} is too large for SixStar to change, so it was left as it was",
@@ -3898,7 +3808,6 @@ fn steam_problem(failure: &steam::Failure) -> String {
         }
         Failure::Read { path, .. } => format!("couldn't read {}", shown(path)),
         Failure::Write { path, .. } => format!("couldn't write {}", shown(path)),
-        // PLACEHOLDER(copy): another program saved the shortcuts file during the press.
         Failure::Changed(path) => format!("another program just changed {}", shown(path)),
         Failure::Unsafe(path) => {
             format!(
@@ -3933,21 +3842,16 @@ fn ago_lower(then: SystemTime, now: SystemTime) -> String {
 /// How a recorded run ended, in a word or two, as its row on the Logs page says it.
 pub(crate) fn history_ending(ending: history::Ending) -> &'static str {
     match ending {
-        // PLACEHOLDER(copy): how a run that is still going ended on the Logs page.
         history::Ending::Running => "Running",
-        // PLACEHOLDER(copy): how a run the game ended by itself ended on the Logs page.
         history::Ending::ByItself => "Closed",
-        // PLACEHOLDER(copy): how a run the person stopped ended on the Logs page.
         history::Ending::Stopped => "Stopped",
-        // PLACEHOLDER(copy): how a run the game crashed in ended on the Logs page.
         history::Ending::Crashed => "Crashed",
-        // PLACEHOLDER(copy): how a run the launcher stopped writing ended on the Logs page.
+        // The launcher stopped writing before the run ended.
         history::Ending::CutOff => "Cut off",
     }
 }
 
 /// A game row's first line: when it was played and how it ended.
-// PLACEHOLDER(copy): a game row's first line on the Logs page.
 pub(crate) fn game_when(
     started: SystemTime,
     ending: Option<history::Ending>,
@@ -3960,7 +3864,6 @@ pub(crate) fn game_when(
 }
 
 /// A game row's second line: its build with its version, its preset, and how long it ran.
-// PLACEHOLDER(copy): a game row's second line on the Logs page.
 pub(crate) fn game_details(
     build: &str,
     version: &str,
@@ -3981,7 +3884,6 @@ pub(crate) fn game_details(
 }
 
 /// What a screen reader calls one game row on the Logs page.
-// PLACEHOLDER(copy): what a screen reader calls a game row on the Logs page.
 pub(crate) fn game_name(
     when: &str,
     details: &str,
@@ -4008,7 +3910,6 @@ pub(crate) fn game_name(
 }
 
 /// A comparison group's build with its version and its preset.
-// PLACEHOLDER(copy): a comparison group's title on the Logs page.
 pub(crate) fn group_title(build: &str, version: &str, preset: Option<&str>) -> String {
     match preset {
         Some(preset) => format!("{build} {version} - {preset}"),
@@ -4017,48 +3918,54 @@ pub(crate) fn group_title(build: &str, version: &str, preset: Option<&str>) -> S
 }
 
 /// A comparison group's count of sessions.
-// PLACEHOLDER(copy): one comparison group's count on the Logs page.
 pub(crate) fn group_count(count: usize) -> String {
     let sessions = if count == 1 { "session" } else { "sessions" };
     format!("{count} {sessions}")
 }
 
-/// The difference between two groups whose average ranges do not overlap.
-// PLACEHOLDER(copy): the difference between two groups in the comparison on the Logs page.
-pub(crate) fn group_apart(
-    faster: &str,
-    slower: &str,
-    gap: &str,
-    higher: &str,
-    lower: &str,
+/// What a screen reader calls one group of the comparison: all that its row shows.
+pub(crate) fn group_name(
+    title: &str,
+    count: usize,
+    highest: &str,
+    lowest: &str,
+    lines: &[String],
 ) -> String {
-    format!("{faster} is {gap} FPS faster than {slower} ({higher} against {lower} FPS average).")
+    let figures = format!(
+        "{title}, {}, highest average {highest} FPS, lowest average {lowest} FPS",
+        group_count(count)
+    );
+    let mut parts = vec![figures.as_str()];
+    parts.extend(lines.iter().map(String::as_str));
+    parts.join(". ")
 }
 
-/// Two groups whose runs spread too much to tell them apart.
-// PLACEHOLDER(copy): two groups whose average ranges overlap in the comparison on the Logs page.
-pub(crate) fn group_spread(one: &str, other: &str) -> String {
-    format!("The runs spread too much to tell between {one} and {other}.")
+/// How far a group's average stands from that of `other`, under the group's own title: their ranges
+/// do not overlap.
+pub(crate) fn group_apart(faster: bool, other: &str, gap: &str, own: &str, theirs: &str) -> String {
+    let faster = if faster { "faster" } else { "slower" };
+    format!("{gap} FPS {faster} than {other} ({own} against {theirs})")
 }
 
-/// A group with fewer than three sessions, set against another.
-// PLACEHOLDER(copy): a group with too few sessions to compare in the comparison on the Logs page.
-pub(crate) fn group_too_few(one: &str, other: &str) -> String {
-    format!("Too few runs to tell between {one} and {other}.")
+/// The same where the runs spread too much to tell the two groups apart.
+pub(crate) fn group_spread(other: &str) -> String {
+    format!("No clear difference from {other}")
+}
+
+/// The same where one of the two has fewer than three sessions.
+pub(crate) fn group_too_few(other: &str) -> String {
+    format!("Too few sessions to compare with {other}")
 }
 
 /// Where a saved report lies, with the home part of its path shown as `~`.
-// PLACEHOLDER(copy): the line under an opened report after SAVE.
 pub(crate) fn report_saved(path: &Path, home: Option<&Path>) -> String {
     format!("Report saved to {}.", shown_path(path, home))
 }
 
 /// Why a report could not be saved: no window to choose where in opened.
-// PLACEHOLDER(copy): the line under an opened report when the save dialog could not open.
 pub(crate) const REPORT_DIALOG_FAILED: &str = "Couldn't open the save dialog.";
 
 /// Why a report could not be saved.
-// PLACEHOLDER(copy): the line under an opened report when SAVE failed.
 pub(crate) fn report_failed(error: &io::Error) -> String {
     match error.kind() {
         std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
@@ -4102,6 +4009,47 @@ mod tests {
 
     fn address() -> String {
         "https://github.com/maker/proton/releases/download/x.tar.gz".to_owned()
+    }
+
+    /// Whoever reads the switches learns what the game reaches: none says that the sandbox keeps
+    /// something from a game it does not hold, or that a switch keeps what this game still has.
+    #[test]
+    fn the_switches_promise_only_what_holds_for_the_game_there_is() {
+        let folder = Path::new("/home/person/mods");
+        let given = |sandbox_off: bool, reaches: bool| {
+            let allowed = reaches.then_some(Access::Microphone);
+            Some(Given {
+                sandbox_off,
+                allowed: allowed.into_iter().collect(),
+                extra: [(folder.to_owned(), reaches)].into(),
+            })
+        };
+        // The microphone is off and the folder read-only throughout: the sandbox's switch, the
+        // game under way, whether the sandbox holds, and whether those two do.
+        let cases = [
+            (false, None, true, true),
+            (true, None, false, false),
+            (false, given(false, false), true, true),
+            (false, given(true, false), false, false),
+            (false, given(false, true), true, false),
+            (true, given(false, false), false, false),
+        ];
+        for (off, given, sandbox_holds, switches_hold) in cases {
+            let mut screen = crate::ui::Screen::default();
+            screen.more.advanced.sandbox_off = off;
+            screen.given = given;
+            let game = screen.given.as_ref();
+            assert_eq!(
+                [
+                    sandbox_line(screen.fence()).is_empty(),
+                    sandbox_tip(screen.fence()).starts_with("The game sees only"),
+                    access_tip(Access::Microphone, false, off, game).starts_with("The game can't"),
+                    folder_tip(folder, false, off, game).starts_with("The game can read"),
+                ],
+                [sandbox_holds, sandbox_holds, switches_hold, switches_hold],
+                "sandbox off: {off}, the game: {game:?}"
+            );
+        }
     }
 
     /// G7 to G20, P1, R19, B1 to B11 and X1, each as `window-sentences.md` gives it.
@@ -4202,7 +4150,7 @@ mod tests {
                         detail: String::new(),
                     },
                 },
-                "You're offline. First launch needs a 878\u{a0}MB download.",
+                "You're offline. The game needs a 878\u{a0}MB download first.",
             ),
             (
                 SetupError::ProtonFailed {
@@ -4228,7 +4176,7 @@ mod tests {
                         "/home/person/.steam/root/compatibilitytools.d/GE-Proton11-3",
                     ),
                 },
-                "GE-Proton11-3 not found.",
+                "GE-Proton11-3 not found. Pick another version.",
             ),
             (
                 SetupError::Sandbox(sandbox::Error::Setup {
@@ -4403,6 +4351,10 @@ mod tests {
                 EXTRA_FOLDER_TO_FIX.to_owned(),
             ),
             (
+                sandboxed(sandbox::Error::Colon(extra[0].clone())),
+                "/mnt/films holds a colon. Choose a different folder.".to_owned(),
+            ),
+            (
                 sandboxed(sandbox::Error::Missing(PathBuf::from("/data/tools"))),
                 FAULT.to_owned(),
             ),
@@ -4497,6 +4449,51 @@ mod tests {
              Settings."
         );
         assert_eq!(
+            data(crate::engine::state::DataFolderError::Colon {
+                path: PathBuf::from("/mnt/a:b"),
+            }),
+            "/mnt/a:b holds a colon. Choose a different folder."
+        );
+        assert_eq!(
+            extra_folder(
+                &sandbox::Error::Colon(PathBuf::from("/mnt/a:b")),
+                Path::new("/home/person"),
+                Path::new("/home/person/.config/sixstar"),
+            ),
+            "/mnt/a:b holds a colon. Choose a different folder."
+        );
+        assert_eq!(character(Character::Colon), "a colon");
+        assert_eq!(
+            stop(
+                &Stop::Refused(Refused {
+                    path: PathBuf::from("/mnt/disk:1/shots"),
+                    character: Character::Colon,
+                }),
+                Which::Folder
+            ),
+            Some(
+                "/mnt/disk:1/shots holds a colon. Rename it, or move the game somewhere else."
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            refused_proton(
+                &SetupError::Colon {
+                    path: PathBuf::from("/mnt/disk:1/GE-Proton11-17"),
+                },
+                "GE-Proton11-17",
+            ),
+            Some(
+                "/mnt/disk:1/GE-Proton11-17 holds a colon. Move it, or pick another Proton."
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            data_folder_character(Character::Colon),
+            "Can't pass a data folder path with a colon to larp. Choose a different data folder in \
+             Settings."
+        );
+        assert_eq!(
             plan_error(&launch::PlanError::NoWaylandSession, &known),
             "The sandbox needs a Wayland session. Log in to one, or turn the sandbox off in \
              Settings > Proton."
@@ -4511,6 +4508,24 @@ mod tests {
             ),
             "Can't pass a path with a percent sign to larp. Rename that folder, or move the game \
              somewhere else."
+        );
+        assert_eq!(
+            plan_error(
+                &launch::PlanError::Colon {
+                    path: extra[0].clone(),
+                },
+                &known
+            ),
+            "/mnt/films holds a colon. Choose a different folder."
+        );
+        assert_eq!(
+            plan_error(
+                &launch::PlanError::Colon {
+                    path: PathBuf::from("/mnt/games/a:b/game.exe"),
+                },
+                &known
+            ),
+            "/mnt/games/a:b/game.exe holds a colon. Rename it, or move the game somewhere else."
         );
         assert_eq!(
             log_error(&LogError::File {
@@ -4636,6 +4651,30 @@ mod tests {
         );
         // A start after now, from a clock that was set back.
         assert_eq!(super::ago(now + Duration::from_secs(5), now), "Just now");
+    }
+
+    /// Whoever restores a backup picks it by these words.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn times_of_one_hour_or_one_minute_are_told_apart() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+        let times = [30, 11_520, 13_500, 190_000, 262_800, 262_830].map(|seconds| {
+            let then = now
+                .checked_sub(Duration::from_secs(seconds))
+                .expect("a time after 1970");
+            (then, format!("exactly {seconds}"))
+        });
+        assert_eq!(
+            told_apart(&times, now),
+            [
+                "Just now",
+                "3 hours 12 minutes ago",
+                "3 hours 45 minutes ago",
+                "2 days ago",
+                "exactly 262800",
+                "exactly 262830",
+            ]
+        );
     }
 
     /// Every value of the check against its row of the window's sentences, written out by hand.
@@ -5246,7 +5285,7 @@ mod tests {
         assert_eq!(storage_size(1024), "1\u{a0}KB");
         assert_eq!(storage_size(620 * (1 << 20)), "620\u{a0}MB");
         assert_eq!(storage_size(9_027_400_501), "8.4\u{a0}GB");
-        assert_eq!(storage_total([9_027_400_501]), "8.4\u{a0}GB used");
+        assert_eq!(storage_total([9_027_400_501]), "8.4\u{a0}GB");
         assert_eq!(storage_freed(0), "Nothing was freed.");
         assert_eq!(storage_freed(5), "Freed 5\u{a0}B.");
     }
@@ -5258,13 +5297,10 @@ mod tests {
         // Rows show 3, 4, 3, 2, 7 and 8 KB: 27 KB, though the exact sum is 29670 bytes.
         assert_eq!(
             storage_total([3474, 4174, 3852, 2248, 7239, 8683]),
-            "27\u{a0}KB used"
+            "27\u{a0}KB"
         );
         // Rows show 1 KB, 362 B, 195 B, 1 KB, 0 B and 1001 B: 3606 B, shown as 3 KB.
-        assert_eq!(
-            storage_total([1500, 362, 195, 1700, 0, 1001]),
-            "3\u{a0}KB used"
-        );
+        assert_eq!(storage_total([1500, 362, 195, 1700, 0, 1001]), "3\u{a0}KB");
         // Rows show 2.4, 1.8 and 3.1 GB, then 620, 480 and 34 MB: 8.4 GB together.
         assert_eq!(
             storage_total([
@@ -5275,7 +5311,7 @@ mod tests {
                 480 * (1 << 20),
                 34 * (1 << 20),
             ]),
-            "8.4\u{a0}GB used"
+            "8.4\u{a0}GB"
         );
     }
 
@@ -5286,7 +5322,7 @@ mod tests {
                 StorageClear::ShaderCache,
                 620 * (1 << 20),
                 Some("Frees 620\u{a0}MB."),
-                "shader cache",
+                "shaders",
                 "saves",
             ),
             (
@@ -5294,13 +5330,13 @@ mod tests {
                 480 * (1 << 20),
                 Some("Frees 480\u{a0}MB."),
                 "downloads",
-                "next Play uses",
+                "next start uses",
             ),
             (
                 StorageClear::Logs,
                 34 * (1 << 20),
                 None,
-                "Run logs",
+                "logs of your games",
                 "play time",
             ),
         ] {
@@ -5340,7 +5376,7 @@ mod tests {
         let busy = storage_clear_problem(&storage::Error::Busy);
         assert!(busy.contains("data folder"), "{busy}");
         let no_list = storage_clear_problem(&storage::Error::NoList);
-        assert!(no_list.contains("downloaded updates"), "{no_list}");
+        assert!(no_list.contains("the downloads"), "{no_list}");
         let file = storage_clear_problem(&storage::Error::File {
             path: PathBuf::from("/data/logs"),
             source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
@@ -5399,7 +5435,7 @@ mod tests {
             vec![user("100", false, Outcome::AlreadyThere)],
         ));
         assert!(there.2);
-        assert_eq!(there.0.len(), 1);
+        assert!(there.0.is_empty(), "the row's check says it");
 
         // Two accounts, each with its own outcome; the added one is not hidden by the failed one.
         let mixed = steam_report(&report(
@@ -5612,6 +5648,106 @@ mod tests {
         assert_eq!(
             install_error(&offline, build),
             "internal.example is unreachable. Check your network."
+        );
+    }
+
+    /// A maker's host that refuses this computer (403, 410, 451) says so and offers another
+    /// build or link; any other failed status keeps its retry sentence.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_host_that_refuses_this_computer_says_so() {
+        let refused = "https://maker.example/api/repos/maker/fast/releases?limit=30";
+        for status in [403, 410, 451] {
+            let sentence = lookup_error(
+                &LookupError::Status {
+                    address: refused.to_owned(),
+                    status,
+                },
+                "Fast",
+            );
+            assert!(
+                sentence.contains("maker.example refuses this computer"),
+                "{status}: {sentence}"
+            );
+            assert!(
+                !sentence.contains("Try again later"),
+                "{status}: {sentence}"
+            );
+        }
+        let missing = lookup_error(
+            &LookupError::Status {
+                address: refused.to_owned(),
+                status: 404,
+            },
+            "Fast",
+        );
+        assert_eq!(
+            missing,
+            "maker.example didn't answer properly. Try again later."
+        );
+
+        for status in [403, 410, 451] {
+            let refused = InstallError::Fetch {
+                id: "fast".to_owned(),
+                version: "v1".to_owned(),
+                source: Box::new(FetchError::Status {
+                    address: "https://maker.example/fast/v1.zip".to_owned(),
+                    status,
+                }),
+            };
+            let sentence = install_error(&refused, "Fast");
+            assert!(
+                sentence.contains("maker.example refuses this computer"),
+                "{status}: {sentence}"
+            );
+            assert!(
+                !sentence.contains("Try again later"),
+                "{status}: {sentence}"
+            );
+        }
+        let missing = InstallError::Fetch {
+            id: "fast".to_owned(),
+            version: "v1".to_owned(),
+            source: Box::new(FetchError::Status {
+                address: "https://maker.example/fast/v1.zip".to_owned(),
+                status: 404,
+            }),
+        };
+        assert_eq!(
+            install_error(&missing, "Fast"),
+            "maker.example won't send Fast right now. Try again later."
+        );
+
+        let larp = "https://forge.example/api/v1/repos/maker/larp/releases";
+        for status in [403, 410, 451] {
+            let sentence = larp_lookup_error(
+                &LookupError::Status {
+                    address: larp.to_owned(),
+                    status,
+                },
+                "forge.example/maker/larp",
+            )
+            .expect("a sentence");
+            assert!(
+                sentence.contains("forge.example refuses this computer"),
+                "{status}: {sentence}"
+            );
+            assert!(
+                !sentence.contains("Try again later"),
+                "{status}: {sentence}"
+            );
+        }
+        let missing = larp_lookup_error(
+            &LookupError::Status {
+                address: larp.to_owned(),
+                status: 404,
+            },
+            "forge.example/maker/larp",
+        )
+        .expect("a sentence");
+        assert_eq!(
+            missing,
+            "forge.example didn't answer properly (HTTP 404). Try again later."
         );
     }
 

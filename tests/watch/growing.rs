@@ -3,10 +3,12 @@
 use std::time::{Duration, Instant};
 
 use sixstar::engine::watch::{
-    Ended, INTERVAL, SILENT_AFTER, Shaders, Silence, Status, Verdict, Watch,
+    Crash, Ended, INTERVAL, SILENT_AFTER, Shaders, Silence, Status, Verdict, Watch,
 };
 
-use crate::larp::{all_made, being_made, exited, presenting, queued};
+use crate::larp::{
+    all_made, being_made, error, exited, maker_progress, presenting, queued, render_phases_built,
+};
 use crate::{append, log};
 
 #[test]
@@ -128,6 +130,88 @@ fn after_the_hold_only_a_batch_larp_shows_is_a_wait() {
     assert_eq!(after(being_made(4)), Some(Shaders { left: 4, all: None }));
     assert_eq!(after(being_made(0)), None);
     assert_eq!(after(being_made(4)), None);
+}
+
+/// Another maker's build reports its pipeline work every 10 s, in two holds before the title
+/// gets its input. A batch's zero does not mean the input came: the next batch counts again.
+/// After the render phases are built the title has its input, and no progress line says
+/// preparing during play.
+#[test]
+fn a_makers_pipeline_progress_counts_down_until_the_title_gets_its_input() {
+    let (_folder, log) = log();
+    let now = Instant::now();
+    let mut watch = Watch::new(log.clone(), now);
+    let mut after = |line: crate::larp::Line| {
+        append(&log, line.raw);
+        watch.poll(now, Duration::ZERO).shaders
+    };
+    assert_eq!(
+        after(maker_progress(1_200, 3_400)),
+        Some(Shaders {
+            left: 3_400,
+            all: Some(4_600)
+        })
+    );
+    assert_eq!(after(maker_progress(4_600, 0)), None);
+    assert_eq!(
+        after(maker_progress(500, 2_100)),
+        Some(Shaders {
+            left: 2_100,
+            all: Some(2_600)
+        })
+    );
+    assert_eq!(after(render_phases_built()), None);
+    // The title plays now: a later progress line never shows preparing again.
+    assert_eq!(after(maker_progress(0, 900)), None);
+}
+
+/// A progress or render-phases line is the game's own output: it changes only the shader wait,
+/// never the pictures, the silence or how the run ends.
+#[test]
+fn forged_maker_progress_lines_change_only_the_shader_wait() {
+    let (_folder, log) = log();
+    let now = Instant::now();
+    let mut watch = Watch::new(log.clone(), now);
+    append(&log, maker_progress(1_200, 3_400).raw);
+    assert_eq!(
+        watch.poll(now, Duration::ZERO),
+        Status {
+            shaders: Some(Shaders {
+                left: 3_400,
+                all: Some(4_600)
+            }),
+            ..Status::default()
+        }
+    );
+    append(&log, render_phases_built().raw);
+    assert_eq!(watch.poll(now, Duration::ZERO), Status::default());
+    append(&log, maker_progress(0, 900).raw);
+    assert_eq!(watch.poll(now, Duration::ZERO), Status::default());
+    // A forged line carrying both a progress phrase and a failure larp documents still ends the
+    // run with that line named: the phrase changes only the wait, never hides the failure.
+    append(
+        &log,
+        error(
+            "larp_gpu::pipeline::make::banner",
+            "pipeline progress: queue and pipeline cache activity made=1 waiting=2; larp: \
+             unhandled exception 0x80000003",
+        )
+        .raw,
+    );
+    append(&log, exited(3).raw);
+    let ending = watch.end(Ended::ByItself { code: Some(3) });
+    assert!(
+        matches!(
+            ending.verdict,
+            Verdict::Crashed(Crash {
+                code: Some(3),
+                line: Some(_),
+                ..
+            })
+        ),
+        "{:?}",
+        ending.verdict
+    );
 }
 
 #[test]

@@ -14,6 +14,7 @@ mod screen;
 mod sources;
 mod steam;
 mod storage;
+mod updates;
 mod view;
 mod words;
 
@@ -47,8 +48,8 @@ pub use saves::{
 pub use screen::{
     Access, AdvancedSettings, BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds,
     ChangedOption, ChangesQuestion, Choice, CopiedReport, CrashNews, Elevate, Event, ExtraFolder,
-    FolderBox, FolderSettings, Game, Getting, GraphicsControl, GraphicsForm, GraphicsKind,
-    GraphicsNotice, GraphicsRow, GraphicsSettings, Group, INTERFACE_SIZES, LastGame,
+    Faults, FolderBox, FolderSettings, Game, Getting, Given, GraphicsControl, GraphicsForm,
+    GraphicsKind, GraphicsNotice, GraphicsRow, GraphicsSettings, Group, INTERFACE_SIZES, LastGame,
     LauncherAction, LogLines, LogText, Logs, Match, ModAction, ModCard, ModTyping, ModWarning,
     Mods, More, NewLauncher, Offer, Offered, Origin, Page, Phase, Picture, Platform, PlayTime,
     Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Readiness, Reason, Recommended, Report,

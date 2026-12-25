@@ -6,6 +6,14 @@ import { Chevron, Control, Motion, SelectedBar } from "controls.slint";
 import { Glyphs, Spinner } from "glyphs.slint";
 import { IconButton } from "pieces.slint";
 
+/// The measures the bar's two forms share.
+global BarSize {
+    /// From the bar's edges to what stands in it.
+    out property <length> inset: Size.at3(18, 26, 48);
+    /// The words of a bar that fills, which share it with the percentage.
+    out property <length> words: Size.at3(18, 25, 46);
+}
+
 /// The bar as a button: Play or Stop.
 component BarButton inherits Control {
     in property <string> text;
@@ -30,35 +38,35 @@ component BarButton inherits Control {
     }
 
     Text {
-        x: Size.at(20, 26);
+        x: BarSize.inset;
         text: root.text;
         color: root.enabled ? Theme.ink : Theme.body;
-        font-size: Size.at3(23, 26, 36);
+        font-size: Size.at3(25, 36, 66);
         font-weight: 600;
         letter-spacing: Theme.dashes(self.text);
         accessible-role: none;
     }
 
     if root.busy != "": Spinner {
-        x: parent.width - self.width - 12 * Size.px;
-        size: Size.at(17, 19);
+        x: parent.width - self.width - BarSize.inset;
+        size: Size.at3(19, 25, 42);
         name: root.busy;
     }
 
     if root.busy == "" && root.length != "": Text {
-        x: parent.width - self.width - 10 * Size.px;
+        x: parent.width - self.width - BarSize.inset;
         width: self.preferred-width;
         text: root.length;
         color: Theme.white;
-        font-size: Size.at(15, 17);
+        font-size: Size.at3(17, 22, 38);
         font-weight: 500;
         letter-spacing: Theme.dashes(self.text);
     }
 
     if root.busy == "" && root.length == "" && root.enabled: Chevron {
-        x: parent.width - self.width - 7 * Size.px + root.nudge;
-        width: 9 * Size.px;
-        height: 16 * Size.px;
+        x: parent.width - self.width - BarSize.inset + root.nudge;
+        width: Size.at3(9, 12, 22);
+        height: Size.at3(16, 21, 39);
     }
 }
 
@@ -75,10 +83,10 @@ component BarWords inherits Rectangle {
     clip: true;
 
     Text {
-        x: root.bar-x + Size.at(20, 26);
+        x: root.bar-x + BarSize.inset;
         text: root.text;
         color: root.tint;
-        font-size: Size.at3(18, 21, 30);
+        font-size: BarSize.words;
         font-weight: 600;
         letter-spacing: Theme.dashes(self.text);
         accessible-role: none;
@@ -88,7 +96,7 @@ component BarWords inherits Rectangle {
         x: root.bar-x + root.bar-width - self.width - 14 * Size.px;
         text: root.percent;
         color: root.tint;
-        font-size: Size.at3(18, 21, 30);
+        font-size: BarSize.words;
         font-weight: 600;
         letter-spacing: Theme.dashes(self.text);
         accessible-role: none;
@@ -109,7 +117,7 @@ export component PlayBar inherits Rectangle {
     /// When the game started, as the launcher counts it; empty while nothing is to be counted.
     in property <string> since;
     private property <bool> working: self.share >= 0 || self.moves;
-    private property <length> cross-room: Size.at(46, 54);
+    private property <length> cross-room: Size.at3(46, 64, 120);
     private property <length> track: self.width - self.cross-room;
     private property <length> filled: self.track * clamp(self.share, 0, 1);
     private property <string> length;
@@ -156,6 +164,8 @@ export component PlayBar inherits Rectangle {
     }
 
     button := BarButton {
+        width: root.width;
+        height: root.height;
         visible: !root.working;
         enabled: root.enabled && !root.working;
         text: root.text;
@@ -236,8 +246,9 @@ export component PlayBar inherits Rectangle {
         enabled: root.working;
         x: root.track + (root.cross-room - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: 36 * Size.px;
-        height: 36 * Size.px;
+        width: Size.at3(36, 46, 84);
+        height: self.width;
+        glyph-size: Size.at3(15, 19, 34);
         glyph: Glyphs.close;
         name: root.running ? "Stop" : "Cancel";
         activated => {

@@ -610,3 +610,130 @@ fn a_listed_build_is_looked_up_through_a_proxy_named_locally() {
         "the stand-in repository was not asked"
     );
 }
+
+/// Thirty test releases fill a page's worth; a stable release on the next page is still found,
+/// on GitHub and on Forgejo alike.
+#[test]
+fn a_stable_release_behind_a_full_page_of_test_releases_is_found() {
+    for repository in [
+        "https://github.com/maker/fast",
+        "https://forge.example/maker/fast",
+    ] {
+        let forge = Forge::start();
+        let first = releases_path(repository);
+        let tests: Vec<Value> = (0..30)
+            .map(|index| {
+                release(
+                    &format!("v2-pre.{index}"),
+                    true,
+                    &format!("2027-01-{:02}T00:00:00Z", index + 1),
+                    &[],
+                )
+            })
+            .collect();
+        forge.put(&first, Answer::Body(Value::Array(tests).to_string()));
+        let zip = forge.address("/files/fast-win64.zip");
+        let stable = json!([release(
+            "v1.4.0",
+            false,
+            "2026-12-13T03:38:44Z",
+            &[("fast-win64.zip", 9, zip)]
+        )]);
+        forge.put(&format!("{first}?page=2"), Answer::Body(stable.to_string()));
+        let fast = build("fast", repository, "fast.exe");
+        let found = Newest::default()
+            .look_up_with(&forge.pace(), &fast, &Cancel::default())
+            .expect("a release on the next page")
+            .clone();
+        assert_eq!(found.version, "v1.4.0", "{repository}");
+        assert_eq!(
+            forge.asked(),
+            vec![first.clone(), format!("{first}?page=2")],
+            "{repository}"
+        );
+    }
+}
+
+#[test]
+fn a_release_lookup_stops_after_a_fixed_number_of_pages() {
+    let forge = Forge::start();
+    let repository = "https://forge.example/maker/fast";
+    let first = releases_path(repository);
+    for page in 1..=10 {
+        let path = if page == 1 {
+            first.clone()
+        } else {
+            format!("{first}?page={page}")
+        };
+        let tests: Vec<Value> = (0..30)
+            .map(|index| {
+                release(
+                    &format!("v2-pre.{page}.{index}"),
+                    true,
+                    "2027-01-01T00:00:00Z",
+                    &[],
+                )
+            })
+            .collect();
+        forge.put(&path, Answer::Body(Value::Array(tests).to_string()));
+    }
+    let fast = build("fast", repository, "fast.exe");
+    let mut newest = Newest::default();
+    let error = newest.look_up_with(&forge.pace(), &fast, &Cancel::default());
+    assert!(
+        matches!(&error, Err(LookupError::NoRelease { .. })),
+        "{error:?}"
+    );
+    let mut expected = vec![first.clone()];
+    expected.extend((2..=10).map(|page| format!("{first}?page={page}")));
+    assert_eq!(forge.asked(), expected);
+}
+
+/// One look-up has one answer's deadline over all its pages: two answers each within the
+/// deadline together run past it. The half-second delay of each page is why this test takes
+/// about a second.
+#[test]
+fn a_release_lookup_stops_at_one_deadline_over_all_its_pages() {
+    let forge = Forge::start();
+    let repository = "https://forge.example/maker/fast";
+    let first = releases_path(repository);
+    let tests: Vec<Value> = (0..30)
+        .map(|index| {
+            release(
+                &format!("v2-pre.{index}"),
+                true,
+                &format!("2027-01-{:02}T00:00:00Z", index + 1),
+                &[],
+            )
+        })
+        .collect();
+    forge.put(
+        &first,
+        Answer::Late(Duration::from_millis(500), Value::Array(tests).to_string()),
+    );
+    let second = format!("{first}?page=2");
+    let zip = forge.address("/files/fast-win64.zip");
+    let stable = json!([release(
+        "v1.4.0",
+        false,
+        "2026-12-13T03:38:44Z",
+        &[("fast-win64.zip", 9, zip)]
+    )]);
+    forge.put(
+        &second,
+        Answer::Late(Duration::from_millis(500), stable.to_string()),
+    );
+    let pace = Pace {
+        answer: Duration::from_millis(900),
+        ..forge.pace()
+    };
+    let fast = build("fast", repository, "fast.exe");
+    let mut newest = Newest::default();
+    let error = newest.look_up_with(&pace, &fast, &Cancel::default());
+    let address = format!("http://{}{second}", forge.server.door);
+    assert!(
+        matches!(&error, Err(LookupError::Slow { address: at, limit: 900 }) if *at == address),
+        "{error:?}"
+    );
+    assert_eq!(forge.asked(), [first, second]);
+}

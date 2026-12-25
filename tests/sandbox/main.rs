@@ -526,7 +526,8 @@ fn nothing_that_the_launcher_holds_crosses() {
         fixture.answers(),
         format!(
             "environment = HOME={game}/home LANG=C.UTF-8 LC_TIME=en_DK.UTF-8 LOGNAME=player \
-             PATH=/usr/local/bin:/usr/bin:/bin PROTON_ENABLE_WAYLAND=1 TZ=:/etc/localtime \
+             PATH=/usr/local/bin:/usr/bin:/bin:/run/current-system/sw/bin:\
+             /run/current-system/profile/bin PROTON_ENABLE_WAYLAND=1 TZ=:/etc/localtime \
              UMU_RUNTIME_UPDATE=0 USER=player WAYLAND_DISPLAY=wayland-0 \
              XDG_RUNTIME_DIR=/run/user/{user}\n\
              environments = no secret in 2\n\
@@ -558,7 +559,12 @@ fn steam_pad_hiding_variables_cross_the_sandbox_and_other_sdl_names_stay_out() {
             ("HOME".to_owned(), format!("{}/home", game.display())),
             ("LANG".to_owned(), "C.UTF-8".to_owned()),
             ("LOGNAME".to_owned(), "player".to_owned()),
-            ("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned()),
+            (
+                "PATH".to_owned(),
+                "/usr/local/bin:/usr/bin:/bin:/run/current-system/sw/bin:\
+                 /run/current-system/profile/bin"
+                    .to_owned(),
+            ),
             ("PROTON_ENABLE_WAYLAND".to_owned(), "1".to_owned()),
             ("UMU_RUNTIME_UPDATE".to_owned(), "0".to_owned()),
             ("USER".to_owned(), "player".to_owned()),
@@ -779,7 +785,8 @@ fn only_the_public_certificates_of_the_system_are_there() {
     );
 }
 
-/// Names that a shell, an option parser or a text type would change.
+/// Names that a shell, an option parser or a text type would change. None holds a colon, which the
+/// sandbox refuses in a folder.
 const NAMES: [&[u8]; 9] = [
     b"two words",
     b"-rf",
@@ -788,7 +795,7 @@ const NAMES: [&[u8]; 9] = [
     b"$HOME `id` $(id)",
     b"back\\slash*?",
     b"line\nbreak",
-    b"a=b:c",
+    b"a=b",
     b"\xc5\xbe\xf0\x9f\x8e\xae \xff\xfe",
 ];
 
@@ -816,6 +823,7 @@ fn paths_and_arguments_arrive_exactly() {
             OsString::from("-"),
             OsString::new(),
             name.to_owned(),
+            OsString::from("a:b"),
         ];
         let mut sandbox = fixture.sandbox(&[]);
         sandbox.read_only.push(folder);

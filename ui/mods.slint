@@ -1,13 +1,24 @@
+// The Mods page: every mod on its card with its switch, the way to add one of the person's own,
+// and the two questions about them.
+
 import { Size, Theme } from "theme.slint";
-import { Asking, Control, FocusSpot, Press, PathEntry, Question, SwitchBox, TextButton } from "controls.slint";
+import {
+    Asking, Control, FocusSpot, Motion, PathEntry, Press, Question, SwitchBox
+} from "controls.slint";
+import { Glyph, Glyphs, Spinner } from "glyphs.slint";
+import { Badge, GlyphTextButton, IconButton, ProblemLine, WorkLine } from "pieces.slint";
 import { Scroller } from "builds.slint";
 import { Line } from "rows.slint";
-import { QuestionBox } from "settings.slint";
+import { QuestionBox } from "question-box.slint";
+
+/// Where a mod comes from, as far as its badge tells it.
+export enum ModOrigin { curated, local, delisted }
 
 export struct ModCardView {
     key: string,
     name: string,
     line: string,
+    origin: ModOrigin,
     source: string,
     credits: string,
     installed: bool,
@@ -20,16 +31,22 @@ export struct ModCardView {
 
 export global ModsView {
     in property <[ModCardView]> cards;
-    in property <string> count;
+    /// No mod is there, installed or on offer.
+    in property <bool> empty;
     in property <string> status;
+    /// That tells of a fault, and of nothing that ends by itself.
+    in property <bool> status-is-fault;
     in property <bool> enabled;
     in property <string> problem;
     in property <bool> typing;
     in property <string> typing-note;
     in property <bool> typing-folder;
+    /// The question before a mod of the person's own is added: what it asks and what it costs.
+    in-out property <string> warning-title;
     in-out property <string> warning;
     in-out property <string> removing;
     in-out property <string> remove-name;
+    in-out property <bool> remove-local;
     in-out property <int> next-request;
     callback choose(int, bool);
     callback typed(string);
@@ -43,18 +60,55 @@ export global ModsView {
 
 component Detail inherits Text {
     color: Theme.body;
-    font-size: Size.at(13, 14);
+    font-size: Size.at(12, 13);
     letter-spacing: Theme.dashes(self.text);
     wrap: word-wrap;
 }
 
+/// Where a mod comes from: a shield with a check for one SixStar's list vouches for, one with an
+/// alert for a file of the person's own.
+component OriginBadge inherits Badge {
+    in property <ModCardView> card;
+
+    glyph: self.card.origin == ModOrigin.curated ? Glyphs.shield-check
+        : self.card.origin == ModOrigin.local ? Glyphs.shield-alert : Glyphs.clock;
+    tint: self.card.origin == ModOrigin.local ? Theme.error : Theme.white;
+    text: self.card.source;
+    tip: self.card.origin == ModOrigin.local ? "Your own file. SixStar doesn't check it."
+        : self.card.origin == ModOrigin.delisted ? "SixStar's list no longer names it."
+        : "Checked against SixStar's signed list. " + self.card.credits;
+}
+
+/// One mod. While it is installed, a press anywhere on the card but the glyph at its end turns it
+/// on or off.
 component ModRow inherits Rectangle {
     in property <ModCardView> card;
-    height: max(body.preferred-height, 80 * Size.px);
-    background: Theme.card.with-alpha(toggle.has-hover && toggle.usable ? 100% : 84%);
-    border-color: toggle.has-hover && toggle.usable ? Theme.pink : Theme.white.with-alpha(22%);
+    /// Its page is the one in view: leaving the page puts the question about it away.
+    in property <bool> in-view;
+    private property <length> pad: 12 * Size.px;
+    private property <length> band: 32 * Size.px;
+    private property <bool> pointed: (toggle.has-hover || badge.has-hover) && toggle.usable;
+
+    private property <bool> name-cut:
+        whole-name.preferred-width > shown-name.width + 0.5px;
+
+    whole-name := Text {
+        visible: false;
+        text: root.card.name;
+        font-size: shown-name.font-size;
+        font-weight: shown-name.font-weight;
+        letter-spacing: shown-name.letter-spacing;
+    }
+
+    height: max(2 * self.pad + self.band, body.y + body.height + self.pad);
+    background: Theme.card.with-alpha(root.card.on ? 86% : 62%);
+    border-color: root.pointed ? Theme.white.with-alpha(40%) : Theme.white.with-alpha(14%);
     border-width: Size.edge;
     border-radius: 2 * Size.px;
+
+    function press() {
+        ModsView.switch-mod(root.card.key, !root.card.on);
+    }
 
     if root.card.on: Rectangle {
         x: 0;
@@ -62,58 +116,15 @@ component ModRow inherits Rectangle {
         background: Theme.pink;
     }
 
-    body := VerticalLayout {
-        width: parent.width - 174 * Size.px;
-        height: self.preferred-height;
-        y: (parent.height - self.height) / 2;
-        x: 0;
-        padding-left: 16 * Size.px;
-        padding-top: 10 * Size.px;
-        padding-bottom: 10 * Size.px;
-        spacing: 3 * Size.px;
-        Detail {
-            text: root.card.name;
-            color: Theme.white;
-            font-size: Size.at(15, 16);
-            font-weight: 600;
-        }
-        if root.card.line != "": Detail { text: root.card.line; }
-        Detail {
-            text: root.card.source + (root.card.credits == "" ? "" : "   /   " + root.card.credits);
-            font-size: Size.at(12, 13);
-            color: Theme.error;
-        }
-        if root.card.work != "": Detail {
-            text: root.card.work;
-            color: Theme.white;
-        }
-        if root.card.progress >= 0: Rectangle {
-            height: 4 * Size.px;
-            background: Theme.rail;
-            Rectangle {
-                x: 0;
-                width: parent.width * clamp(root.card.progress, 0, 1);
-                background: Theme.pink;
-            }
-        }
-        if root.card.problem != "": Detail {
-            text: root.card.problem;
-            color: Theme.error;
-            init => {
-                FocusSpot.reveal(
-                    self.absolute-position.x, self.absolute-position.y, self.height);
-            }
-        }
-    }
-
     toggle := Control {
         x: 0;
         y: 0;
-        width: root.width - 100 * Size.px;
+        width: root.width - root.pad - 32 * Size.px - 10 * Size.px;
         height: root.height;
         visible: root.card.installed;
         enabled: ModsView.enabled && root.card.installed;
         name: root.card.name + ", " + root.card.source;
+        tip: root.name-cut ? root.card.name : "";
         accessible-role: switch;
         accessible-description: root.card.line + " " + root.card.problem;
         accessible-checkable: true;
@@ -123,51 +134,216 @@ component ModRow inherits Rectangle {
         ring-width: box.width;
         ring-height: box.height;
         activated => {
-            ModsView.switch-mod(root.card.key, !root.card.on);
+            root.press();
         }
+
         box := SwitchBox {
-            x: parent.width - self.width - 16 * Size.px;
-            y: (parent.height - self.height) / 2;
+            x: parent.width - self.width - 8 * Size.px;
+            y: root.pad + (root.band - self.height) / 2;
             on: root.card.on;
-            hover: toggle.has-hover && toggle.usable;
+            hover: root.pointed;
             pressed: toggle.pressed;
             opacity: toggle.usable ? 1 : 0.55;
         }
     }
 
-    // PLACEHOLDER(copy): the two card actions and the download's cancel button.
-    if root.card.work == "" && !root.card.installed: TextButton {
-        x: parent.width - self.width - 16 * Size.px;
-        y: (parent.height - self.height) / 2;
-        text: "INSTALL";
-        name: "Install " + root.card.name;
-        enabled: ModsView.enabled;
-        activated => { ModsView.install(root.card.key); }
-    }
-    if root.card.work == "" && root.card.installed: TextButton {
-        property <bool> asking: Question.asking == Asking.remove-mod && ModsView.removing == root.card.key;
-        x: parent.width - self.width - 16 * Size.px;
-        y: (parent.height - self.height) / 2;
-        text: "REMOVE";
-        name: "Remove " + root.card.name + ", " + root.card.source;
-        enabled: ModsView.enabled;
-        changed asking => {
-            if (!self.asking && Question.asking == Asking.nothing && self.enabled) {
-                self.take-focus();
+    body := VerticalLayout {
+        x: 16 * Size.px;
+        // One or two lines stand in the middle beside the switch.
+        y: root.pad + max(0px, (root.band - self.preferred-height) / 2);
+        width: (root.card.installed ? toggle.x + box.x : act.x) - self.x - 14 * Size.px;
+        height: self.preferred-height;
+        spacing: 3 * Size.px;
+
+        HorizontalLayout {
+            height: 20 * Size.px;
+            spacing: 10 * Size.px;
+
+            shown-name := Text {
+                text: root.card.name;
+                color: root.card.installed && !root.card.on ? Theme.body : Theme.white;
+                font-size: Size.at(15, 16);
+                font-weight: 600;
+                letter-spacing: Theme.dashes(self.text);
+                overflow: elide;
+                vertical-alignment: center;
+            }
+
+            badge := OriginBadge {
+                card: root.card;
+                clicked => {
+                    if (toggle.usable) {
+                        toggle.take-focus();
+                        root.press();
+                    }
+                }
+            }
+
+            if root.card.work != "" && !root.card.cancel: Rectangle {
+                width: 14 * Size.px;
+
+                Spinner {
+                    size: 14 * Size.px;
+                    name: root.card.work;
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
             }
         }
-        activated => {
-            ModsView.removing = root.card.key;
-            ModsView.remove-name = root.card.name + " (" + root.card.source + ")";
-            Question.ask(Asking.remove-mod);
+
+        if root.card.line != "": Detail {
+            text: root.card.line;
+        }
+
+        if root.card.work != "" && root.card.cancel: WorkLine {
+            text: root.card.work;
+            spins: root.card.progress < 0;
+        }
+
+        if root.card.problem != "": ProblemLine {
+            text: root.card.problem;
+            init => {
+                FocusSpot.reveal(
+                    self.absolute-position.x, self.absolute-position.y, self.height);
+            }
         }
     }
-    if root.card.cancel: TextButton {
-        x: parent.width - self.width - 16 * Size.px;
-        y: (parent.height - self.height) / 2;
-        text: "CANCEL";
-        name: "Cancel install of " + root.card.name;
-        activated => { ModsView.cancel(root.card.key); }
+
+    act := Rectangle {
+        x: parent.width - self.width - root.pad;
+        y: root.pad;
+        width: install.visible ? install.width : 32 * Size.px;
+        height: root.band;
+
+        install := GlyphTextButton {
+            visible: root.card.work == "" && !root.card.installed;
+            x: 0;
+            y: 0;
+            glyph: Glyphs.updates;
+            text: "INSTALL";
+            name: "Install " + root.card.name;
+            enabled: ModsView.enabled && self.visible;
+            activated => {
+                ModsView.install(root.card.key);
+            }
+        }
+
+        if root.card.work == "" && root.card.installed: IconButton {
+            property <bool> asking:
+                Question.asking == Asking.remove-mod && ModsView.removing == root.card.key;
+            x: 0;
+            y: 0;
+            glyph: Glyphs.remove;
+            name: "Remove " + root.card.name + ", " + root.card.source;
+            tip: "Remove";
+            enabled: ModsView.enabled;
+            changed asking => {
+                if (!self.asking && root.in-view && Question.asking == Asking.nothing
+                    && self.enabled) {
+                    self.take-focus();
+                }
+            }
+            activated => {
+                ModsView.removing = root.card.key;
+                ModsView.remove-name = root.card.name + " (" + root.card.source + ")";
+                ModsView.remove-local = root.card.origin == ModOrigin.local;
+                Question.ask(Asking.remove-mod);
+            }
+        }
+
+        if root.card.cancel: IconButton {
+            x: 0;
+            y: 0;
+            glyph: Glyphs.close;
+            name: "Cancel the install of " + root.card.name;
+            tip: "Cancel";
+            activated => {
+                ModsView.cancel(root.card.key);
+            }
+        }
+    }
+
+    // How far its download is, along the foot of its card.
+    if root.card.progress >= 0: Rectangle {
+        y: parent.height - self.height;
+        height: 3 * Size.px;
+        background: Theme.white.with-alpha(20%);
+
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.card.progress, 0, 1);
+            background: Theme.pink;
+        }
+    }
+}
+
+/// A large tile with a glyph over or beside its words, for a choice that fills its place.
+component LargeTile inherits Control {
+    in property <string> glyph;
+    in property <string> text;
+    /// The glyph stands over the words, large.
+    in property <bool> tall;
+
+    ring-gap: 0px;
+    opacity: self.usable ? 1 : 0.55;
+
+    Rectangle {
+        background: Theme.card.with-alpha(root.pressed ? 100% : root.has-hover ? 86% : 62%);
+        border-width: Size.edge;
+        border-color: Theme.white.with-alpha(root.has-hover ? 60% : 20%);
+        border-radius: 3 * Size.px;
+
+        animate background, border-color { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    if root.tall: VerticalLayout {
+        alignment: center;
+        spacing: 12 * Size.px;
+
+        Rectangle {
+            height: Size.at(34, 42);
+
+            Glyph {
+                size: parent.height;
+                path: root.glyph;
+                tint: root.has-hover ? Theme.error : Theme.white;
+            }
+        }
+
+        Text {
+            text: root.text;
+            color: root.has-hover ? Theme.error : Theme.body;
+            font-size: Size.at(14, 15);
+            font-weight: 500;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    if !root.tall: HorizontalLayout {
+        alignment: center;
+        spacing: 10 * Size.px;
+
+        Rectangle {
+            width: Size.at(18, 20);
+
+            Glyph {
+                size: parent.width;
+                path: root.glyph;
+                tint: root.has-hover ? Theme.error : Theme.white;
+            }
+        }
+
+        Text {
+            text: root.text;
+            color: root.has-hover ? Theme.error : Theme.white;
+            font-size: Size.at(14, 15);
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
     }
 }
 
@@ -176,25 +352,39 @@ export component ModsPage inherits Rectangle {
     in property <length> left-x;
     in property <length> right-end;
     in property <length> bottom-edge;
+    private property <length> rows-width: self.right-end - self.left-x;
     private property <bool> picking;
     private property <bool> asking: Question.asking == Asking.import-mod;
     private property <length> gap: Size.at(8, 12);
+    private property <length> empty-height: Size.at(140, 180);
 
     changed visible => {
-        if (!root.visible) { root.picking = false; }
+        if (!root.visible) {
+            root.picking = false;
+        }
     }
     changed asking => {
         if (!self.asking && self.visible && Question.asking == Asking.nothing) {
             add.take-focus();
         }
     }
+
     function choose(folder: bool) {
         root.picking = false;
-        if (Question.mod-request != 0) { Question.discard-selection(); }
+        if (Question.mod-request != 0) {
+            Question.discard-selection();
+        }
         ModsView.next-request += 1;
         Question.mod-request = ModsView.next-request;
         ModsView.choose(Question.mod-request, folder);
         add.take-focus();
+    }
+
+    function pick() {
+        root.picking = !root.picking;
+        if (root.picking) {
+            file.take-focus();
+        }
     }
 
     FocusScope {
@@ -208,64 +398,71 @@ export component ModsPage inherits Rectangle {
             }
             reject
         }
-        add := TextButton {
-            x: root.left-x;
-            y: root.top + root.gap;
-            text: "Add mod +";
-            name: self.text;
+
+        // At the right end of the page's title.
+        add := GlyphTextButton {
+            x: root.right-end - self.width;
+            y: root.top - self.height - 4 * Size.px;
+            glyph: Glyphs.add;
+            text: "ADD MOD";
+            name: "Add mod";
             enabled: ModsView.enabled;
             activated => {
-                root.picking = !root.picking;
-                if (root.picking) { file.take-focus(); }
+                root.pick();
             }
         }
-        // PLACEHOLDER(copy): the two kinds of local selection.
-        file := TextButton {
+
+        // The two kinds stand where the first card or the empty page's box stood.
+        file := LargeTile {
             visible: root.picking;
-            x: add.x + add.width + 28 * Size.px;
-            y: add.y;
-            text: "FILE";
+            x: root.left-x;
+            y: root.top + root.gap;
+            width: (root.rows-width - root.gap) / 2;
+            height: ModsView.empty ? root.empty-height : 56 * Size.px;
+            glyph: Glyphs.file;
+            text: ".dll or .asi file";
+            tall: ModsView.empty;
             name: "Choose a mod file";
-            enabled: ModsView.enabled;
-            activated => { root.choose(false); }
+            enabled: ModsView.enabled && self.visible;
+            activated => {
+                root.choose(false);
+            }
         }
-        folder := TextButton {
+
+        folder := LargeTile {
             visible: root.picking;
-            x: file.x + file.width + 28 * Size.px;
-            y: add.y;
-            text: "FOLDER";
+            x: file.x + file.width + root.gap;
+            y: file.y;
+            width: file.width;
+            height: file.height;
+            glyph: Glyphs.folder;
+            text: "Folder with one inside";
+            tall: file.tall;
             name: "Choose a mod folder";
-            enabled: ModsView.enabled;
-            activated => { root.choose(true); }
+            enabled: ModsView.enabled && self.visible;
+            activated => {
+                root.choose(true);
+            }
         }
-        Detail {
-            x: root.right-end - self.width;
-            y: add.y;
-            height: add.height;
-            vertical-alignment: center;
-            width: self.preferred-width;
-            text: ModsView.count;
-        }
+
         // The box to type a local mod's path in, where no window to choose in opened: the same
         // box Play's fields and Folders' fields have.
         box := Rectangle {
-            visible: ModsView.typing;
+            visible: ModsView.typing && !root.picking;
             x: root.left-x;
-            y: add.y + add.height + root.gap;
-            width: root.right-end - root.left-x;
-            height: self.visible ? why.y + why.preferred-height + 10 * Size.px : 0px;
+            y: root.top + root.gap;
+            width: root.rows-width;
+            height: self.visible ? why.y + why.preferred-height : 0px;
 
             entry := PathEntry {
                 x: 0;
                 y: 0;
                 width: parent.width;
                 height: Size.at(26, 30);
-                // PLACEHOLDER(copy): what a screen reader calls the box to type a mod's path in.
                 name: "Choose mod path";
                 accessible-description: ModsView.typing-note;
                 empty: true;
                 typing: ModsView.typing;
-                // PLACEHOLDER(copy): what a screen reader calls the box to type a mod's path in.
                 box-name: "Mod path";
                 typed-from: "";
                 takes-again: false;
@@ -285,47 +482,63 @@ export component ModsPage inherits Rectangle {
                 text: ModsView.typing-note;
             }
         }
+
         list := Scroller {
             x: root.left-x;
-            y: add.y + add.height + root.gap + (box.visible ? box.height + root.gap : 0px);
-            width: root.right-end - root.left-x;
-            height: root.height - root.bottom-edge - self.y;
-            content-height: rows.preferred-height;
+            y: root.top + root.gap + (root.picking ? file.height + root.gap
+                : box.visible ? box.height + root.gap : 0px) - self.ring-room;
+            width: root.rows-width;
+            height: max(0px, root.height - root.bottom-edge - self.y);
+            content-height: self.ring-room + rows.preferred-height;
             active: root.visible;
-            ring-room: 6 * Size.px;
+            ring-room: 4 * Size.px;
+
             rows := VerticalLayout {
+                y: list.ring-room;
                 width: list.width;
                 height: self.preferred-height;
                 spacing: Size.at(8, 10);
-                if ModsView.status != "": Detail { text: ModsView.status; }
-                if ModsView.problem != "": Detail { text: ModsView.problem; color: Theme.error; }
-                if ModsView.cards.length == 0 && ModsView.status == "" && ModsView.problem == "": Rectangle {
-                    height: Size.at(104, 128);
-                    background: Theme.card.with-alpha(80%);
-                    border-width: Size.edge;
-                    border-color: Theme.white.with-alpha(20%);
-                    border-radius: 2 * Size.px;
-                    // PLACEHOLDER(copy): an empty library.
-                    Detail {
-                        text: "No mods yet. Add a .dll or .asi file or a folder with one inside.";
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+
+                if ModsView.status != "": ProblemLine {
+                    text: ModsView.status;
+                    calm: !ModsView.status-is-fault;
+                    glyph: self.calm ? Glyphs.clock : Glyphs.alert;
+                }
+
+                if ModsView.problem != "": ProblemLine {
+                    text: ModsView.problem;
+                }
+
+                if ModsView.empty && !root.picking: LargeTile {
+                    height: root.empty-height;
+                    glyph: Glyphs.add;
+                    text: "Add a .dll, .asi or folder";
+                    tall: true;
+                    name: self.text;
+                    enabled: ModsView.enabled;
+                    activated => {
+                        root.pick();
                     }
                 }
-                for card in ModsView.cards: ModRow { card: card; }
+
+                for card in ModsView.cards: ModRow {
+                    card: card;
+                    in-view: root.visible;
+                }
             }
         }
     }
 }
 
 export component ModQuestions inherits Rectangle {
-    // PLACEHOLDER(copy): confirmation of the inspected selection or removal of the installed copy.
     if Question.asking == Asking.import-mod: QuestionBox {
+        glyph: Glyphs.shield-alert;
+        title: ModsView.warning-title;
         text: ModsView.warning;
-        safe-text: "CANCEL";
-        safe-name: "Cancel";
-        risky-text: "ADD AND ENABLE";
-        risky-name: "Add and enable";
+        safe-text: "DON'T ADD";
+        safe-name: "Don't add";
+        risky-text: "ADD";
+        risky-name: "Add";
         answered(yes) => {
             if (yes) {
                 ModsView.confirm(Question.mod-request);
@@ -336,14 +549,20 @@ export component ModQuestions inherits Rectangle {
             Question.asking = Asking.nothing;
         }
     }
+
     if Question.asking == Asking.remove-mod: QuestionBox {
-        text: "Remove " + ModsView.remove-name + "? This deletes the installed copy.";
-        safe-text: "CANCEL";
-        safe-name: "Cancel";
+        glyph: Glyphs.remove;
+        title: "Remove " + ModsView.remove-name + "?";
+        text: ModsView.remove-local ? "SixStar's copy is deleted, not your own file."
+            : "The installed copy is deleted.";
+        safe-text: "KEEP";
+        safe-name: "Keep";
         risky-text: "REMOVE";
         risky-name: "Remove";
         answered(yes) => {
-            if (yes) { ModsView.remove(ModsView.removing); }
+            if (yes) {
+                ModsView.remove(ModsView.removing);
+            }
             Question.asking = Asking.nothing;
         }
     }

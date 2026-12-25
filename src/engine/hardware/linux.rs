@@ -19,9 +19,7 @@ use super::cards::{Maker, abandon};
 use super::check::{NamespaceRule, PIPEWIRE, PYTHON, SOUND_PROGRAMS, Space, TOOLS};
 use super::display;
 use crate::engine::list::Size;
-
-/// The folders the sandbox finds programs in.
-const PROGRAM_FOLDERS: [&str; 3] = ["/usr/local/bin", "/usr/bin", "/bin"];
+use crate::engine::sandbox::PROGRAM_FOLDERS;
 /// Where drivers tell the Vulkan loader about themselves.
 const DRIVER_FOLDERS: [&str; 3] = [
     "/usr/share/vulkan/icd.d",

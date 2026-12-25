@@ -1,4 +1,4 @@
-//! More settings do what they say: the data folder and the extra folders come from the desktop's
+//! Settings do what they say: the data folder and the extra folders come from the desktop's
 //! window to choose in and are judged as the start judges them, the Proton picker lists the
 //! GE-Protons installed for Steam, and a change that cannot be saved says so beside its control.
 
@@ -84,7 +84,7 @@ fn change_judges_the_new_data_folder_and_the_next_start_uses_it() {
         asked.recv().expect("the portal was asked"),
         Asked {
             method: "OpenFile".to_owned(),
-            title: "Data folder".to_owned(),
+            title: "Data folder (existing files stay in the old one)".to_owned(),
             directory: true,
             current_folder: Some([home.root.as_os_str().as_encoded_bytes(), b"\0"].concat()),
             current_name: None,
@@ -166,7 +166,7 @@ fn a_data_folder_refused_at_the_start_says_why_on_its_page_and_can_be_changed_th
     // A path that is not a full one gives the desktop no folder to start in.
     assert_eq!(
         asked.recv().expect("the portal was asked"),
-        folder_asked("Data folder", None)
+        folder_asked("Data folder (existing files stay in the old one)", None)
     );
     assert_eq!(shown.stage, Stage::Ready);
     assert_eq!(shown.more.folders.data_folder_problem, None);
@@ -779,6 +779,67 @@ fn extra_folders_the_sandbox_would_refuse_say_why_before_the_start() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("open it again");
 }
 
+/// A picked extra folder whose path or link target holds a colon is refused where it is picked,
+/// sandbox on or off, and a link's sentence names the target that holds the colon.
+#[test]
+fn an_extra_folder_with_a_colon_is_refused_where_it_is_picked_sandbox_on_or_off() {
+    let home = Home::new("colon-extra");
+    let target = home.root.join("disk:1/shots");
+    fs::create_dir_all(&target).expect("make the folder");
+    let link = home.root.join("shots");
+    symlink(&target, &link).expect("link the folder");
+    let mut kept = Settings::default();
+    kept.sandbox_off = true;
+    keep(&home, &kept);
+    let mut run = Run::start(&home, &FakeCheck::default());
+    run.until("Play", |screen| screen.stage == Stage::Ready);
+    let sentence = |path: &Path| {
+        format!(
+            "{} holds a colon. Choose a different folder.",
+            path.display()
+        )
+    };
+
+    // With the sandbox off, a link to a target that holds the colon names that target.
+    run.handle(Event::TypedFolder(FolderBox::Extra, link));
+    let shown = run.until("refused", |screen| {
+        screen
+            .more
+            .folders
+            .extra
+            .first()
+            .is_some_and(|folder| folder.problem.is_some())
+    });
+    assert_eq!(
+        shown.more.folders.extra[0].problem.as_deref(),
+        Some(sentence(&target).as_str())
+    );
+    assert_eq!(shown.stage, Stage::Blocked(EXTRA_FOLDER_TO_FIX.to_owned()));
+    assert!(shown.more.advanced.sandbox_off);
+
+    // With the sandbox on, the same folder is refused the same way.
+    run.handle(Event::RemoveExtraFolder(0));
+    run.until("removed", |screen| {
+        screen.more.folders.extra.is_empty() && screen.stage == Stage::Ready
+    });
+    run.handle(Event::SandboxOff(false));
+    run.until("sandbox on", |screen| !screen.more.advanced.sandbox_off);
+    run.handle(Event::TypedFolder(FolderBox::Extra, target.clone()));
+    let shown = run.until("refused", |screen| {
+        screen
+            .more
+            .folders
+            .extra
+            .first()
+            .is_some_and(|folder| folder.problem.is_some())
+    });
+    assert_eq!(
+        shown.more.folders.extra[0].problem.as_deref(),
+        Some(sentence(&target).as_str())
+    );
+    assert_eq!(shown.stage, Stage::Blocked(EXTRA_FOLDER_TO_FIX.to_owned()));
+}
+
 #[test]
 fn an_extra_folder_on_a_drive_plugged_in_later_is_judged_again_at_the_front() {
     let home = Home::new("unplugged");
@@ -928,7 +989,10 @@ fn installed_ge_protons_are_listed_and_an_older_one_cannot_be_picked() {
                     "GE-Proton 9-27 needs an unsupported older runtime. Pick GE-Proton 11 or newer."
                 )
             ),
-            ("GE-Proton11-9", Some("GE-Proton11-9 not found.")),
+            (
+                "GE-Proton11-9",
+                Some("GE-Proton11-9 not found. Pick another version.")
+            ),
         ]
     );
     assert_eq!(shown.more.proton.builds[0].refused, None);
@@ -977,6 +1041,42 @@ fn installed_ge_protons_are_listed_and_an_older_one_cannot_be_picked() {
     run.handle(Event::PickProton(0));
     run.until("tested", |screen| screen.more.proton.chosen == 0);
     assert_eq!(home.settings().proton, Proton::tested());
+}
+
+#[test]
+fn an_installed_proton_whose_path_holds_a_colon_cannot_be_picked() {
+    let home = Home::new("colon-proton");
+    let steam = home.root.join(".local/share/Steam/compatibilitytools.d");
+    proton(&steam.join("GE-Proton11-17"), Some(STEAM_RUNTIME_4));
+    let bad = steam.join("GE-Proton11-20:bad");
+    proton(&bad, Some(STEAM_RUNTIME_4));
+    let real_bad = fs::canonicalize(&bad).expect("the folder");
+    let real_good = fs::canonicalize(steam.join("GE-Proton11-17")).expect("the folder");
+    let sentence = format!(
+        "{} holds a colon. Move it, or pick another Proton.",
+        real_bad.display()
+    );
+
+    let mut run = Run::start(&home, &FakeCheck::default());
+    let shown = run.until("listed", |screen| screen.more.proton.builds.len() == 3);
+    assert_eq!(shown.more.proton.builds[1].name, "GE-Proton11-20:bad");
+    assert_eq!(
+        shown.more.proton.builds[1].refused.as_deref(),
+        Some(sentence.as_str())
+    );
+
+    // Picking it shows why beside it, and the tested Proton stays in use.
+    run.handle(Event::PickProton(1));
+    let shown = run.until("shown", |screen| screen.more.proton.chosen == 1);
+    assert_eq!(
+        shown.more.proton.builds[1].refused.as_deref(),
+        Some(sentence.as_str())
+    );
+    assert_eq!(home.settings().proton, Proton::tested());
+
+    run.handle(Event::PickProton(2));
+    run.until("picked", |screen| screen.more.proton.chosen == 2);
+    assert_eq!(home.settings().proton, Proton::installed(real_good));
 }
 
 #[test]

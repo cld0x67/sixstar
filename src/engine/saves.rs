@@ -34,6 +34,7 @@ pub use store::{Backup, Kind};
 pub(crate) use switch::tests::safety::fail_at;
 #[cfg(test)]
 pub(crate) use switch::tests::safety::{Step, during};
+pub use tree::FileSeen;
 use tree::{Disk, Tree};
 pub(crate) use tree::{
     file_or_missing, lock_file, lock_matches, prepare_folder, require_folder, root_id,
@@ -90,8 +91,9 @@ pub enum SetError {
     DestinationMissing { path: PathBuf },
     #[error("the folder to export into cannot be written: {}", path.display())]
     DestinationUnwritable { path: PathBuf },
+    /// `file` is what lies there: an export that is told of it may replace it.
     #[error("a file already exists at {}", path.display())]
-    DestinationExists { path: PathBuf },
+    DestinationExists { path: PathBuf, file: FileSeen },
     #[error("the import source cannot be read: {}", path.display())]
     Source {
         path: PathBuf,
@@ -160,10 +162,9 @@ pub enum Error {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Interrupted {
-    // PLACEHOLDER(copy): the decision survives a failed cleanup.
+    /// The restored saves count, although what the restore left behind could not be removed.
     #[error("restore verified; cleanup is pending")]
     Cleanup,
-    // PLACEHOLDER(copy): the previous saves are back.
     #[error("restore failed; the previous saves are back")]
     RolledBack,
 }
@@ -175,6 +176,30 @@ struct Failure {
     source: Error,
 }
 
+/// A safety backup that failed, with the backups folder it was to be written into.
+#[derive(Debug)]
+struct BackupFailed {
+    folder: PathBuf,
+    error: io::Error,
+}
+
+impl std::fmt::Display for BackupFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "cannot write the backup in {}: {}",
+            self.folder.display(),
+            self.error
+        )
+    }
+}
+
+impl std::error::Error for BackupFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 impl Error {
     fn after(self, decision: Interrupted) -> Self {
         Self::File(io::Error::other(Failure {
@@ -183,11 +208,50 @@ impl Error {
         }))
     }
 
+    /// Marks a file error of the safety backup before a different version starts with the backups
+    /// folder it was to be written into. Any other error, and an interrupted operation's, stays
+    /// as it is.
+    fn during_backup(self, folder: &Path) -> Self {
+        match self {
+            Self::File(error)
+                if error
+                    .get_ref()
+                    .is_none_or(|inner| inner.downcast_ref::<Failure>().is_none()) =>
+            {
+                let kind = error.kind();
+                Self::File(io::Error::new(
+                    kind,
+                    BackupFailed {
+                        folder: folder.to_owned(),
+                        error,
+                    },
+                ))
+            }
+            other => other,
+        }
+    }
+
     pub(crate) fn interrupted(&self) -> Option<Interrupted> {
         let Self::File(error) = self else {
             return None;
         };
         Some(error.get_ref()?.downcast_ref::<Failure>()?.decision)
+    }
+
+    /// What stopped an interrupted operation, such as the change a cleanup has pending.
+    pub(crate) fn blocked_by(&self) -> Option<&Self> {
+        let Self::File(error) = self else {
+            return None;
+        };
+        Some(&error.get_ref()?.downcast_ref::<Failure>()?.source)
+    }
+
+    /// The backups folder a failed safety backup was to be written into.
+    pub(crate) fn backup_folder(&self) -> Option<&Path> {
+        let Self::File(error) = self else {
+            return None;
+        };
+        Some(&error.get_ref()?.downcast_ref::<BackupFailed>()?.folder)
     }
 
     #[cfg(test)]
@@ -218,8 +282,6 @@ impl Build {
     /// and repository of a larp from a person's own repository.
     pub(crate) fn label(&self) -> String {
         let name = match &self.repository {
-            // PLACEHOLDER(copy): the build a backup was made for, when it is the larp of a
-            // person's repository, named with its host, owner and repository.
             Some(repository) => format!("{} ({})", self.name, builds::repository_name(repository)),
             None => self.name.clone(),
         };
@@ -540,6 +602,11 @@ impl Saves {
         self.set.path(self.data.path())
     }
 
+    /// The folder the backups of this title are kept in.
+    pub fn backups_folder(&self) -> PathBuf {
+        self.base().join("backups")
+    }
+
     fn base(&self) -> PathBuf {
         base(self.data.path(), self.id())
     }
@@ -815,9 +882,12 @@ impl Saves {
         if previous
             .as_ref()
             .is_none_or(|old| old.id != build.id || old.version != build.version)
-            && !self.protected_for(build)?
+            && !self
+                .protected_for(build)
+                .map_err(|error| error.during_backup(&self.backups_folder()))?
         {
-            self.save(build, Kind::BeforeVersion)?;
+            self.save(build, Kind::BeforeVersion)
+                .map_err(|error| error.during_backup(&self.backups_folder()))?;
         }
         // The title can change while the backup is being made. Only a game that has already
         // started may finish on the original selection after a config change.

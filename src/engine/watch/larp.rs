@@ -91,6 +91,11 @@ const HUNG: &str = "887a0006";
 
 const QUEUED: &str = "pipelines: those of the title's creations in earlier runs are queued";
 const ALL_MADE: &str = "pipelines: every queued one is made, the title gets its input";
+/// Another maker's build: the title's render phases are built, and the hold until every queued
+/// pipeline is made ends, giving the title its input.
+const PHASES_BUILT: &str = "pipelines: the title's render phases are built, it was held until every queued pipeline was made";
+/// Another maker's build writes this every 10 s while pipelines are queued or made.
+const PROGRESS: &str = "pipeline progress: queue and pipeline cache activity";
 const BEING_MADE: &str = " being made)";
 const PRESENTING: &str = "swap chain: presenting to a window";
 /// After the hold, larp shows its progress only for a batch of this many or more; fewer are made
@@ -99,7 +104,8 @@ const SHOWN_FROM: u64 = 10;
 const FIRST_FRAME_STALL: (&str, &str) = ("stall: no frame begun for ", " s (frame 1)");
 const EXIT: (&str, &str) = ("[larp exited with code ", "]");
 
-/// What larp has said so far.
+/// What larp has said so far. The log is the game's own output, so a line the game writes may
+/// change only what the window says of the wait, never how the run ends.
 #[derive(Debug, Default)]
 pub(super) struct Said {
     pictures: bool,
@@ -123,15 +129,30 @@ impl Said {
             if let Some(queued) = field(line, "queued") {
                 self.batch(queued, Some(queued));
             }
-        } else if line.contains(ALL_MADE) {
+        } else if line.contains(ALL_MADE) || line.contains(PHASES_BUILT) {
             self.played = true;
             self.batch(0, None);
+        } else if line.contains(PROGRESS) {
+            // After the title has its input the game plays, and a wrong preparing line there is
+            // worse than none.
+            if !self.played
+                && let Some(waiting) = field(line, "waiting")
+            {
+                let all = field(line, "made").map(|made| made.saturating_add(waiting));
+                self.batch(waiting, all);
+            }
         } else if let Some(left) = being_made(line) {
             let all = self.all;
             self.batch(left, all);
         } else if line.contains(PRESENTING) {
             self.pictures = true;
-        } else if self.first_frame_stall.is_none() && first_frame_stall(line) {
+        }
+        self.note_failure(line);
+    }
+
+    /// Notes a failure line larp documents, whatever wait phrase else the line carries.
+    fn note_failure(&mut self, line: &str) {
+        if self.first_frame_stall.is_none() && first_frame_stall(line) {
             self.first_frame_stall = Some(line.to_owned());
         } else if self.fatal.is_none() {
             self.fatal = Fatal::of(line);

@@ -547,7 +547,6 @@ pub(crate) fn start(planned: &Planned) -> Result<(Game, Signals), String> {
         ));
     }
     for left_out in &start.left_out {
-        // PLACEHOLDER(copy)
         say(&format!("left out: {left_out}"));
     }
     let told = |reach| say(reached(reach));
@@ -807,8 +806,8 @@ pub(crate) fn ending(outcome: &Outcome) -> String {
 #[cfg(target_os = "linux")]
 fn stopped(outcome: &Outcome) -> String {
     match &outcome.breach {
-        // PLACEHOLDER(copy): the last line of a game stopped because it could read a keyboard,
-        // a mouse or a device nothing showed to be a controller.
+        // The game could have read a keyboard, a mouse or a device nothing showed to be a
+        // controller.
         Some(Breach::Taken { node }) => format!(
             "the game was stopped: {} has the device number of a controller it was given and is \
              not known to be only a controller",

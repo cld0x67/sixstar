@@ -26,6 +26,7 @@ use rustix::io::Errno;
 
 pub use error::{Error, Program};
 
+use super::sandbox::PROGRAM_FOLDERS;
 use desktop::Address;
 use player::Player;
 
@@ -34,9 +35,6 @@ const INSIDE: &str = include_str!("audio/inside.sh");
 const HEARD: RawFd = 7;
 const SAMPLES: RawFd = 8;
 const WORD: RawFd = 9;
-
-/// The folders the sandbox finds programs in.
-const PROGRAMS: [&str; 3] = ["/usr/local/bin", "/usr/bin", "/bin"];
 
 /// [`INSIDE`] gives up after 15 seconds. This is later, for when it cannot even do that.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -134,7 +132,7 @@ impl fmt::Debug for Told {
 /// [`Error::Missing`], naming it.
 pub fn check() -> Result<(), Error> {
     let is_there = |program: &Program| {
-        PROGRAMS
+        PROGRAM_FOLDERS
             .iter()
             .any(|folder| is_program(&Path::new(folder).join(program.name())))
     };

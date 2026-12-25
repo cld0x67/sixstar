@@ -198,6 +198,13 @@ pub(super) enum Op {
         #[serde(with = "crate::engine::state::path_bytes")]
         temporary: PathBuf,
     },
+    /// An export whose finished temporary is copied to the chosen name, where no file was.
+    ExportCopy {
+        #[serde(with = "crate::engine::state::path_bytes")]
+        temporary: PathBuf,
+        #[serde(with = "crate::engine::state::path_bytes")]
+        copy: PathBuf,
+    },
 }
 
 /// The work folder of a new named set, after its job record and number are on the disk.
@@ -523,12 +530,13 @@ impl Saves {
         Ok(work)
     }
 
-    /// Records the number an import's staged set takes once its files are verified.
-    pub(super) fn set_import_number(&self, work: &Path, number: u32) -> super::Result<()> {
+    /// Records in the job under way what it does from here on: the number an import's staged set
+    /// takes once its files are verified, or the place an export copies its archive to.
+    pub(super) fn set_op(&self, work: &Path, op: Op) -> super::Result<()> {
         let job = Job {
             format: JOB_FORMAT,
             title: self.id(),
-            op: Op::Import { number },
+            op,
         };
         let next = work.join("job.next");
         self.disk.record(&next, &job)?;
@@ -726,7 +734,8 @@ impl Saves {
             | Op::Copy { .. }
             | Op::Import { .. }
             | Op::Rename
-            | Op::Export { .. } => return Err(Error::Recovery),
+            | Op::Export { .. }
+            | Op::ExportCopy { .. } => return Err(Error::Recovery),
         };
         Ok(Doomed {
             place,
@@ -914,7 +923,16 @@ impl Saves {
                     return Ok(());
                 }
             }
-            Op::Export { temporary } => super::archive::clean_temporary(temporary),
+            Op::Export { temporary } => {
+                if !super::archive::clean_temporary(temporary) {
+                    return Ok(());
+                }
+            }
+            Op::ExportCopy { temporary, copy } => {
+                if !super::archive::clean_cut_copy(temporary, copy) {
+                    return Ok(());
+                }
+            }
             // The set holds its old record or its new one, whole.
             Op::Rename => {}
             op @ (Op::DeleteNamed { .. } | Op::DeleteOwn { .. } | Op::DeleteBackup { .. }) => {

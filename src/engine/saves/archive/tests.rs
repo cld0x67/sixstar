@@ -4,8 +4,10 @@ use std::io::{self, Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::super::harness::{Drive, seed, tree, work_gone, write};
-use super::super::{NamedSource, SetError, Source};
+use super::super::harness::{Drive, seed, seen, temporaries, tree, work_gone, write};
+#[cfg(target_os = "linux")]
+use super::super::switch::tests::safety::stopped;
+use super::super::{FileSeen, NamedSource, SetError, Source};
 use super::ArchiveError;
 use crate::engine::saves::{Step, during};
 use zip::write::SimpleFileOptions;
@@ -100,7 +102,7 @@ fn export_stops_at_every_step_and_the_next_opening_removes_its_temporary() {
         let store = drive.saves(&mut state);
         let (name, mut predicate) = export_stops(&drive, &dest).into_iter().nth(index).unwrap();
         let (result, reached) = run_stop(Box::new(move |step, path| predicate(step, path)), || {
-            store.export(Source::Shared, &dest, true)
+            store.export(Source::Shared, &dest, seen(&dest).as_ref())
         });
         assert!(reached, "{name}: the hook did not fire");
         assert!(result.is_err(), "{name}: a stop must not report success");
@@ -133,6 +135,182 @@ fn export_stops_at_every_step_and_the_next_opening_removes_its_temporary() {
     }
 }
 
+/// What a file system has to give a file a name nobody took: Linux' rename that refuses a taken
+/// one, a second name, or neither.
+const LACKING: &[&[Step]] = &[
+    #[cfg(target_os = "linux")]
+    &[],
+    #[cfg(target_os = "linux")]
+    &[Step::RenameNew],
+    #[cfg(target_os = "linux")]
+    &[Step::RenameNew, Step::LinkNew],
+    #[cfg(windows)]
+    &[],
+    #[cfg(windows)]
+    &[Step::LinkNew],
+];
+
+/// Answers `step` as a file system that lacks `lacking`.
+fn offered(lacking: &[Step], step: Step) -> io::Result<()> {
+    if lacking.contains(&step) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok(())
+}
+
+/// Another program saves a file under the name the person chose, after the export's last look at
+/// it. Whatever the drive's file system, the file stays and the export says that it is there.
+#[test]
+fn a_file_that_appears_right_before_an_export_takes_its_name_stays() {
+    for lacking in LACKING {
+        for appears in [true, false] {
+            let at = format!("without {lacking:?}, appears {appears}");
+            let drive = Drive::new();
+            seed(&drive.shared(), b"one");
+            let scratch = dest_parent(&drive);
+            let dest = scratch.join("export.zip");
+            let mut state = drive.open();
+            let store = drive.saves(&mut state);
+            let watched = dest.clone();
+            let result = during(
+                move |step, path| {
+                    if appears && step == Step::BeforeRename && path == watched {
+                        fs::write(path, b"another program's")?;
+                    }
+                    offered(lacking, step)
+                },
+                || store.export(Source::Shared, &dest, None),
+            );
+            let bytes = fs::read(&dest).unwrap();
+            if appears {
+                assert!(
+                    matches!(&result, Err(SetError::DestinationExists { path, .. }) if *path == dest),
+                    "{at}: {result:?}"
+                );
+                assert_eq!(bytes, b"another program's", "{at}");
+            } else {
+                result.unwrap_or_else(|error| panic!("{at}: {error:?}"));
+                zip::ZipArchive::new(Cursor::new(bytes)).expect("a complete zip");
+            }
+            assert_eq!(temporaries(&scratch), Vec::<PathBuf>::new(), "{at}");
+            assert!(work_gone(&drive), "{at}");
+        }
+    }
+}
+
+/// The file at the chosen name when the person was asked is the one they agreed to lose. One that
+/// is written while the export works stays.
+#[test]
+fn a_file_written_while_an_export_works_is_not_the_one_agreed_to() {
+    let drive = Drive::new();
+    seed(&drive.shared(), b"one");
+    let scratch = dest_parent(&drive);
+    let dest = scratch.join("export.zip");
+    write(&dest, b"older");
+    let agreed = seen(&dest);
+    let mut state = drive.open();
+    let store = drive.saves(&mut state);
+    let written = dest.clone();
+    let result = during(
+        move |step, path| {
+            let temporary = path.extension().is_some_and(|extension| extension == "tmp");
+            if step == Step::Read && temporary {
+                fs::write(&written, b"newer")?;
+            }
+            Ok(())
+        },
+        || store.export(Source::Shared, &dest, agreed.as_ref()),
+    );
+    assert!(
+        matches!(result, Err(SetError::DestinationExists { .. })),
+        "{result:?}"
+    );
+    assert_eq!(fs::read(&dest).unwrap(), b"newer");
+    assert_eq!(temporaries(&scratch), Vec::<PathBuf>::new());
+}
+
+/// A window of the desktop asked about the file that lay there when it opened, and about no later
+/// one.
+#[test]
+fn a_window_asked_about_no_file_that_came_after_it_opened() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dest = fs::canonicalize(scratch.path()).unwrap().join("export.zip");
+    let now = std::time::SystemTime::now();
+    let later = now + std::time::Duration::from_secs(60);
+    assert_eq!(FileSeen::since_before(&dest, later), None);
+    write(&dest, b"a file");
+    assert_eq!(FileSeen::since_before(&dest, now), None);
+    assert_eq!(FileSeen::since_before(&dest, later), seen(&dest));
+}
+
+/// An export killed at any step, on every kind of file system: at the next look nothing of it is
+/// left but the finished archive or, from the copy where the file system has no other way, an
+/// empty file. Another program's file under the chosen name stays whatever it holds. Takes over a
+/// second: the export is repeated once for each of its steps.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_export_killed_at_any_step_leaves_no_cut_archive_and_takes_no_file() {
+    for lacking in LACKING {
+        for (cut, theirs) in [(false, false), (true, false), (true, true)] {
+            for stop in 1.. {
+                let at = format!("without {lacking:?}, cut {cut}, theirs {theirs}, step {stop}");
+                let drive = Drive::new();
+                seed(&drive.shared(), b"one");
+                let scratch = dest_parent(&drive);
+                let dest = scratch.join("export.zip");
+                let mut state = drive.open();
+                let store = drive.saves(&mut state);
+                let (folder, chosen) = (scratch.clone(), dest.clone());
+                let done = stopped(
+                    stop,
+                    move |step, _| {
+                        if cut && step == Step::Copying {
+                            let [temporary] = <[PathBuf; 1]>::try_from(temporaries(&folder))
+                                .expect("the finished archive");
+                            let whole = fs::read(temporary)?;
+                            fs::write(&chosen, &whole[..whole.len() / 2])?;
+                        }
+                        offered(lacking, step)
+                    },
+                    || store.export(Source::Shared, &dest, None),
+                );
+                let ended = done.is_some();
+                let replaced = theirs && !ended && dest.exists();
+                if replaced {
+                    fs::write(&dest, b"PKanother program's").unwrap();
+                }
+                drop(store);
+                drop(state);
+                let mut state = drive.open();
+                drive.saves(&mut state).inspect().unwrap();
+                assert!(work_gone(&drive), "{at}: work remains");
+                assert_eq!(temporaries(&scratch), Vec::<PathBuf>::new(), "{at}");
+                match fs::read(&dest) {
+                    found if replaced => {
+                        let theirs = found.unwrap_or_else(|error| panic!("{at}: {error}"));
+                        assert_eq!(theirs, b"PKanother program's", "{at}");
+                    }
+                    Ok(bytes) if bytes.is_empty() => {
+                        assert!(!ended && lacking.len() == 2, "{at}: an empty file");
+                    }
+                    Ok(bytes) => {
+                        zip::ZipArchive::new(Cursor::new(bytes))
+                            .unwrap_or_else(|error| panic!("{at}: a cut archive: {error}"));
+                    }
+                    Err(error) => {
+                        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{at}");
+                        assert!(!ended, "{at}: no archive");
+                    }
+                }
+                if let Some(result) = done {
+                    result.unwrap();
+                    break;
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn export_verifies_the_written_zip_and_leaves_an_older_file_untouched() {
     let drive = Drive::new();
@@ -144,6 +322,7 @@ fn export_verifies_the_written_zip_and_leaves_an_older_file_untouched() {
     let store = drive.saves(&mut state);
     let parent = scratch.clone();
     let hit = Rc::new(Cell::new(false));
+    let agreed = seen(&dest);
     let seen = Rc::clone(&hit);
     let result = during(
         move |step, path| {
@@ -158,7 +337,7 @@ fn export_verifies_the_written_zip_and_leaves_an_older_file_untouched() {
             }
             Ok(())
         },
-        || store.export(Source::Shared, &dest, true),
+        || store.export(Source::Shared, &dest, agreed.as_ref()),
     );
     assert!(hit.get(), "the read-back hook did not fire");
     assert!(

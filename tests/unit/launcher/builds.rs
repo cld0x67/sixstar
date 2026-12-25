@@ -746,9 +746,7 @@ fn play_with_a_damaged_chosen_build_refuses_and_installing_repairs_it() {
     });
     assert_eq!(
         refused.stage,
-        Stage::Failed(
-            "Fast's files are missing or changed. Install it again on the Builds page.".into()
-        )
+        Stage::Failed("Fast's files are missing or changed. Repair it on the Builds page.".into())
     );
     let damaged = run.until("Fast still installed, an install on offer", |screen| {
         screen.builds.cards.get(1)
@@ -862,11 +860,12 @@ fn play_gets_the_chosen_build_ready_in_larps_place() {
     let Stage::Getting(getting) = getting.stage else {
         unreachable!("the screen waited for")
     };
+    // It is installed, so nothing of it is left to download and its step is done from the start.
     assert_eq!(
         getting.steps,
         [Shown {
             name: "Fast v1".to_owned(),
-            progress: Progress::Waiting,
+            progress: Progress::Done,
         }]
     );
     run.until("Play ended", |screen| {
@@ -2835,8 +2834,10 @@ fn the_saved_choice_cannot_override_the_current_system_or_card() {
             &windows,
             Some(Maker::Amd),
             BuildCard {
-                name: "fast".to_owned(),
+                name: "Fast".to_owned(),
                 line: String::new(),
+                version: Some("v1".to_owned()),
+                installed: true,
                 problem: Some(crate::ui::words::BUILD_NOT_LISTED.to_owned()),
                 ..awaited()
             },
@@ -3077,6 +3078,134 @@ fn a_chosen_build_for_other_cards_says_which_and_a_delisted_one_that_it_is_gone(
         assert_eq!(fixture.prepared(), None, "{case}");
         assert_eq!(fixture.settings().build.as_deref(), Some("fast"), "{case}");
     }
+}
+
+/// D4: a chosen build the list no longer names keeps the name it was installed under and shows
+/// its installed version, saying the list dropped it, not "Not installed"; Play names it by that
+/// name, and the card's REMOVE works.
+#[test]
+fn a_chosen_build_the_list_no_longer_names_keeps_the_name_it_was_installed_under() {
+    let fixture = Fixture::new();
+    let served = served("v1", 100);
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, std::slice::from_ref(&fast())),
+        finding(&served.release, &Arc::default()),
+        installing(&[&served]),
+    );
+    let id = BuildRef::Id("fast".into());
+    let token = consent_for(&direct.screen(), "fast");
+    direct.handle(Event::InstallBuild(id.clone(), token, true));
+    direct.pump("installed", |s| s.builds.cards[1].installed);
+    direct.handle(Event::ChooseBuild(id));
+    direct.swap_list(updates(&fixture.folders.config, &[]));
+    direct.worker.look_at_builds();
+    let latest = direct.worker.shelf.looks;
+    loop {
+        let (look, seen) = direct.held_look();
+        direct.worker.builds_seen(look, seen);
+        if look == latest {
+            break;
+        }
+    }
+    let screen = direct.screen();
+    assert_eq!(screen.builds.chosen, 1);
+    assert_eq!(
+        screen.builds.cards[1],
+        BuildCard {
+            id: BuildRef::Id("fast".into()),
+            name: "Fast".to_owned(),
+            line: String::new(),
+            source: BuildSource::Unlisted,
+            version: Some("v1".to_owned()),
+            installed: true,
+            offer: None,
+            ask_first: false,
+            work: None,
+            problem: Some(crate::ui::words::BUILD_NOT_LISTED.to_owned()),
+        }
+    );
+    assert!(!screen.builds.cards[1].can_start());
+    let refused = "Fast is no longer offered. Pick another build.";
+    assert_eq!(screen.stage, Stage::Failed(refused.to_owned()));
+    direct.handle(Event::Play);
+    assert!(direct.worker.job.is_none());
+    assert_eq!(direct.screen().stage, Stage::Failed(refused.to_owned()));
+    // The card's REMOVE works: the installation it shows goes.
+    direct.handle(Event::RemoveBuild(
+        BuildRef::Id("fast".into()),
+        consent_for(&screen, "fast"),
+    ));
+    let removed = direct.pump("removed", |s| !s.builds.cards[1].installed);
+    assert_eq!(removed.builds.cards[1].source, BuildSource::Unlisted);
+    assert!(!fixture.data().join(folder("fast")).exists());
+}
+
+/// D4: an installation record an older launcher wrote has no name; the last run's recorded name
+/// stands in, and the card still shows the build installed rather than "Not installed".
+#[test]
+fn an_old_install_record_without_a_name_keeps_the_name_the_last_run_recorded() {
+    let fixture = Fixture::new();
+    let served = served("v1", 100);
+    let mut first = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, std::slice::from_ref(&fast())),
+        finding(&served.release, &Arc::default()),
+        installing(&[&served]),
+    );
+    let id = BuildRef::Id("fast".into());
+    let token = consent_for(&first.screen(), "fast");
+    first.handle(Event::InstallBuild(id.clone(), token, true));
+    first.pump("installed", |s| s.builds.cards[1].installed);
+    first.handle(Event::ChooseBuild(id));
+    drop(first);
+
+    // The record as an older launcher wrote it, and the run history that names the build.
+    let record = fixture.data().join(folder("fast")).join(".installed.json");
+    let mut value: Value =
+        serde_json::from_slice(&fs::read(&record).expect("the record")).expect("its JSON");
+    value.as_object_mut().expect("a JSON object").remove("name");
+    fs::write(&record, value.to_string()).expect("write the old record");
+    let logs = fixture.data().join("logs");
+    fs::create_dir_all(&logs).expect("make the logs folder");
+    fs::write(
+        logs.join("sixstar-history.json"),
+        json!({
+            "version": 1,
+            "total": 10,
+            "runs": [{
+                "started": 1,
+                "length": 10,
+                "ending": "stopped",
+                "build": {"id": "fast", "name": "Fast", "version": "v1"},
+            }],
+        })
+        .to_string(),
+    )
+    .expect("write the run history");
+
+    let mut reopened = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[]),
+        finding(&served.release, &Arc::default()),
+        installing(&[]),
+    );
+    let screen = reopened.screen();
+    assert_eq!(screen.builds.chosen, 1);
+    assert_eq!(screen.builds.cards[1].name, "Fast");
+    assert_eq!(screen.builds.cards[1].version.as_deref(), Some("v1"));
+    assert!(screen.builds.cards[1].installed);
+    assert_eq!(
+        screen.builds.cards[1].problem.as_deref(),
+        Some(crate::ui::words::BUILD_NOT_LISTED)
+    );
+    assert_eq!(
+        screen.stage,
+        Stage::Failed("Fast is no longer offered. Pick another build.".to_owned())
+    );
 }
 
 #[test]
@@ -4472,11 +4601,12 @@ fn an_installed_build_plays_offline_without_asking_any_host() {
     let Stage::Getting(getting) = getting.stage else {
         unreachable!("the screen waited for")
     };
+    // It is installed, so nothing of it is left to download and its step is done from the start.
     assert_eq!(
         getting.steps,
         [Shown {
             name: "Fast v1".to_owned(),
-            progress: Progress::Waiting,
+            progress: Progress::Done,
         }]
     );
     run.until("Play ended", |screen| {

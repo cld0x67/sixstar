@@ -316,7 +316,7 @@ fn the_link_looks_up_offers_installs_and_chooses_the_window_start() {
     );
     assert_eq!(
         saved.more.updates.larp_source.as_deref(),
-        Some("From forge.example/maker/larp")
+        Some("forge.example/maker/larp")
     );
     let on_disk = direct.settings();
     let build = builds::larp_build(LINK).expect("the link's build");
@@ -342,7 +342,7 @@ fn the_link_looks_up_offers_installs_and_chooses_the_window_start() {
     let card = &offered.builds.cards[0];
     assert_eq!(card.id, BuildRef::Official);
     assert_eq!(card.name, "larp (forge.example/maker)");
-    assert_eq!(card.line, "Not checked against SixStar's signed list.");
+    assert_eq!(card.source, BuildSource::Link);
     assert!(!card.installed);
     assert!(!card.ask_first);
     let card_offer = card.offer.as_ref().expect("the card's offer");
@@ -352,7 +352,8 @@ fn the_link_looks_up_offers_installs_and_chooses_the_window_start() {
     );
     assert_eq!(offered.more.sources.line, "Not downloaded yet");
     assert_eq!(offered.more.sources.problem, None);
-    assert_eq!(offered.more.updates.larp.as_deref(), Some("Not installed"));
+    assert_eq!(offered.more.updates.larp, None, "none is installed");
+    assert!(!offered.more.updates.larp_current);
     let offer = offered
         .more
         .updates
@@ -362,10 +363,6 @@ fn the_link_looks_up_offers_installs_and_chooses_the_window_start() {
     assert_eq!(offer.what, Offered::Larp);
     assert_eq!(offer.version, "v1.3.1");
     assert_eq!(offer.size, zip.len() as u64);
-    assert_eq!(
-        offer.sentence,
-        "larp from forge.example/maker/larp is available (v1.3.1)!"
-    );
     assert!(offer.source_larp);
     assert!(!offer.cancels);
     assert!(!offer.waits);
@@ -576,10 +573,9 @@ fn a_chosen_build_leaves_the_link_out_of_the_mark_and_the_offers() {
     );
 }
 
-/// A cancelled first download says nothing is installed; a cancelled update says the larp
-/// installed before keeps working.
+/// A cancelled download is said on its row and on its offer, and leaves what was installed before.
 #[test]
-fn a_cancelled_download_says_whether_a_larp_was_installed_before() {
+fn a_cancelled_download_leaves_what_was_installed_before() {
     let forge = Forge::start();
     let zip = ascii_zip();
     let body = String::from_utf8(zip.clone()).expect("the zip is ASCII");
@@ -607,8 +603,7 @@ fn a_cancelled_download_says_whether_a_larp_was_installed_before() {
                          the Builds page.";
     let data = direct.data();
     let build = builds::larp_build(LINK).expect("the link's build");
-    let never = "The download of larp (forge.example/maker/larp) was cancelled. Nothing is \
-                 installed yet.";
+    let said = "Download cancelled.";
     direct
         .worker
         .event(Event::TakeOffer(Offered::Larp, "v1.3.1".to_owned()));
@@ -621,7 +616,7 @@ fn a_cancelled_download_says_whether_a_larp_was_installed_before() {
     assert!(direct.worker.larp_source.look_wanted);
     direct.worker.cancel_build();
     let cancelled = direct.pump("the first cancel", |screen| {
-        screen.more.sources.problem.as_deref() == Some(never)
+        screen.more.sources.problem.as_deref() == Some(said)
     });
     assert!(builds::installed(&data, &build).is_none());
     // The line beside Play says what the next start does after the cancel too.
@@ -636,7 +631,7 @@ fn a_cancelled_download_says_whether_a_larp_was_installed_before() {
             .offers
             .first()
             .and_then(|offer| offer.problem.as_deref()),
-        Some(never)
+        Some(said)
     );
     // The cancelled install asks the repository anew: the row says so while that look runs, and
     // ends at what is installed once it has answered.
@@ -697,14 +692,12 @@ fn a_cancelled_download_says_whether_a_larp_was_installed_before() {
             .first()
             .is_some_and(|offer| offer.version == "v1.3.2")
     });
-    let keeps = "The download of larp (forge.example/maker/larp) was cancelled. The larp you have \
-                 keeps working.";
     direct
         .worker
         .event(Event::TakeOffer(Offered::Larp, "v1.3.2".to_owned()));
     direct.worker.cancel_build();
     let cancelled = direct.pump("the update cancel", |screen| {
-        screen.more.sources.problem.as_deref() == Some(keeps)
+        screen.more.sources.problem.as_deref() == Some(said)
     });
     assert_eq!(
         cancelled
@@ -713,7 +706,7 @@ fn a_cancelled_download_says_whether_a_larp_was_installed_before() {
             .offers
             .first()
             .and_then(|offer| offer.problem.as_deref()),
-        Some(keeps)
+        Some(said)
     );
     assert_eq!(
         builds::larp_in_use(&direct.worker.more, &data).map(|(_, installed)| installed.version),
@@ -723,9 +716,9 @@ fn a_cancelled_download_says_whether_a_larp_was_installed_before() {
 
 /// F4: a damaged larp is neither installed nor absent: the Sources row and the Updates row say
 /// its files are missing or changed, the card offers a fresh install to repair it, and a cancelled
-/// repair says the larp still has to be installed again.
+/// repair leaves all of that said.
 #[test]
-fn a_damaged_larp_says_so_and_a_cancelled_repair_says_it_still_must_be_installed() {
+fn a_damaged_larp_says_so_and_still_does_after_a_cancelled_repair() {
     let forge = Forge::start();
     let zip = ascii_zip();
     let body = String::from_utf8(zip.clone()).expect("the zip is ASCII");
@@ -791,14 +784,9 @@ fn a_damaged_larp_says_so_and_a_cancelled_repair_says_it_still_must_be_installed
         damaged.more.sources.line
     );
     assert!(
-        damaged
-            .more
-            .updates
-            .larp
-            .as_deref()
-            .is_some_and(|larp| larp.contains("missing or changed")),
+        damaged.more.updates.larp_damaged && !damaged.more.updates.larp_current,
         "the Updates row says the files are missing or changed: {:?}",
-        damaged.more.updates.larp
+        damaged.more.updates
     );
     let card = &damaged.builds.cards[0];
     assert_eq!(card.source, BuildSource::Link);
@@ -814,7 +802,7 @@ fn a_damaged_larp_says_so_and_a_cancelled_repair_says_it_still_must_be_installed
         })
     );
 
-    // A repair that is cancelled says the larp still has to be installed again.
+    // A repair that is cancelled is still wanted, and the page still says so.
     forge.put(
         "/files/larp-v1.3.1-linux-linux-FULL.zip",
         Answer::Late(Duration::from_millis(800), body),
@@ -826,15 +814,17 @@ fn a_damaged_larp_says_so_and_a_cancelled_repair_says_it_still_must_be_installed
     let cancelled = direct.pump("the cancelled repair", |screen| {
         screen.more.sources.problem.is_some()
     });
-    let problem = cancelled
-        .more
-        .sources
-        .problem
-        .as_deref()
-        .expect("a sentence");
-    assert!(problem.contains("cancelled"), "{problem}");
-    assert!(problem.contains("installed again"), "{problem}");
-    assert!(!problem.contains("keeps working"), "{problem}");
+    assert_eq!(
+        cancelled.more.sources.problem.as_deref(),
+        Some("Download cancelled.")
+    );
+    assert!(cancelled.more.updates.larp_damaged);
+    assert!(
+        cancelled.builds.cards[0]
+            .offer
+            .as_ref()
+            .is_some_and(|offer| offer.repair)
+    );
     assert!(
         builds::installed(&data, &build).is_some_and(|installed| installed.damaged),
         "the damaged larp stays as it was"
@@ -1462,18 +1452,12 @@ fn a_newer_release_or_a_changed_file_waits_for_its_own_click() {
             .updates
             .offers
             .first()
-            .is_some_and(|offer| offer.sentence.starts_with("A new version of larp"))
+            .is_some_and(|offer| offer.version == "v1.3.2")
     });
     let offer = newer.more.updates.offers.first().expect("the newer offer");
     assert_eq!(offer.version, "v1.3.2");
-    assert_eq!(
-        offer.sentence,
-        "A new version of larp from forge.example/maker/larp is available (v1.3.2)! Install update?"
-    );
-    assert_eq!(
-        offer.notes,
-        "The larp you have keeps working until the new one is installed."
-    );
+    assert!(offer.source_larp);
+    assert_eq!(offer.notes, "Shaders may compile again.");
     assert_eq!(
         newer.builds.cards[0].offer,
         Some(BuildOffer {
@@ -1515,16 +1499,9 @@ fn a_newer_release_or_a_changed_file_waits_for_its_own_click() {
             .updates
             .offers
             .first()
-            .is_some_and(|offer| offer.sentence.starts_with("The larp file for v1.3.2"))
+            .is_some_and(|offer| offer.notes == "Its maker changed the file of this version.")
     });
-    assert_eq!(
-        changed.more.updates.offers[0].sentence,
-        "The larp file for v1.3.2 from forge.example/maker/larp changed! Get the new copy?"
-    );
-    assert_eq!(
-        changed.more.updates.offers[0].notes,
-        "The larp you have keeps working until you install the changed file."
-    );
+    assert_eq!(changed.more.updates.offers[0].version, "v1.3.2");
     // The card knows the whole larp is not damaged: this is an update to the changed file.
     assert_eq!(
         changed.builds.cards[0].offer,
@@ -1635,9 +1612,10 @@ fn an_answer_for_an_old_link_or_folder_changes_nothing() {
             .is_some_and(|offer| offer.version == "v1.3.2")
     });
     assert_eq!(shown.more.sources.repository.as_deref(), Some(OTHER));
+    assert!(shown.more.updates.offers[0].source_larp);
     assert_eq!(
-        shown.more.updates.offers[0].sentence,
-        "larp from forge.example/maker/other is available (v1.3.2)!"
+        shown.more.updates.larp_source.as_deref(),
+        Some("forge.example/maker/other")
     );
 }
 
@@ -1728,11 +1706,10 @@ fn addresses_hosts_and_back_to_recommended_save_and_clear_the_link() {
     assert!(!matches!(direct.worker.screen.stage, Stage::Failed(_)));
 }
 
-/// F3: the Updates status never says all is up to date while the link offers a release or its
-/// download runs; when only the signed list is current, the usual all-up-to-date line stays.
+/// F3: larp is never called up to date while the link offers a release or its download runs, however
+/// current the signed list is; without a link that list decides.
 #[test]
-fn the_updates_status_never_says_all_is_up_to_date_while_the_link_offers_or_downloads() {
-    // Only the signed list is current: the usual sentence.
+fn larp_is_never_up_to_date_while_the_link_offers_or_downloads() {
     let mut signed = Direct::start();
     signed
         .worker
@@ -1740,11 +1717,13 @@ fn the_updates_status_never_says_all_is_up_to_date_while_the_link_offers_or_down
             at: crate::ui::launcher::test_day(),
         }));
     let plain = signed.pump("the signed list current", |screen| {
-        screen.more.updates.news.as_deref() == Some("You're all up to date. Last checked just now.")
+        screen.more.updates.current
     });
+    assert!(plain.more.updates.larp_current);
+    assert_eq!(plain.more.updates.news, None);
     assert_eq!(
-        plain.more.updates.news.as_deref(),
-        Some("You're all up to date. Last checked just now.")
+        plain.more.updates.checked.as_deref(),
+        Some("Checked just now")
     );
 
     let forge = Forge::start();
@@ -1778,15 +1757,11 @@ fn the_updates_status_never_says_all_is_up_to_date_while_the_link_offers_or_down
             .offers
             .iter()
             .any(|offer| offer.source_larp)
-            && screen.more.updates.news.is_some()
+            && screen.more.updates.current
     });
-    assert_eq!(
-        offered.more.updates.news.as_deref(),
-        Some("Last checked just now."),
-        "all up to date above an offer"
-    );
+    assert!(!offered.more.updates.larp_current, "current with an offer");
 
-    // While the download runs, the status stays the same.
+    // While the download runs, that stays the same.
     forge.put(
         "/files/larp-v1.3.1-linux-linux-FULL.zip",
         Answer::Late(Duration::from_millis(800), body),
@@ -1802,10 +1777,9 @@ fn the_updates_status_never_says_all_is_up_to_date_while_the_link_offers_or_down
             .first()
             .is_some_and(|offer| offer.source_larp && offer.cancels)
     });
-    assert_eq!(
-        downloading.more.updates.news.as_deref(),
-        Some("Last checked just now."),
-        "all up to date while the download runs"
+    assert!(
+        !downloading.more.updates.larp_current,
+        "current while the download runs"
     );
     direct.worker.cancel_build();
     direct.pump("the cancelled download", |screen| {

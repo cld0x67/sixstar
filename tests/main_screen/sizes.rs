@@ -28,8 +28,10 @@ const WINDOWS: [(u16, u16); 6] = [
 const MEASURED: [((u16, u16), [f32; 5]); 3] = [
     ((760, 560), [148.0, 168.0, 330.0, 520.0, 744.0]),
     ((1000, 680), [190.0, 216.0, 438.0, 684.0, 976.0]),
-    ((2560, 1440), [248.0, 304.0, 900.0, 1260.0, 1800.0]),
+    ((2560, 1440), [248.0, 304.0, 1300.0, 1660.0, 2420.0]),
 ];
+/// The card of the played build, which is as wide as the right column.
+const RIGHT_COLUMN: &str = "Build: larp (official)";
 const D11: &str = "Couldn't save changes.";
 
 fn pictures() -> PathBuf {
@@ -85,10 +87,10 @@ fn the_page_fills_the_window_as_the_measures_say() {
             is_near(play.left, left) && is_near(play.right - play.left, left_width),
             "{what}: the left column at {play:?}"
         );
-        let sound = opened.control("Sound").edges;
+        let build = opened.control(RIGHT_COLUMN).edges;
         assert!(
-            is_near(sound.left, right) && is_near(sound.right, right_end),
-            "{what}: the right column at {sound:?}"
+            is_near(build.left, right) && is_near(build.right, right_end),
+            "{what}: the right column at {build:?}"
         );
         let stars = opened.stars().edges;
         let heights = [34.0, 50.0, 72.0];
@@ -113,11 +115,8 @@ fn the_page_fills_the_window_as_the_measures_say() {
             assert!(row.edges.right < rail, "{what}: {row:?} leaves the rail");
         }
     }
-    // The largest window leaves 760 beside the columns; no box holds the page in its middle.
-    let sound = opened.control("Sound").edges;
-    assert!(is_near(2560.0 - sound.right, 760.0), "{sound:?}");
-    // Its letters as measured there: the title of 50, and Play's word of 36, which stands right of
-    // the rail's row of the same word.
+    // The largest window's letters as measured there: the title of 50, and Play's word of 66, which
+    // stands right of the rail's row of the same word.
     let title = opened.text("PLAY").size;
     assert!(is_near(title, 50.0), "the title's letters are {title}");
     let word = opened
@@ -126,7 +125,7 @@ fn the_page_fills_the_window_as_the_measures_say() {
         .filter(|text| text.text == "Play")
         .max_by(|one, other| one.edges.left.total_cmp(&other.edges.left))
         .expect("Play's word");
-    assert!(is_near(word.size, 36.0), "Play's letters are {}", word.size);
+    assert!(is_near(word.size, 66.0), "Play's letters are {}", word.size);
 }
 
 /// W13-e: between the measured sizes each measure grows with the window, never in a step back.
@@ -139,13 +138,13 @@ fn the_measures_grow_evenly_between_the_measured_windows() {
         opened.headless.resize(width, height);
         opened.settle();
         let play = opened.control("Play").edges;
-        let sound = opened.control("Sound").edges;
+        let build = opened.control(RIGHT_COLUMN).edges;
         let stars = opened.stars().edges;
         [
             play.left,
             play.right - play.left,
-            sound.left,
-            sound.right - sound.left,
+            build.left,
+            build.right - build.left,
             play.bottom - play.top,
             stars.bottom - stars.top,
             opened.text("PLAY").size,
@@ -175,9 +174,9 @@ fn the_measures_grow_evenly_between_the_measured_windows() {
         before = now;
     }
     // Halfway between two measured windows a measure stands halfway between its two values: the
-    // left column's width of 438 and 900, the title of 34 and 50.
+    // left column's width of 438 and 1300, the title of 34 and 50.
     let halfway = read(1780, 1060);
-    assert!(is_near(halfway[1], 669.0), "{halfway:?}");
+    assert!(is_near(halfway[1], 869.0), "{halfway:?}");
     assert!(is_near(halfway[6], 42.0), "{halfway:?}");
     // A window wider than the largest measured one leaves the rest beside the columns.
     let wider = read(3840, 1440);
@@ -214,12 +213,12 @@ fn the_whole_page_grows_with_the_shorter_ratio_and_tracks_the_pointer() {
             (rail.left, 15.36),
             (rail.right, 230.08),
             (play.left, 304.0),
-            (play.right, 1204.0),
-            (play.bottom - play.top, 84.48),
-            (sound.left, 1260.0),
-            (sound.right, 1800.0),
+            (play.right, 1604.0),
+            (play.bottom - play.top, 208.0),
+            (sound.left, 1660.0),
+            (sound.right, 1904.0),
             (opened.text("PLAY").size, 50.0),
-            (opened.text("Ready to play!").size, 19.2),
+            (opened.text("Balanced").size, 40.0),
             (stars.left, 304.0),
             (stars.bottom - stars.top, 72.0),
             (f32::from(height) / desktop - stars.bottom, 58.0),
@@ -230,17 +229,18 @@ fn the_whole_page_grows_with_the_shorter_ratio_and_tracks_the_pointer() {
             );
         }
         let exe = opened.control("Change game exe").edges;
-        assert!(is_near(exe.right / multiple, 1204.0));
-        opened.headless.click((1200.0 * multiple, exe.centre().1));
+        assert!(is_near(exe.right / multiple, 1604.0));
+        opened.headless.click((1600.0 * multiple, exe.centre().1));
         assert_eq!(opened.events(), [Event::ChooseExe]);
-        opened.headless.click((1200.0 * multiple, play.centre().1));
+        opened.headless.click((1600.0 * multiple, play.centre().1));
         assert_eq!(opened.events(), [Event::Play]);
-        opened.headless.click((1790.0 * multiple, sound.centre().1));
+        opened.headless.click((1900.0 * multiple, sound.centre().1));
         assert_eq!(
             opened.events(),
             [Event::Allow(sixstar::ui::Access::Sound, false)]
         );
-        opened.headless.click((1805.0 * multiple, sound.centre().1));
+        // Between two tiles.
+        opened.headless.click((1911.0 * multiple, sound.centre().1));
         assert_eq!(opened.events(), []);
     }
 }
@@ -296,7 +296,7 @@ fn moving_a_maximized_window_preserves_the_manual_size_at_each_scale() {
                 sound.right,
                 stars.bottom - stars.top,
                 opened.text("PLAY").size,
-                opened.text("Ready to play!").size,
+                opened.text("Balanced").size,
             ]
         };
         opened.headless.set_scale(1.0);
