@@ -196,12 +196,29 @@ fn the_first_start_line_says_what_play_starts() {
         "{words:?}"
     );
 
-    // A game has started: the line is gone for good.
+    // A first Play that failed: its sentence and the first start stand together, sentence first.
+    let failure = "github.com is unreachable. Check your network.";
+    let mut failed = ready_to_start(900 << 20, 300 << 20);
+    failed.stage = Stage::Failed(failure.to_owned());
+    opened.display(&failed);
+    let words = opened.words();
+    let expected = format!("{failure}\nFirst start: 600\u{a0}MB, then 10 to 30 minutes.");
+    assert!(words.contains(&expected), "{words:?}");
+
+    // A game has started: the line is gone for good, beside a failure too.
     let mut played = ready_to_start(900 << 20, 900 << 20);
     played.play_time = Some(PlayTime {
         total: 600,
         last: SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
     });
+    opened.display(&played);
+    assert!(
+        !opened
+            .words()
+            .iter()
+            .any(|word| word.starts_with("First start:"))
+    );
+    played.stage = Stage::Failed(failure.to_owned());
     opened.display(&played);
     assert!(
         !opened
