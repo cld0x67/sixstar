@@ -3,8 +3,8 @@
 
 import { Size, Theme } from "theme.slint";
 import {
-    Asking, Chevron, Control, Field, FittedText, FocusSpot, Hairline, Motion, PathEntry, Press,
-    Question, TextButton
+    Asking, BoxLeaving, Chevron, Control, Field, FittedText, FocusSpot, Hairline, Motion,
+    PathEntry, Press, Question, TextButton
 } from "controls.slint";
 import { Glyph, Glyphs } from "glyphs.slint";
 import { IconButton, StateGlyph } from "pieces.slint";
@@ -595,8 +595,6 @@ component GraphicsRow inherits Rectangle {
     in property <bool> handoff-undo;
     /// Why a custom row's value box refused what was typed, while it is that row's.
     in property <string> row-refusal;
-    /// Counts the times the list was moved.
-    in property <int> moves;
     private property <bool> named-wanted: false;
     private property <bool> named-wanted-undo: false;
     /// The row's undo button holds the keyboard: the row reports when the button goes.
@@ -622,6 +620,9 @@ component GraphicsRow inherits Rectangle {
     callback set-custom-value(name: string, value: string);
     callback remove-setting(name: string);
     callback custom-edited();
+    /// What the value box of an own setting holds and nobody has taken, and that it is gone.
+    callback custom-typed(value: string);
+    callback custom-untyped();
     callback open-custom-form();
     callback open-proton();
 
@@ -981,7 +982,12 @@ component GraphicsRow inherits Rectangle {
         // Hidden on every other row, whose own control the keyboard is meant for.
         wanted: self.visible && (root.wanted || root.wants-control);
         secondary-wanted: self.visible && (root.undo-wanted || root.wants-undo);
-        moves: root.moves;
+        typed(value) => {
+            root.custom-typed(value);
+        }
+        untyped => {
+            root.custom-untyped();
+        }
         submit(value) => {
             root.set-custom-value(root.item.name, value);
         }
@@ -1484,8 +1490,28 @@ export component GraphicsSection inherits Rectangle {
     private property <bool> pending-undo: false;
     /// The first of the rows the person removed one after the other that still stand here, or -1.
     private property <int> leaving-from: -1;
-    /// Counts the times the list was moved.
-    private property <int> moves;
+    /// The own setting whose box holds a value nobody has taken, and that value; no name for none.
+    private property <string> typed-name;
+    private property <string> typed-value;
+    private property <int> arrivals: BoxLeaving.arrivals;
+    private property <int> asks: BoxLeaving.asks;
+
+    /// Takes what was typed into an own setting's box, as Enter does.
+    function take-typed() {
+        if (self.typed-name != "") {
+            let name = self.typed-name;
+            self.typed-name = "";
+            self.set-setting-value(name, self.typed-value);
+        }
+    }
+
+    // The keyboard came to another control, or a press goes to one.
+    changed arrivals => {
+        self.take-typed();
+    }
+    changed asks => {
+        self.take-typed();
+    }
     private property <PresetFormKind> last-form: PresetFormKind.none;
     private property <bool> form-open: root.form != PresetFormKind.none;
     /// The title's buttons stand side by side, 34 px from one to the next.
@@ -1846,7 +1872,8 @@ export component GraphicsSection inherits Rectangle {
             ring-room: root.ring-room;
             moved => {
                 root.pressed-group = "";
-                root.moves += 1;
+                // The row that was typed in may be out of view, and gone, right after this.
+                root.take-typed();
             }
 
             for entry[index] in root.rows: GraphicsRow {
@@ -1876,7 +1903,6 @@ export component GraphicsSection inherits Rectangle {
                 }
                 wanted: index == root.wanted-row;
                 undo-wanted: index == root.wanted-undo-row;
-                moves: root.moves;
                 handoff-name: root.handoff-name;
                 handoff-undo: root.handoff-undo;
                 locked: root.locked;
@@ -1958,7 +1984,15 @@ export component GraphicsSection inherits Rectangle {
                     root.set-graphics(name, value);
                 }
                 set-custom-value(name, value) => {
+                    root.typed-name = "";
                     root.set-setting-value(name, value);
+                }
+                custom-typed(value) => {
+                    root.typed-name = entry.name;
+                    root.typed-value = value;
+                }
+                custom-untyped => {
+                    root.typed-name = "";
                 }
                 custom-edited => {
                     root.row-edited();
@@ -2040,6 +2074,8 @@ export component GraphicsSection inherits Rectangle {
     // row's name in the new rows, or to what `return-to-row` picked for a row that went. The new
     // row reads the name once in `init`, so the rows being replaced cannot take it instead.
     changed rows => {
+        // The new rows show the values the launcher has, not what was typed over one of them.
+        root.take-typed();
         if (!root.in-front) {
             return;
         }

@@ -722,6 +722,10 @@ fn a_custom_row_keeps_its_value_and_remove_works_dimmed() {
         picture.write(&dir.join(format!("graphics-custom-dimmed-{width}x{height}.ppm")));
         let texts = opened.texts();
         for (index, text) in texts.iter().enumerate() {
+            // The list's top edge goes through a row: what it hides is not there to read.
+            if text.is_clipped {
+                continue;
+            }
             let contrast = lowest_contrast(&opened, &picture, &texts, index);
             assert!(
                 contrast >= 4.5,

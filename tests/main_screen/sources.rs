@@ -642,6 +642,8 @@ fn the_link_addresses_and_hosts_refuse_bad_input_and_report_good_input() {
         .headless
         .click(opened.control("Add Update hosts").edges.centre());
     assert_eq!(opened.focused().as_deref(), Some("Update host"));
+    // Left on the button, the pointer brings up its tip, which the first Escape would close.
+    opened.headless.point_at((1.0, 1.0));
     opened.headless.type_text("https://hosts.example");
     opened.headless.press(Key::Return);
     opened.settle();
