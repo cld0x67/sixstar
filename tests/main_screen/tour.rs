@@ -325,9 +325,18 @@ fn updates() -> Vec<(&'static str, Screen)> {
         done: 31_000_000,
         total: 96_000_000,
     }));
+    let mut taken = updates_tab();
+    taken.more.updates.larp = Some("v1.4.0".into());
+    taken.more.updates.taken = vec![Offered::Larp];
+    // A Proton of the person's own, over a newer tested one.
+    taken.more.proton.chosen = 1;
+    taken.more.updates.proton = Some("9.0".into());
+    let mut own_proton = offers.clone();
+    own_proton.more.proton.chosen = 1;
+    own_proton.more.updates.proton = Some("9.0".into());
     let mut relaunch = updates_tab();
     relaunch.more.updates.new_launcher = Some(NewLauncher {
-        news: "Installed. It starts with the next launch.".into(),
+        news: "Installed.".into(),
         ..newer(None, false, LauncherAction::Relaunch)
     });
     let mut broken = updates_tab();
@@ -349,6 +358,8 @@ fn updates() -> Vec<(&'static str, Screen)> {
         ("failed", failed),
         ("offers", offers),
         ("under-way", under_way),
+        ("taken", taken),
+        ("own-proton", own_proton),
         ("relaunch", relaunch),
         ("launcher-failed", broken),
         ("own-larp", link),
@@ -404,6 +415,78 @@ fn places() -> Vec<(&'static str, Screen)> {
     ]
 }
 
+/// The sample calls its safety changed whatever its switches say, which the program never does.
+fn honest(screen: &Screen) -> Screen {
+    let mut screen = screen.clone();
+    let safety = &mut screen.more.advanced;
+    safety.changed = safety.sandbox_off || safety.lists_off;
+    screen
+}
+
+/// What a press or the keyboard brings up on the tabs, which no screen holds: a form, a question, a
+/// tip.
+enum Reach {
+    Press(&'static str),
+    Tab(&'static str),
+}
+
+#[test]
+fn what_opens_on_the_settings_tabs_is_tidy() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tour");
+    fs::create_dir_all(&folder).expect("create the picture directory");
+    let at = screens::settings;
+    let mut untidy = Vec::new();
+    for (width, height) in WINDOWS {
+        for (name, screen, reach) in [
+            (
+                "variable",
+                at(Section::Proton),
+                Reach::Press("Add variable"),
+            ),
+            ("sandbox", at(Section::Safety), Reach::Press("Sandbox")),
+            (
+                "lists",
+                at(Section::Safety),
+                Reach::Press("Unlisted settings"),
+            ),
+            (
+                "clear",
+                at(Section::Storage),
+                Reach::Press("Clear Shader cache"),
+            ),
+            ("address", at(Section::Sources), Reach::Press("Add Proton")),
+            (
+                "tip-switch",
+                at(Section::Proton),
+                Reach::Tab("Raw mouse input"),
+            ),
+            (
+                "tip-writable",
+                at(Section::Storage),
+                Reach::Tab("Writable: /mnt/music"),
+            ),
+            ("tip-check", at(Section::Updates), Reach::Tab("Check daily")),
+        ] {
+            let opened = Opened::new(&honest(&screen), (width, height));
+            match reach {
+                Reach::Press(control) => opened.invoke(control),
+                Reach::Tab(control) => opened.tab_to(control),
+            }
+            opened.settle();
+            let what = format!("opened-{name}-{width}x{height}");
+            opened
+                .headless
+                .picture(width, height)
+                .write(&folder.join(format!("{what}.ppm")));
+            // A tip lies over what it explains nothing about.
+            if !name.starts_with("tip") {
+                untidy.extend(opened.untidy(&what));
+            }
+        }
+    }
+    assert!(untidy.is_empty(), "{}", untidy.join("\n"));
+}
+
 fn walk(part: &str, states: &[(&'static str, Screen)]) {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tour");
     fs::create_dir_all(&folder).expect("create the picture directory");
@@ -413,7 +496,7 @@ fn walk(part: &str, states: &[(&'static str, Screen)]) {
         for (name, screen) in states {
             opened.headless.point_at((1.0, 1.0));
             opened.headless.resize(width, height);
-            opened.display(screen);
+            opened.display(&honest(screen));
             let what = format!("{part}-{name}-{width}x{height}");
             opened
                 .headless
@@ -448,6 +531,10 @@ fn every_state_of_storage_is_tidy() {
 #[test]
 fn every_state_of_updates_is_tidy() {
     walk("updates", &updates());
+}
+
+#[test]
+fn every_state_of_sources_is_tidy() {
     walk("sources", &sources());
 }
 

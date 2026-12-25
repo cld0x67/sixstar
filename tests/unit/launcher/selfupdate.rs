@@ -536,12 +536,8 @@ fn failed_line(screen: &Screen) -> String {
 fn start_and_replace(fixture: &Fixture, list: &str, change: impl FnOnce(&mut Parts)) -> Run {
     let running = Running::at(&fixture.launcher).expect("the running file");
     let mut run = fixture.start(list, Some(running), change);
-    let shown = run.until("the offer", |screen| {
-        notice(screen).and_then(offered).is_some()
-    });
-    let sentence = notice(&shown).expect("the offer").sentence.clone();
-    run.until("the offer beside Play", |screen| {
-        screen.stage == Stage::Advised(sentence.clone())
+    run.until("the offer", |screen| {
+        notice(screen).and_then(offered).is_some() && screen.check_answered
     });
     run.get();
     run.until("the updated notice", is_lit);
@@ -585,16 +581,8 @@ fn a_click_replaces_the_running_file_and_relaunch_opens_the_new_one() {
     assert!(!offer.failed);
     assert!(offer.line.is_none());
     assert!(offer.enabled);
-    assert!(offer.sentence.contains("0.2.0"));
+    assert_eq!(offer.version.as_deref(), Some("0.2.0"));
     assert_eq!(shown.more.updates.launcher, env!("CARGO_PKG_VERSION"));
-    let sentence = offer.sentence;
-    let advised = run.until("the offer beside Play", |screen| {
-        screen.stage == Stage::Advised(sentence.clone())
-    });
-    assert_eq!(
-        notice(&advised).map(|notice| notice.sentence.as_str()),
-        Some(sentence.as_str())
-    );
 
     // Click: the percent line and CANCEL stand while it downloads.
     run.get();
@@ -610,15 +598,11 @@ fn a_click_replaces_the_running_file_and_relaunch_opens_the_new_one() {
         notice(screen).is_some_and(|notice| notice.action == LauncherAction::Relaunch)
     });
     let updated = notice(&done).expect("the updated notice").clone();
-    assert_eq!(
-        updated.sentence,
-        "SixStar updated to 0.2.0 successfully! Relaunch to use the new version."
-    );
+    assert_eq!(updated.version.as_deref(), Some("0.2.0"));
     assert!(!updated.failed);
     assert!(updated.line.is_none());
     assert!(updated.enabled);
     assert_eq!(done.more.updates.launcher, env!("CARGO_PKG_VERSION"));
-    assert_eq!(done.stage, Stage::Advised(updated.sentence));
     assert_eq!(
         fs::read(&fixture.launcher).expect("the new file"),
         new_bytes
@@ -1387,7 +1371,7 @@ fn each_failure_leaves_the_old_launcher_and_its_own_sentence() {
         run.handle(click_on("0.2.0", &first));
         let changed = run.until("the changed offer", |screen| {
             notice(screen).is_some_and(|notice| {
-                notice.failed && gets(notice, &second) && notice.sentence.contains("0.3.0")
+                notice.failed && gets(notice, &second) && notice.version.as_deref() == Some("0.3.0")
             })
         });
         let line = failed_line(&changed);
@@ -1404,11 +1388,9 @@ fn each_failure_leaves_the_old_launcher_and_its_own_sentence() {
         let done = run.until("the replacement", |screen| {
             notice(screen).is_some_and(|notice| notice.action == LauncherAction::Relaunch)
         });
-        assert!(
-            notice(&done)
-                .expect("the notice")
-                .sentence
-                .contains("0.3.0")
+        assert_eq!(
+            notice(&done).expect("the notice").version.as_deref(),
+            Some("0.3.0")
         );
         assert_eq!(
             fs::read(&fixture.launcher).expect("the new launcher"),
@@ -1538,8 +1520,8 @@ fn a_package_install_names_its_manager_with_no_button() {
             && screen.check_answered
     });
     let package_notice = notice(&shown).expect("the notice").clone();
-    assert!(package_notice.sentence.contains("0.2.0"));
-    assert!(package_notice.sentence.contains("It flies."));
+    assert_eq!(package_notice.version.as_deref(), Some("0.2.0"));
+    assert_eq!(package_notice.news, "It flies.");
     assert!(!package_notice.failed);
     assert!(package_notice.enabled);
     let line = package_notice
@@ -1549,7 +1531,6 @@ fn a_package_install_names_its_manager_with_no_button() {
         Some(manager) => assert!(line.contains(&manager), "{manager}: {line}"),
         None => assert!(line.contains("your package manager"), "{line}"),
     }
-    assert_eq!(shown.stage, Stage::Advised(package_notice.sentence));
     // There is no button: asking to download does nothing.
     run.handle(click_on("0.2.0", &new_bytes));
     assert!(run.during(Duration::from_millis(300)).iter().all(|screen| {
@@ -1973,7 +1954,7 @@ fn a_window_that_cannot_open_its_settings_offers_no_replacement() {
             && notice(screen).is_some()
     });
     let refused_notice = notice(&refused).expect("the notice");
-    assert!(refused_notice.sentence.contains("0.2.0"));
+    assert_eq!(refused_notice.version.as_deref(), Some("0.2.0"));
     assert_eq!(refused_notice.line.as_deref(), Some(blocked));
     assert!(!refused_notice.failed);
     assert!(refused_notice.enabled);
@@ -1994,10 +1975,14 @@ fn a_window_that_cannot_open_its_settings_offers_no_replacement() {
         notice(screen).is_some_and(|notice| gets(notice, &new_bytes))
     });
     let offer = notice(&shown).expect("the offer").clone();
-    assert!(offer.sentence.contains("0.2.0"));
+    assert_eq!(offer.version.as_deref(), Some("0.2.0"));
     assert!(!offer.failed);
     assert!(offer.line.is_none());
-    assert_eq!(shown.stage, Stage::Advised(offer.sentence));
+    assert!(
+        !matches!(shown.stage, Stage::Blocked(_)),
+        "{:?}",
+        shown.stage
+    );
 }
 
 /// A window refused because another launcher holds its settings or its data folder asks again by
@@ -2087,7 +2072,11 @@ fn a_window_refused_by_another_launcher_opens_when_the_folders_are_free() {
         let offer = notice(&shown).expect("the offer").clone();
         assert!(!offer.failed);
         assert!(offer.line.is_none());
-        assert_eq!(shown.stage, Stage::Advised(offer.sentence));
+        assert!(
+            !matches!(shown.stage, Stage::Blocked(_)),
+            "{:?}",
+            shown.stage
+        );
         assert_eq!(shown.more.sources.locked, None);
         assert_eq!(
             shown.folder.path().map(resolve),
@@ -2292,10 +2281,7 @@ fn the_loser_of_two_updates_is_told_the_new_version_is_here_and_relaunches_it() 
         notice(screen).is_some_and(|notice| notice.action == LauncherAction::Relaunch)
     });
     let updated = notice(&listed).expect("the notice");
-    assert_eq!(
-        updated.sentence,
-        "SixStar updated to 0.2.0 successfully! Relaunch to use the new version."
-    );
+    assert_eq!(updated.version.as_deref(), Some("0.2.0"));
     assert!(!updated.failed);
     assert!(updated.line.is_none());
     assert!(updated.enabled);

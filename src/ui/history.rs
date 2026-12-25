@@ -150,19 +150,17 @@ pub(super) fn groups(record: &history::Record) -> Vec<Group> {
                     || (difference.faster == two && difference.slower == one)
             });
             let line = if let Some(difference) = difference {
-                let faster = &comparison.groups[difference.faster];
-                let slower = &comparison.groups[difference.slower];
                 words::group_apart(
-                    &titles[difference.faster],
-                    &titles[difference.slower],
+                    difference.faster == one,
+                    &titles[two],
                     &format!("{:.0}", difference.gap),
-                    &format!("{:.0}", faster.middle),
-                    &format!("{:.0}", slower.middle),
+                    &format!("{:.0}", first.middle),
+                    &format!("{:.0}", second.middle),
                 )
             } else if first.count < 3 || second.count < 3 {
-                words::group_too_few(&titles[one], &titles[two])
+                words::group_too_few(&titles[two])
             } else {
-                words::group_spread(&titles[one], &titles[two])
+                words::group_spread(&titles[two])
             };
             lines[one].push(line);
         }

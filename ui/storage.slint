@@ -72,13 +72,14 @@ export global StorageView {
     callback clear(kind: StorageKindView);
     callback open(kind: StorageKindView);
 
-    /// The colour of each part, in the rows' order.
+    /// The colour of each part, in the rows' order. Neighbours in the bar differ in lightness as
+    /// well as in hue, for a person who does not see red and green apart.
     public pure function tint(kind: StorageKindView) -> color {
         kind == StorageKindView.game-data ? Theme.pink
-            : kind == StorageKindView.proton ? #A68AD8
-            : kind == StorageKindView.windows-folder ? Theme.error
-            : kind == StorageKindView.shader-cache ? #FFD27A
-            : kind == StorageKindView.downloaded-updates ? Theme.body : Theme.muted
+            : kind == StorageKindView.proton ? #6F55C8
+            : kind == StorageKindView.windows-folder ? #8FE1E6
+            : kind == StorageKindView.shader-cache ? #E59A2E
+            : kind == StorageKindView.downloaded-updates ? Theme.white : #8A8094
     }
 }
 
@@ -122,7 +123,9 @@ component StorageRow inherits Rectangle {
         visible: root.entry.openable;
         enabled: self.visible;
         x: 0;
+        y: 0;
         width: root.size-end + 6 * Size.px;
+        height: root.height;
         ring-gap: 0px;
         name: "Open " + root.entry.name;
         tip: root.entry.tip;
@@ -140,9 +143,9 @@ component StorageRow inherits Rectangle {
 
     Label {
         x: root.words-x;
-        y: 0;
+        y: (root.line-height - self.height) / 2;
         width: root.size-end - self.x - size.width - 12 * Size.px;
-        height: root.line-height;
+        height: self.preferred-height;
         text: root.entry.name;
         wrap: no-wrap;
         overflow: elide;
@@ -150,9 +153,9 @@ component StorageRow inherits Rectangle {
 
     size := Label {
         x: root.size-end - self.width;
-        y: 0;
+        y: (root.line-height - self.height) / 2;
         width: self.preferred-width;
-        height: root.line-height;
+        height: self.preferred-height;
         text: root.entry.size;
         wrap: no-wrap;
         font-weight: 500;
@@ -231,7 +234,7 @@ export component StorageSection inherits VerticalLayout {
             background: Theme.white.with-alpha(10%);
 
             HorizontalLayout {
-                spacing: 0;
+                spacing: 1 * Size.px;
 
                 for segment in StorageView.segments: Rectangle {
                     min-width: 4 * Size.px;

@@ -3920,6 +3920,8 @@ impl Worker {
                 daily: settings.daily_update_check,
                 changed: !recommended(Part::Updates),
                 offers: self.source_offers(self.offers_shown()),
+                #[cfg(any(target_os = "linux", windows))]
+                taken: self.taken().into_iter().map(|(what, _)| what).collect(),
                 new_launcher: self.own.notice.clone(),
                 ..shown::UpdateSettings::default()
             },

@@ -469,37 +469,6 @@ component NavRow inherits Control {
     }
 }
 
-/// The title of a group whose rows the person adds, with the button that adds one.
-component AddTitle inherits Rectangle {
-    in property <string> text;
-    in property <string> add-name;
-    in property <bool> add-enabled: true;
-    out property <bool> add-focused: add.has-focus;
-
-    callback add-asked();
-
-    height: title.height;
-
-    public function take-focus() {
-        add.take-focus();
-    }
-
-    title := SectionTitle {
-        text: root.text;
-    }
-
-    add := IconButton {
-        x: parent.width - self.width;
-        y: title.space-above;
-        glyph: Glyphs.add;
-        name: root.add-name;
-        enabled: root.add-enabled;
-        activated => {
-            root.add-asked();
-        }
-    }
-}
-
 /// One of the person's variables: its name, its value at the right end or under it where it is too
 /// long for that, and what the start does with it.
 component VariableRow inherits Row {
@@ -545,6 +514,7 @@ component ProtonSection inherits VerticalLayout {
     }
 
     if SettingsView.builds.length > 0: Row {
+        glyph: Glyphs.proton;
         label: "Version";
         tip: "SixStar tested the first one. The others are the GE-Protons on this computer.";
         problem: SettingsView.under(SettingsView.build-refused, SpotView.proton-version);
@@ -569,26 +539,31 @@ component ProtonSection inherits VerticalLayout {
     // whose rows are built anew with each switch standing at its end at once.
     for toggle[index] in [
         {
+            glyph: Glyphs.mouse,
             name: "Raw mouse input",
             tip: "The game reads the mouse itself, without the desktop's acceleration.",
             spot: SpotView.raw-input,
         },
         {
+            glyph: Glyphs.borderless,
             name: "Borderless",
             tip: "The game's window has no title bar and no frame.",
             spot: SpotView.no-frame,
         },
         {
+            glyph: Glyphs.brightness,
             name: "HDR",
             tip: "Lets the game draw in HDR on a screen that has it on.",
             spot: SpotView.hdr,
         },
         {
+            glyph: Glyphs.faster,
             name: "ntsync",
             tip: "The game runs faster with it. Needs Linux 6.14 or newer.",
             spot: SpotView.ntsync,
         },
     ]: Row {
+        glyph: toggle.glyph;
         label: toggle.name;
         problem: SettingsView.under("", toggle.spot);
         controls-width: 56 * Size.px;
@@ -604,6 +579,7 @@ component ProtonSection inherits VerticalLayout {
     }
 
     Row {
+        glyph: Glyphs.settings;
         label: "Windows settings";
         tip: "Opens winecfg, where Wine keeps them.";
         // The one line stands for the row under it too.
@@ -624,6 +600,7 @@ component ProtonSection inherits VerticalLayout {
     }
 
     Row {
+        glyph: Glyphs.folder;
         label: "Windows folder";
         tip: "RESET makes it anew when the game stops starting. Saves stay.";
         line: SettingsView.tools-unavailable != "" ? "" : SettingsView.reset-done;
@@ -650,11 +627,15 @@ component ProtonSection inherits VerticalLayout {
         }
     }
 
-    add := AddTitle {
+    SectionTitle {
         text: "VARIABLES";
-        add-name: "Add variable";
-        add-asked => {
-            SettingsView.adding-variable = true;
+
+        add := IconButton {
+            glyph: Glyphs.add;
+            name: "Add variable";
+            activated => {
+                SettingsView.adding-variable = true;
+            }
         }
     }
 
@@ -735,19 +716,66 @@ component DataFolderSection inherits VerticalLayout {
     }
 }
 
+/// Whether the game may write to a folder of the person's: a pencil and the word for it, which a
+/// click changes. Both words take the same room.
+component WritableSwitch inherits Control {
+    in property <string> path;
+    in property <bool> on;
+    private property <color> ink: self.has-hover || self.pressed ? Theme.error
+        : self.on ? Theme.pink : Theme.body;
+
+    width: 27 * Size.px + max(yes.preferred-width, no.preferred-width) + 6 * Size.px;
+    height: 32 * Size.px;
+    ring-gap: -1 * Size.px;
+    name: "Writable: " + self.path;
+    tip: self.on ? "The game may change and delete the files in this folder."
+        : "The game can read this folder and change nothing in it.";
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+
+    Glyph {
+        x: 5 * Size.px;
+        path: root.on ? Glyphs.edit : Glyphs.edit + " " + Glyphs.slash;
+        tint: root.ink;
+    }
+
+    yes := Line {
+        visible: root.on;
+        x: 27 * Size.px;
+        text: "Writable";
+        color: root.ink;
+        wrap: no-wrap;
+        accessible-role: none;
+    }
+
+    no := Line {
+        visible: !root.on;
+        x: 27 * Size.px;
+        text: "Read-only";
+        color: root.ink;
+        wrap: no-wrap;
+        accessible-role: none;
+    }
+}
+
 /// The folders the sandbox shows the game beside its own: Linux's alone, where the game runs in one.
 component ExtraFoldersSection inherits VerticalLayout {
     /// The section is in front.
     in property <bool> shown;
 
-    add := AddTitle {
+    SectionTitle {
         text: "EXTRA FOLDERS";
-        add-name: "Add folder";
-        add-asked => {
-            if (SettingsView.typing == FolderBoxView.data) {
-                BoxLeaving.ask();
+
+        add := IconButton {
+            glyph: Glyphs.add;
+            name: "Add folder";
+            activated => {
+                if (SettingsView.typing == FolderBoxView.data) {
+                    BoxLeaving.ask();
+                }
+                SettingsView.add-extra-folder();
             }
-            SettingsView.add-extra-folder();
         }
     }
 
@@ -773,7 +801,7 @@ component ExtraFoldersSection inherits VerticalLayout {
             typing: SettingsView.typing == FolderBoxView.extra;
             box-name: "Extra folders";
             in-front: root.shown;
-            awaited: add.add-focused || self.has-focus;
+            awaited: add.has-focus || self.has-focus;
             choose => { SettingsView.add-extra-folder(); }
             typed(text) => { SettingsView.typed-folder(FolderBoxView.extra, text); }
             stop-typing => { SettingsView.stop-typing-folder(FolderBoxView.extra); }
@@ -801,18 +829,14 @@ component ExtraFoldersSection inherits VerticalLayout {
         problem: SettingsView.under(
             folder.problem,
             index == SettingsView.unsaved-row ? SpotView.writable : SpotView.none);
-        controls-width: 90 * Size.px;
+        glyph: Glyphs.folder;
+        controls-width: 40 * Size.px + writable.width + 14 * Size.px;
         last: index == SettingsView.extra.length - 1;
 
-        IconButton {
-            x: remove.x - self.width - 10 * Size.px;
-            glyph: folder.writable ? Glyphs.edit : Glyphs.edit + " " + Glyphs.slash;
-            tint: folder.writable ? Theme.pink : Theme.body;
-            name: "Writable: " + folder.path;
-            tip: folder.writable ? "The game may write here." : "The game can only read here.";
-            accessible-role: switch;
-            accessible-checkable: true;
-            accessible-checked: folder.writable;
+        writable := WritableSwitch {
+            x: remove.x - self.width - 8 * Size.px;
+            path: folder.path;
+            on: folder.writable;
             activated => {
                 SettingsView.extra-writable(index, !folder.writable);
             }
@@ -843,6 +867,7 @@ component UpdatesSection inherits VerticalLayout {
     }
 
     Row {
+        glyph: Glyphs.clock;
         label: "Check daily";
         problem: SettingsView.under("", SpotView.daily);
         controls-width: 56 * Size.px;
@@ -892,7 +917,7 @@ component SafetySection inherits VerticalLayout {
 
     Row {
         label: "Unlisted settings";
-        glyph: SettingsView.lists-off ? Glyphs.alert : Glyphs.edit;
+        glyph: SettingsView.lists-off ? Glyphs.alert : Glyphs.lock;
         glyph-tint: SettingsView.lists-off ? Theme.error : Theme.white;
         line: SettingsView.lists-off ? "Whatever you type is passed on. The game may not start." : "";
         problem: SettingsView.under("", SpotView.lists-off);

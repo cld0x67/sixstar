@@ -22,6 +22,11 @@ export enum UpdateKindView { launcher, larp, proton, build }
 /// What the button of a row does.
 export enum UpdateActView { none, get, cancel, relaunch }
 
+/// How a version without a button stands: nobody offers a newer one; nobody could tell; it comes
+/// later; it is the person's own, which SixStar looks for no newer one of. `none` leaves it to the
+/// row's words.
+export enum UpdateStateView { none, current, unknown, waiting, own }
+
 /// One thing that has a version.
 export struct UpdateRowView {
     kind: UpdateKindView,
@@ -35,8 +40,7 @@ export struct UpdateRowView {
     line: string,
     /// Why the last try failed, or what is wrong with the version in use.
     problem: string,
-    /// Nobody offers a newer one, as far as the last answer goes.
-    current: bool,
+    state: UpdateStateView,
     act: UpdateActView,
     /// The button's word, and what a screen reader calls it.
     action: string,
@@ -122,9 +126,10 @@ component UpdateRow inherits Rectangle {
     private property <UpdateActView> act: self.item.act;
     private property <bool> asking: Question.asking == Asking.install-build
         && !Question.build-official && Question.build-id == self.item.id;
-    private property <length> line-height: Size.at(38, 44);
+    private property <length> line-height: Size.at(36, 40);
     private property <length> act-width: words.visible ? words.width
-        : self.act == UpdateActView.cancel || self.item.current ? 32 * Size.px : 0px;
+        : self.act == UpdateActView.none && self.item.state == UpdateStateView.none ? 0px
+        : 32 * Size.px;
     /// The keyboard is on the row's button, and is to go to the one that takes its place.
     private property <bool> held;
     private property <bool> pass;
@@ -153,7 +158,7 @@ component UpdateRow inherits Rectangle {
     }
 
     height: self.line-height
-        + (under.preferred-height > 0px ? under.preferred-height + 9 * Size.px : 0px);
+        + (under.preferred-height > 0px ? under.preferred-height + 4 * Size.px : 0px);
 
     function act-now() {
         if (self.item.kind == UpdateKindView.launcher) {
@@ -179,11 +184,20 @@ component UpdateRow inherits Rectangle {
         }
     }
 
+    Glyph {
+        x: 1 * Size.px;
+        y: (root.line-height - self.height) / 2;
+        path: root.item.kind == UpdateKindView.launcher ? Glyphs.launcher
+            : root.item.kind == UpdateKindView.larp ? Glyphs.chip
+            : root.item.kind == UpdateKindView.proton ? Glyphs.proton : Glyphs.builds;
+        tint: Theme.body;
+    }
+
     Label {
-        x: 0;
-        y: 0;
-        width: root.version-x - 10 * Size.px;
-        height: root.line-height;
+        x: 28 * Size.px;
+        y: (root.line-height - self.height) / 2;
+        width: root.version-x - self.x - 10 * Size.px;
+        height: self.preferred-height;
         text: root.item.name;
         wrap: no-wrap;
         overflow: elide;
@@ -191,10 +205,10 @@ component UpdateRow inherits Rectangle {
 
     HorizontalLayout {
         x: root.version-x;
-        y: 0;
+        y: (root.line-height - self.height) / 2;
         width: max(0px, parent.width - self.x
             - (root.act-width > 0px ? root.act-width + 12 * Size.px : 0px));
-        height: root.line-height;
+        height: self.preferred-height;
         spacing: 9 * Size.px;
 
         // The version in use gives way first: the new one is what the button is about.
@@ -270,17 +284,25 @@ component UpdateRow inherits Rectangle {
         }
     }
 
-    if root.item.current && root.act == UpdateActView.none: StateGlyph {
+    if root.item.state != UpdateStateView.none && root.act == UpdateActView.none: StateGlyph {
         x: parent.width - self.width - 8 * Size.px;
         y: (root.line-height - self.height) / 2;
-        glyph: Glyphs.check;
-        name: root.item.name + " is up to date";
-        tip: "Up to date";
+        glyph: root.item.state == UpdateStateView.current ? Glyphs.check
+            : root.item.state == UpdateStateView.own ? Glyphs.edit : Glyphs.clock;
+        tint: root.item.state == UpdateStateView.current ? Theme.white
+            : root.item.state == UpdateStateView.own ? Theme.pink
+            : root.item.state == UpdateStateView.waiting ? Theme.white : Theme.muted;
+        name: root.item.name + ": " + self.tip;
+        tip: root.item.state == UpdateStateView.current ? "Up to date"
+            : root.item.state == UpdateStateView.own
+            ? "Yours. SixStar looks for newer versions of its tested Proton only."
+            : root.item.state == UpdateStateView.waiting ? "Waiting"
+            : "Not checked yet, or the last check failed.";
     }
 
     under := VerticalLayout {
         x: root.version-x;
-        y: root.line-height - 3 * Size.px;
+        y: root.line-height - 7 * Size.px;
         width: parent.width - self.x;
         height: self.preferred-height;
         spacing: 2 * Size.px;
@@ -341,7 +363,7 @@ export component UpdateRows inherits VerticalLayout {
 
     for row in UpdatesView.rows: UpdateRow {
         item: row;
-        version-x: Size.at(100, 132);
+        version-x: Size.at(118, 150);
         hand-back => {
             root.hand-back();
         }

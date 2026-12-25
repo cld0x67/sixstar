@@ -219,7 +219,7 @@ pub(crate) fn offered() -> Screen {
     screen.more.updates.offers = vec![Offer {
         what: Offered::Larp,
         version: "v1.4.0".into(),
-        notes: "All shaders compile again on the next start, for 10 to 30 minutes.".into(),
+        notes: "All shaders compile again, for 10 to 30 minutes.".into(),
         size: 2_900_000_000,
         waits: false,
         cancels: false,
@@ -952,14 +952,13 @@ pub(crate) fn logs_no_log(now: SystemTime) -> Screen {
 /// The comparison groups of a sample: two presets of one build with `counts` sessions each.
 pub(crate) fn compare_screen(now: SystemTime, low: usize, high: usize, spread: bool) -> Screen {
     let mut screen = logs(now);
-    let line = |one: &str, other: &str| match (low, high, spread) {
+    let line = |other: &str| match (low, high, spread) {
         (low, high, _) if low < 3 || high < 3 => {
-            format!("Too few runs to tell between {one} and {other}.")
+            format!("Too few games to compare with {other}")
         }
-        (_, _, true) => format!("The runs spread too much to tell between {one} and {other}."),
-        _ => format!("{one} is 12 FPS faster than {other} (60 against 48 FPS average)."),
+        (_, _, true) => format!("No clear difference from {other}"),
+        _ => format!("12 FPS faster than {other} (60 against 48)"),
     };
-    let high_title = "larp v1.3.0 - High";
     let low_title = "larp v1.3.0 - Balanced";
     screen.logs.groups = vec![
         Group {
@@ -969,7 +968,7 @@ pub(crate) fn compare_screen(now: SystemTime, low: usize, high: usize, spread: b
             count: high,
             lowest: if spread { "53".into() } else { "55".into() },
             highest: "68".into(),
-            lines: vec![line(high_title, low_title)],
+            lines: vec![line(low_title)],
         },
         Group {
             build: "larp".into(),

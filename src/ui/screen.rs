@@ -872,6 +872,8 @@ pub struct UpdateSettings {
     pub changed: bool,
     /// The newer larp and Proton the person can take.
     pub offers: Vec<Offer>,
+    /// What the person took and the next Play brings.
+    pub taken: Vec<Offered>,
     pub new_launcher: Option<NewLauncher>,
 }
 
@@ -948,6 +950,7 @@ impl Default for UpdateSettings {
             daily: true,
             changed: false,
             offers: Vec::new(),
+            taken: Vec::new(),
             new_launcher: None,
         }
     }

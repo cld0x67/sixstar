@@ -1140,7 +1140,7 @@ pub(crate) const LINK_BUILD_LINE: &str = "Not checked against SixStar's signed l
 pub(crate) fn larp_source_offer_notes(from: Option<&str>, changed: bool) -> &'static str {
     match (from, changed) {
         (Some(_), true) => FILE_CHANGED,
-        (Some(_), false) => "Shaders may compile again on the next start.",
+        (Some(_), false) => "Shaders may compile again.",
         (None, _) => "",
     }
 }
@@ -1197,9 +1197,8 @@ pub(crate) fn start_files_error(error: &BuildsStartError, maker: Option<Maker>) 
             )
         }
         BuildsStartError::LarpNotConfirmed { repository } => {
-            // PLACEHOLDER(copy): Play refused because the link's larp wasn't confirmed.
             format!(
-                "Confirm the larp from {} in Settings > Sources first.",
+                "Confirm the larp from {} in Settings > Updates, under Sources.",
                 larp_source_name(repository)
             )
         }
@@ -2370,10 +2369,9 @@ pub(crate) const UNKNOWN_SETTINGS: &str = "Some new presets or fixes require a n
 /// U23.
 pub(crate) const ANSWER_NOT_SAVED: &str = "Couldn't save your answer.";
 /// U14.
-const ALL_SHADERS_AGAIN: &str =
-    "All shaders compile again on the next start, for 10 to 30 minutes.";
+const ALL_SHADERS_AGAIN: &str = "All shaders compile again, for 10 to 30 minutes.";
 /// U14, for a part of them.
-const SOME_SHADERS_AGAIN: &str = "Some shaders compile again on the next start.";
+const SOME_SHADERS_AGAIN: &str = "Some shaders compile again.";
 /// U13, for a version larp calls a test build.
 const TEST_BUILD: &str = "larp calls it a test build.";
 
@@ -2513,13 +2511,16 @@ pub(crate) const LARP_DAMAGED: &str = "Files are missing or changed. Install it 
 /// Under a version whose maker put another file in its place.
 pub(crate) const FILE_CHANGED: &str = "Its maker changed the file of this version.";
 
+/// Under a version the person took: its files are not here yet.
+pub(crate) const COMES_WITH_PLAY: &str = "Installs with the next Play.";
+
 /// Beside a Proton of the person's own: the newer one that SixStar tested.
 pub(crate) fn other_proton(version: &str) -> String {
     format!("SixStar tested {version}.")
 }
 
 /// U21, under the version: a file replaced the running launcher's.
-pub(crate) const REPLACED: &str = "Installed. It starts with the next launch.";
+pub(crate) const REPLACED: &str = "Installed.";
 
 /// U21: the button of the updated notice; buttons stand in capitals.
 pub(crate) const RELAUNCH: &str = "RELAUNCH";
@@ -3932,28 +3933,21 @@ pub(crate) fn group_count(count: usize) -> String {
     format!("{count} {sessions}")
 }
 
-/// The difference between two groups whose average ranges do not overlap.
-// PLACEHOLDER(copy): the difference between two groups in the comparison on the Logs page.
-pub(crate) fn group_apart(
-    faster: &str,
-    slower: &str,
-    gap: &str,
-    higher: &str,
-    lower: &str,
-) -> String {
-    format!("{faster} is {gap} FPS faster than {slower} ({higher} against {lower} FPS average).")
+/// How far a group's average stands from that of `other`, under the group's own title: their ranges
+/// do not overlap.
+pub(crate) fn group_apart(faster: bool, other: &str, gap: &str, own: &str, theirs: &str) -> String {
+    let faster = if faster { "faster" } else { "slower" };
+    format!("{gap} FPS {faster} than {other} ({own} against {theirs})")
 }
 
-/// Two groups whose runs spread too much to tell them apart.
-// PLACEHOLDER(copy): two groups whose average ranges overlap in the comparison on the Logs page.
-pub(crate) fn group_spread(one: &str, other: &str) -> String {
-    format!("The runs spread too much to tell between {one} and {other}.")
+/// The same where the runs spread too much to tell the two groups apart.
+pub(crate) fn group_spread(other: &str) -> String {
+    format!("No clear difference from {other}")
 }
 
-/// A group with fewer than three sessions, set against another.
-// PLACEHOLDER(copy): a group with too few sessions to compare in the comparison on the Logs page.
-pub(crate) fn group_too_few(one: &str, other: &str) -> String {
-    format!("Too few runs to tell between {one} and {other}.")
+/// The same where one of the two has fewer than three sessions.
+pub(crate) fn group_too_few(other: &str) -> String {
+    format!("Too few games to compare with {other}")
 }
 
 /// Where a saved report lies, with the home part of its path shown as `~`.
@@ -4988,8 +4982,8 @@ mod tests {
     fn every_end_of_the_new_launchers_download_has_its_sentence() {
         let home = Path::new("/home/someone");
         assert_eq!(
-            launcher_saved("0.2.0", &home.join("Downloads"), Some(home)),
-            "SixStar 0.2.0 saved to ~/Downloads. Close this window and start the shiny new file."
+            launcher_saved(&home.join("Downloads"), Some(home)),
+            "Saved to ~/Downloads. Close this window and start the new file."
         );
         let version = || "0.2.0".to_owned();
         let address = || "https://one.example/sixstar".to_owned();
@@ -5155,7 +5149,7 @@ mod tests {
         assert_eq!(storage_size(1024), "1\u{a0}KB");
         assert_eq!(storage_size(620 * (1 << 20)), "620\u{a0}MB");
         assert_eq!(storage_size(9_027_400_501), "8.4\u{a0}GB");
-        assert_eq!(storage_total([9_027_400_501]), "8.4\u{a0}GB used");
+        assert_eq!(storage_total([9_027_400_501]), "8.4\u{a0}GB");
         assert_eq!(storage_freed(0), "Nothing was freed.");
         assert_eq!(storage_freed(5), "Freed 5\u{a0}B.");
     }
@@ -5167,13 +5161,10 @@ mod tests {
         // Rows show 3, 4, 3, 2, 7 and 8 KB: 27 KB, though the exact sum is 29670 bytes.
         assert_eq!(
             storage_total([3474, 4174, 3852, 2248, 7239, 8683]),
-            "27\u{a0}KB used"
+            "27\u{a0}KB"
         );
         // Rows show 1 KB, 362 B, 195 B, 1 KB, 0 B and 1001 B: 3606 B, shown as 3 KB.
-        assert_eq!(
-            storage_total([1500, 362, 195, 1700, 0, 1001]),
-            "3\u{a0}KB used"
-        );
+        assert_eq!(storage_total([1500, 362, 195, 1700, 0, 1001]), "3\u{a0}KB");
         // Rows show 2.4, 1.8 and 3.1 GB, then 620, 480 and 34 MB: 8.4 GB together.
         assert_eq!(
             storage_total([
@@ -5184,7 +5175,7 @@ mod tests {
                 480 * (1 << 20),
                 34 * (1 << 20),
             ]),
-            "8.4\u{a0}GB used"
+            "8.4\u{a0}GB"
         );
     }
 
@@ -5195,7 +5186,7 @@ mod tests {
                 StorageClear::ShaderCache,
                 620 * (1 << 20),
                 Some("Frees 620\u{a0}MB."),
-                "shader cache",
+                "shaders",
                 "saves",
             ),
             (
@@ -5203,13 +5194,13 @@ mod tests {
                 480 * (1 << 20),
                 Some("Frees 480\u{a0}MB."),
                 "downloads",
-                "next Play uses",
+                "next start uses",
             ),
             (
                 StorageClear::Logs,
                 34 * (1 << 20),
                 None,
-                "Run logs",
+                "logs of your games",
                 "play time",
             ),
         ] {

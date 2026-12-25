@@ -38,16 +38,14 @@ use crate::ui::words;
 const WAIT: Duration = Duration::from_secs(30);
 const BUILT_IN: &str = include_str!("../../../src/engine/list/built-in.json");
 
-const CHECKING: &str = "Checking for updates.";
-const UP_TO_DATE: &str = "You're all up to date. Last checked just now.";
 const BAD_SIGNATURE: &str = "The update list has an invalid signature and was ignored.";
 const UNREADABLE: &str = "Can't read the update list. Retrying tomorrow.";
 const NO_ANSWER: &str = "No update server responded. Retrying tomorrow.";
-const NEW_PRESETS: &str = "Updated today: new presets! Applies from the next launch.";
+const NEW_PRESETS: &str = "From the next start: new presets.";
 const NEWER_NEEDED: &str =
     "Latest updates require a newer SixStar. Download it from the SixStar page.";
 const UPDATES_DAMAGED: &str =
-    "Saved updates are damaged. Using the built-in ones. Press Check now to get fresh ones.";
+    "Saved updates are damaged. SixStar uses the built-in ones until you check again.";
 const UNKNOWN_SETTINGS: &str = "Some new presets or fixes require a newer SixStar.";
 
 /// A host of the list's own at which nobody answers. A list without one would send the check to
@@ -257,13 +255,12 @@ impl Run {
     /// Presses CHECK NOW and waits until the Updates page says how the check ended.
     fn checked(&mut self) -> Option<String> {
         self.launcher.handle(Event::CheckUpdates);
-        self.until("a check began", |screen| {
-            news(screen).is_some_and(|news| news.ends_with(CHECKING))
-        });
-        let screen = self.until("the check ended", |screen| {
-            news(screen).is_none_or(|news| !news.ends_with(CHECKING))
-        });
-        screen.more.updates.news
+        self.until("a check began", |screen| screen.more.updates.checking);
+        let screen = self.until("the check ended", |screen| !screen.more.updates.checking);
+        let updates = screen.more.updates;
+        // Only an answer names its time, and only an answer makes a version the newest there is.
+        assert!(!updates.current || updates.checked.is_some());
+        updates.news
     }
 
     fn serial(&self) -> u64 {
@@ -320,13 +317,23 @@ fn check_now_says_how_each_check_ended() {
     assert_eq!(run.checked().as_deref(), Some(NEW_PRESETS), "a newer list");
     assert_eq!(run.serial(), 11);
 
-    let same = run.checked().expect("a sentence");
     // The clock of the test stands before the check's own time: that is no time ago.
-    assert_eq!(same, UP_TO_DATE, "the same list");
+    let just_now = Some("Checked just now");
+    assert_eq!(run.checked(), None, "the same list");
+    let same = run.until("its time", |screen| screen.more.updates.current);
+    assert_eq!(same.more.updates.checked.as_deref(), just_now);
 
     host.put_list("sixstar.json", &list(9), &fixture.key);
-    assert_eq!(run.checked().as_deref(), Some(UP_TO_DATE), "an older list");
+    assert_eq!(run.checked(), None, "an older list");
+    let older = run.until("its time", |screen| screen.more.updates.current);
+    assert_eq!(older.more.updates.checked.as_deref(), just_now);
     assert_eq!(run.serial(), 11);
+
+    // A later check that nobody could answer takes both back.
+    host.put_list("sixstar.json", &list(12), &foreign);
+    assert_eq!(run.checked().as_deref(), Some(BAD_SIGNATURE));
+    let failed = run.until("no answer", |screen| !screen.more.updates.current);
+    assert_eq!(failed.more.updates.checked, None);
     assert!(
         host.paths().iter().all(|path| path.starts_with("/sixstar")),
         "{:?}",
@@ -427,11 +434,11 @@ fn a_newer_larp_waits_for_the_persons_click() {
         panic!("not one offer: {:?}", shown.more.updates.offers);
     };
     assert_eq!(
-        (offer.what, offer.sentence.as_str(), offer.notes.as_str()),
+        (offer.what, offer.version.as_str(), offer.notes.as_str()),
         (
             Offered::Larp,
-            "A new version of larp (official) is available (v2.0.0)! Install update?",
-            "All shaders compile again on next launch (10-30min)."
+            "v2.0.0",
+            "All shaders compile again, for 10 to 30 minutes."
         )
     );
     assert_eq!(shown.more.updates.larp.as_deref(), Some("v1.0.0"));
@@ -543,11 +550,8 @@ fn an_offer_leaves_another_chosen_build_the_one_play_starts() {
     });
     run.checked();
     let before = run.until("the offer", |screen| !screen.more.updates.offers.is_empty());
-    assert!(
-        before.more.updates.offers[0]
-            .sentence
-            .contains("larp (official)")
-    );
+    assert_eq!(before.more.updates.offers[0].what, Offered::Larp);
+    assert!(!before.more.updates.offers[0].source_larp);
     run.launcher
         .handle(Event::TakeOffer(Offered::Larp, "v2.0.0".to_owned()));
     let shown = run.until("taken", |screen| {
@@ -722,9 +726,15 @@ fn a_newer_launcher_is_announced_and_downloaded_on_a_click() {
     });
     let launcher = shown.more.updates.new_launcher.expect("the launcher");
     assert_eq!(
-        (launcher.sentence.as_str(), launcher.line, launcher.failed),
         (
-            "No SixStar 9.0.0 download for this system yet.",
+            launcher.version.as_deref(),
+            launcher.news.as_str(),
+            launcher.line,
+            launcher.failed
+        ),
+        (
+            Some("9.0.0"),
+            "No download for this system yet.",
             None,
             false
         )
@@ -764,8 +774,8 @@ fn a_newer_launcher_is_announced_and_downloaded_on_a_click() {
     });
     let launcher = shown.more.updates.new_launcher.expect("the launcher");
     assert_eq!(
-        launcher.sentence,
-        "A new version of SixStar is available (9.0.0)! It flies."
+        (launcher.version.as_deref(), launcher.news.as_str()),
+        (Some("9.0.0"), "It flies.")
     );
     let downloads: PathBuf = fixture.root.path().join("downloads");
     assert!(!downloads.exists(), "brought without a click");
@@ -777,11 +787,7 @@ fn a_newer_launcher_is_announced_and_downloaded_on_a_click() {
     };
     run.launcher.handle(Event::GetLauncher(offer.clone()));
     run.until("the download", |screen| {
-        now(screen)
-            == Some((
-                Some("Getting SixStar 9.0.0: 0%.".to_owned()),
-                LauncherAction::Cancel,
-            ))
+        now(screen) == Some((Some("Downloading: 0%".to_owned()), LauncherAction::Cancel))
     });
     run.launcher.handle(Event::CancelLauncher);
     run.until("cancelled", |screen| {

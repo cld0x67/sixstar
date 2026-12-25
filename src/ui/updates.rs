@@ -13,7 +13,9 @@ use super::screen::{
 use super::view::{printable, printable_lines, replace};
 use super::words;
 use crate::engine::update::LauncherOffer;
-use crate::markup::{LauncherOfferView, UpdateActView, UpdateKindView, UpdateRowView, UpdatesView};
+use crate::markup::{
+    LauncherOfferView, UpdateActView, UpdateKindView, UpdateRowView, UpdateStateView, UpdatesView,
+};
 
 /// Shows the Updates tab of `screen`.
 pub(super) fn display(window: &super::AppWindow, screen: &Screen) {
@@ -30,9 +32,17 @@ pub(super) fn display(window: &super::AppWindow, screen: &Screen) {
 fn rows(screen: &Screen) -> Vec<UpdateRowView> {
     let updates = &screen.more.updates;
     let offer = |what: Offered| updates.offers.iter().find(|offer| offer.what == what);
+    let taken = |row: &mut UpdateRowView, what: Offered| {
+        if updates.taken.contains(&what) && row.act == UpdateActView::None {
+            row.state = UpdateStateView::Waiting;
+            row.line = words::COMES_WITH_PLAY.into();
+        }
+    };
     let mut rows = vec![launcher_row(updates)];
     if updates.larp.is_some() || updates.larp_source.is_some() {
-        rows.push(larp_row(updates, offer(Offered::Larp)));
+        let mut row = larp_row(updates, offer(Offered::Larp));
+        taken(&mut row, Offered::Larp);
+        rows.push(row);
     }
     if let Some(version) = &updates.proton {
         // The first build is the one SixStar tested, which is the one an offer renews.
@@ -42,12 +52,11 @@ fn rows(screen: &Screen) -> Vec<UpdateRowView> {
             .builds
             .first()
             .is_none_or(|build| build.name == *version);
-        rows.push(proton_row(
-            version,
-            tested,
-            updates.current,
-            offer(Offered::Proton),
-        ));
+        let mut row = proton_row(version, tested, updates.current, offer(Offered::Proton));
+        if tested {
+            taken(&mut row, Offered::Proton);
+        }
+        rows.push(row);
     }
     let builds = &screen.builds;
     let busy = builds.busy || builds.unavailable.is_some();
@@ -66,12 +75,21 @@ fn rows(screen: &Screen) -> Vec<UpdateRowView> {
     rows
 }
 
+/// How a version without a button stands.
+fn state(current: bool) -> UpdateStateView {
+    if current {
+        UpdateStateView::Current
+    } else {
+        UpdateStateView::Unknown
+    }
+}
+
 fn launcher_row(updates: &UpdateSettings) -> UpdateRowView {
     let mut row = UpdateRowView {
         kind: UpdateKindView::Launcher,
         name: "SixStar".into(),
         from: shown_version(&updates.launcher),
-        current: updates.current && updates.new_launcher.is_none(),
+        state: state(updates.current),
         enabled: true,
         ..UpdateRowView::default()
     };
@@ -89,6 +107,7 @@ fn launcher_row(updates: &UpdateSettings) -> UpdateRowView {
     row.to = version
         .as_deref()
         .map_or_else(SharedString::new, shown_version);
+    row.state = UpdateStateView::None;
     row.enabled = *enabled;
     let mut lines = vec![news.as_str()];
     if *failed {
@@ -128,10 +147,11 @@ fn larp_row(updates: &UpdateSettings, offer: Option<&Offer>) -> UpdateRowView {
             .larp
             .as_deref()
             .map_or_else(|| words::NOT_INSTALLED.into(), shown_version),
-        current: updates.larp_current && offer.is_none(),
+        state: state(updates.larp_current),
         ..UpdateRowView::default()
     };
     if updates.larp_damaged {
+        row.state = UpdateStateView::None;
         row.problem = words::LARP_DAMAGED.into();
     }
     if let Some(offer) = offer {
@@ -151,15 +171,19 @@ fn proton_row(version: &str, tested: bool, current: bool, offer: Option<&Offer>)
         kind: UpdateKindView::Proton,
         name: "Proton".into(),
         from: shown_version(version),
-        current: current && tested && offer.is_none(),
+        state: if tested {
+            state(current)
+        } else {
+            UpdateStateView::Own
+        },
         ..UpdateRowView::default()
     };
     if let Some(offer) = offer {
         offered(&mut row, offer, true);
-        // The person plays with a Proton of their own, which this one does not replace.
+        // A Proton of the person's own is not replaced by this one.
         if tested {
             row.to = shown_version(&offer.version);
-        } else {
+        } else if !offer.waits {
             row.line = printable(&words::other_proton(&offer.version)).into();
         }
     }
@@ -175,8 +199,10 @@ fn offered(row: &mut UpdateRowView, offer: &Offer, update: bool) {
         row.problem = printable(problem).into();
     }
     if offer.waits {
+        row.state = UpdateStateView::Waiting;
         row.line = words::OFFER_WAITS.into();
     } else {
+        row.state = UpdateStateView::None;
         row.line = printable(&offer.notes).into();
         if offer.cancels {
             row.act = UpdateActView::Cancel;
@@ -198,7 +224,7 @@ fn build_row(card: &BuildCard, consent: &str, current: bool, free: bool) -> Upda
             .as_deref()
             .map_or_else(SharedString::new, shown_version),
         problem: text(card.problem.as_deref()),
-        current,
+        state: state(current),
         consent: consent.into(),
         ask_first: card.ask_first,
         enabled: free,
@@ -214,7 +240,10 @@ fn build_row(card: &BuildCard, consent: &str, current: bool, free: bool) -> Upda
             row.action_name = printable(&words::cancel_name(&card.name)).into();
             row.enabled = true;
         }
-        Some(BuildWork::Removing) => row.line = words::build_work(BuildWork::Removing).into(),
+        Some(BuildWork::Removing) => {
+            row.state = UpdateStateView::None;
+            row.line = words::build_work(BuildWork::Removing).into();
+        }
         // The title's spinner says that its maker is asked.
         Some(BuildWork::LookingUp) | None => {}
     }

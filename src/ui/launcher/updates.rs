@@ -382,29 +382,36 @@ impl Worker {
         self.kept_refused()
             .map(str::to_owned)
             .or_else(|| self.stale())
-            .or_else(|| self.taken())
+            .or_else(|| {
+                let taken = self.taken();
+                let (what, version) = taken.first()?;
+                Some(words::offer_taken(*what, version))
+            })
     }
 
     /// What the next Play brings because the person took its offer. larp's official release comes
     /// only while it is the chosen build.
     #[cfg(any(target_os = "linux", windows))]
-    fn taken(&self) -> Option<String> {
+    pub(super) fn taken(&self) -> Vec<(Offered, String)> {
+        let Some(updates) = &self.updates else {
+            return Vec::new();
+        };
         let maker = self
             .known_card
             .as_ref()
             .and_then(crate::engine::list::CardMaker::of);
-        let next = self.updates.as_ref()?.with_start(maker, |_, next| next);
+        let next = updates.with_start(maker, |_, next| next);
         let larp = next
             .before
             .larp
             .and(next.larp)
             .filter(|_| self.more.build.is_none() && self.link_for_start().is_none())
-            .map(|larp| words::offer_taken(Offered::Larp, &larp.version));
-        larp.or_else(|| {
-            next.before
-                .proton
-                .map(|_| words::offer_taken(Offered::Proton, &next.proton.version))
-        })
+            .map(|larp| (Offered::Larp, larp.version));
+        let proton = next
+            .before
+            .proton
+            .map(|_| (Offered::Proton, next.proton.version));
+        larp.into_iter().chain(proton).collect()
     }
 
     /// Downloads the newer launcher the person clicked into the download folder beside the window,

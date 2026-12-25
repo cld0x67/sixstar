@@ -329,6 +329,8 @@ component GameRow inherits Rectangle {
         glyph: root.item.ending == EndingView.crashed ? Glyphs.alert
             : root.item.ending == EndingView.stopped ? Glyphs.stopped
             : root.item.ending == EndingView.running ? Glyphs.play : Glyphs.restart;
+        // An empty square is a box to tick.
+        filled: root.item.ending == EndingView.stopped;
         tint: root.chosen ? Theme.ink
             : root.item.ending == EndingView.crashed ? Theme.error : Theme.body;
         tip: root.item.ending-name;
