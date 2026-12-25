@@ -189,10 +189,14 @@ fn package_workflow_runs_apart_and_reads_only() {
     assert!(text.contains("permissions:\n  contents: read\n"), "{text}");
     assert!(!text.contains("contents: write"), "{text}");
     assert!(!text.contains("packages: write"), "{text}");
-    for job in ["windows:", "windows-run:", "macos:"] {
+    for job in ["linux:", "windows:", "windows-run:", "macos:"] {
         assert!(text.contains(&format!("\n  {job}")), "{job}");
     }
-    for script in ["packaging/build-windows.sh", "packaging/build-macos.sh"] {
+    for script in [
+        "packaging/build-linux.sh",
+        "packaging/build-windows.sh",
+        "packaging/build-macos.sh",
+    ] {
         assert!(text.contains(&format!("run: ./{script}")), "{script}");
     }
     assert_eq!(
@@ -200,5 +204,5 @@ fn package_workflow_runs_apart_and_reads_only() {
             .count(),
         1
     );
-    assert_eq!(text.matches("actions/upload-artifact@v7").count(), 2);
+    assert_eq!(text.matches("actions/upload-artifact@v7").count(), 3);
 }
