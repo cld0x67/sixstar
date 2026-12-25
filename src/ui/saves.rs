@@ -6,6 +6,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::screen::Event;
 use super::view::printable;
+use super::words;
 use crate::markup::{AppWindow, BackupView, SavesView, SetCardView};
 
 /// Which set or backup a save-set action is about, by the receipt the card showed.
@@ -218,7 +219,6 @@ impl Default for SavesPage {
 }
 
 pub(crate) fn size(bytes: u64) -> String {
-    // PLACEHOLDER(copy): backup sizes, including files smaller than one kilobyte.
     if bytes < 1024 {
         return format!("{bytes} B");
     }
@@ -247,39 +247,53 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
     view.set_can_change(matches!(page.state, SaveState::Ready | SaveState::Missing));
     view.set_build(printable(&page.build).into());
     view.set_stored(printable(&page.stored.join(", ")).into());
-    // PLACEHOLDER(copy): the state of this folder and how to recover.
-    let line = match &page.state {
-        SaveState::Unavailable(why) => why.as_str(),
-        SaveState::ChooseGame => "Choose the game folder and exe on Play first.",
-        SaveState::Reading => "Checking saves...",
-        SaveState::Working => "Saving...",
-        SaveState::Playing => "Save changes are unavailable until the game closes.",
-        SaveState::Busy => "Save changes are unavailable while SixStar is busy.",
-        SaveState::Missing => {
-            "Separate saves are missing. Restore a backup or switch to shared saves."
+    // What the page says of itself, and whether nothing is wrong with it.
+    let (line, calm) = match &page.state {
+        SaveState::Unavailable(why) => (why.as_str(), false),
+        SaveState::ChooseGame => ("Choose the game folder and exe on Play first.", true),
+        SaveState::Playing => ("Saves can't change until the game closes.", true),
+        SaveState::Busy => ("Saves can't change while SixStar is busy.", true),
+        SaveState::Missing => (
+            "Separate saves are missing. Restore a backup or switch to shared saves.",
+            false,
+        ),
+        SaveState::Failed => ("Can't read the saves.", false),
+        SaveState::Reading | SaveState::Working | SaveState::Ready => ("", true),
+    };
+    let notice = page.notice.as_deref();
+    view.set_status(notice.unwrap_or(line).into());
+    view.set_status_good(matches!(
+        notice,
+        Some(words::SAVES_BACKED_UP | words::SAVES_RESTORED)
+    ));
+    view.set_status_calm(notice.is_none() && calm);
+    // A row that says what it does needs no second sign of it over the page.
+    let row_works = !page.set_work.is_empty()
+        || page.rows.iter().any(|row| !row.work.is_empty())
+        || page.sets.iter().any(|card| !card.work.is_empty());
+    let busy = match page.state {
+        SaveState::Reading if !row_works => "Checking saves",
+        SaveState::Working if !row_works => "Saving",
+        _ => "",
+    };
+    view.set_busy(busy.into());
+    let known = matches!(page.state, SaveState::Ready | SaveState::Missing);
+    view.set_no_backups(
+        match (known, page.progress) {
+            (false, _) => "",
+            (true, false) => "Nothing to back up yet",
+            (true, true) => "No backups yet",
         }
-        SaveState::Failed => "Can't read the saves.",
-        SaveState::Ready if page.private => "This build uses separate saves.",
-        SaveState::Ready => "Builds share progress by default.",
-    };
-    view.set_status(page.notice.as_deref().unwrap_or(line).into());
-    // PLACEHOLDER(copy): no completed backup, and when the first one comes.
-    let no_backups = match (page.progress, page.automatic) {
-        (false, _) => "No backups yet. Save in the game first.",
-        (true, true) => "No backups yet. The first one comes after your next game.",
-        (true, false) => "No backups yet.",
-    };
-    view.set_no_backups(no_backups.into());
-    let bytes = page
-        .rows
-        .iter()
-        .fold(0_u64, |sum, row| sum.saturating_add(row.bytes));
-    // PLACEHOLDER(copy): number and total size of the backups.
-    let count = page.rows.len();
-    let noun = if count == 1 { "backup" } else { "backups" };
-    let total = match page.state {
-        SaveState::Ready | SaveState::Missing => format!("{count} {noun}  /  {}", size(bytes)),
-        _ => String::new(),
+        .into(),
+    );
+    let total = if known && !page.rows.is_empty() {
+        size(
+            page.rows
+                .iter()
+                .fold(0_u64, |sum, row| sum.saturating_add(row.bytes)),
+        )
+    } else {
+        String::new()
     };
     view.set_total(total.into());
     let views: Vec<BackupView> = page
@@ -334,18 +348,17 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
             done: printable(&card.done).into(),
         })
         .collect();
+    view.set_has_others(cards.iter().any(|card| !card.in_play));
+    let current = cards.iter().find(|card| card.in_play).cloned();
+    view.set_current(current.unwrap_or_else(|| SetCardView {
+        title: if page.private {
+            slint::format!("{} saves", printable(&page.build))
+        } else {
+            words::SHARED_SAVES.into()
+        },
+        ..SetCardView::default()
+    }));
     show_cards(&view, cards);
-    let open = view.get_open_card();
-    if !open.is_empty() {
-        let listed = page.sets.iter().any(|card| card.key == open.as_str())
-            || page
-                .rows
-                .iter()
-                .any(|row| open.as_str() == format!("backup:{}", row.id));
-        if !listed {
-            view.set_open_card("".into());
-        }
-    }
     view.set_sets_work(printable(&page.set_work).into());
     view.set_sets_problem(printable(&page.set_problem).into());
     match &page.typing {
@@ -362,20 +375,26 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
     }
     match &page.question {
         Some(question) => {
-            view.set_question(printable(&question.text).into());
+            // Its first sentence asks, and a name in it can hold a question mark of its own.
+            let text = printable(&question.text);
+            let (title, body) = match text.rsplit_once("? ") {
+                Some((title, body)) => (format!("{title}?"), body),
+                None => (text.to_string(), ""),
+            };
+            view.set_question(title.into());
+            view.set_question_text(body.into());
             view.set_question_risky_text(question.risky_text.as_str().into());
             view.set_question_risky_name(question.risky_name.as_str().into());
             view.set_question_card(question.card.as_str().into());
         }
         None => {
             view.set_question("".into());
+            view.set_question_text("".into());
             view.set_question_risky_text("".into());
             view.set_question_risky_name("".into());
             view.set_question_card("".into());
         }
     }
-    view.set_card_to_open(page.open.as_str().into());
-    view.set_open_serial(i32::try_from(page.open_serial).unwrap_or(i32::MAX));
     view.set_answers(page.answers);
     view.set_rows_signature(signature.clone().into());
     if view.get_asking() {

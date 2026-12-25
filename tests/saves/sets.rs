@@ -782,5 +782,12 @@ fn a_look_reports_sizes_origins_own_receipts_and_the_move_check() {
             .unwrap()
     );
     assert_eq!(tree(&drive.shared()), wanted);
-    assert_eq!(store.inspect().unwrap().named.len(), 0);
+    let left: Vec<String> = store
+        .inspect()
+        .unwrap()
+        .named
+        .into_iter()
+        .map(|set| set.name)
+        .collect();
+    assert_eq!(left, ["outer copy", "Mine"]);
 }

@@ -165,6 +165,37 @@ export component Notice inherits Rectangle {
     }
 }
 
+/// The square at the left end of a card: white with its glyph in ink on the one in use.
+export component MarkTile inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> lit;
+    /// A press on the card makes it the one in use, and the pointer is there.
+    in property <bool> offered;
+    /// What the card stands for is not there.
+    in property <bool> absent;
+    in property <bool> filled;
+
+    width: 36 * Size.px;
+    height: 36 * Size.px;
+    border-radius: 3 * Size.px;
+    border-width: Size.edge;
+    border-color: root.lit || root.offered ? Theme.white
+        : Theme.white.with-alpha(root.absent ? 0% : 34%);
+    background: root.lit ? Theme.white : Theme.rail.with-alpha(root.absent ? 0% : 34%);
+
+    animate background, border-color { duration: Motion.duration; easing: Motion.easing; }
+
+    Glyph {
+        // A filled triangle's weight lies left of its middle.
+        x: (parent.width - self.width) / 2 + (self.filled ? 1 * Size.px : 0px);
+        size: 17 * Size.px;
+        path: root.glyph;
+        filled: root.filled;
+        tint: root.lit ? Theme.ink
+            : root.absent && !root.offered ? Theme.white.with-alpha(60%) : Theme.white;
+    }
+}
+
 /// Why something did not work, beside where it was tried. It is as high as its words; its owner
 /// gives it a width.
 export component ProblemLine inherits Rectangle {
@@ -256,6 +287,9 @@ export component SectionTitle inherits Rectangle {
     in property <string> reset-name: "Reset " + self.text;
     in property <bool> folds;
     in-out property <bool> open;
+    /// What stays free right of its children: the place of the reset button. A section without one
+    /// lines them up with its rows.
+    in property <length> end-room: 34 * Size.px;
     /// How far under the title its own part begins.
     in property <length> space-above: self.large ? 0px : Size.at(10, 14);
     private property <bool> reset-focused;
@@ -324,7 +358,7 @@ export component SectionTitle inherits Rectangle {
     // The reset button's place stays free while it is gone, so that no other button moves away
     // under the pointer when it comes.
     buttons := HorizontalLayout {
-        x: parent.width - self.width - 34 * Size.px;
+        x: parent.width - self.width - root.end-room;
         y: root.space-above;
         width: self.preferred-width;
         height: 32 * Size.px;

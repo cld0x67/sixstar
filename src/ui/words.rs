@@ -1685,6 +1685,13 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
     }
 }
 
+/// The save set every build plays that has none of its own.
+pub(crate) const SHARED_SAVES: &str = "Shared saves";
+/// A backup worked.
+pub(crate) const SAVES_BACKED_UP: &str = "Saves backed up.";
+/// A restore worked.
+pub(crate) const SAVES_RESTORED: &str = "Saves restored.";
+
 /// Where a mod comes from, on its badge: a mod SixStar's list names.
 pub(crate) const MOD_CURATED: &str = "Curated";
 /// One the person added.

@@ -7,8 +7,9 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use sixstar::ui::{
-    BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, ChangedOption, ChangesQuestion, Event,
-    ModAction, ModCard, ModWarning, Page, Phase, Platform, Progress, Screen, Section, Slot, Stage,
+    BackupRow, BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, ChangedOption,
+    ChangesQuestion, Event, ModAction, ModCard, ModWarning, Page, PathTyping, Phase, Platform,
+    Progress, SaveQuestion, SaveState, SavesPage, Screen, Section, SetCard, Slot, Stage,
     UntestedCard,
 };
 use slint::platform::Key;
@@ -148,12 +149,137 @@ fn settings() -> Vec<(&'static str, Screen)> {
 }
 
 fn places() -> Vec<(&'static str, Screen)> {
-    let mut saves = screens::found();
-    saves.page = Page::Saves;
     let mut all = builds();
     all.extend(mods());
-    all.push(("saves", saves));
+    all.extend(saves());
     all
+}
+
+/// The Saves page with the shared saves in use, two backups, a build's own set and a named one.
+fn saves_page() -> Screen {
+    let backup = |id: &str, date: &str, bytes, detail: &str, set: &str| BackupRow {
+        id: id.into(),
+        date: date.into(),
+        bytes,
+        detail: detail.into(),
+        set: set.into(),
+        work: String::new(),
+        problem: String::new(),
+        done: String::new(),
+    };
+    let set = |key: &str, title: &str, second: &str| SetCard {
+        key: key.into(),
+        receipt: key.into(),
+        title: title.into(),
+        second: second.into(),
+        progress: true,
+        copy: true,
+        export: true,
+        ..SetCard::default()
+    };
+    let mut screen = screens::found();
+    screen.page = Page::Saves;
+    screen.saves = SavesPage {
+        request: 37,
+        state: SaveState::Ready,
+        build: "Alpine".into(),
+        progress: true,
+        rows: vec![
+            backup(
+                "later",
+                "2024-02-29 12:34:56 UTC",
+                13_500_000,
+                "After playing Alpine v5",
+                "Shared saves",
+            ),
+            backup(
+                "earlier",
+                "2024-02-28 11:23:45 UTC",
+                12_900_000,
+                "Before Alpine v4",
+                "Alpine saves",
+            ),
+        ],
+        sets: vec![
+            SetCard {
+                in_play: true,
+                ..set("shared", "Shared saves", "12.8 MB")
+            },
+            SetCard {
+                delete: true,
+                ..set("own:alpine:o1", "Alpine saves", "12.3 MB")
+            },
+            SetCard {
+                rename: true,
+                delete: true,
+                use_right: true,
+                ..set(
+                    "named:1",
+                    "Before the harbour",
+                    "3.0 MB  /  Copied from Shared saves, 2 days ago",
+                )
+            },
+        ],
+        ..SavesPage::default()
+    };
+    screen
+}
+
+fn saves() -> Vec<(&'static str, Screen)> {
+    let mut empty = screens::found();
+    empty.page = Page::Saves;
+    empty.saves.state = SaveState::Ready;
+    empty.saves.sets = vec![SetCard {
+        key: "shared".into(),
+        receipt: "shared".into(),
+        title: "Shared saves".into(),
+        second: "No saves yet".into(),
+        in_play: true,
+        copy: true,
+        export: true,
+        ..SetCard::default()
+    }];
+    let mut renaming = saves_page();
+    renaming.saves.sets[2].naming = 2;
+    renaming.saves.sets[2].rename_problem = "That name is taken. Pick another.".into();
+    let mut copying = saves_page();
+    copying.saves.state = SaveState::Working;
+    copying.saves.sets[2].work = "Copying…".into();
+    let mut playing = saves_page();
+    playing.saves.state = SaveState::Playing;
+    let mut missing = saves_page();
+    missing.saves.state = SaveState::Missing;
+    missing.saves.private = true;
+    missing.saves.sets.truncate(1);
+    missing.saves.sets[0].in_play = false;
+    let mut failed = saves_page();
+    failed.saves.state = SaveState::Failed;
+    let mut answered = saves_page();
+    answered.saves.notice = Some("Saves backed up.".into());
+    answered.saves.rows[0].done = "Exported to ~/sixstar-saves-Shared saves-2024-02-29.zip.".into();
+    answered.saves.sets[1].problem =
+        "Couldn't remove the save files. Close any program using them or check the folder \
+         permissions, then try again."
+            .into();
+    answered.saves.set_problem =
+        "This save set belongs to another game (00000000), not this one (11111111).".into();
+    let mut typing = saves_page();
+    typing.saves.typing = Some(Box::new(PathTyping {
+        export: false,
+        why: "The file chooser needs xdg-desktop-portal. Until it's installed, type the path."
+            .into(),
+    }));
+    vec![
+        ("saves", saves_page()),
+        ("saves-empty", empty),
+        ("saves-renaming", renaming),
+        ("saves-copying", copying),
+        ("saves-playing", playing),
+        ("saves-missing", missing),
+        ("saves-failed", failed),
+        ("saves-answered", answered),
+        ("saves-typing", typing),
+    ]
 }
 
 fn offer(version: &str) -> BuildOffer {
@@ -339,6 +465,24 @@ fn questions() -> Vec<(&'static str, Screen, &'static [&'static str])> {
     };
     let mut refused = changed.clone();
     refused.changes.problem = Some("Couldn't save your answer.".into());
+    let mut deleting = saves_page();
+    deleting.saves.question = Some(Box::new(SaveQuestion {
+        text: "Delete Before the harbour? It holds 3.0 MB and was copied from Shared saves, 2 \
+               days ago. It was never played. This can't be undone."
+            .into(),
+        risky_text: "DELETE".into(),
+        risky_name: "Delete".into(),
+        card: "named:1".into(),
+    }));
+    let mut using = saves_page();
+    using.saves.question = Some(Box::new(SaveQuestion {
+        text: "Use Before the harbour for Shared saves? Shared saves are backed up first, then \
+               replaced."
+            .into(),
+        risky_text: "USE".into(),
+        risky_name: "Use".into(),
+        card: "named:1".into(),
+    }));
     let safety = || screens::settings(Section::Safety);
     let mut empty = screens::found();
     empty.page = Page::Mods;
@@ -355,6 +499,13 @@ fn questions() -> Vec<(&'static str, Screen, &'static [&'static str])> {
         ("remove-mod", mod_page(), &["Remove shade.dll, Local"]),
         ("mod-kinds", mod_page(), &["Add mod"]),
         ("mod-kinds-empty", empty, &["Add a .dll, .asi or folder"]),
+        (
+            "restore",
+            saves_page(),
+            &["Restore Shared saves from 2024-02-29 12:34:56 UTC"],
+        ),
+        ("delete-set", deleting, &[]),
+        ("use-set", using, &[]),
         ("changed-in-game", changed, &[]),
         ("changed-refused", refused, &[]),
     ]

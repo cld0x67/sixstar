@@ -5,7 +5,9 @@
 import { Size, Theme } from "theme.slint";
 import { Asking, Control, FocusSpot, Heading, Motion, Press, Question } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
-import { Badge, GlyphTextButton, IconButton, ProblemLine, StateGlyph } from "pieces.slint";
+import {
+    Badge, GlyphTextButton, IconButton, MarkTile, ProblemLine, StateGlyph
+} from "pieces.slint";
 
 /// A box whose content scrolls when it is taller: a bar right of the box shows the part in view,
 /// the wheel and a drag along the bar move it, and the keyboard's control is brought into view.
@@ -558,35 +560,6 @@ component RowGlyph inherits IconButton {
     }
 }
 
-/// The square at the left end of a build's row: white with a play glyph on the build Play starts.
-component PlayedMark inherits Rectangle {
-    in property <bool> played;
-    /// A press on the row makes it the played one, and the pointer is there.
-    in property <bool> offered;
-    /// It is not on this computer.
-    in property <bool> absent;
-
-    width: 36 * Size.px;
-    height: 36 * Size.px;
-    border-radius: 3 * Size.px;
-    border-width: Size.edge;
-    border-color: root.played || root.offered ? Theme.white
-        : Theme.white.with-alpha(root.absent ? 0% : 34%);
-    background: root.played ? Theme.white : Theme.rail.with-alpha(root.absent ? 0% : 34%);
-
-    animate background, border-color { duration: Motion.duration; easing: Motion.easing; }
-
-    Glyph {
-        // The triangle's weight lies left of its middle.
-        x: (parent.width - self.width) / 2 + (self.filled ? 1 * Size.px : 0px);
-        size: 17 * Size.px;
-        path: root.played || root.offered ? Glyphs.play : Glyphs.builds;
-        filled: root.played || root.offered;
-        tint: root.played ? Theme.ink
-            : root.absent ? Theme.white.with-alpha(60%) : Theme.white;
-    }
-}
-
 /// One build on the Builds page. The row itself picks the build; at its right end stand the one
 /// main act and, apart from it, the glyph that removes the build.
 component BuildRow inherits Rectangle {
@@ -642,11 +615,14 @@ component BuildRow inherits Rectangle {
         }
     }
 
-    PlayedMark {
+    // A play glyph on the build Play starts, and on the one a press would make it.
+    MarkTile {
         x: root.pad;
         y: root.pad;
-        played: root.chosen;
+        lit: root.chosen;
         offered: root.pointed;
+        filled: self.lit || self.offered;
+        glyph: self.filled ? Glyphs.play : Glyphs.builds;
         absent: !root.card.can-choose;
     }
 

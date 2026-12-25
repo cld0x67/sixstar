@@ -21,7 +21,9 @@ export global Glyphs {
 
     // Acts.
     out property <string> reset: "M 3 2.5 L 3 6 L 6.5 6 M 3.2 5.8 A 5.5 5.5 0 1 1 2.6 9";
-    out property <string> undo: "M 6 3.5 L 2.5 7 L 6 10.5 M 2.5 7 L 10.5 7 A 3 3 0 0 1 10.5 13 L 8.5 13";
+    /// Back to an earlier time: the arrow of `reset` around a clock's hands.
+    out property <string> restore: "M 3 2.5 L 3 6 L 6.5 6 M 3.2 5.8 A 5.5 5.5 0 1 1 2.6 9 M 8 5.2 L 8 8.4 L 10.2 9.6";
+    out property <string> undo:"M 6 3.5 L 2.5 7 L 6 10.5 M 2.5 7 L 10.5 7 A 3 3 0 0 1 10.5 13 L 8.5 13";
     out property <string> refresh: "M 13.5 2.5 L 13.5 5.5 L 10.5 5.5 M 2.5 13.5 L 2.5 10.5 L 5.5 10.5 M 13.2 5.4 A 5.8 5.8 0 0 0 2.6 6.6 M 2.8 10.6 A 5.8 5.8 0 0 0 13.4 9.4";
     out property <string> restart: "M 8 1.8 L 8 7 M 4.8 3.6 A 5.5 5.5 0 1 0 11.2 3.6";
     out property <string> remove: "M 2.5 4 L 13.5 4 M 6 4 L 6 2 L 10 2 L 10 4 M 4 4 L 4.6 14 L 11.4 14 L 12 4 M 6.8 6.8 L 6.8 11.2 M 9.2 6.8 L 9.2 11.2";
