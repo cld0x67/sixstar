@@ -89,6 +89,39 @@ pub(crate) fn presenting() -> Line {
     )
 }
 
+/// Another maker's build: `pipeline/make::banner` writes this every 10 s while pipelines are
+/// queued or made, with the count made and the count still waiting.
+pub(crate) fn maker_progress(made: u64, waiting: u64) -> Line {
+    line(
+        "INFO",
+        "larp_gpu::pipeline::make::banner",
+        "pipeline progress: queue and pipeline cache activity",
+        &[
+            ("made", made.to_string()),
+            ("waiting", waiting.to_string()),
+            ("elapsed_ms", "10027".into()),
+            ("loaded", "0".into()),
+            ("verified", "0".into()),
+            ("compiled", made.to_string()),
+        ],
+    )
+}
+
+/// Another maker's build: `pipeline/make.rs` writes this when the title's render phases are
+/// built and the hold until every queued pipeline is made ends.
+pub(crate) fn render_phases_built() -> Line {
+    line(
+        "INFO",
+        "larp_gpu::pipeline::make",
+        "pipelines: the title's render phases are built, it was held until every queued pipeline \
+         was made",
+        &[
+            ("queued_at_its_start", "22731".into()),
+            ("ms", "104713".into()),
+        ],
+    )
+}
+
 /// `crates/larp-gpu/src/stall.rs`: no frame has begun for a while.
 pub(crate) fn stall(frame: u64) -> Line {
     line(

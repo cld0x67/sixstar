@@ -31,7 +31,21 @@ const RECOVERED: &str = "A save operation was interrupted. Check your saves befo
 
 pub(super) fn problem(error: &Error) -> &'static str {
     match error.interrupted() {
-        Some(Interrupted::Cleanup) => return "Saves restored. Retry to finish cleanup.",
+        Some(Interrupted::Cleanup) => {
+            return match error.blocked_by() {
+                Some(Error::File(source))
+                    if matches!(
+                        source.kind(),
+                        std::io::ErrorKind::PermissionDenied
+                            | std::io::ErrorKind::ReadOnlyFilesystem
+                    ) =>
+                {
+                    "Cleanup is pending because the save folder isn't writable. Press TRY AGAIN on \
+                     Saves."
+                }
+                _ => "Cleanup is pending. Press TRY AGAIN on Saves.",
+            };
+        }
         Some(Interrupted::RolledBack) => {
             return "Restore failed. Your previous saves are back.";
         }

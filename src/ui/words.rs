@@ -1101,10 +1101,16 @@ pub(crate) fn larp_lookup_error(error: &LookupError, name: &str) -> Option<Strin
             || format!("Can't reach {name}. Check your network, then try again."),
             |host| format!("{host} is unreachable. Check your network, then try again."),
         ),
-        LookupError::Status { address, status } => host_of(address).map_or_else(
-            || format!("{name} didn't answer properly (HTTP {status}). Try again later."),
-            |host| format!("{host} didn't answer properly (HTTP {status}). Try again later."),
-        ),
+        LookupError::Status { address, status } => {
+            let says = |host: &str| {
+                if refuses_this_computer(*status) {
+                    format!("{host} refuses this computer (HTTP {status}). Pick another link.")
+                } else {
+                    format!("{host} didn't answer properly (HTTP {status}). Try again later.")
+                }
+            };
+            host_of(address).map_or_else(|| says(name), |host| says(&host))
+        }
         LookupError::Slow { .. } => format!("{name} took too long to answer. Try again later."),
         LookupError::Unreadable {
             address, refused, ..
@@ -1295,10 +1301,35 @@ pub(crate) fn build_not_installed(name: &str) -> String {
     format!("{name} isn't installed. Install it on the Builds page, or pick another build.")
 }
 
+/// Play refused: the chosen build is no longer offered.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn build_no_longer_offered(name: &str) -> String {
+    format!(
+        "{} is no longer offered. Pick another build.",
+        printable(name)
+    )
+}
+
+/// Why the safety backup before a start failed: the backups folder it writes into is named so
+/// the person can check that one.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn backup_failed(folder: &Path, home: Option<&Path>) -> String {
+    format!(
+        "Couldn't write the backup to {}. Check the folder permissions.",
+        shown_path(folder, home)
+    )
+}
+
 /// The host of an address, for a sentence that names where a download comes from.
 fn host_of(address: &str) -> Option<String> {
     let address = reqwest::Url::parse(address).ok()?;
     address.host_str().map(str::to_owned)
+}
+
+/// Whether a maker's host answered with a status that refuses this computer, not a passing
+/// failure.
+fn refuses_this_computer(status: u16) -> bool {
+    matches!(status, 403 | 410 | 451)
 }
 
 /// Why the look-up of the build `name` found nothing to offer, under its card. A release refused
@@ -1319,11 +1350,21 @@ pub(crate) fn lookup_error(error: &LookupError, name: &str) -> String {
         LookupError::NoConnection { address, .. } => from(address, |host| {
             format!("{host} is unreachable. Check your network.")
         }),
-        LookupError::Status { address, .. }
-        | LookupError::Slow { address, .. }
-        | LookupError::Unreadable { address, .. } => from(address, |host| {
-            format!("{host} didn't answer properly. Try again later.")
-        }),
+        LookupError::Status { address, status } => host_of(address).map_or_else(
+            || BUILD_FAULT.to_owned(),
+            |host| {
+                if refuses_this_computer(*status) {
+                    format!("{host} refuses this computer (HTTP {status}). Pick another build.")
+                } else {
+                    format!("{host} didn't answer properly. Try again later.")
+                }
+            },
+        ),
+        LookupError::Slow { address, .. } | LookupError::Unreadable { address, .. } => {
+            from(address, |host| {
+                format!("{host} didn't answer properly. Try again later.")
+            })
+        }
         LookupError::NoRelease { .. } => format!("{name} has no release to install yet."),
         LookupError::Cancelled
         | LookupError::Repository { .. }
@@ -1354,9 +1395,15 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
             FetchError::Cut { .. } => {
                 format!("The download of {name} broke off. Install it again to go on.")
             }
-            FetchError::Status { address, .. } => host_of(address).map_or_else(
+            FetchError::Status { address, status } => host_of(address).map_or_else(
                 || BUILD_FAULT.to_owned(),
-                |host| format!("{host} won't send {name} right now. Try again later."),
+                |host| {
+                    if refuses_this_computer(*status) {
+                        format!("{host} refuses this computer (HTTP {status}). Pick another build.")
+                    } else {
+                        format!("{host} won't send {name} right now. Try again later.")
+                    }
+                },
             ),
             FetchError::NoSpace { missing, .. } => format!(
                 "{name} needs {} more space. Free some space, then try again.",
@@ -2194,12 +2241,7 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
             build_in_use(name.as_deref().unwrap_or(id.as_str()))
         }
         // PLACEHOLDER(copy): Play refused because the chosen build is no longer offered.
-        (setup::FilesError::BuildNotInstalled { id, name: None }, _) => {
-            format!(
-                "{} is no longer offered. Pick another build.",
-                printable(id)
-            )
-        }
+        (setup::FilesError::BuildNotInstalled { id, name: None }, _) => build_no_longer_offered(id),
         _ => FAULT.to_owned(),
     }
 }
@@ -5591,6 +5633,106 @@ mod tests {
         assert_eq!(
             install_error(&offline, build),
             "internal.example is unreachable. Check your network."
+        );
+    }
+
+    /// A maker's host that refuses this computer (403, 410, 451) says so and offers another
+    /// build or link; any other failed status keeps its retry sentence.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_host_that_refuses_this_computer_says_so() {
+        let refused = "https://maker.example/api/repos/maker/fast/releases?limit=30";
+        for status in [403, 410, 451] {
+            let sentence = lookup_error(
+                &LookupError::Status {
+                    address: refused.to_owned(),
+                    status,
+                },
+                "Fast",
+            );
+            assert!(
+                sentence.contains("maker.example refuses this computer"),
+                "{status}: {sentence}"
+            );
+            assert!(
+                !sentence.contains("Try again later"),
+                "{status}: {sentence}"
+            );
+        }
+        let missing = lookup_error(
+            &LookupError::Status {
+                address: refused.to_owned(),
+                status: 404,
+            },
+            "Fast",
+        );
+        assert_eq!(
+            missing,
+            "maker.example didn't answer properly. Try again later."
+        );
+
+        for status in [403, 410, 451] {
+            let refused = InstallError::Fetch {
+                id: "fast".to_owned(),
+                version: "v1".to_owned(),
+                source: Box::new(FetchError::Status {
+                    address: "https://maker.example/fast/v1.zip".to_owned(),
+                    status,
+                }),
+            };
+            let sentence = install_error(&refused, "Fast");
+            assert!(
+                sentence.contains("maker.example refuses this computer"),
+                "{status}: {sentence}"
+            );
+            assert!(
+                !sentence.contains("Try again later"),
+                "{status}: {sentence}"
+            );
+        }
+        let missing = InstallError::Fetch {
+            id: "fast".to_owned(),
+            version: "v1".to_owned(),
+            source: Box::new(FetchError::Status {
+                address: "https://maker.example/fast/v1.zip".to_owned(),
+                status: 404,
+            }),
+        };
+        assert_eq!(
+            install_error(&missing, "Fast"),
+            "maker.example won't send Fast right now. Try again later."
+        );
+
+        let larp = "https://forge.example/api/v1/repos/maker/larp/releases";
+        for status in [403, 410, 451] {
+            let sentence = larp_lookup_error(
+                &LookupError::Status {
+                    address: larp.to_owned(),
+                    status,
+                },
+                "forge.example/maker/larp",
+            )
+            .expect("a sentence");
+            assert!(
+                sentence.contains("forge.example refuses this computer"),
+                "{status}: {sentence}"
+            );
+            assert!(
+                !sentence.contains("Try again later"),
+                "{status}: {sentence}"
+            );
+        }
+        let missing = larp_lookup_error(
+            &LookupError::Status {
+                address: larp.to_owned(),
+                status: 404,
+            },
+            "forge.example/maker/larp",
+        )
+        .expect("a sentence");
+        assert_eq!(
+            missing,
+            "forge.example didn't answer properly (HTTP 404). Try again later."
         );
     }
 

@@ -342,6 +342,16 @@ fn a_failed_version_copy_stops_play_and_a_damaged_backup_does_not() {
     assert!(!initial.saves.automatic);
     run.handle(Event::Play);
     let failed = run.until("version refused", |s| matches!(s.stage, Stage::Failed(_)));
+    let shown = backups
+        .strip_prefix(&home.root)
+        .expect("the data folder is inside the test's home");
+    assert_eq!(
+        failed.stage,
+        Stage::Failed(format!(
+            "Couldn't write the backup to ~/{}. Check the folder permissions.",
+            shown.display()
+        ))
+    );
     assert!(home.root.join("prepared").is_file());
     assert_eq!(failed.saves.rows, initial.saves.rows);
     assert_eq!(fs::read(&damaged).unwrap(), b"broken");
@@ -2421,4 +2431,72 @@ fn play_does_not_start_while_a_set_operation_works() {
         );
     }
     drop(lock);
+}
+
+/// D3: with a restore's cleanup pending because the backups folder isn't writable, Play and Saves
+/// say what blocks it and where TRY AGAIN is, and TRY AGAIN finishes it once the folder allows.
+#[test]
+fn a_restore_whose_cleanup_waits_says_what_blocks_play_and_where_to_retry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const WHY: &str =
+        "Cleanup is pending because the save folder isn't writable. Press TRY AGAIN on Saves.";
+    let home = Home::new("saves-restore-cleanup");
+    keep(&home, &picked(&home));
+    let slot = home.folders().data.join("game/data/00000000/saves/slot");
+    fs::create_dir_all(slot.parent().expect("the saves folder")).expect("make the saves folder");
+    fs::write(&slot, b"old").expect("write progress");
+    say(
+        &home,
+        "stand-in.sh",
+        &format!(
+            "printf new > '{}'\necho '[larp exited with code 0]'",
+            slot.display()
+        ),
+    );
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.saves_read();
+    run.handle(Event::Play);
+    let first = run.until("the first game ended", |screen| {
+        matches!(screen.stage, Stage::Closed | Stage::Stopped) && !screen.saves.rows.is_empty()
+    });
+    let id = first.saves.rows[0].id.clone();
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    let backups = home.folders().data.join("save-store/00000000/backups");
+    let allow = |mode| fs::set_permissions(&backups, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o500);
+    run.handle(Event::Saves(page.saves.request, SaveAction::Restore(id)));
+    let waiting = run.until("cleanup pending", |screen| {
+        screen.saves.state == SaveState::Failed && screen.saves.notice.as_deref() == Some(WHY)
+    });
+    assert_eq!(waiting.stage, Stage::Blocked(WHY.to_owned()));
+    // On Play the same sentence says what blocks it and where TRY AGAIN is.
+    run.handle(Event::Back);
+    run.until("Play blocked", |screen| {
+        screen.page == Page::Main && screen.stage == Stage::Blocked(WHY.to_owned())
+    });
+    // Mending the folder and pressing TRY AGAIN finishes the cleanup.
+    allow(0o700);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |screen| {
+        screen.page == Page::Saves
+            && matches!(screen.saves.state, SaveState::Ready | SaveState::Failed)
+    });
+    if page.saves.state == SaveState::Failed && page.saves.notice.as_deref() == Some(WHY) {
+        run.handle(Event::Saves(page.saves.request, SaveAction::Refresh));
+    }
+    run.until("cleanup finished", |screen| {
+        screen.saves.state == SaveState::Ready
+            && screen.saves.notice.as_deref() == Some("Saves restored.")
+    });
+    run.handle(Event::Back);
+    run.until("Play unblocked", |screen| {
+        screen.page == Page::Main
+            && screen.saves.state == SaveState::Ready
+            && !matches!(screen.stage, Stage::Blocked(_))
+    });
 }

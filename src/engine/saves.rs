@@ -120,6 +120,30 @@ struct Failure {
     source: Error,
 }
 
+/// A safety backup that failed, with the backups folder it was to be written into.
+#[derive(Debug)]
+struct BackupFailed {
+    folder: PathBuf,
+    error: io::Error,
+}
+
+impl std::fmt::Display for BackupFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "cannot write the backup in {}: {}",
+            self.folder.display(),
+            self.error
+        )
+    }
+}
+
+impl std::error::Error for BackupFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 impl Error {
     fn after(self, decision: Interrupted) -> Self {
         Self::File(io::Error::other(Failure {
@@ -128,11 +152,50 @@ impl Error {
         }))
     }
 
+    /// Marks a file error of the safety backup before a different version starts with the backups
+    /// folder it was to be written into. Any other error, and an interrupted operation's, stays
+    /// as it is.
+    fn during_backup(self, folder: &Path) -> Self {
+        match self {
+            Self::File(error)
+                if error
+                    .get_ref()
+                    .is_none_or(|inner| inner.downcast_ref::<Failure>().is_none()) =>
+            {
+                let kind = error.kind();
+                Self::File(io::Error::new(
+                    kind,
+                    BackupFailed {
+                        folder: folder.to_owned(),
+                        error,
+                    },
+                ))
+            }
+            other => other,
+        }
+    }
+
     pub(crate) fn interrupted(&self) -> Option<Interrupted> {
         let Self::File(error) = self else {
             return None;
         };
         Some(error.get_ref()?.downcast_ref::<Failure>()?.decision)
+    }
+
+    /// What stopped an interrupted operation, such as the change a cleanup has pending.
+    pub(crate) fn blocked_by(&self) -> Option<&Self> {
+        let Self::File(error) = self else {
+            return None;
+        };
+        Some(&error.get_ref()?.downcast_ref::<Failure>()?.source)
+    }
+
+    /// The backups folder a failed safety backup was to be written into.
+    pub(crate) fn backup_folder(&self) -> Option<&Path> {
+        let Self::File(error) = self else {
+            return None;
+        };
+        Some(&error.get_ref()?.downcast_ref::<BackupFailed>()?.folder)
     }
 }
 
@@ -480,6 +543,11 @@ impl Saves {
         self.set.path(self.data.path())
     }
 
+    /// The folder the backups of this title are kept in.
+    pub fn backups_folder(&self) -> PathBuf {
+        self.base().join("backups")
+    }
+
     fn base(&self) -> PathBuf {
         base(self.data.path(), self.id())
     }
@@ -755,9 +823,12 @@ impl Saves {
         if previous
             .as_ref()
             .is_none_or(|old| old.id != build.id || old.version != build.version)
-            && !self.protected_for(build)?
+            && !self
+                .protected_for(build)
+                .map_err(|error| error.during_backup(&self.backups_folder()))?
         {
-            self.save(build, Kind::BeforeVersion)?;
+            self.save(build, Kind::BeforeVersion)
+                .map_err(|error| error.during_backup(&self.backups_folder()))?;
         }
         // The title can change while the backup is being made. Only a game that has already
         // started may finish on the original selection after a config change.

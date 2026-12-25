@@ -11,8 +11,9 @@ use std::thread;
 
 use crate::engine::builds::{self, InstallError, Installed, LookupError, Release, Source};
 use crate::engine::fetch::{self, Cancel};
+use crate::engine::hardware::Maker;
 use crate::engine::list::{Build, CardMaker};
-use crate::engine::setup::{Files, OtherCards};
+use crate::engine::setup::{self, Files, OtherCards};
 use crate::engine::state::DataFolder;
 use crate::ui::screen::{BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds};
 use crate::ui::words;
@@ -84,8 +85,9 @@ pub(super) struct Seen {
     /// The larp of the repository link the settings name: its repository and its installed
     /// version, when one is set on Linux.
     link: Option<(String, Option<Installed>)>,
-    /// Installations no list or setting names any more, such as a removed link's larp: each is
-    /// theirs and removable as any build is.
+    /// Installations no list or setting names any more, such as a removed link's larp or a chosen
+    /// build that left the list: each keeps the name it was installed under and is removable as
+    /// any build is.
     leftovers: Vec<builds::Unlisted>,
 }
 
@@ -313,9 +315,7 @@ impl Worker {
             if let Some(key) = link_key {
                 known.push(key);
             }
-            let mut leftovers = builds::unlisted(&data_folder, &known);
-            // A build of the signed list keeps its own card, even one not offered right now.
-            leftovers.retain(|leftover| builds::is_repository_larp_build(&leftover.build));
+            let leftovers = builds::unlisted(&data_folder, &known);
             deliver(
                 &sender,
                 Message::BuildsSeen(
@@ -399,6 +399,56 @@ impl Worker {
             .iter()
             .find(|leftover| card_key(&leftover.build) == id)
             .map(|leftover| leftover.build.clone())
+    }
+
+    /// The chosen build's installation as the data folder holds it, when the list in use no
+    /// longer names the build.
+    fn installed_unlisted(&self, id: &str) -> Option<&builds::Unlisted> {
+        let seen = self.shelf.seen.as_ref()?;
+        if Some(&seen.target) != self.data_folder().as_ref() {
+            return None;
+        }
+        seen.leftovers
+            .iter()
+            .find(|leftover| leftover.build.id == id)
+    }
+
+    /// The name the chosen build is shown by when the list no longer names it: the name it was
+    /// installed under, else the name its last run recorded, else its id.
+    fn installed_name(&self, id: &str, recorded: &str) -> String {
+        if recorded != id && !recorded.is_empty() {
+            return recorded.to_owned();
+        }
+        self.history
+            .as_ref()
+            .and_then(|record| {
+                record
+                    .runs()
+                    .iter()
+                    .rev()
+                    .find(|run| run.build.id.as_deref() == Some(id))
+                    .map(|run| run.build.name.clone())
+            })
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| id.to_owned())
+    }
+
+    /// The sentence beside Play when a start could not be made, naming a chosen build the list
+    /// has dropped by the name it was installed under.
+    pub(super) fn start_sentence(
+        &self,
+        error: &builds::StartError,
+        maker: Option<Maker>,
+    ) -> String {
+        if let builds::StartError::Files(setup::FilesError::BuildNotInstalled { id, name: None }) =
+            error
+        {
+            let name = self.installed_name(id, id);
+            if name != *id {
+                return words::build_no_longer_offered(&name);
+            }
+        }
+        words::start_files_error(error, maker)
     }
 
     /// The repository of the larp whose save set is `larp-<32 hex>`, from the link in the settings
@@ -1235,6 +1285,7 @@ impl Worker {
                     .iter()
                     .any(|build| card_key(build) == card_key(&leftover.build))
             })
+            .filter(|leftover| builds::is_repository_larp_build(&leftover.build))
             .collect();
         let link_installed = link
             .as_ref()
@@ -1375,29 +1426,47 @@ impl Worker {
             ids.push(Some(key));
         }
         // A chosen build that this computer is not offered still shows as the one Play starts, so
-        // that Play is never taken to start another.
-        if let Some(id) = &self.more.build
+        // that Play is never taken to start another. A build the list no longer names keeps the
+        // name it was installed under and shows its installation.
+        let chosen = self.more.build.clone();
+        if let Some(id) = &chosen
             && !ids.iter().flatten().any(|known| known == id)
         {
             let (listed, problem) = self.unoffered_build(id);
-            let (name, line) = listed.map_or_else(
-                || (id.clone(), String::new()),
-                |build| (build.name, build.line),
-            );
+            let installed = if listed.is_none() {
+                self.installed_unlisted(id).cloned()
+            } else {
+                None
+            };
+            let (name, line) = match (&listed, &installed) {
+                (Some(build), _) => (build.name.clone(), build.line.clone()),
+                (None, Some(leftover)) => {
+                    (self.installed_name(id, &leftover.build.name), String::new())
+                }
+                (None, None) => (self.installed_name(id, id), String::new()),
+            };
+            let (version, is_installed, consent) = match &installed {
+                Some(leftover) => (
+                    Some(leftover.installed.version.clone()),
+                    true,
+                    self.card_consent(&leftover.build),
+                ),
+                None => (None, false, String::new()),
+            };
             cards.push(BuildCard {
                 id: BuildRef::Id(id.clone()),
                 name,
                 line,
                 source: BuildSource::Unlisted,
-                version: None,
-                installed: false,
+                version,
+                installed: is_installed,
                 offer: None,
                 ask_first: false,
                 work: None,
                 problem,
             });
             ids.push(Some(id.clone()));
-            consents.push(String::new());
+            consents.push(consent);
         }
         let chosen = ids
             .iter()

@@ -2829,7 +2829,7 @@ impl Worker {
                 if kind == Kind::Game {
                     updates.game_ended();
                 }
-                self.refused(kind, words::start_files_error(&error, maker), Cause::Files);
+                self.refused(kind, self.start_sentence(&error, maker), Cause::Files);
                 // The chosen build's files may have gone from the disk: show its card as it is.
                 self.look_at_builds();
                 return;

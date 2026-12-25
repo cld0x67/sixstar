@@ -108,9 +108,9 @@ impl Worker {
             Ok(_) => None,
             Err(error) => {
                 let maker = self.known_card.as_ref().map(|card| card.maker);
-                Some(crate::ui::screen::Stage::Failed(words::start_files_error(
-                    &error, maker,
-                )))
+                Some(crate::ui::screen::Stage::Failed(
+                    self.start_sentence(&error, maker),
+                ))
             }
         }
     }
