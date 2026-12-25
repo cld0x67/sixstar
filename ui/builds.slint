@@ -632,9 +632,21 @@ component BuildRow inherits Rectangle {
     // A name gives way to a version, down to this much; then the versions get a line of their own.
     private property <length> least-name: min(whole-name.preferred-width, 110 * Size.px);
     private property <bool> versions-below: versions.full-width > self.room - self.least-name
-        - shield.width - 20 * Size.px - (self.card.looking ? 24 * Size.px : 0px);
+        - shield.width - 32 * Size.px - (self.card.looking ? 24 * Size.px : 0px);
     private property <bool> name-cut:
         whole-name.preferred-width > shown-name.width + 0.5px;
+
+    /// The keyboard is on the act that brings files or on the one that stops it. Each stands only
+    /// while it can be pressed, so the one that comes takes the keyboard over from the one that
+    /// goes, and the row itself does once neither is there.
+    private property <bool> act-keyed;
+    private property <bool> has-act: self.card.install != "" || self.card.can-cancel;
+    changed has-act => {
+        if (!self.has-act && self.act-keyed && self.card.can-choose) {
+            self.act-keyed = false;
+            pick.take-focus();
+        }
+    }
 
     versions := Versions {
         visible: false;
@@ -859,6 +871,17 @@ component BuildRow inherits Rectangle {
             glyph: Glyphs.updates;
             text: root.card.install;
             name: root.card.install-name;
+            init => {
+                if (root.act-keyed) {
+                    self.take-focus();
+                }
+            }
+            came => {
+                root.act-keyed = true;
+            }
+            keyboard-left => {
+                root.act-keyed = false;
+            }
             // A row that cannot be picked has no other control to say its whole name.
             tip: root.name-cut && !root.card.can-choose ? root.card.name : "";
             enabled: root.card.changeable;
@@ -886,6 +909,17 @@ component BuildRow inherits Rectangle {
             glyph: Glyphs.close;
             name: "Cancel the install of " + root.card.name;
             tip: "Cancel";
+            init => {
+                if (root.act-keyed) {
+                    self.take-focus();
+                }
+            }
+            came => {
+                root.act-keyed = true;
+            }
+            keyboard-left => {
+                root.act-keyed = false;
+            }
             activated => {
                 BuildsView.cancel();
             }

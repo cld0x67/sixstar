@@ -364,6 +364,14 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
         ..SetCardView::default()
     }));
     show_cards(&view, cards);
+    let asked = view.get_asked_card();
+    let listed = page.sets.iter().any(|card| card.key == asked.as_str())
+        || page
+            .rows
+            .iter()
+            .any(|row| asked.strip_prefix("backup:") == Some(row.id.as_str()));
+    // While the page reads its lists anew they are empty for a moment, and nothing is gone.
+    view.set_asked_gone(!asked.is_empty() && known && !listed);
     view.set_sets_work(printable(&page.set_work).into());
     view.set_sets_problem(printable(&page.set_problem).into());
     match &page.typing {

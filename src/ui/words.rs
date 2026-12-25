@@ -920,7 +920,7 @@ pub(crate) fn build_offer_note(offer: &BuildOffer) -> (&'static str, bool) {
     } else if offer.changed {
         ("Its maker changed the file of this version.", false)
     } else {
-        ("All shaders compile again (10-30 min).", true)
+        ("Shaders compile again (10-30 min).", true)
     }
 }
 

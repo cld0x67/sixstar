@@ -3,7 +3,7 @@
 
 import { Size, Theme } from "theme.slint";
 import {
-    Control, FocusSpot, PathEntry, Press, SwitchBox, TextBox
+    BoxLeaving, FocusSpot, PathEntry, Press, TextBox
 } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
 import {
@@ -90,6 +90,12 @@ export global SavesView {
     in property <string> question-risky-text;
     in property <string> question-risky-name;
     in property <string> question-card;
+    /// The act that was pressed last among those that ask, and its card: a card has two of them, and
+    /// only the one that asked takes the keyboard back.
+    in-out property <string> asked-act;
+    in-out property <string> asked-card;
+    /// That card is not listed any more.
+    in property <bool> asked-gone;
     /// The card whose name box is open, and the name it started with.
     in property <string> naming-key;
     in property <string> naming-name;
@@ -118,6 +124,18 @@ export global SavesView {
     callback export-path(string, string);
     callback export-choose(string);
     callback cancel-typing(string);
+
+    /// Presses an act that asks first, on the card `card` with the receipt `receipt`.
+    public function ask(act: string, card: string, receipt: string) {
+        self.asked-act = act;
+        self.asked-card = card;
+        self.card-action(self.request, act, receipt);
+    }
+
+    /// The question that stands is the one `act` of the card `card` asked.
+    public pure function asks(act: string, card: string) -> bool {
+        self.question != "" && self.question-card == card && self.asked-act == act
+    }
 }
 
 component Line inherits Text {
@@ -340,14 +358,14 @@ component BackupRow inherits Rectangle {
         }
 
         AskingGlyph {
-            asking: SavesView.question != "" && SavesView.question-card == root.key;
+            asking: SavesView.asks("delete", root.key);
             page-shown: root.page-shown;
             glyph: Glyphs.remove;
             name: "Delete " + root.what;
             tip: "Delete";
             enabled: root.can;
             activated => {
-                SavesView.card-action(SavesView.request, "delete", root.key);
+                SavesView.ask("delete", root.key, root.key);
             }
         }
     }
@@ -477,15 +495,14 @@ component SetCard inherits Rectangle {
         }
 
         if root.card.use-right && !root.naming: GlyphTextButton {
-            property <bool> asking:
-                SavesView.question != "" && SavesView.question-card == root.card.key;
+            property <bool> asking: SavesView.asks("use", root.card.key);
             property <bool> wants;
             glyph: Glyphs.play;
             text: "USE";
             name: "Use " + root.card.title;
             enabled: root.can && root.card.progress;
             activated => {
-                SavesView.card-action(SavesView.request, "use", root.card.receipt);
+                SavesView.ask("use", root.card.key, root.card.receipt);
             }
             changed asking => {
                 if (!self.asking && root.page-shown && root.card.title != ""
@@ -550,14 +567,14 @@ component SetCard inherits Rectangle {
         }
 
         if root.card.delete && !root.naming: AskingGlyph {
-            asking: SavesView.question != "" && SavesView.question-card == root.card.key;
+            asking: SavesView.asks("delete", root.card.key);
             page-shown: root.page-shown;
             glyph: Glyphs.remove;
             name: "Delete " + root.card.title;
             tip: "Delete";
             enabled: root.can;
             activated => {
-                SavesView.card-action(SavesView.request, "delete", root.card.receipt);
+                SavesView.ask("delete", root.card.key, root.card.receipt);
             }
         }
     }
@@ -601,9 +618,29 @@ export component SavesPage inherits Rectangle {
     private property <length> gap: Size.at(6, 8);
     private property <bool> quiet: !SavesView.asking && SavesView.question == "";
 
+    /// The controls the keyboard had come to when the last question closed.
+    private property <int> arrivals-then;
+    private property <bool> asked-gone: SavesView.asked-gone;
+
     changed visible => {
         if (!self.visible) {
             SavesView.asking = false;
+            SavesView.asked-card = "";
+        }
+    }
+    changed quiet => {
+        if (self.quiet) {
+            self.arrivals-then = BoxLeaving.arrivals;
+        }
+    }
+    // The card that asked went with its answer, and the keyboard with it: it goes to the title of
+    // its list, unless the person took it elsewhere meanwhile.
+    changed asked-gone => {
+        if (self.asked-gone) {
+            SavesView.asked-card = "";
+            if (self.visible && self.quiet && self.arrivals-then == BoxLeaving.arrivals) {
+                import.take-focus();
+            }
         }
     }
     // An answer to what the person pressed stands over the list, which can be scrolled past it.
@@ -758,7 +795,7 @@ export component SavesPage inherits Rectangle {
                 text: "SAVE SETS";
                 end-room: 12 * Size.px;
 
-                IconButton {
+                import := IconButton {
                     glyph: Glyphs.import;
                     name: "Import";
                     tip: "Import a .zip";
@@ -835,6 +872,10 @@ export component SavesPage inherits Rectangle {
                     stop-typing => {
                         SavesView.cancel-typing(SavesView.request);
                     }
+                    // The field goes with its box.
+                    give-back => {
+                        import.take-focus();
+                    }
                 }
 
                 why := Line {
@@ -885,7 +926,7 @@ export component SavesPage inherits Rectangle {
     }
 
     if !SavesView.asking && SavesView.question != "": QuestionBox {
-        glyph: Glyphs.saves;
+        glyph: SavesView.asked-act == "delete" ? Glyphs.remove : Glyphs.saves;
         title: SavesView.question;
         text: SavesView.question-text;
         safe-text: "KEEP AS IS";
