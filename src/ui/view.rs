@@ -96,7 +96,7 @@ impl AppWindow {
         let slots = [&screen.folder, &screen.exe];
         view.set_game_stands(slots.iter().all(|slot| slot.beneath().path().is_some()));
 
-        show_bar(&view, &screen.stage);
+        show_bar(&view, &screen.stage, screen.shaders_share);
         view.set_running(matches!(screen.stage, Stage::Running(_)));
         view.set_play_enabled(
             match &screen.stage {
@@ -138,9 +138,17 @@ impl AppWindow {
                 said.push(why.to_owned());
             }
         }
+        if let Some(line) = first_start(screen, missing.is_none() && typing.is_none() && !searching)
+        {
+            said.push(line);
+        }
         view.set_status(said.join("\n").into());
         view.set_crash_no_backup(pages::text(no_backup.filter(|_| crashed)));
-        view.set_status_is_problem(matches!(screen.stage, Stage::Blocked(_) | Stage::Failed(_)));
+        view.set_status_is_problem(match &screen.stage {
+            Stage::Blocked(_) => true,
+            Stage::Failed(sentence) => sentence != words::STOPPED,
+            _ => false,
+        });
 
         // The sandbox's switches, which a system without the sandbox leaves out.
         let switches = if sandboxed {
@@ -746,11 +754,13 @@ fn stars_value(stars: [u16; 6]) -> SharedString {
 #[derive(Default)]
 struct Bar {
     text: &'static str,
-    /// How full the bar is, from 0 to 1, and in percent; `None` for a bar that is a button alone.
-    share: Option<(f32, u8)>,
+    /// How full the bar is, from 0 to 1; `None` for a bar that is a button alone.
+    share: Option<f32>,
+    /// How full the bar is in percent; empty where no percentage stands in it.
+    percent: String,
     /// The bar shows work whose end nobody knows: it moves, and says no percentage.
     moves: bool,
-    /// Something is under way beside the button.
+    /// Something is under way beside the button: its spinner and what a screen reader hears.
     busy: &'static str,
     /// The part the work is at, how far it is there, and how long it takes until the game shows.
     part: String,
@@ -760,16 +770,12 @@ struct Bar {
 
 /// Puts the bar of `stage` into the window: its word, how full it is, how long the game runs, and
 /// the line of the work under way.
-fn show_bar(view: &MainView<'_>, stage: &Stage) {
-    let bar = bar(stage);
+fn show_bar(view: &MainView<'_>, stage: &Stage, shaders_share: Option<u16>) {
+    let bar = bar(stage, shaders_share);
     view.set_play_text(bar.text.into());
-    let (share, percent) = bar.share.map_or_else(
-        || (-1.0, SharedString::new()),
-        |(share, of)| (share, slint::format!("{of}%")),
-    );
-    view.set_bar_share(share);
+    view.set_bar_share(bar.share.unwrap_or(-1.0));
     view.set_bar_moves(bar.moves);
-    view.set_bar_percent(percent);
+    view.set_bar_percent(bar.percent.into());
     view.set_bar_busy(bar.busy.into());
     view.set_work_part(printable(&bar.part).into());
     view.set_work_amount(bar.amount.into());
@@ -788,7 +794,7 @@ fn show_bar(view: &MainView<'_>, stage: &Stage) {
     view.set_running_since(since);
 }
 
-fn bar(stage: &Stage) -> Bar {
+fn bar(stage: &Stage, shaders_share: Option<u16>) -> Bar {
     match stage {
         Stage::Ready
         | Stage::Advised(_)
@@ -820,10 +826,11 @@ fn bar(stage: &Stage) -> Bar {
             let (part, amount) = step_at_work(&getting.steps).map_or_else(Default::default, work);
             Bar {
                 text: "Getting ready",
-                share: Some((
-                    f32::from(getting.share) / f32::from(Getting::ALL_DONE),
-                    words::share_percent(getting.share.into(), Getting::ALL_DONE.into()),
-                )),
+                share: Some(f32::from(getting.share) / f32::from(Getting::ALL_DONE)),
+                percent: format!(
+                    "{}%",
+                    words::share_percent(getting.share.into(), Getting::ALL_DONE.into())
+                ),
                 part,
                 amount,
                 left: getting.left.clone().unwrap_or_default(),
@@ -836,9 +843,17 @@ fn bar(stage: &Stage) -> Bar {
                 all: Some(all),
             } => {
                 let done = all.saturating_sub(left);
+                let (share, percent) = match shaders_share {
+                    Some(held) => (
+                        f32::from(held) / f32::from(Getting::ALL_DONE),
+                        words::share_percent(u64::from(held), Getting::ALL_DONE.into()),
+                    ),
+                    None => (share(done, all), words::share_percent(done, all)),
+                };
                 Bar {
                     text: "Compiling shaders",
-                    share: Some((share(done, all), words::share_percent(done, all))),
+                    share: Some(share),
+                    percent: format!("{percent}%"),
                     amount: format!("{} of {} shaders", words::count(done), words::count(all)),
                     ..Bar::default()
                 }
@@ -850,7 +865,8 @@ fn bar(stage: &Stage) -> Bar {
                 ..Bar::default()
             },
             Phase::Starting => Bar {
-                text: "Stop",
+                text: "Starting",
+                share: Some(0.0),
                 busy: "Starting the game",
                 ..Bar::default()
             },
@@ -865,6 +881,18 @@ fn bar(stage: &Stage) -> Bar {
             },
         },
     }
+}
+
+/// Before the first Play, with both paths good: what the click starts, the bytes still to download
+/// by the signed list and the shaders after them. It is gone once a game has started.
+fn first_start(screen: &Screen, paths_good: bool) -> Option<String> {
+    let ready = match &screen.stage {
+        Stage::Ready | Stage::Advised(_) => true,
+        Stage::Failed(said) => said == words::STOPPED,
+        _ => false,
+    };
+    (paths_good && ready && screen.play_time.is_none() && screen.ready.total > 0)
+        .then(|| words::first_start(screen.ready.total.saturating_sub(screen.ready.have)))
 }
 
 /// The step under way: its name, and how far it is.

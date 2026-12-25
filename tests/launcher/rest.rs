@@ -820,19 +820,19 @@ fn every_end_of_a_check_has_its_sentence() {
     ] {
         told.send(update::Event::Checking).expect("the launcher");
         run.until("a check began", |screen| screen.more.updates.checking);
-        let time = match checked {
-            Checked::New(_) => Some("Checked just now"),
-            Checked::UpToDate { .. } => Some("Checked 1 hour ago"),
-            _ => None,
-        };
+        let answered = matches!(checked, Checked::New(_) | Checked::UpToDate { .. });
         told.send(update::Event::Checked(checked))
             .expect("the launcher");
         let ended = run.until(sentence, |screen| {
             !screen.more.updates.checking
                 && screen.more.updates.news.as_deref().unwrap_or_default() == sentence
         });
-        assert_eq!(ended.more.updates.checked.as_deref(), time, "{sentence}");
-        assert_eq!(ended.more.updates.current, time.is_some(), "{sentence}");
+        assert_eq!(
+            ended.more.updates.checked.as_deref(),
+            Some("Checked just now"),
+            "{sentence}"
+        );
+        assert_eq!(ended.more.updates.current, answered, "{sentence}");
     }
     // The last one stands beside Play too, and stops nothing.
     run.until("beside Play", |screen| {

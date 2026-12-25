@@ -380,12 +380,23 @@ export component SectionTitle inherits Rectangle {
         }
     }
 
+    if root.folds: Rectangle {
+        x: 0;
+        y: root.space-above;
+        width: fold.width;
+        height: 32 * Size.px;
+        border-radius: 2 * Size.px;
+        background: Theme.white.with-alpha(fold.has-hover || fold.pressed ? 8% : 0%);
+
+        animate background { duration: Motion.duration; easing: Motion.easing; }
+    }
+
     fold := Control {
         visible: root.folds;
         enabled: root.folds;
         x: 0;
         y: root.space-above;
-        width: words.x + words.width + 8 * Size.px;
+        width: parent.width - (root.resettable ? root.end-room : 0px);
         height: 32 * Size.px;
         ring-gap: 0px;
         ring-y: 2 * Size.px;

@@ -172,6 +172,9 @@ pub struct Planned {
     pub version: String,
     /// The bytes still to download for it.
     pub download: u64,
+    /// The bytes it downloads when none of it is here yet: the package's size, 0 for a part that
+    /// is made or installed already.
+    pub size: u64,
 }
 
 /// Where everything lies after a setup, for the start.
@@ -630,6 +633,7 @@ fn prepare_parts(
             } else {
                 package.size
             },
+            size: package.size,
         })
         .collect();
     // In larp's place, and installed already.
@@ -640,6 +644,7 @@ fn prepare_parts(
                 part: Part::Build,
                 version: build.version.clone(),
                 download: 0,
+                size: 0,
             },
         );
     }
@@ -651,6 +656,7 @@ fn prepare_parts(
                 part: Part::Proton,
                 version: name.to_string_lossy().into_owned(),
                 download: 0,
+                size: 0,
             },
         );
     }
@@ -658,6 +664,7 @@ fn prepare_parts(
         part: Part::WindowsFolder,
         version: String::new(),
         download: 0,
+        size: 0,
     });
     report(Event::Plan(plan.clone()));
 

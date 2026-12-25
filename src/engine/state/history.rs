@@ -2,8 +2,9 @@
 //!
 //! It holds a format number, the total of all play time in seconds and the runs, newest last, at
 //! most five hundred. A run that falls off keeps its seconds in the total, so the total never
-//! shrinks. The file is written the way the settings file is: a new file beside it, flushed, and
-//! renamed over the old one, never through a link.
+//! shrinks. A run names its start and end in UTC seconds; an older record without an end counts
+//! from its start. The file is written the way the settings file is: a new file beside it,
+//! flushed, and renamed over the old one, never through a link.
 //!
 //! While a game runs its entry is written at the start and once a minute, marked as running. The
 //! next opening of the record finds an entry marked so whose game no longer holds the game lock
@@ -203,6 +204,10 @@ impl Ending {
 pub struct Run {
     /// The game's start, in seconds since 1970 UTC.
     pub started: u64,
+    /// The game's end, or the last look at it while it ran, in seconds since 1970 UTC; an older
+    /// record has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
     /// How long the game ran, in seconds.
     pub length: u64,
     pub ending: Ending,
@@ -230,6 +235,13 @@ impl Run {
     #[must_use]
     pub fn has_figures(&self) -> bool {
         self.average.is_some() && self.lowest.is_some()
+    }
+
+    /// When the run ended, in seconds since 1970 UTC; its start where an older record says
+    /// nothing of its end.
+    #[must_use]
+    pub fn ended_at(&self) -> u64 {
+        self.ended.unwrap_or(self.started)
     }
 }
 
@@ -489,6 +501,7 @@ impl Running {
             Contents::Ready(record) => record,
             Contents::Newer { version } => return Err(HistoryError::Newer { version }),
         };
+        let ended = Some(utc_seconds(self.clock.wall()));
         let ours = |run: &Run| {
             run.started == self.started && run.build == self.build && run.preset == self.preset
         };
@@ -510,6 +523,7 @@ impl Running {
                 let old = run.length;
                 let length = length.max(old);
                 run.length = length;
+                run.ended = ended;
                 run.ending = ending;
                 run.average = average;
                 run.lowest = lowest;
@@ -519,6 +533,7 @@ impl Running {
             None => {
                 record.runs.push(Run {
                     started: self.started,
+                    ended,
                     length,
                     ending,
                     build: self.build.clone(),
@@ -749,7 +764,11 @@ fn read(data_folder: &DataFolder) -> Result<Contents, HistoryError> {
         return damaged(data_folder);
     }
     match serde_json::from_slice::<Record>(&bytes) {
-        Ok(record) if record.runs.iter().all(|run| run.started <= LATEST_START) => {
+        Ok(record)
+            if record.runs.iter().all(|run| {
+                run.started <= LATEST_START && run.ended.is_none_or(|ended| ended <= LATEST_START)
+            }) =>
+        {
             Ok(Contents::Ready(record))
         }
         Ok(_) | Err(_) => damaged(data_folder),

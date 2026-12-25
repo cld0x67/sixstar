@@ -270,7 +270,8 @@ fn build_row(card: &BuildCard, consent: &str, current: bool, free: bool) -> Upda
     }
     match card.work {
         Some(work @ (BuildWork::Starting | BuildWork::Installing(_))) => {
-            row.line = words::build_work(work).into();
+            row.line =
+                words::build_work_of(work, card.offer.as_ref().map(|offer| offer.size)).into();
             row.act = UpdateActView::Cancel;
             row.action_name = printable(&words::cancel_name(&card.name)).into();
             row.enabled = true;

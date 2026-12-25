@@ -46,11 +46,11 @@ export component Scroller inherits Rectangle {
     }
 
     /// Scrolls just far enough that the part from `top` down `height`, in window coordinates, is
-    /// all in view.
+    /// all in view, with room for the focus ring at both ends.
     public function reveal(top: length, height: length) {
-        if (top < root.absolute-position.y) {
+        if (top < root.absolute-position.y + 4 * Size.px) {
             root.scroll-to(-flick.content-y - (root.absolute-position.y - top) - 4 * Size.px);
-        } else if (top + height > root.absolute-position.y + root.height) {
+        } else if (top + height > root.absolute-position.y + root.height - 4 * Size.px) {
             root.scroll-to(-flick.content-y
                 + (top + height - root.absolute-position.y - root.height) + 4 * Size.px);
         }
@@ -632,9 +632,9 @@ component BuildRow inherits Rectangle {
     private property <length> band: 36 * Size.px;
     private property <bool> pickable: root.card.can-choose && !root.chosen;
     private property <bool> pointed: root.pickable && (pick.has-hover || shield.has-hover);
-    /// What the words of the row have, left of its acts.
+    /// What the words of the row have, left of its acts or its badge.
     private property <length> room:
-        (word.visible ? word.x : acts.x) - body.x - 12 * Size.px;
+        (in-use.visible ? in-use.x : word.visible ? word.x : acts.x) - body.x - 12 * Size.px;
     // A name gives way to a version, down to this much; then the versions get a line of their own.
     private property <length> least-name: min(whole-name.preferred-width, 110 * Size.px);
     private property <bool> versions-below: versions.full-width > self.room - self.least-name
@@ -712,14 +712,21 @@ component BuildRow inherits Rectangle {
         }
     }
 
-    // A play glyph on the build Play starts, and on the one a press would make it.
+    // A check and "In use" on the build Play starts, at the end where the other rows say USE.
+    in-use := Badge {
+        visible: root.chosen;
+        x: acts.x - self.width - 10 * Size.px;
+        y: root.pad + (root.band - self.height) / 2;
+        glyph: Glyphs.check;
+        text: "In use";
+    }
+
     MarkTile {
         x: root.pad;
         y: root.pad;
-        lit: root.chosen;
+        lit: false;
         offered: root.pointed;
-        filled: self.lit || self.offered;
-        glyph: self.filled ? Glyphs.play : Glyphs.builds;
+        glyph: root.pointed ? Glyphs.check : Glyphs.builds;
         absent: !root.card.can-choose;
     }
 
@@ -853,7 +860,7 @@ component BuildRow inherits Rectangle {
         animate border-color, background { duration: Motion.duration; easing: Motion.easing; }
 
         word-text := Text {
-            text: "PLAY THIS";
+            text: "USE";
             color: root.pointed ? Theme.error : Theme.white;
             font-family: Theme.display-font;
             font-size: 14 * Size.px;

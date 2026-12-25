@@ -12,7 +12,7 @@ use super::tests::parts_on;
 use super::{Message, Page, Worker, mpsc};
 use crate::engine::list::Lists;
 use crate::engine::state::Folders;
-use crate::engine::update::Updates;
+use crate::engine::update::{Checked, Unanswered, Updates};
 use crate::ui::screen::{Choice, LogLines, ReportState, ReportView};
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -109,4 +109,36 @@ fn a_report_stays_with_the_game_it_was_opened_for() {
     );
     worker.report_opened(number, Some(("late".into(), Vec::new(), true)));
     assert_eq!(worker.screen.logs.report.state, ReportState::None);
+}
+
+/// The checked time ages by the minute's tick also after a check that no server answered.
+#[test]
+fn the_checked_time_ages_after_a_check_that_no_server_answered() {
+    let folder = TempDir::new().expect("a test folder");
+    let (mut worker, _messages) = worker(folder.path());
+    worker.screen.page = Page::Settings(crate::ui::screen::Section::Updates);
+    assert!(worker.minute_left().is_none(), "nothing was checked yet");
+    worker.update_told(crate::engine::update::Event::Checked(Checked::NoAnswer {
+        daily: false,
+        hosts: vec![Unanswered {
+            host: "https://one.example/".to_owned(),
+            detail: "gone".to_owned(),
+        }],
+    }));
+    worker.show();
+    assert!(
+        worker
+            .screen
+            .more
+            .updates
+            .checked
+            .as_deref()
+            .is_some_and(|text| text.starts_with("Checked ")),
+        "{:?}",
+        worker.screen.more.updates.checked
+    );
+    assert!(
+        worker.minute_left().is_some(),
+        "the checked time never ages"
+    );
 }

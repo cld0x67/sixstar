@@ -824,6 +824,10 @@ enum Unopened {
     Other(String),
 }
 
+/// The data folder, the parts of a setup and the share it reached, kept for the next Play.
+#[cfg(any(target_os = "linux", windows))]
+type SetupKept = (PathBuf, Vec<(setup::Part, u64)>, u16);
+
 struct Worker {
     parts: Parts,
     show: Box<dyn Fn(Screen) + Send>,
@@ -872,6 +876,10 @@ struct Worker {
     /// The bytes a part holds that a download brought in since the start without finishing it.
     #[cfg(any(target_os = "linux", windows))]
     held: Vec<(setup::Part, u64)>,
+    /// The data folder, the parts and the share a cancelled setup of them reached, for the next
+    /// Play to start from.
+    #[cfg(any(target_os = "linux", windows))]
+    setup_kept: Option<SetupKept>,
     /// The list in use where no update thread could start, which else holds it.
     lists: Option<Lists>,
     /// What the Graphics page's own settings ask it to bring into view.
@@ -1164,6 +1172,9 @@ struct Underway {
     proton: Proton,
     cancel: fetch::Cancel,
     getting: Gotten,
+    /// The largest share of a batch of shaders shown so far, in thousandths; it stands until the
+    /// real share passes it, and a new batch starts anew.
+    shaders_furthest: Option<u16>,
     /// The switches the job began with, which a change made since does not reach.
     given: shown::Given,
     /// What a game was started with; `None` for the tools.
@@ -1271,6 +1282,8 @@ struct Gotten {
     steps: Vec<(setup::Part, Step)>,
     /// The bytes of the plan still to download, and of them how many each part has.
     total: u64,
+    /// Every part of the plan and the bytes it downloads when none of it is here yet.
+    sizes: Vec<(setup::Part, u64)>,
     planned: Vec<(setup::Part, u64)>,
     received: Vec<(setup::Part, u64)>,
     /// When the first byte came in, and the bytes that were there then, as from an earlier try.
@@ -1280,6 +1293,8 @@ struct Gotten {
     /// The largest share of the whole work shown so far: a download that starts over takes nothing
     /// back.
     furthest: u16,
+    /// The plan of a cancelled setup and the share it reached, for this Play to start from.
+    resume: Option<(Vec<(setup::Part, u64)>, u16)>,
 }
 
 /// Of a part that is downloaded, in thousandths: what the download is worth, and what checking it
@@ -1303,6 +1318,15 @@ impl Gotten {
         match event {
             Event::Plan(plan) => {
                 self.total = plan.iter().map(|planned| planned.download).sum();
+                self.sizes = plan
+                    .iter()
+                    .map(|planned| (planned.part, planned.size))
+                    .collect();
+                if let Some((resumed, furthest)) = &self.resume
+                    && *resumed == self.sizes
+                {
+                    self.furthest = (*furthest).min(Getting::ALL_DONE - 1);
+                }
                 self.planned = plan
                     .iter()
                     .map(|planned| (planned.part, planned.download))
@@ -1359,24 +1383,26 @@ impl Gotten {
 
     /// How much of the whole work is done, in thousandths and rounded down. A part weighs what it
     /// downloads, and every part a hundredth of all downloads beside that; the Windows folder,
-    /// which is made and not downloaded, four of them. A part that was here before weighs nothing,
-    /// but the whole is over only with the word that every part is there.
+    /// which is made and not downloaded, four of them. A part that was here before counts as done
+    /// in the whole; the whole is over only with the word that every part is there.
     fn share(&self) -> u16 {
         let hundredth = u128::from(self.total.max(1));
         let (mut done, mut whole) = (0_u128, 0_u128);
-        let mut over = !self.planned.is_empty();
-        for &(part, bytes) in &self.planned {
-            let part_done = self
+        let mut over = !self.sizes.is_empty();
+        for &(part, size) in &self.sizes {
+            let from_events = self
                 .done
                 .iter()
                 .find_map(|(other, done)| (*other == part).then_some(*done))
                 .unwrap_or(0);
-            over &= part_done >= PART_DONE;
-            if part_is_here(part, bytes) {
-                continue;
-            }
+            over &= from_events >= PART_DONE;
+            let part_done = if part_is_here(part, self.planned_of(part)) {
+                PART_DONE
+            } else {
+                from_events
+            };
             let beside = if part_is_made(part) { 4 } else { 1 };
-            let weight = 100 * u128::from(bytes) + beside * hundredth;
+            let weight = 100 * u128::from(size) + beside * hundredth;
             whole += weight * u128::from(PART_DONE);
             done += weight * u128::from(part_done.min(PART_DONE));
         }
@@ -1408,22 +1434,34 @@ impl Gotten {
     /// the downloads' own minutes in it once the rate says them.
     fn shown(&self) -> Getting {
         let received: u64 = self.received.iter().map(|(_, bytes)| bytes).sum();
-        let left = self.since.and_then(|(since, before)| {
-            time_left(
-                self.total.saturating_sub(before),
-                received.saturating_sub(before),
-                since.elapsed(),
-            )
-        });
+        let left = if self.sizes.is_empty() {
+            None
+        } else if self.total.saturating_sub(received) == 0 {
+            self.compiles.all().then(|| words::SHADERS_TIME.to_owned())
+        } else {
+            let rate = self.since.and_then(|(since, before)| {
+                time_left(
+                    self.total.saturating_sub(before),
+                    received.saturating_sub(before),
+                    since.elapsed(),
+                )
+            });
+            if self.compiles.all() {
+                Some(words::time_to_game(rate))
+            } else {
+                words::time_to_files(rate)
+            }
+        };
         Getting {
             share: self.furthest,
-            left: match self.total {
-                0 => None,
-                _ if self.compiles.all() => Some(words::time_to_game(left)),
-                _ => words::time_to_files(left),
-            },
+            left,
             steps: self.steps.iter().map(|(_, step)| step.clone()).collect(),
         }
+    }
+
+    /// The parts of the plan with what each takes, which two Plays of the same files share.
+    fn plan_kept(&self) -> Option<Vec<(setup::Part, u64)>> {
+        (!self.sizes.is_empty()).then(|| self.sizes.clone())
     }
 }
 
@@ -1484,6 +1522,15 @@ fn time_left(total: u64, received: u64, elapsed: Duration) -> Option<Duration> {
     Some(Duration::from_secs(
         u64::try_from(seconds).unwrap_or(u64::MAX),
     ))
+}
+
+/// The share of `total` that `done` is, in thousandths and rounded down; 0 of an unknown total.
+#[cfg(any(target_os = "linux", windows))]
+fn thousandths(done: u64, total: u64) -> u16 {
+    let share = (u128::from(done.min(total)) * 1000)
+        .checked_div(total.into())
+        .unwrap_or(0);
+    u16::try_from(share).unwrap_or(Getting::ALL_DONE)
 }
 
 /// One check runs at a time; a reason to check again while it runs starts the next one after it.
@@ -1571,6 +1618,8 @@ impl Worker {
             downloads: None,
             #[cfg(any(target_os = "linux", windows))]
             held: Vec::new(),
+            #[cfg(any(target_os = "linux", windows))]
+            setup_kept: None,
             lists: None,
             lists_window: lists::Window::default(),
             rows: Vec::new(),
@@ -2985,6 +3034,11 @@ impl Worker {
             build: files.build.as_ref().map_or_else(String::new, |build| {
                 self.larp_build_name(build, data.path())
             }),
+            resume: self
+                .setup_kept
+                .take()
+                .filter(|(path, _, _)| path == data.path())
+                .map(|(_, sizes, furthest)| (sizes, furthest)),
             ..Gotten::default()
         };
         self.jobs = self.jobs.wrapping_add(1);
@@ -3048,6 +3102,7 @@ impl Worker {
             proton,
             cancel,
             getting,
+            shaders_furthest: None,
             given,
             run,
             started: None,
@@ -3419,7 +3474,20 @@ impl Worker {
                     job.lost.insert(lost);
                 }
             }
-            Told::Status(status) => job.status = status,
+            Told::Status(status) => {
+                job.shaders_furthest = match status.shaders {
+                    None => None,
+                    Some(shaders) => match shaders.all {
+                        None => job.shaders_furthest,
+                        Some(all) => {
+                            let done = all.saturating_sub(shaders.left);
+                            let share = thousandths(done, all);
+                            Some(job.shaders_furthest.unwrap_or(0).max(share))
+                        }
+                    },
+                };
+                job.status = status;
+            }
             Told::Ended(outcome, backup) => {
                 let run = job.run.take();
                 let (left_out, lists) = match job.started.as_mut() {
@@ -3504,6 +3572,13 @@ impl Worker {
         let Some(job) = self.job.take() else {
             return;
         };
+        if job.kind == Kind::Game {
+            if job.started.is_some() {
+                self.setup_kept = None;
+            } else if let Some(sizes) = job.getting.plan_kept() {
+                self.setup_kept = Some((job.data.path().to_owned(), sizes, job.getting.furthest));
+            }
+        }
         if job.kind == Kind::Game
             && let Some(updates) = &self.updates
         {
@@ -4087,7 +4162,7 @@ impl Worker {
                 news,
                 checking: self.checking_updates(),
                 checked: self
-                    .answered_at()
+                    .checked_at()
                     .map(|at| words::checked_ago(at, (self.parts.clock)())),
                 current: self.offers_count(),
                 #[cfg(any(target_os = "linux", windows))]
@@ -5249,6 +5324,10 @@ impl Worker {
             self.screen.faults.mods = self.mods_fault();
         }
         self.screen.ready = self.readiness();
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            self.screen.shaders_share = self.job.as_ref().and_then(|job| job.shaders_furthest);
+        }
         self.screen.check_answered = self.check_answered();
         self.check_usable();
         #[cfg(target_os = "linux")]
@@ -5692,6 +5771,7 @@ mod tests {
             part: setup::Part::Larp,
             version: "v1.3.1".to_owned(),
             download: 1_000_000,
+            size: 1_000_000,
         }]));
         let in_minutes = |minutes| {
             let left = Duration::from_mins(minutes);
@@ -5720,6 +5800,7 @@ mod tests {
             part,
             version: String::new(),
             download,
+            size: download,
         };
         let fetching = |part, step, done, total| setup::Event::Fetching {
             part,
@@ -7590,6 +7671,7 @@ mod tests {
                 proton: Proton::tested(),
                 cancel: fetch::Cancel::default(),
                 getting: Gotten::default(),
+                shaders_furthest: None,
                 given: shown::Given::default(),
                 run: None,
                 started: None,
@@ -7641,6 +7723,7 @@ mod tests {
             proton: Proton::tested(),
             cancel: fetch::Cancel::default(),
             getting: Gotten::default(),
+            shaders_furthest: None,
             given: shown::Given::default(),
             run: None,
             started: None,
@@ -7670,6 +7753,7 @@ mod tests {
             proton: Proton::tested(),
             cancel: fetch::Cancel::default(),
             getting: Gotten::default(),
+            shaders_furthest: None,
             given: shown::Given::default(),
             run: None,
             started: None,

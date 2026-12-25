@@ -1381,7 +1381,9 @@ fn every_path_of_the_description_is_checked() {
         ),
         (
             |sandbox| sandbox.environment.push(("LD_PRELOAD".into(), "x".into())),
-            "the variable \"LD_PRELOAD\" is not on the list of those the game may get".to_owned(),
+            "LD_PRELOAD isn't on the allowed list. Unlisted settings in Settings, Proton lifts \
+             that."
+                .to_owned(),
         ),
     ];
     for (change, expected) in cases {

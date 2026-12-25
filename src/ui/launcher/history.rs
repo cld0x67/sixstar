@@ -138,7 +138,7 @@ impl Worker {
             Page::Logs => !self.screen.logs.games.is_empty(),
             Page::Saves => !self.screen.saves.rows.is_empty() || !self.screen.saves.sets.is_empty(),
             Page::Settings(section) => {
-                section.tab() == crate::ui::screen::Section::Updates && self.answered_at().is_some()
+                section.tab() == crate::ui::screen::Section::Updates && self.checked_at().is_some()
             }
             Page::Builds | Page::Mods => false,
         };

@@ -871,7 +871,7 @@ pub(crate) fn proton_colon(path: &Path) -> String {
 
 /// A variable the table of settings does not take, beside the field it was typed into.
 pub(crate) fn refused_variable(name: &str) -> String {
-    format!("{name} isn't an allowed variable.")
+    crate::engine::list::refused_variable(name)
 }
 
 /// R15: a start beside a game of the same data folder.
@@ -1248,12 +1248,23 @@ pub(crate) fn start_files_error(error: &BuildsStartError, maker: Option<Maker>) 
 
 /// What a build's install or removal is doing, under its card.
 pub(crate) fn build_work(work: BuildWork) -> String {
+    build_work_of(work, None)
+}
+
+/// [`build_work`] with the bytes the download takes once SixStar knows them: the size stands in
+/// the progress line as soon as it is known.
+pub(crate) fn build_work_of(work: BuildWork, size: Option<u64>) -> String {
     match work {
         // The card's spinner says it.
         BuildWork::LookingUp => String::new(),
-        BuildWork::Installing(Progress::Active { done, total }) if total > 0 => {
-            format!("Downloading: {}%", share_percent(done, total))
-        }
+        BuildWork::Installing(Progress::Active { done, total }) if total > 0 => match size {
+            Some(size) => format!(
+                "Downloading: {}% of {}",
+                share_percent(done, total),
+                size_of_download(size)
+            ),
+            None => format!("Downloading: {}%", share_percent(done, total)),
+        },
         BuildWork::Installing(Progress::Active { done, .. } | Progress::Reconnecting { done }) => {
             format!("Downloading: {}", amount(done))
         }
@@ -1261,9 +1272,10 @@ pub(crate) fn build_work(work: BuildWork) -> String {
         BuildWork::Installing(Progress::Unpacking | Progress::Preparing | Progress::Done) => {
             "Unpacking…".to_owned()
         }
-        BuildWork::Starting | BuildWork::Installing(Progress::Waiting) => {
-            "Starting the download…".to_owned()
-        }
+        BuildWork::Starting | BuildWork::Installing(Progress::Waiting) => match size {
+            Some(size) => format!("Downloading: {}", size_of_download(size)),
+            None => "Starting the download…".to_owned(),
+        },
         BuildWork::Removing => "Removing…".to_owned(),
     }
 }
@@ -1546,6 +1558,21 @@ pub(crate) fn time_to_game(downloads: Option<std::time::Duration>) -> String {
 pub(crate) fn time_to_files(downloads: Option<std::time::Duration>) -> Option<String> {
     let minutes = downloads?.as_secs().div_ceil(60).max(1);
     Some(format!("~{minutes} min to download."))
+}
+
+/// Under Play's bar once nothing is left to download and the first start still compiles shaders.
+pub(crate) const SHADERS_TIME: &str = "10 to 30 min for shaders.";
+
+/// Before the first Play: what the click starts, the downloads by the signed list and the shaders
+/// after them; `download` is the bytes still to download.
+pub(crate) fn first_start(download: u64) -> String {
+    match download {
+        0 => "First start: 10 to 30 minutes.".to_owned(),
+        bytes => format!(
+            "First start: {}, then 10 to 30 minutes.",
+            size_of_download(bytes)
+        ),
+    }
 }
 
 /// Under Play's bar while every shader compiles, before anybody has played.
@@ -1873,9 +1900,8 @@ fn mod_place(path: &Path) -> String {
     format!("{:?}", shown.to_string_lossy())
 }
 
-/// G7: the person cancelled the downloads.
-#[cfg(any(target_os = "linux", windows))]
-const STOPPED: &str = "Stopped. Press Play to resume.";
+/// G7: the person cancelled the downloads, or stopped what the setup was doing.
+pub(crate) const STOPPED: &str = "Stopped. Press Play to resume.";
 
 /// G7 to G18 for one part's download.
 #[cfg(any(target_os = "linux", windows))]
@@ -2602,7 +2628,7 @@ pub(crate) fn cancel_name(name: &str) -> String {
     format!("Cancel the download of {name}")
 }
 
-/// How long ago the hosts last answered a check, beside the button that asks them.
+/// How long ago the last check ended, beside the button that asks them.
 pub(crate) fn checked_ago(at: SystemTime, now: SystemTime) -> String {
     format!("Checked {}", ago(at, now).to_lowercase())
 }
@@ -4353,7 +4379,9 @@ mod tests {
             ),
             (
                 sandboxed(sandbox::Error::Variable("LD_PRELOAD".into())),
-                "LD_PRELOAD isn't an allowed variable.".to_owned(),
+                "LD_PRELOAD isn't on the allowed list. Unlisted settings in Settings, Proton \
+                 lifts that."
+                    .to_owned(),
             ),
             (
                 sandboxed(sandbox::Error::NoWaylandSocket(PathBuf::from(
@@ -5762,5 +5790,32 @@ mod tests {
             "the skipped count and reason follow the prefix: {skipped_one:?}"
         );
         assert_ne!(skipped_one, import_done(0, 1, false, 0));
+    }
+
+    #[test]
+    fn the_first_start_and_a_build_progress_name_their_size() {
+        assert_eq!(first_start(0), "First start: 10 to 30 minutes.");
+        assert_eq!(
+            first_start(900 << 20),
+            "First start: 900\u{a0}MB, then 10 to 30 minutes."
+        );
+        assert_eq!(
+            build_work_of(
+                BuildWork::Installing(Progress::Active {
+                    done: 41,
+                    total: 100,
+                }),
+                Some(96 << 20),
+            ),
+            "Downloading: 41% of 96\u{a0}MB"
+        );
+        assert_eq!(
+            build_work_of(BuildWork::Starting, Some(96 << 20)),
+            "Downloading: 96\u{a0}MB"
+        );
+        assert_eq!(
+            build_work_of(BuildWork::Starting, None),
+            "Starting the download…"
+        );
     }
 }

@@ -500,11 +500,13 @@ fn from_nothing_everything_is_brought_reported_and_prepared_in_the_sandbox() {
         part,
         version: package.version.clone(),
         download: package.size,
+        size: package.size,
     };
     let windows_folder = Planned {
         part: Part::WindowsFolder,
         version: String::new(),
         download: 0,
+        size: 0,
     };
     assert_eq!(
         events.first(),
@@ -1292,6 +1294,7 @@ fn an_installed_proton_is_used_read_only_where_it_lies() {
             part: Part::Proton,
             version: "GE-Proton9-1".to_owned(),
             download: 0,
+            size: 0,
         })
     );
 

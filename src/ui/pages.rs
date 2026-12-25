@@ -229,9 +229,9 @@ fn build_card(
             && !installing,
         changeable: changeable && card.work.is_none_or(|work| work == BuildWork::LookingUp),
         looking: card.work == Some(BuildWork::LookingUp),
-        work: card
-            .work
-            .map_or_else(SharedString::new, |work| words::build_work(work).into()),
+        work: card.work.map_or_else(SharedString::new, |work| {
+            words::build_work_of(work, card.offer.as_ref().map(|offer| offer.size)).into()
+        }),
         progress,
         can_cancel: matches!(
             card.work,

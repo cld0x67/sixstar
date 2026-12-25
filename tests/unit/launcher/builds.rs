@@ -249,6 +249,7 @@ fn noting_the_build(
             part: Part::Build,
             version: build.version.clone(),
             download: 0,
+            size: 0,
         }]));
     }
     Err(SetupError::Cancelled)
@@ -4810,6 +4811,7 @@ fn bringing_larp(
         part: Part::Larp,
         version: files.larp.version.clone(),
         download: files.larp.size,
+        size: files.larp.size,
     }]));
     place_official(data.path(), &files.larp);
     report(setup::Event::Done { part: Part::Larp });

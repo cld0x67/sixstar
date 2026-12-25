@@ -121,7 +121,7 @@ fn closest_log(logs: &[&state::PastRun], started: u64) -> Option<usize> {
 
 fn game_of_run(run: &history::Run, has_log: bool) -> Game {
     Game {
-        started: SystemTime::UNIX_EPOCH + Duration::from_secs(run.started),
+        started: SystemTime::UNIX_EPOCH + Duration::from_secs(run.ended_at()),
         ending: Some(run.ending),
         build: run.build.name.clone(),
         version: run.build.version.clone(),
@@ -142,7 +142,7 @@ pub(super) fn play_time(record: &history::Record) -> Option<PlayTime> {
     let last = record.last()?;
     Some(PlayTime {
         total: record.total(),
-        last: SystemTime::UNIX_EPOCH + Duration::from_secs(last.started),
+        last: SystemTime::UNIX_EPOCH + Duration::from_secs(last.ended_at()),
     })
 }
 

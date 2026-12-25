@@ -329,11 +329,11 @@ fn check_now_says_how_each_check_ended() {
     assert_eq!(older.more.updates.checked.as_deref(), just_now);
     assert_eq!(run.serial(), 11);
 
-    // A later check that nobody could answer takes both back.
+    // A later check that nobody could answer takes both back, and still says when it checked.
     host.put_list("sixstar.json", &list(12), &foreign);
     assert_eq!(run.checked().as_deref(), Some(BAD_SIGNATURE));
     let failed = run.until("no answer", |screen| !screen.more.updates.current);
-    assert_eq!(failed.more.updates.checked, None);
+    assert_eq!(failed.more.updates.checked.as_deref(), just_now);
     assert!(
         host.paths().iter().all(|path| path.starts_with("/sixstar")),
         "{:?}",

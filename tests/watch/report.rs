@@ -286,6 +286,7 @@ fn this_person_is_read_from_the_system() {
 fn recorded(started: u64, length: u64, log: Option<&str>) -> history::Run {
     history::Run {
         started,
+        ended: None,
         length,
         ending: history::Ending::ByItself,
         build: history::BuildInfo {

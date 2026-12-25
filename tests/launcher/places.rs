@@ -60,11 +60,13 @@ fn larp_and_the_windows_folder() -> Setup {
             part: Part::Larp,
             version: "v1.3.1".to_owned(),
             download: 2_000_000,
+            size: 2_000_000,
         },
         Planned {
             part: Part::WindowsFolder,
             version: String::new(),
             download: 0,
+            size: 0,
         },
     ])
 }

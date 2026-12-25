@@ -764,11 +764,13 @@ mod windows {
                     .version
                     .clone(),
                 download: 100 * MIB,
+                size: 100 * MIB,
             },
             Planned {
                 part: Part::ControllerSupport,
                 version: files.sdl3.version.clone(),
                 download: 10 * MIB,
+                size: 10 * MIB,
             },
         ]));
         told(setup::Event::Fetching {

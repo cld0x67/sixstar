@@ -22,7 +22,7 @@ pub enum Error {
     Protected { folder: PathBuf, protected: PathBuf },
     #[error("{folder} and {other} overlap, and the game may write one of them")]
     Overlap { folder: PathBuf, other: PathBuf },
-    #[error("the variable {0:?} is not on the list of those the game may get")]
+    #[error("{}", crate::engine::list::refused_variable(&.0.to_string_lossy()))]
     Variable(OsString),
     #[error("{0} is no Wayland socket")]
     NoWaylandSocket(PathBuf),

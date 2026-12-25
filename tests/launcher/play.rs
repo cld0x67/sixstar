@@ -149,16 +149,19 @@ fn prepared(
             part: Part::Larp,
             version: "v1.3.1".to_owned(),
             download: 2_000_000,
+            size: 2_000_000,
         },
         Planned {
             part: Part::Proton,
             version: "GE-Proton11-17".to_owned(),
             download: 1_000_000,
+            size: 1_000_000,
         },
         Planned {
             part: Part::WindowsFolder,
             version: String::new(),
             download: 0,
+            size: 0,
         },
     ]));
     let larp = |done| Setup::Fetching {
@@ -713,6 +716,7 @@ fn prepared_part_by_part(
         part,
         version: "1".to_owned(),
         download,
+        size: download,
     };
     report(Setup::Plan(
         PARTS
@@ -835,15 +839,16 @@ fn prepared_from_an_earlier_try(
     _cancel: &Cancel,
     report: &mut dyn FnMut(Setup),
 ) -> Result<Ready, SetupError> {
-    let planned = |part, download| Planned {
+    let planned = |part, download, size| Planned {
         part,
         version: "1".to_owned(),
         download,
+        size,
     };
     report(Setup::Plan(vec![
-        planned(Part::Larp, 0),
-        planned(Part::Proton, 90_000_000),
-        planned(Part::WindowsFolder, 0),
+        planned(Part::Larp, 0, 2_000_000),
+        planned(Part::Proton, 90_000_000, 90_000_000),
+        planned(Part::WindowsFolder, 0, 0),
     ]));
     thread::sleep(Duration::from_millis(60));
     report(Setup::Fetching {

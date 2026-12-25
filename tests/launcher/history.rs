@@ -105,15 +105,20 @@ fn the_strip_shows_the_two_runs_added_and_the_later_start() {
         serde_json::from_slice(&fs::read(&record_path).expect("the record")).expect("JSON");
     let first_runs = first["runs"].as_array().expect("runs");
     assert_eq!(first_runs.len(), 1);
-    let (first_started, first_length) = (
+    let (first_started, first_ended, first_length) = (
         first_runs[0]["started"].as_u64().expect("start"),
+        first_runs[0]["ended"].as_u64().expect("end"),
         first_runs[0]["length"].as_u64().expect("length"),
+    );
+    assert!(
+        first_ended >= first_started + first_length,
+        "{first_runs:?}"
     );
     assert_eq!(
         closed.play_time,
         Some(PlayTime {
             total: first_length,
-            last: epoch(first_started),
+            last: epoch(first_ended),
         })
     );
 
@@ -128,18 +133,28 @@ fn the_strip_shows_the_two_runs_added_and_the_later_start() {
         serde_json::from_slice(&fs::read(&record_path).expect("the record")).expect("JSON");
     let runs = second["runs"].as_array().expect("runs");
     assert_eq!(runs.len(), 2);
-    let (second_started, second_length) = (
+    let (second_started, second_ended, second_length) = (
         runs[1]["started"].as_u64().expect("start"),
+        runs[1]["ended"].as_u64().expect("end"),
         runs[1]["length"].as_u64().expect("length"),
     );
+    assert!(second_ended >= second_started + second_length, "{runs:?}");
     assert_eq!(
         stopped.play_time,
         Some(PlayTime {
             total: first_length + second_length,
-            last: epoch(second_started),
+            last: epoch(second_ended),
         }),
-        "the two runs added, and the later run's start as the last played"
+        "the two runs added, and the later run's end as the last played"
     );
+
+    // The Logs rows count from the games' ends too.
+    run.handle(Event::OpenLogs);
+    let logs = run.until("the two games", |screen| {
+        screen.page == Page::Logs && screen.logs.games.len() == 2
+    });
+    assert_eq!(logs.logs.games[0].started, epoch(second_ended));
+    assert_eq!(logs.logs.games[1].started, epoch(first_ended));
 }
 
 /// PA1-e: switching to another data folder shows that folder's own record, in Play's strip and

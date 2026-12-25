@@ -1144,13 +1144,19 @@ fn the_paths_and_the_bar_span_the_column_in_every_state_of_play() {
             };
             let folder = named(&["Choose game folder", "Change game folder"]);
             let exe = named(&["Choose game exe", "Change game exe"]);
-            let bar =
-                named(&["Getting ready", "Compiling shaders", "Stop", "Stopping"]).or_else(|| {
-                    nodes
-                        .iter()
-                        .find(|node| node.is_control() && node.name == "Play")
-                        .map(|node| (node.edges.left, node.edges.right - node.edges.left))
-                });
+            let bar = named(&[
+                "Getting ready",
+                "Compiling shaders",
+                "Starting",
+                "Stop",
+                "Stopping",
+            ])
+            .or_else(|| {
+                nodes
+                    .iter()
+                    .find(|node| node.is_control() && node.name == "Play")
+                    .map(|node| (node.edges.left, node.edges.right - node.edges.left))
+            });
             let spans = |part: Option<(f32, f32)>| {
                 part.is_some_and(|(left, wide)| {
                     folder.is_some_and(|(first, _)| (left - first).abs() < 1.0)

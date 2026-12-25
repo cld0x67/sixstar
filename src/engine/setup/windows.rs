@@ -154,6 +154,9 @@ pub struct Planned {
     pub version: String,
     /// The bytes still to download for it.
     pub download: u64,
+    /// The bytes it downloads when none of it is here yet: the package's size, 0 for a part that
+    /// is installed already.
+    pub size: u64,
 }
 
 /// Where everything lies after a setup, for the start.
@@ -539,6 +542,7 @@ pub(crate) fn prepare_with(
             } else {
                 package.size
             },
+            size: package.size,
         })
         .collect();
     if let Some(build) = &files.build {
@@ -548,6 +552,7 @@ pub(crate) fn prepare_with(
                 part: Part::Build,
                 version: build.version.clone(),
                 download: 0,
+                size: 0,
             },
         );
     }

@@ -36,7 +36,8 @@ const ASK_SANDBOX_OFF_TITLE: &str = "Turn the sandbox off?";
 const ASK_SANDBOX_OFF: &str = "read and change all your files";
 const ASK_RESET_TITLE: &str = "Reset the game's Windows folder?";
 const ASK_RESET: &str = "Saves, game settings and shader caches stay";
-const REFUSED_NAME: &str = "HOME isn't an allowed variable.";
+const REFUSED_NAME: &str =
+    "HOME isn't on the allowed list. Unlisted settings in Settings, Proton lifts that.";
 const FAULT: &str = "Internal error. Send the report from Logs.";
 
 /// A control's name and what it reports.
@@ -1158,7 +1159,7 @@ fn variable_the_table_does_not_take_is_refused_beside_its_field() {
         !opened
             .words()
             .iter()
-            .any(|text| text.contains("isn't an allowed variable.")),
+            .any(|text| text.contains("isn't on the allowed list.")),
         "{:?}",
         opened.words()
     );
@@ -1209,12 +1210,14 @@ fn editor_only_names_and_the_default_sentinel_are_refused_by_the_variable_form()
     };
     add("gamma", "15");
     assert_eq!(opened.events(), []);
-    opened.text("gamma isn't an allowed variable.");
+    opened
+        .text("gamma isn't on the allowed list. Unlisted settings in Settings, Proton lifts that.");
     opened.headless.press(Key::Escape);
 
     add("gamma", "31");
     assert_eq!(opened.events(), []);
-    opened.text("gamma isn't an allowed variable.");
+    opened
+        .text("gamma isn't on the allowed list. Unlisted settings in Settings, Proton lifts that.");
     opened.headless.press(Key::Escape);
 
     add("LARP_HDR", "default");
@@ -1241,7 +1244,7 @@ fn refusal_goes_once_its_field_changes() {
         opened
             .words()
             .into_iter()
-            .filter(|text| text.contains("isn't an allowed variable.") || text == FAULT)
+            .filter(|text| text.contains("isn't on the allowed list.") || text == FAULT)
             .collect::<Vec<_>>()
     };
     let type_in = |field: &str, text: &str| {

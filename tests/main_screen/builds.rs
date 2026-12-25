@@ -522,7 +522,7 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
         total: 100,
     }));
     opened.display(&installing);
-    opened.text("Downloading: 41%");
+    opened.text("Downloading: 41% of 96\u{a0}MB");
     assert!(
         !opened
             .controls()
@@ -547,7 +547,7 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
     let mut starting = page();
     starting.builds.cards[1].work = Some(BuildWork::Starting);
     opened.display(&starting);
-    opened.saying("Starting the download");
+    opened.saying("Downloading: 96\u{a0}MB");
     assert!(
         !opened
             .controls()
@@ -1236,7 +1236,7 @@ fn a_slow_or_failed_build_shows_feedback_on_its_own_card() {
     let opened = Opened::new(&screen, SIZES[0]);
     let fast = opened.text("Fast");
     let wide = opened.text("Wide");
-    let work = opened.text("Downloading: 41%");
+    let work = opened.text("Downloading: 41% of 96\u{a0}MB");
     let problem = opened.text("Wide v2 has no download to install.");
     assert_eq!(problem.color, ERROR);
     assert!(

@@ -36,6 +36,9 @@ pub struct Screen {
     pub steam: Box<SteamPage>,
     /// How far the computer is from the first game, which the six stars show.
     pub ready: Readiness,
+    /// The share of the shaders compiled now shown so far, in thousandths: a growing total never
+    /// makes it go back until the real share passes it, and a new batch starts anew.
+    pub shaders_share: Option<u16>,
     /// The place in front; the others keep what they show.
     pub page: Page,
     pub more: More,
@@ -87,6 +90,7 @@ impl Default for Screen {
             storage: Box::default(),
             steam: Box::default(),
             ready: Readiness::default(),
+            shaders_share: None,
             page: Page::default(),
             more: More::default(),
             logs: Box::default(),
@@ -1706,14 +1710,15 @@ impl LastGame {
 pub struct PlayTime {
     /// All play time in seconds.
     pub total: u64,
-    /// The newest run's start.
+    /// The newest run's end; its start where an older record says nothing of its end.
     pub last: SystemTime,
 }
 
 /// One game played, as the Logs page lists it: its log, its record, or both.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Game {
-    /// When the game started.
+    /// When it was played: the run's end, or its log's time for a game known by its log alone;
+    /// an older record without an end counts from its start.
     pub started: SystemTime,
     /// How it ended, as its record kept it; `None` for a game known by its log alone.
     pub ending: Option<history::Ending>,

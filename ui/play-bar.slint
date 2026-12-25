@@ -195,6 +195,14 @@ export component PlayBar inherits Rectangle {
             background: Theme.rail.with-alpha(56%);
         }
 
+        if root.busy != "": Spinner {
+            x: root.track - self.width - 14 * Size.px;
+            y: (parent.height - self.height) / 2;
+            size: Size.at3(15, 19, 34);
+            name: root.busy;
+            tint: Theme.white;
+        }
+
         if root.moves: Rectangle {
             property <bool> running;
             property <float> at: self.running ? 1 : 0;

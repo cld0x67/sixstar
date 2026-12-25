@@ -169,7 +169,7 @@ fn every_text_of_play_stands_out_from_what_is_behind_it() {
 fn the_line_under_play_follows_the_start_and_names_what_holds_under_it() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for (stage, words_expected, images) in [
-        (Phase::Starting, vec!["Stop"], vec!["Starting the game"]),
+        (Phase::Starting, vec!["Starting"], vec!["Starting the game"]),
         (
             Phase::Shaders {
                 left: 59,
