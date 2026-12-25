@@ -2,6 +2,7 @@
 //! comparison, and the chosen game's log and report.
 
 use std::any::Any;
+use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
@@ -15,7 +16,8 @@ use crate::engine::state::history::Ending;
 use crate::engine::state::{self, history};
 use crate::markup::{EndingView, GameView, GroupView, LogsView};
 
-/// How far an older record's run, which carries no log file name, may be from the log's start.
+/// How far a run's start and its log's may lie apart: the log is made first, and a network drive
+/// has a clock of its own.
 const JOIN_SECONDS: u64 = 120;
 
 /// One game as the Logs page lists it, with where its log and its record lie.
@@ -27,40 +29,47 @@ pub(super) struct Row {
     pub(super) run: Option<history::Run>,
 }
 
-/// Every game played, newest first: one row for each record run and each kept log joined by the
-/// run they belong to.
-///
-/// A run that carries its log's file name joins the log of that name. A run of an older record,
-/// without a name, joins the nearest unclaimed log started within `JOIN_SECONDS` of its start. A
-/// log no run claims stands as a row of its own, and a run whose log is gone keeps its figures.
-pub(super) fn rows(record: Option<&history::Record>, logs: &[state::PastRun]) -> Vec<Row> {
-    let mut claimed = vec![false; logs.len()];
-    let mut rows: Vec<Row> = Vec::new();
-    if let Some(record) = record {
-        for run in record.runs().iter().rev() {
-            let log_index = match &run.log {
-                Some(name) => logs.iter().enumerate().position(|(index, past)| {
-                    !claimed[index]
-                        && past.path.file_name().and_then(|file| file.to_str())
-                            == Some(name.as_str())
-                }),
-                None => closest_log(logs, &claimed, run.started),
-            };
-            if let Some(index) = log_index {
-                claimed[index] = true;
+impl Row {
+    /// Whether both rows are of one game, whatever became of its figures since.
+    pub(super) fn is_same_game(&self, other: &Self) -> bool {
+        match (&self.run, &other.run) {
+            (Some(run), Some(other)) => {
+                (run.started, &run.log, &run.build) == (other.started, &other.log, &other.build)
             }
-            let log = log_index.map(|index| logs[index].path.clone());
-            rows.push(Row {
-                game: game_of_run(run, log.is_some()),
-                log,
-                run: Some(run.clone()),
-            });
+            _ => self.log.is_some() && self.log == other.log,
         }
     }
-    for (index, past) in logs.iter().enumerate() {
-        if claimed[index] {
-            continue;
-        }
+}
+
+/// Every game played, newest first: one row for each record run and each kept log joined by the
+/// run they belong to. It is the one join: the list, a game's log and its report all take a run's
+/// log from its row.
+///
+/// A run that carries its log's file name joins the log of that name, unless that log was made
+/// after the run began: once the logs were cleared their names begin anew. A run of an older
+/// record, without a name, joins the nearest log left within `JOIN_SECONDS` of its start. A log no
+/// run claims stands as a row of its own, and a run whose log is gone keeps its figures.
+pub(super) fn rows(record: Option<&history::Record>, logs: &[state::PastRun]) -> Vec<Row> {
+    let runs = record.map_or_default(history::Record::runs);
+    let mut left: Vec<&state::PastRun> = logs.iter().collect();
+    let mut rows: Vec<Row> = Vec::with_capacity(runs.len());
+    let (named, unnamed): (Vec<_>, Vec<_>) = runs.iter().rev().partition(|run| run.log.is_some());
+    for run in named.into_iter().chain(unnamed) {
+        let found = match &run.log {
+            Some(name) => left.iter().position(|past| {
+                past.path.file_name().and_then(|file| file.to_str()) == Some(name.as_str())
+                    && !is_made_after(past, run.started)
+            }),
+            None => closest_log(&left, run.started),
+        };
+        let log = found.map(|index| left.remove(index).path.clone());
+        rows.push(Row {
+            game: game_of_run(run, log.is_some()),
+            log,
+            run: Some(run.clone()),
+        });
+    }
+    for past in left {
         rows.push(Row {
             game: Game {
                 started: past.started,
@@ -83,11 +92,20 @@ pub(super) fn rows(record: Option<&history::Record>, logs: &[state::PastRun]) ->
     rows
 }
 
-/// The unclaimed log closest to `started`, within `JOIN_SECONDS`.
-fn closest_log(logs: &[state::PastRun], claimed: &[bool], started: u64) -> Option<usize> {
+/// Whether the log was made after the run that `started` began, hence for a later one. Where the
+/// file system keeps no time of making, `past.started` is the last write and says nothing.
+fn is_made_after(past: &state::PastRun, started: u64) -> bool {
+    let latest = SystemTime::UNIX_EPOCH + Duration::from_secs(started + JOIN_SECONDS);
+    past.started > latest
+        && fs::metadata(&past.path)
+            .and_then(|log| log.created())
+            .is_ok_and(|made| made > latest)
+}
+
+/// The log closest to `started`, within `JOIN_SECONDS`.
+fn closest_log(logs: &[&state::PastRun], started: u64) -> Option<usize> {
     logs.iter()
         .enumerate()
-        .filter(|(index, _)| !claimed[*index])
         .filter_map(|(index, past)| {
             let at = past
                 .started
@@ -150,13 +168,16 @@ pub(super) fn groups(record: &history::Record) -> Vec<Group> {
                     || (difference.faster == two && difference.slower == one)
             });
             let line = if let Some(difference) = difference {
-                words::group_apart(
-                    difference.faster == one,
-                    &titles[two],
-                    &format!("{:.0}", difference.gap),
-                    &format!("{:.0}", first.middle),
-                    &format!("{:.0}", second.middle),
-                )
+                let faster = &comparison.groups[difference.faster];
+                let slower = &comparison.groups[difference.slower];
+                let [gap, higher, lower] = apart(faster.middle, slower.middle);
+                let is_faster = difference.faster == one;
+                let [own, theirs] = if is_faster {
+                    [higher, lower]
+                } else {
+                    [lower, higher]
+                };
+                words::group_apart(is_faster, &titles[two], &gap, &own, &theirs)
             } else if first.count < 3 || second.count < 3 {
                 words::group_too_few(&titles[two])
             } else {
@@ -179,6 +200,21 @@ pub(super) fn groups(record: &history::Record) -> Vec<Group> {
             lines,
         })
         .collect()
+}
+
+/// The gap between two averages and the averages, rounded so that the three agree: whole numbers,
+/// or as many decimals as it takes to tell the two apart.
+fn apart(higher: f64, lower: f64) -> [String; 3] {
+    let rounded = |decimals: usize| {
+        let texts = [higher, lower].map(|average| format!("{average:.decimals$}"));
+        let [high, low] = texts.each_ref().map(|text| text.parse().unwrap_or(0.0_f64));
+        let [higher, lower] = texts;
+        [format!("{:.decimals$}", high - low), higher, lower]
+    };
+    (0..3)
+        .map(rounded)
+        .find(|[_, higher, lower]| higher != lower)
+        .unwrap_or_else(|| rounded(3))
 }
 
 /// Puts the Logs page of `screen` into the markup.

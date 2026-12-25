@@ -7,9 +7,9 @@ use std::sync::Arc;
 use crate::engine::hardware::Card;
 use crate::engine::launch::Outcome;
 use crate::engine::launch::graphics::Error as GraphicsError;
-use crate::engine::list::{Fix, Overrides, Remedy, Setting, Typed};
+use crate::engine::list::{Fix, Remedy, Setting};
 use crate::engine::preset::{self, Computer, Launch};
-use crate::engine::state::{Settings, State};
+use crate::engine::state::{self, Settings, State};
 use crate::engine::watch::{self, About, Ending, Verdict};
 use crate::ui::screen::{CopiedReport, CrashNews, Page, Spot};
 use crate::ui::words;
@@ -134,16 +134,7 @@ impl Worker {
         }
         // An extra variable names the row under any of larp's names, and counts over the preset's
         // settings: the change goes to that one entry.
-        let overrides = Overrides::of(&self.more);
-        let typed = self
-            .more
-            .extra_variables
-            .iter()
-            .rev()
-            .find_map(|(key, value)| match overrides.typed(key, value) {
-                Typed::Row(setting) if setting.name() == name => Some(key.clone()),
-                Typed::Row(_) | Typed::Variable | Typed::Taken | Typed::Refused(_) => None,
-            });
+        let typed = self.typed_entry(&name);
         let in_extra = typed.is_some();
         let key = typed.unwrap_or_else(|| name.clone());
         let before = self.more.clone();
@@ -229,14 +220,12 @@ impl Worker {
         let log = self.last_crash().map(|crashed| crashed.log.clone());
         self.open(Page::Logs);
         // The newest game stands first and is shown already.
-        if let Some(index) = log.and_then(|log| {
+        // Another data folder has logs of the same names.
+        if let Some(index) = log.map(|log| state::resolve(&log)).and_then(|log| {
             self.rows.iter().position(|row| {
-                row.log.as_ref().is_some_and(|path| {
-                    *path == log
-                        || path
-                            .file_name()
-                            .is_some_and(|name| Some(name) == log.file_name())
-                })
+                row.log
+                    .as_ref()
+                    .is_some_and(|path| state::resolve(path) == log)
             })
         }) && index > 0
         {

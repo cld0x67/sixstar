@@ -6,10 +6,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use sixstar::engine::state::history;
+use sixstar::engine::state::{ExtraFolder, OwnPreset, Profile, Proton, Settings, history};
 use sixstar::engine::watch::{
-    About, Card, Ended, KeptLog, PcFacts, Person, RunSource, Watch, play_time, run_report,
-    utc_time, without_sources,
+    About, Card, Crash, Ended, Ending, KeptLog, PcFacts, Person, RunReport, RunSource, Verdict,
+    Watch, play_time, run_report, utc_time, without_sources,
 };
 
 use crate::larp::{exited, info, presenting};
@@ -374,18 +374,13 @@ fn a_run_report_holds_its_numbers_and_files_without_names_or_secrets() {
         "settings.ini".to_owned(),
         "gamma = 20\npassword = in-larp-file\n".to_owned(),
     )];
-    let launcher = serde_json::json!({
-        "game_folder": "/home/zebra/games/my game",
-        "token": "launcher-token-0123456789",
-        "sources": ["https://mirror.example/list/"],
-    })
-    .to_string();
+    let settings = Settings::default();
     let sources = vec!["https://forge.example/zebra/stripes".to_owned()];
     let source = RunSource {
         run: &run,
         log: Some(&own),
         recent: std::slice::from_ref(&other),
-        launcher_settings: &launcher,
+        settings: &settings,
         build_settings: &build,
         pc: &facts(),
     };
@@ -402,9 +397,10 @@ fn a_run_report_holds_its_numbers_and_files_without_names_or_secrets() {
         "the last three runs' logs that are still kept:",
         "== sixstar-run-000004.log ==",
         "the game's own line 4",
-        "SixStar's settings:",
-        "larp's settings (settings.ini):",
-        "gamma = 20",
+        "SixStar's settings now:",
+        "larp's settings now (settings.ini):",
+        "gamma = 20\n(1 other line left out)",
+        "PC now:",
         "card: AMD Radeon RX 7900 XTX, driver radv Mesa 26.1.0",
         "RAM: 64 GB",
         "threads: 24",
@@ -412,10 +408,8 @@ fn a_run_report_holds_its_numbers_and_files_without_names_or_secrets() {
         "processor: A processor of eight cores",
         "OS: A system (Linux 6.11 x86_64)",
         "2026-12-24T14:22:00.000000Z  INFO larp_gpu::host: 60.0 fps, 16.7 ms/frame",
-        "saved in ~/saves/slot1.sav",
-        "<email>",
-        "password=<secret>",
-        "<address>",
+        "[5 lines left out: they may hold a password, a key or a name]\n\
+         saved in ~/saves/slot1.sav\nsource <address>\n",
     ] {
         assert!(text.contains(wanted), "missing {wanted:?} in:\n{text}");
     }
@@ -430,9 +424,7 @@ fn a_run_report_holds_its_numbers_and_files_without_names_or_secrets() {
         "sk-live",
         "123456789",
         "in-larp-file",
-        "launcher-token-0123456789",
         "forge.example",
-        "mirror.example",
         "/home/",
     ] {
         assert!(!text.contains(secret), "{secret:?} stays in:\n{text}");
@@ -452,8 +444,6 @@ fn a_run_report_holds_its_numbers_and_files_without_names_or_secrets() {
         ]
     );
     assert_eq!(files["report.txt"], *text);
-    assert!(!files["launcher-settings.json"].contains("/home/zebra"));
-    assert!(!files["launcher-settings.json"].contains("launcher-token"));
     assert!(!files["build-settings/settings.ini"].contains("in-larp-file"));
     assert!(!files["logs/sixstar-run-000003.log"].contains("hunter2"));
     assert!(!files["logs/sixstar-run-000003.log"].contains("someone@example.org"));
@@ -465,7 +455,7 @@ fn a_run_report_holds_its_numbers_and_files_without_names_or_secrets() {
 #[test]
 fn a_run_whose_log_is_gone_says_so_and_the_zip_holds_what_remains() {
     let run = recorded(1_704_067_200, 90, Some("sixstar-run-000001.log"));
-    let launcher = "{}".to_owned();
+    let settings = Settings::default();
     let build: Vec<(String, String)> = Vec::new();
     let kept = KeptLog {
         name: "sixstar-run-000020.log".into(),
@@ -476,7 +466,7 @@ fn a_run_whose_log_is_gone_says_so_and_the_zip_holds_what_remains() {
         run: &run,
         log: None,
         recent: &[],
-        launcher_settings: &launcher,
+        settings: &settings,
         build_settings: &build,
         pc: &facts(),
     };
@@ -512,7 +502,7 @@ fn a_run_whose_log_is_gone_says_so_and_the_zip_holds_what_remains() {
         run: &run,
         log: None,
         recent: std::slice::from_ref(&kept),
-        launcher_settings: &launcher,
+        settings: &settings,
         build_settings: &build,
         pc: &facts(),
     };
@@ -529,92 +519,362 @@ fn a_run_whose_log_is_gone_says_so_and_the_zip_holds_what_remains() {
     assert!(files.contains_key("report.txt"));
 }
 
-/// The secrets a report hides, and the plain lines it leaves alone.
+/// The report of a run with `log` as its own, made by `person` with `settings`.
+fn report_with(log: &str, person: &Person, settings: &Settings) -> RunReport {
+    let kept = KeptLog {
+        name: "sixstar-run-000001.log".into(),
+        text: log.to_owned(),
+    };
+    let source = RunSource {
+        run: &recorded(0, 60, Some("sixstar-run-000001.log")),
+        log: Some(&kept),
+        recent: &[],
+        settings,
+        build_settings: &[],
+        pc: &facts(),
+    };
+    run_report(&source, person, &[])
+}
+
+/// What becomes of `log` in a run's report, and in the last lines of a crash's.
+fn shared(log: &str, person: &Person) -> [String; 2] {
+    let run = report_with(log, person, &Settings::default());
+    let (_, own) = run.files.into_iter().next().expect("the run's log");
+    let ending = Ending {
+        verdict: Verdict::Crashed(Crash {
+            code: None,
+            line: None,
+            known: None,
+        }),
+        last_lines: log.lines().map(str::to_owned).collect(),
+    };
+    let about = About {
+        larp: "v1.3.0",
+        proton: "GE-Proton10-25",
+        card: None,
+        lists: None,
+    };
+    let crash = ending.report(&about, person, false);
+    let (_, last_lines) = crash
+        .split_once("the last lines of the log:\n")
+        .expect("the last lines");
+    [own, last_lines.to_owned()]
+}
+
+const LEFT_OUT: &str = "[1 line left out: it may hold a password, a key or a name]\n";
+
+/// A line that looks like it carries a password, a token, a key or an account leaves both reports
+/// whole, in each way programs write one, and so do the lines its value goes on in.
 #[test]
-fn secrets_are_hidden_and_ordinary_lines_stay() {
-    let cases = [
-        (
-            "carrier=42 timeout=9.5",
-            "carrier=42 timeout=9.5",
-            Vec::<&str>::new(),
-        ),
-        (
-            "password: \"p@ss word\"",
-            "password: \"<secret>",
-            vec!["p@ss", "word\""],
-        ),
-        (
-            "password = in-larp-file",
-            "password = <secret>",
-            vec!["in-larp-file"],
-        ),
-        (
-            "{\"a\":\"1\",\"token\":\"tok-123456789\"}",
-            "{\"a\":\"1\",\"token\":\"<secret>\"}",
-            vec!["tok-123456789"],
-        ),
-        (
-            "set-cookie: sessionid=abc; path=/",
-            "set-cookie: <secret>; path=/",
-            vec!["sessionid=abc"],
-        ),
-        (
-            "mail ours@example.org or <someone@example.org>, not larp@v1",
-            "mail <email> or <<email>>, not larp@v1",
-            vec!["ours@example.org", "someone@example.org"],
-        ),
-        (
-            "key ghp_0123456789abcdef0123456789abcdef0123 here",
-            "key <secret> here",
-            vec!["ghp_0123456789"],
-        ),
-        (
-            "plain https://example.org/a?b=c stays an address marker",
-            "plain <address> stays an address marker",
-            vec!["example.org/a"],
-        ),
-        ("x-api-key: k-123", "x-api-key: <secret>", vec!["k-123"]),
-        (
-            "the account id: 987654321 changed",
-            "the account id: <secret> changed",
-            vec!["987654321"],
-        ),
-        ("login: secret-pass", "login: <secret>", vec!["secret-pass"]),
-        (
-            "the password is hunter2",
-            "the password is <secret>",
-            vec!["hunter2"],
-        ),
-        (
-            "plain line 2026-12-13T09:00:00.000000Z  INFO larp_gpu::host: 60.0 fps, 610 draws/frame",
-            "plain line 2026-12-13T09:00:00.000000Z  INFO larp_gpu::host: 60.0 fps, 610 draws/frame",
-            Vec::new(),
-        ),
-    ];
-    for (line, wanted, secrets) in cases {
-        let run = recorded(0, 60, Some("sixstar-run-000001.log"));
-        let kept = KeptLog {
-            name: "sixstar-run-000001.log".into(),
-            text: format!("{line}\n"),
-        };
-        let source = RunSource {
-            run: &run,
-            log: Some(&kept),
-            recent: &[],
-            launcher_settings: "",
-            build_settings: &[],
-            pc: &facts(),
-        };
-        let text = run_report(&source, &zebra(), &[]).text;
-        assert!(
-            text.contains(wanted),
-            "{wanted:?} missing for {line:?} in:\n{text}"
-        );
-        for secret in secrets {
-            assert!(
-                !text.contains(secret),
-                "{secret:?} stays for {line:?} in:\n{text}"
-            );
+fn a_line_that_may_carry_a_secret_leaves_the_report_whole() {
+    for line in [
+        // Its key as a word, a pair, a setting, JSON, in capitals and in the middle of a name.
+        "the password is hunter2",
+        "password: \"p@ss word\"",
+        "auth_token = abc123",
+        "client_secret = x",
+        "LARP_TOKEN=abc123",
+        "my_webhook = abc",
+        "x-api-key: k-123",
+        "{\"accessToken\": \"shorttoken\"}",
+        "{\"privateKey\": \"abc123\"}",
+        "{\"tokens\": [\"abc123\", \"def456\"]}",
+        "csrftoken=def456789",
+        "Proxy-Authorization: Basic dXNlcjpwYXNz",
+        "Cookie: session=abc123; other=def456789",
+        // A key that has a harmless meaning too, with a value.
+        "session = abc123",
+        "pass = x",
+        "db_pass: k3y",
+        "login: hunter2",
+        "account_id = 123456789",
+        "the account id 987654321 changed",
+        "menu_key = ab12cd34",
+        // A token alone.
+        "key ghp_0123456789abcdef0123456789abcdef0123 here",
+        "eyJhbGciOiJIUzI1NiJ9.payload.x1",
+        "sent 5f0c1a9e7b3d4c2f8a6e0d1b",
+        "id 123e4567-e89b-12d3-a456-426614174000",
+        "code AB12C-DE34F-GH56I-JK78L",
+        "player 76561198000000001 joined",
+        // Escaped, and with a colour in the middle of the key.
+        "{\\\"p\\u0061ssword\\\":\\\"hunter2\\\"}",
+        "pass\u{1b}[2mword=hunter2",
+    ] {
+        for shared in shared(line, &zebra()) {
+            assert_eq!(shared, LEFT_OUT, "{line:?}");
         }
     }
+    for (log, lines) in [
+        ("password:\nhunter2\nplain\n", 2),
+        ("\"tokens\": [\n  \"abc\",\n  \"def\"\n],\nplain\n", 4),
+        ("secret = \"one\ntwo\"\nplain\n", 2),
+        (
+            "-----BEGIN PRIVATE KEY-----\nMIIB\nabcd\n-----END PRIVATE KEY-----\nplain\n",
+            4,
+        ),
+    ] {
+        let wanted =
+            format!("[{lines} lines left out: they may hold a password, a key or a name]\nplain\n");
+        for shared in shared(log, &zebra()) {
+            assert_eq!(shared, wanted, "{log:?}");
+        }
+    }
+}
+
+/// Lines that only look a little like a secret stay: the log is what a report is for.
+#[test]
+fn ordinary_lines_stay_in_the_report() {
+    let log = "2026-12-13T09:00:00.000000Z  INFO larp_gpu::host: 60.0 fps, 610 draws/frame\n\
+               carrier=42 timeout=9.5\n\
+               INFO larp_hle::session: session watch (L3 + R3)\n\
+               shadow pass: 1024 px, first pass: done\n\
+               pipeline key: 12, menu_key = F10\n\
+               larp: unhandled exception at larp-image-b99f876b74d4a77f.dll+0x2219650\n\
+               rsp 0x00007ffd1234abcd rip 0x0000000140012345\n\
+               /usr/lib/x86_64-linux-gnu/libvulkan.so.1 and LARP_DSTORAGE_STAGING_MB=512\n\
+               texture_distance_medium_mat=3 graphics_quality_preset=2\n\
+               account: none\n";
+    for shared in shared(log, &zebra()) {
+        assert_eq!(shared, log);
+    }
+}
+
+/// Addresses go whole, with the token in them, whatever their scheme and host, and so do emails.
+#[test]
+fn addresses_and_emails_go_whole() {
+    for (line, wanted) in [
+        ("ask https://example.org/a?b=c again", "ask <address> again"),
+        ("http://[2001:db8::1]:8000/services/T0/B0/XYZ", "<address>"),
+        ("ws://relay.example/room?k=abc123#x", "<address>"),
+        ("ftp://someone:hunter2@localhost/files", "<address>"),
+        (
+            "{\"hook\": \"https:\\/\\/hooks.example\\/services\\/T0\"}",
+            "{\"hook\": \"<address>\"}",
+        ),
+        (
+            "mail ours@example.org or <someone@example.org>, not larp@v1.3.0",
+            "mail <email> or <<email>>, not larp@v1.3.0",
+        ),
+        ("from git@forge.example:someone/stripes.git", "from <email>"),
+    ] {
+        for shared in shared(line, &zebra()) {
+            assert_eq!(shared, format!("{wanted}\n"));
+        }
+    }
+}
+
+/// `text` as a Windows program's UTF-16 reads byte by byte.
+fn wide(text: &str) -> String {
+    text.chars().flat_map(|letter| [letter, '\0']).collect()
+}
+
+/// A report made from `C:\Users\<name>` holds the name in no spelling, and says what it knows of
+/// the settings without a path.
+#[test]
+fn a_report_made_on_windows_never_names_the_person() {
+    let person = Person {
+        user: "Zebra Stripes".into(),
+        host: "ZEBRA-PC".into(),
+        home: PathBuf::from(r"C:\Users\Zebra Stripes"),
+    };
+    let path = r"C:\Users\Zebra Stripes\Games\x";
+    for (log, wanted) in [
+        (path.to_owned(), r"~\Games\x"),
+        (path.to_uppercase(), r"~\GAMES\X"),
+        (path.replace('\\', "/"), "~/Games/x"),
+        (path.replace('\\', r"\\"), r"~\\Games\\x"),
+        (path.replace('\\', r"\\\\"), r"~\\\\Games\\\\x"),
+        (format!(r"\\?\{path}"), r"\\?\~\Games\x"),
+        (
+            path.replace('\\', r"\\").replace("Zebra", r"\u005aebra"),
+            r"~\\Games\\x",
+        ),
+        (
+            path.replace('\\', r"\\").replace("Zebra", r"\x5Aebra"),
+            r"~\\Games\\x",
+        ),
+        // The backslash in front belongs to the folder or to the escape: nobody can tell.
+        (
+            path.replace("Zebra", r"\u005aebra"),
+            r"C:\Users<user>\Games\x",
+        ),
+        (path.replace(' ', "%20"), r"~\Games\x"),
+        (r"C:\Users\ZEBRAS~1\AppData".to_owned(), r"~\AppData"),
+        (
+            r"D:\saves\zebra_old on zebra-pc".to_owned(),
+            r"D:\saves\<user>_old on <host>",
+        ),
+        ("\u{1b}[2mzebra\u{1b}[0m".to_owned(), "<user>"),
+        (wide(path), r"~\Games\x"),
+        (wide("\u{1b}[2mzebra\u{1b}[0m"), "<user>"),
+    ] {
+        for shared in shared(&log, &person) {
+            assert_eq!(shared, format!("{wanted}\n"), "{log:?}");
+        }
+    }
+    // The same UTF-16 as JSON writes it.
+    let escaped = |text: &str| -> String {
+        text.chars()
+            .map(|letter| format!("{}\\u0000", letter.to_string().replace('\\', r"\\")))
+            .collect()
+    };
+    for shared in shared(&escaped(path), &person) {
+        assert_eq!(shared, format!("~\\u0000{}\n", escaped(r"\Games\x")));
+    }
+
+    let mut settings = Settings::default();
+    settings.game_folder = Some(path.into());
+    settings.game_exe = Some(format!(r"{path}\zebra.exe").into());
+    settings.data_folder = Some(path.into());
+    settings.extra_folders = vec![ExtraFolder::new(path.into(), true)];
+    settings.profile = Profile::own("Zebra's own".into());
+    settings.own_presets = vec![OwnPreset::new(
+        "Zebra's own".into(),
+        [("gamma".into(), "20".into())].into(),
+    )];
+    settings.profile_switches = [
+        ("gamma".into(), "20".into()),
+        ("LARP_RESOLUTION".into(), path.into()),
+        ("picture/zebra".into(), "zebra".into()),
+    ]
+    .into();
+    settings.proton = Proton::Installed {
+        path: path.into(),
+        unknown: serde_json::Map::new(),
+    };
+    settings.extra_variables = [
+        ("DXVK_HUD".into(), "fps".into()),
+        ("PROTON_LOG".into(), "abcdefghijkl0123456789mnop".into()),
+        ("ZEBRA".into(), "hunter2".into()),
+    ]
+    .into();
+    let report = report_with("plain\n", &person, &settings);
+    let (_, shown) = report
+        .files
+        .iter()
+        .find(|(name, _)| name == "launcher-settings.json")
+        .expect("the settings");
+    assert_eq!(
+        *shown,
+        r#"{
+  "sandbox_off": false,
+  "lists_off": false,
+  "sound": true,
+  "controllers": true,
+  "network": false,
+  "microphone": false,
+  "own_data_folder": true,
+  "extra_folders": 1,
+  "writable_extra_folders": 1,
+  "build": "official",
+  "own_sources": 0,
+  "profile": "own",
+  "own_presets": 1,
+  "profile_switches": {
+    "LARP_RESOLUTION": "(another value)",
+    "gamma": "20"
+  },
+  "other_profile_switches": 1,
+  "proton": "another installed one",
+  "hdr": false,
+  "ntsync": true,
+  "wayland_driver_options": {},
+  "other_wayland_driver_options": 0,
+  "extra_variables": {
+    "DXVK_HUD": "fps",
+    "PROTON_LOG": "(another value)"
+  },
+  "other_extra_variables": 1,
+  "automatic_backups": true,
+  "daily_update_check": true,
+  "interface_size": 100,
+  "start_maximized": false
+}
+"#
+    );
+    assert!(!report.text.to_lowercase().contains("zebra"));
+}
+
+/// A name beyond ASCII goes in each escape of it; a line whose letters are broken, which can show
+/// it in part, goes whole. A home behind a link goes both ways.
+#[test]
+fn a_name_beyond_ascii_and_a_home_behind_a_link_never_show() {
+    let folder = tempfile::tempdir().expect("a test folder");
+    let real = folder.path().join("drive/иванов");
+    std::fs::create_dir_all(&real).expect("the real home");
+    #[cfg(unix)]
+    let home = {
+        let link = folder.path().join("иван");
+        std::os::unix::fs::symlink(&real, &link).expect("a link");
+        link
+    };
+    #[cfg(not(unix))]
+    let home = real.clone();
+    let real = std::fs::canonicalize(&real).expect("the real home");
+    let real = real.display();
+    let person = Person {
+        user: "иван".into(),
+        host: String::new(),
+        home,
+    };
+    for (line, wanted) in [
+        (
+            r"/srv/\u0438\u0432\u0430\u043d/Games".to_owned(),
+            "/srv/<user>/Games",
+        ),
+        (
+            r"/srv/\xd0\xb8\xd0\xb2\xd0\xb0\xd0\xbd/x".to_owned(),
+            "/srv/<user>/x",
+        ),
+        ("/srv/%D0%98ван/x".to_owned(), "/srv/<user>/x"),
+        (format!("{real}/saves"), "~/saves"),
+        ("of ИВАНОВ".to_owned(), "of <user>"),
+        ("/srv/\u{fffd}ван/x".to_owned(), LEFT_OUT.trim_end()),
+    ] {
+        for shared in shared(&line, &person) {
+            assert_eq!(shared, format!("{wanted}\n"), "{line:?}");
+        }
+    }
+    let wide = "C\0:\0\\\08\u{4}2\u{4}0\u{4}=\u{4}\\\0x\0";
+    let [own, _] = shared(wide, &person);
+    assert_eq!(own, LEFT_OUT);
+}
+
+/// Of larp's files a report takes the keys of the settings table alone, and no other file.
+#[test]
+fn only_known_lines_of_larps_files_are_shared() {
+    let build = [
+        (
+            "settings.ini",
+            "[picture]\ngamma = 20 ; mine\nresolution = /home/zebra\nhost = zebra\nplayer = x\n",
+        ),
+        ("menu_style.ini", "gamma = 20\n"),
+        ("accounts.ini", "gamma = 20\n"),
+    ]
+    .map(|(name, contents)| (name.to_owned(), contents.to_owned()));
+    let source = RunSource {
+        run: &recorded(0, 60, None),
+        log: None,
+        recent: &[],
+        settings: &Settings::default(),
+        build_settings: &build,
+        pc: &facts(),
+    };
+    let files = run_report(&source, &zebra(), &[]).files;
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .filter(|(name, _)| name.starts_with("build-settings/"))
+        .map(|(name, contents)| (&**name, &**contents))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            (
+                "build-settings/settings.ini",
+                "gamma = 20\nresolution = (another value)\n(2 other lines left out)\n"
+            ),
+            ("build-settings/menu_style.ini", "(1 other line left out)\n"),
+        ]
+    );
 }

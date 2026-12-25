@@ -883,8 +883,8 @@ struct Worker {
     report_zip: Option<Vec<u8>>,
     /// Counts the opens of a session's report; only the last answer is taken.
     report_open: u64,
-    /// Counts the saves of a report; only the last answer is taken.
-    report_save: u64,
+    /// The report the open save dialog is for, as a ZIP under the number it was opened with.
+    report_to_save: Option<(u64, Vec<u8>)>,
     /// Counts the copies of an opened report put on the clipboard.
     report_copies: i32,
     /// The sandbox switch the last check that started was asked with.
@@ -935,6 +935,9 @@ struct Worker {
     /// When the data folder was last looked at for a game from outside the window.
     #[cfg(any(target_os = "linux", windows))]
     looked_outside: Instant,
+    /// When the window last got a screen, whose "2 minutes ago" is counted from then.
+    #[cfg(any(target_os = "linux", windows))]
+    shown_at: Instant,
     /// The job under way: the game from Play to its end, a reset of the Windows folder or winecfg.
     #[cfg(any(target_os = "linux", windows))]
     job: Option<Underway>,
@@ -1440,6 +1443,8 @@ impl Worker {
             #[cfg(any(target_os = "linux", windows))]
             looked_outside: Instant::now(),
             #[cfg(any(target_os = "linux", windows))]
+            shown_at: Instant::now(),
+            #[cfg(any(target_os = "linux", windows))]
             job: None,
             #[cfg(any(target_os = "linux", windows))]
             jobs: 0,
@@ -1492,7 +1497,7 @@ impl Worker {
             history: None,
             report_zip: None,
             report_open: 0,
-            report_save: 0,
+            report_to_save: None,
             report_copies: 0,
             #[cfg(target_os = "linux")]
             checked_sandbox_off: None,
@@ -1698,6 +1703,11 @@ impl Worker {
     #[cfg(any(target_os = "linux", windows))]
     fn next(&mut self, receiver: &mpsc::Receiver<Message>) -> Option<Message> {
         loop {
+            let minute_left = self.minute_left();
+            if minute_left.is_some_and(|left| left.is_zero()) {
+                self.minute_passed();
+                continue;
+            }
             let watched = self.external_game.is_some() || self.watching_relaunch();
             let watch_left =
                 watched.then(|| EXTERNAL_POLL.saturating_sub(self.looked_outside.elapsed()));
@@ -1712,14 +1722,19 @@ impl Worker {
                 }
                 (Some(watch), None) => (watch, false),
                 (None, Some(refused)) => (refused, true),
-                (None, None) => return receiver.recv().ok(),
+                (None, None) if minute_left.is_none() => return receiver.recv().ok(),
+                (None, None) => (Duration::MAX, false),
             };
-            if !left.is_zero() {
-                match receiver.recv_timeout(left) {
+            let wait = minute_left.map_or(left, |minute| minute.min(left));
+            if !wait.is_zero() {
+                match receiver.recv_timeout(wait) {
                     Ok(message) => return Some(message),
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => return None,
                 }
+            }
+            if wait < left {
+                continue;
             }
             if refused_next {
                 // The clock says whether the time to ask again has come: a timeout can be a
@@ -2503,7 +2518,9 @@ impl Worker {
             Event::ApplyFix => self.apply_fix(),
             Event::CopyReport => {
                 #[cfg(any(target_os = "linux", windows))]
-                self.copy_report();
+                if self.screen.page != Page::Logs {
+                    return self.copy_report();
+                }
                 self.copy_session_report();
             }
             #[cfg(any(target_os = "linux", windows))]
@@ -2645,9 +2662,8 @@ impl Worker {
             self.list_logs();
         } else {
             // A game's report stands while its page is in front; coming back opens a fresh one.
-            self.screen.logs.report = shown::Report::default();
+            self.close_report();
             self.screen.logs.comparing = false;
-            self.report_zip = None;
         }
     }
 
@@ -4316,13 +4332,13 @@ impl Worker {
         }
         match (choice, answer) {
             (Choice::ModFile | Choice::ModFolder, _) => unreachable!("mod choices carry a request"),
+            (Choice::ReportSave, answer) => self.report_place_chosen(answer),
             (_, Ok(None)) => {}
             (Choice::Slot(which), Ok(Some(path))) => self.pick(which, path),
             (Choice::DataFolder, Ok(Some(path))) => self.take_folder(FolderBox::Data, path),
             (Choice::ExtraFolder, Ok(Some(path))) => self.take_folder(FolderBox::Extra, path),
             #[cfg(any(target_os = "linux", windows))]
             (Choice::ExportSave, Ok(Some(path))) => self.start_export(path),
-            (Choice::ReportSave, Ok(Some(path))) => self.start_save_report(path),
             #[cfg(any(target_os = "linux", windows))]
             (Choice::SettingsFile, Ok(Some(path))) => self.start_import(path),
             (Choice::Slot(which), Err(error)) => {
@@ -4340,10 +4356,6 @@ impl Worker {
                 self.graphics_form = Some(shown::GraphicsForm::ExportPath {
                     why: self.unopened_chooser(&error),
                 });
-            }
-            (Choice::ReportSave, Err(error)) => {
-                self.log("the desktop's window to save in", &error);
-                self.report_dialog_failed();
             }
             #[cfg(any(target_os = "linux", windows))]
             (Choice::SettingsFile, Err(error)) => {
@@ -5080,6 +5092,10 @@ impl Worker {
         }
         if self.shown.as_ref() != Some(&self.screen) {
             self.shown = Some(self.screen.clone());
+            #[cfg(any(target_os = "linux", windows))]
+            {
+                self.shown_at = Instant::now();
+            }
             (self.show)(self.screen.clone());
         }
         self.screen.maximize = false;
@@ -5258,6 +5274,10 @@ mod self_update_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../../tests/unit/launcher/crash.rs"]
 mod crash_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../tests/unit/launcher/history.rs"]
+mod history_tests;
 
 #[cfg(all(test, windows))]
 #[path = "../../tests/unit/launcher/heap.rs"]

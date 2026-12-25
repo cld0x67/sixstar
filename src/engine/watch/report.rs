@@ -1,11 +1,13 @@
-//! The report a person copies after a game, without their user name, host name and home folder.
+//! The reports a person copies or saves after a game: of the crash in front, and of any run in the
+//! record. They hold what this launcher knows by name; every other text passes the [`Filter`].
 
 use std::env;
 use std::fmt::Write as _;
-use std::path::{Component, PathBuf};
+use std::path::PathBuf;
 
-use super::{Crash, Ending, Verdict};
-use crate::engine::state::history;
+use super::names::Filter;
+use super::{Crash, Ending, Verdict, settings};
+use crate::engine::state::{Settings, history};
 
 /// How much of one log a run's report keeps, as its end.
 pub const LOG_TAIL: u64 = 2 << 20;
@@ -16,10 +18,6 @@ pub const ZIP_NAME: &str = "sixstar-report.zip";
 const BEST_EFFORT: &str = "SixStar's report of a game. The user name, the host name and the home \
                            folder are taken out where they were found; that is best effort, so read \
                            it before you share it.";
-const HOME: &str = "~";
-const USER: &str = "<user>";
-const HOST: &str = "<host>";
-const ADDRESS: &str = "<address>";
 
 /// What ran, as the caller knows it.
 #[derive(Debug, Clone, Copy)]
@@ -100,7 +98,7 @@ impl PcFacts {
     }
 }
 
-/// What a run's report holds, before the person's names and secrets are taken out.
+/// What a run's report is made of, before the person's names and secrets are taken out.
 #[derive(Debug, Clone, Copy)]
 pub struct RunSource<'a> {
     /// The run the report is for.
@@ -109,9 +107,10 @@ pub struct RunSource<'a> {
     pub log: Option<&'a KeptLog>,
     /// The tails of the last three runs' logs that are still kept, newest first.
     pub recent: &'a [KeptLog],
-    /// SixStar's settings as its file holds them.
-    pub launcher_settings: &'a str,
-    /// larp's settings files in the save set in use, by name.
+    /// SixStar's settings, of which the report names those it knows.
+    pub settings: &'a Settings,
+    /// larp's settings files in the save set in use, by name, of which the report takes the keys
+    /// of the settings table.
     pub build_settings: &'a [(String, String)],
     /// The computer's facts the check and the system gave.
     pub pc: &'a PcFacts,
@@ -226,151 +225,168 @@ fn report_ending(ending: history::Ending) -> &'static str {
 }
 
 /// A run's report: its own row of numbers, its log while kept, the logs of the last three runs
-/// still kept, SixStar's settings, larp's settings and the computer's facts, with `person`'s names
-/// and `sources`' addresses and secrets taken out.
+/// still kept, and SixStar's settings, larp's settings and the computer's facts as they are now.
+/// Of the settings it holds the values it knows; the logs are without `person`'s names, web
+/// addresses, `sources` and lines that may hold a secret.
 #[must_use]
 pub fn run_report(source: &RunSource<'_>, person: &Person, sources: &[String]) -> RunReport {
-    let target = |text: &str| clean(text, person, sources);
-    let run = source.run;
+    let filter = Filter::new(person, sources.iter().map(String::as_str));
+    let own_log = source.log.map(|log| (&*log.name, filter.log(&log.text)));
+    let recent: Vec<(&str, Option<String>)> = source
+        .recent
+        .iter()
+        .map(|log| {
+            let is_own = own_log.as_ref().is_some_and(|(own, _)| *own == log.name);
+            (&*log.name, (!is_own).then(|| filter.log(&log.text)))
+        })
+        .collect();
+    let launcher_settings = filter.hide(&settings::launcher(source.settings));
+    let build_settings: Vec<(&str, String)> = source
+        .build_settings
+        .iter()
+        .filter_map(|(name, contents)| Some((&**name, settings::larp(name, contents)?)))
+        .collect();
+
     let mut text = String::new();
     // PLACEHOLDER(copy): the report's first lines and its lines for a run's numbers.
     text.push_str("SixStar's report of a run.\nRead it before you share it.\n");
-    writeln!(text, "launcher: sixstar {}", env!("CARGO_PKG_VERSION"))
-        .expect("a string takes every text");
-    writeln!(
-        text,
-        "run: {}, {}, {}",
-        utc_time(run.started),
-        play_time(run.length),
-        report_ending(run.ending)
-    )
-    .expect("a string takes every text");
-    writeln!(text, "build: {} {}", run.build.name, run.build.version)
-        .expect("a string takes every text");
-    if let Some(preset) = &run.preset {
-        writeln!(text, "preset: {}", preset.name).expect("a string takes every text");
-    }
-    match (run.average, run.lowest) {
-        (Some(average), Some(lowest)) => {
-            writeln!(text, "average: {average:.0} FPS").expect("a string takes every text");
-            writeln!(text, "lowest: {lowest:.0} FPS").expect("a string takes every text");
-            if let Some(memory) = run.video_memory {
-                writeln!(text, "video memory: {}", memory_text(memory))
-                    .expect("a string takes every text");
-            }
-        }
-        _ => text.push_str("frames: none recorded\n"),
-    }
+    put_numbers(&mut text, source.run, &filter);
     // PLACEHOLDER(copy): the report's log lines: a run's own log, and whether it is still kept.
-    match source.log {
-        Some(log) => {
-            writeln!(text, "the log of this run ({}):", log.name)
-                .expect("a string takes every text");
-            text.push_str(&target(&log.text));
-            if !log.text.ends_with('\n') {
-                text.push('\n');
-            }
+    match &own_log {
+        Some((name, log)) => {
+            put(&mut text, "the log of this run", format_args!(" ({name}):"));
+            text.push_str(log);
         }
         None => text.push_str("the log of this run is no longer kept.\n"),
     }
     // PLACEHOLDER(copy): the report's heading over the last three runs' logs, its line when none
     // of them is kept, and its line for this run's own log among them.
-    if source.recent.is_empty() {
+    if recent.is_empty() {
         text.push_str("none of the last three runs' logs are kept.\n");
     } else {
         text.push_str("the last three runs' logs that are still kept:\n");
-        for log in source.recent {
-            if source.log.is_some_and(|own| own.name == log.name) {
-                writeln!(text, "== {} (this run, above) ==", log.name)
-                    .expect("a string takes every text");
-                continue;
+    }
+    for (name, log) in &recent {
+        match log {
+            Some(log) => {
+                put(&mut text, "== ", format_args!("{name} =="));
+                text.push_str(log);
             }
-            writeln!(text, "== {} ==", log.name).expect("a string takes every text");
-            text.push_str(&target(&log.text));
-            if !log.text.ends_with('\n') {
-                text.push('\n');
-            }
+            None => put(
+                &mut text,
+                "== ",
+                format_args!("{name} (this run, above) =="),
+            ),
         }
     }
-    // PLACEHOLDER(copy): the report's headings over SixStar's settings and larp's settings.
-    text.push_str("SixStar's settings:\n");
-    text.push_str(&target(source.launcher_settings));
-    if !source.launcher_settings.ends_with('\n') {
-        text.push('\n');
-    }
-    if source.build_settings.is_empty() {
+    text.push_str("SixStar's settings now:\n");
+    text.push_str(&launcher_settings);
+    if build_settings.is_empty() {
         // PLACEHOLDER(copy): the report's line when larp's settings files were not found.
         text.push_str("larp's settings files were not found.\n");
-    } else {
-        for (name, contents) in source.build_settings {
-            writeln!(text, "larp's settings ({name}):").expect("a string takes every text");
-            text.push_str(&target(contents));
-            if !contents.ends_with('\n') {
-                text.push('\n');
-            }
-        }
     }
-    // PLACEHOLDER(copy): the report's lines of the computer's facts.
-    let card = source.pc.card.as_ref().map_or_else(
-        || "unknown".to_owned(),
-        |card| format!("{}, driver {} {}", card.name, card.driver, card.version),
-    );
-    let or_unknown = |text: Option<String>| text.unwrap_or_else(|| "unknown".to_owned());
-    text.push_str("PC:\n");
-    writeln!(text, "card: {card}").expect("a string takes every text");
-    writeln!(
-        text,
-        "RAM: {}",
-        or_unknown(source.pc.memory.map(memory_sold))
-    )
-    .expect("a string takes every text");
-    writeln!(
-        text,
-        "threads: {}",
-        or_unknown(source.pc.threads.map(|threads| threads.to_string()))
-    )
-    .expect("a string takes every text");
-    writeln!(
-        text,
-        "display: {}",
-        or_unknown(
-            source
-                .pc
-                .display
-                .map(|(width, height)| format!("{width}x{height}"))
-        )
-    )
-    .expect("a string takes every text");
-    writeln!(text, "processor: {}", source.pc.processor).expect("a string takes every text");
-    writeln!(text, "OS: {}", source.pc.system).expect("a string takes every text");
+    for (name, contents) in &build_settings {
+        put(&mut text, "larp's settings now", format_args!(" ({name}):"));
+        text.push_str(contents);
+    }
+    put_computer(&mut text, source.pc, &filter);
 
     let mut files: Vec<(String, String)> = Vec::new();
-    let mut add = |name: String, contents: String| {
-        if files.iter().all(|(other, _)| *other != name) {
-            files.push((name, contents));
-        }
-    };
-    if let Some(log) = source.log {
-        add(format!("logs/{}", log.name), target(&log.text));
+    let recent = recent
+        .into_iter()
+        .filter_map(|(name, log)| Some((name, log?)));
+    for (name, log) in own_log.into_iter().chain(recent) {
+        files.push((format!("logs/{name}"), log));
     }
-    for log in source.recent {
-        add(format!("logs/{}", log.name), target(&log.text));
-    }
-    add(
-        "launcher-settings.json".to_owned(),
-        target(source.launcher_settings),
-    );
-    for (name, contents) in source.build_settings {
-        add(format!("build-settings/{name}"), target(contents));
+    files.push(("launcher-settings.json".to_owned(), launcher_settings));
+    for (name, contents) in build_settings {
+        files.push((format!("build-settings/{name}"), contents));
     }
     RunReport { text, files }
 }
 
-/// A report's text without the person's names, addresses and secrets.
-fn clean(text: &str, person: &Person, sources: &[String]) -> String {
-    let text = without_sources(text, sources.iter().map(String::as_str));
-    let text = person.hide(&text);
-    hide_secrets(&text)
+/// Puts one line of `name` and `value` into `text`.
+fn put(text: &mut String, name: &str, value: std::fmt::Arguments<'_>) {
+    writeln!(text, "{name}{value}").expect("a string takes every text");
+}
+
+/// Puts what the record holds of `run` into `text`.
+fn put_numbers(text: &mut String, run: &history::Run, filter: &Filter) {
+    put(
+        text,
+        "launcher: ",
+        format_args!("sixstar {}", env!("CARGO_PKG_VERSION")),
+    );
+    let started = utc_time(run.started);
+    let (length, ending) = (play_time(run.length), report_ending(run.ending));
+    put(text, "run: ", format_args!("{started}, {length}, {ending}"));
+    let build = filter.hide(&format!("{} {}", run.build.name, run.build.version));
+    put(text, "build: ", format_args!("{build}"));
+    if let Some(preset) = &run.preset {
+        // A preset without an id has the name the person gave it.
+        let name = match preset.id {
+            Some(_) => &filter.hide(&preset.name),
+            None => "one of their own",
+        };
+        put(text, "preset: ", format_args!("{name}"));
+    }
+    let (Some(average), Some(lowest)) = (run.average, run.lowest) else {
+        text.push_str("frames: none recorded\n");
+        return;
+    };
+    put(text, "average: ", format_args!("{average:.0} FPS"));
+    put(text, "lowest: ", format_args!("{lowest:.0} FPS"));
+    if let Some(memory) = run.video_memory {
+        put(
+            text,
+            "video memory: ",
+            format_args!("{}", memory_text(memory)),
+        );
+    }
+}
+
+/// Puts the computer's facts into `text`.
+fn put_computer(text: &mut String, pc: &PcFacts, filter: &Filter) {
+    // PLACEHOLDER(copy): the report's lines of the computer's facts.
+    let unknown = || "unknown".to_owned();
+    // A computer keeps the name its system gave it, as "fedora": only a kernel's own name, in the
+    // brackets, can hold one the person chose.
+    let system = match pc.system.split_once(" (") {
+        Some((system, kernel)) => format!("{system} ({}", filter.hide(kernel)),
+        None => filter.hide(&pc.system),
+    };
+    let facts = [
+        ("card: ", card_text(pc.card.as_ref(), filter)),
+        ("RAM: ", pc.memory.map_or_else(unknown, memory_sold)),
+        (
+            "threads: ",
+            pc.threads
+                .map_or_else(unknown, |threads| threads.to_string()),
+        ),
+        (
+            "display: ",
+            pc.display
+                .map_or_else(unknown, |(width, height)| format!("{width}x{height}")),
+        ),
+        ("processor: ", filter.hide(&pc.processor)),
+        ("OS: ", system),
+    ];
+    text.push_str("PC now:\n");
+    for (name, fact) in facts {
+        put(text, name, format_args!("{fact}"));
+    }
+}
+
+fn card_text(card: Option<&Card>, filter: &Filter) -> String {
+    card.map_or_else(
+        || "unknown".to_owned(),
+        |card| {
+            filter.hide(&format!(
+                "{}, driver {} {}",
+                card.name, card.driver, card.version
+            ))
+        },
+    )
 }
 
 /// Memory in MB as the window's last-game line reads it: "9.4 GB" with one decimal, or "512 MB"
@@ -458,370 +474,12 @@ fn system_facts() -> (String, String) {
     }
 }
 
-const SECRET: &str = "<secret>";
-const EMAIL: &str = "<email>";
-const PUNCT: &str = "\"'.,;:()[]{}<>";
-
-/// The key names whose value is a secret, in small letters with `_` for any run of punctuation.
-const SECRET_KEYS: [&str; 25] = [
-    "password",
-    "passwd",
-    "pwd",
-    "pass",
-    "token",
-    "secret",
-    "apikey",
-    "api_key",
-    "access_key",
-    "secret_key",
-    "private_key",
-    "client_secret",
-    "authorization",
-    "auth_token",
-    "credential",
-    "credentials",
-    "cookie",
-    "session",
-    "account",
-    "account_id",
-    "accountid",
-    "user_id",
-    "userid",
-    "webhook",
-    "login",
-];
-
-/// A key word that names its secret value with a space or a colon after it.
-const BARE_KEYS: [&str; 12] = [
-    "password",
-    "passwd",
-    "pwd",
-    "token",
-    "secret",
-    "apikey",
-    "api_key",
-    "bearer",
-    "authorization",
-    "credential",
-    "credentials",
-    "webhook",
-];
-
-/// The beginnings of well-known certificates and keys.
-const TOKEN_PREFIXES: [&str; 17] = [
-    "ghp_",
-    "gho_",
-    "ghu_",
-    "ghs_",
-    "ghr_",
-    "github_pat_",
-    "glpat-",
-    "xoxb-",
-    "xoxp-",
-    "xoxa-",
-    "sk-",
-    "sk_live_",
-    "sk_test_",
-    "rk_live_",
-    "AKIA",
-    "ASIA",
-    "ya29.",
-];
-
-/// Emails, account ids, tokens, API keys, passwords and webhook addresses, taken out of a report.
-/// Web addresses, webhooks among them, were already taken out by [`without_sources`]. When a
-/// value could be a secret it is taken out, so the report hides more when unsure.
-fn hide_secrets(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    // A secret key stood alone: the next value is its secret.
-    let mut pending = false;
-    // "account" stood alone: an "id" after it names the key.
-    let mut expecting_id = false;
-    // A secret whose quoted value has not ended yet.
-    let mut quoted: Option<char> = None;
-    while !rest.is_empty() {
-        let space = rest
-            .find(|c: char| !c.is_whitespace())
-            .unwrap_or(rest.len());
-        out.push_str(&rest[..space]);
-        rest = &rest[space..];
-        if rest.is_empty() {
-            break;
-        }
-        let length = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        let (token, after) = rest.split_at(length);
-        rest = after;
-        if let Some(quote) = quoted {
-            if let Some(at) = token.find(quote) {
-                out.push_str(&token[at + quote.len_utf8()..]);
-                quoted = None;
-            }
-            continue;
-        }
-        // A stand-in is done already.
-        if token.starts_with('<') && token.ends_with('>') && token.len() > 2 {
-            out.push_str(token);
-            continue;
-        }
-        let (lead, core, trail) = split_punctuation(token);
-        let normalized = normalize(core);
-        if pending {
-            if BARE_KEYS.contains(&normalized.as_str())
-                || matches!(normalized.as_str(), "id" | "is" | "was" | "are")
-                || core.is_empty()
-                || normalized.is_empty()
-            {
-                out.push_str(token);
-                continue;
-            }
-            out.push_str(lead);
-            out.push_str(SECRET);
-            out.push_str(trail);
-            pending = false;
-            expecting_id = false;
-            if let Some(quote) = lead.chars().find(|c| *c == '"' || *c == '\'')
-                && !trail.contains(quote)
-            {
-                quoted = Some(quote);
-            }
-            continue;
-        }
-        if expecting_id {
-            expecting_id = false;
-            if normalized == "id" {
-                pending = true;
-                out.push_str(token);
-                continue;
-            }
-        }
-        // `key=value`, `key: value`, `"key":"value"`, and further pairs in one token.
-        if let Some((redacted, waits, open)) = hide_pairs(token) {
-            out.push_str(&redacted);
-            pending = waits;
-            expecting_id = false;
-            quoted = open;
-            continue;
-        }
-        if normalized == "account" {
-            expecting_id = true;
-            out.push_str(token);
-            continue;
-        }
-        if BARE_KEYS.contains(&normalized.as_str()) {
-            pending = true;
-            out.push_str(token);
-            continue;
-        }
-        if is_email(core) {
-            out.push_str(lead);
-            out.push_str(EMAIL);
-            out.push_str(trail);
-            continue;
-        }
-        if is_token(core) {
-            out.push_str(lead);
-            out.push_str(SECRET);
-            out.push_str(trail);
-            continue;
-        }
-        out.push_str(token);
-    }
-    out
-}
-
-/// A token's `key=value` pairs, as in settings JSON or a web query, with every secret value
-/// hidden: the token as it should stand, whether a secret key waits for its value in the next
-/// token, and a quote left open by a value that goes on in the next token. `None` when the token
-/// holds no secret key.
-fn hide_pairs(token: &str) -> Option<(String, bool, Option<char>)> {
-    let mut out = String::with_capacity(token.len());
-    let mut changed = false;
-    let mut pending = false;
-    let mut open: Option<char> = None;
-    // A token split off the middle of a quoted word starts inside its quote: its first quote
-    // closes that word, and the commas inside the word are not boundaries.
-    let mut quote: Option<char> = if token.starts_with('"') || token.starts_with('\'') {
-        None
-    } else if token.matches('"').count() % 2 == 1 {
-        Some('"')
-    } else if token.matches('\'').count() % 2 == 1 {
-        Some('\'')
-    } else {
-        None
-    };
-    let mut start = 0;
-    let mut index = 0;
-    loop {
-        let at_end = index >= token.len();
-        let next = if at_end {
-            None
-        } else {
-            token[index..].chars().next()
-        };
-        let boundary =
-            at_end || (quote.is_none() && next.is_some_and(|c| matches!(c, ',' | ';' | '&')));
-        if boundary {
-            let segment = &token[start..index];
-            if let Some(at) = segment.find(['=', ':']) {
-                let key = normalize(&segment[..at]);
-                if is_secret_key(&key) {
-                    let value = &segment[at + 1..];
-                    let (value_lead, value_core, value_trail) = split_punctuation(value);
-                    if value_core.is_empty() {
-                        pending = true;
-                        out.push_str(segment);
-                    } else {
-                        out.push_str(&segment[..=at]);
-                        out.push_str(value_lead);
-                        out.push_str(SECRET);
-                        out.push_str(value_trail);
-                        changed = true;
-                        open = value_lead
-                            .chars()
-                            .find(|c| *c == '"' || *c == '\'')
-                            .filter(|quote| !value_trail.contains(*quote));
-                    }
-                } else {
-                    out.push_str(segment);
-                }
-            } else {
-                out.push_str(segment);
-            }
-            if at_end {
-                break;
-            }
-            let boundary_char = next.expect("a boundary before the end is a character");
-            out.push(boundary_char);
-            index += boundary_char.len_utf8();
-            start = index;
-            continue;
-        }
-        let ch = next.expect("a character before the end");
-        if ch == '"' || ch == '\'' {
-            if quote == Some(ch) {
-                quote = None;
-            } else if quote.is_none() {
-                quote = Some(ch);
-            }
-        }
-        index += ch.len_utf8();
-    }
-    if !changed && !pending {
-        return None;
-    }
-    Some((out, pending, open))
-}
-
-/// The punctuation around a word: the quotes and brackets before it, the word, and what follows.
-fn split_punctuation(token: &str) -> (&str, &str, &str) {
-    let start = token
-        .find(|c: char| !PUNCT.contains(c))
-        .unwrap_or(token.len());
-    let (lead, rest) = token.split_at(start);
-    let end = rest.rfind(|c: char| !PUNCT.contains(c)).map_or(0, |at| {
-        at + rest[at..].chars().next().map_or(0, char::len_utf8)
-    });
-    let (core, trail) = rest.split_at(end);
-    (lead, core, trail)
-}
-
-/// A key name in small letters, with any run of other letters' punctuation as one `_`.
-fn normalize(key: &str) -> String {
-    let mut out = String::with_capacity(key.len());
-    for c in key.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.ends_with('_') {
-            out.push('_');
-        }
-    }
-    out.trim_matches('_').to_owned()
-}
-
-fn is_secret_key(key: &str) -> bool {
-    SECRET_KEYS.contains(&key)
-        || [
-            "_token",
-            "_secret",
-            "_password",
-            "_api_key",
-            "_apikey",
-            "_account_id",
-            "_webhook",
-            "_credential",
-            "_credentials",
-            "_cookie",
-            "_session",
-            "_key",
-        ]
-        .iter()
-        .any(|ending| key.ends_with(ending) && key.len() > ending.len())
-}
-
-fn is_email(word: &str) -> bool {
-    let Some((local, domain)) = word.split_once('@') else {
-        return false;
-    };
-    !local.is_empty()
-        && !domain.is_empty()
-        && !domain.contains('@')
-        && domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
-}
-
-fn is_token(word: &str) -> bool {
-    if TOKEN_PREFIXES
-        .iter()
-        .any(|prefix| word.starts_with(prefix) && word.len() >= prefix.len() + 8)
-    {
-        return true;
-    }
-    let long = word.len() >= 24;
-    let shaped = word
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "_-+/=".contains(c));
-    let mixed =
-        word.chars().any(|c| c.is_ascii_digit()) && word.chars().any(|c| c.is_ascii_alphabetic());
-    long && shaped && mixed
-}
-
 /// The report's text without web addresses, and without the hosts and repositories of `sources`,
 /// the addresses the person added, however the log spells them: a private host or a repository of
 /// their own names the person as their user name does.
 #[must_use]
 pub fn without_sources<'a>(text: &str, sources: impl IntoIterator<Item = &'a str>) -> String {
-    let mut text = replace(text, ADDRESS, address_at);
-    for source in sources {
-        let address = source
-            .split_once("://")
-            .map_or(source, |(_, address)| address);
-        let (server, path) = address.split_once('/').unwrap_or((address, ""));
-        let host = server.split_once(':').map_or(server, |(host, _)| host);
-        let mut names = path.split('/').filter(|name| !name.is_empty());
-        let repository = names
-            .next()
-            .zip(names.next())
-            .map(|(owner, name)| format!("{owner}/{name}"));
-        for name in repository.as_deref().into_iter().chain([server, host]) {
-            if !name.is_empty() {
-                text = replace(&text, ADDRESS, |rest| word_at(rest, name));
-            }
-        }
-    }
-    text
-}
-
-/// The length of the web address at the start of `text`.
-fn address_at(text: &str) -> Option<usize> {
-    let scheme = ["https://", "http://"]
-        .into_iter()
-        .find_map(|scheme| starts_with_any_case(text, scheme))?;
-    let end = text[scheme..]
-        .find(|c: char| c.is_whitespace() || "\"'<>)],;".contains(c))
-        .map_or(text.len(), |end| scheme + end);
-    Some(end)
+    Filter::of_sources(sources).hide(text)
 }
 
 /// Whose names a report leaves out.
@@ -865,35 +523,30 @@ impl Ending {
     /// person.
     #[must_use]
     pub fn report(&self, about: &About<'_>, person: &Person, watch_stopped: bool) -> String {
-        let card = about.card.map_or_else(
-            || "unknown".to_owned(),
-            |card| format!("{}, driver {} {}", card.name, card.driver, card.version),
-        );
+        let filter = Filter::new(person, []);
+        let card = card_text(about.card, &filter);
         let verdict = match &self.verdict {
             Verdict::Stopped if watch_stopped => "stopped by SixStar's controller watch".to_owned(),
             Verdict::Stopped => "stopped by the person".to_owned(),
             Verdict::Ended => "ended by itself without an error".to_owned(),
-            Verdict::Crashed(crash) => crashed(crash),
+            Verdict::Crashed(crash) => crashed(crash, &filter),
         };
         let lists = about
             .lists
-            .map_or_default(|lists| format!("lists: {lists}\n"));
+            .map_or_default(|lists| format!("lists: {}\n", filter.hide(lists)));
         let mut text = format!(
             "{BEST_EFFORT}\nlauncher: sixstar {}\nlarp: {}\nProton: {}\ncard: {card}\n{lists}\
              verdict: {verdict}\nthe last lines of the log:\n",
             env!("CARGO_PKG_VERSION"),
-            about.larp,
-            about.proton,
+            filter.hide(about.larp),
+            filter.hide(about.proton),
         );
-        for line in &self.last_lines {
-            text.push_str(line);
-            text.push('\n');
-        }
-        person.hide(&text)
+        text.push_str(&filter.log(&self.last_lines.join("\n")));
+        text
     }
 }
 
-fn crashed(crash: &Crash) -> String {
+fn crashed(crash: &Crash, filter: &Filter) -> String {
     let code = crash.code.map_or_else(
         || " without an exit code".to_owned(),
         |code| format!(" with exit code {code} (0x{:08X})", code.cast_unsigned()),
@@ -904,106 +557,6 @@ fn crashed(crash: &Crash) -> String {
     let line = crash
         .line
         .as_ref()
-        .map_or_default(|line| format!("\nthe line: {line}"));
+        .map_or_default(|line| format!("\nthe line: {}", filter.log(line).trim_end()));
     format!("crashed{code}{known}{line}")
-}
-
-impl Person {
-    /// The text with the home folder in each form a Linux or a Windows program writes it, the host
-    /// name and the user name replaced, in any letter case.
-    fn hide(&self, text: &str) -> String {
-        let home: Vec<String> = self
-            .home
-            .components()
-            .filter_map(|component| match component {
-                Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
-                _ => None,
-            })
-            .collect();
-        let mut text = if home.is_empty() {
-            text.to_owned()
-        } else {
-            replace(text, HOME, |rest| home_at(rest, &home))
-        };
-        for (name, stand_in) in [(&self.host, HOST), (&self.user, USER)] {
-            if !name.is_empty() {
-                text = replace(&text, stand_in, |rest| word_at(rest, name));
-            }
-        }
-        text
-    }
-}
-
-/// The text with `stand_in` for each part that `found` measures at its start.
-fn replace(text: &str, stand_in: &str, found: impl Fn(&str) -> Option<usize>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    let mut after_word = false;
-    while let Some(next) = rest.chars().next() {
-        if !after_word && let Some(length) = found(rest) {
-            drop_drive(&mut out, stand_in == HOME);
-            out.push_str(stand_in);
-            rest = &rest[length..];
-            after_word = false;
-            continue;
-        }
-        out.push(next);
-        after_word = is_word(next);
-        rest = &rest[next.len_utf8()..];
-    }
-    out
-}
-
-/// Takes the drive letter of a Windows path off the end of `out` when a home follows it.
-fn drop_drive(out: &mut String, home: bool) {
-    let mut end = out.chars().rev();
-    if home
-        && end.next() == Some(':')
-        && end
-            .next()
-            .is_some_and(|letter| letter.is_ascii_alphabetic())
-        && !end.next().is_some_and(is_word)
-    {
-        out.truncate(out.len() - 2);
-    }
-}
-
-/// The length of the home folder at the start of `text`: each name after one or more slashes or
-/// backslashes, and no more of a name after the last.
-fn home_at(text: &str, home: &[String]) -> Option<usize> {
-    let mut at = 0;
-    for name in home {
-        let slashes = text[at..]
-            .bytes()
-            .take_while(|&byte| byte == b'/' || byte == b'\\')
-            .count();
-        if slashes == 0 {
-            return None;
-        }
-        at += slashes;
-        at += starts_with_any_case(&text[at..], name)?;
-    }
-    (!text[at..].chars().next().is_some_and(is_word)).then_some(at)
-}
-
-/// The length of `word` at the start of `text`, when no more of a word follows it.
-fn word_at(text: &str, word: &str) -> Option<usize> {
-    let length = starts_with_any_case(text, word)?;
-    (!text[length..].chars().next().is_some_and(is_word)).then_some(length)
-}
-
-/// The length in `text` of `start` at its start, in any letter case.
-fn starts_with_any_case(text: &str, start: &str) -> Option<usize> {
-    let mut chars = text.char_indices();
-    for wanted in start.chars() {
-        let (_, found) = chars.next()?;
-        if !found.to_lowercase().eq(wanted.to_lowercase()) {
-            return None;
-        }
-    }
-    Some(chars.next().map_or(text.len(), |(at, _)| at))
-}
-
-fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
 }

@@ -47,6 +47,8 @@ const VERSION: u32 = 1;
 const KEPT_RUNS: usize = 500;
 /// How often a running game's entry is brought up to date.
 const WRITE_EVERY: Duration = Duration::from_mins(1);
+/// The end of the year 9999: no run starts later, and not every system can count further.
+const LATEST_START: u64 = 253_402_300_799;
 /// The longest gap between two looks the clock without sleep-free time counts.
 const LONGEST_GAP: Duration = Duration::from_mins(2);
 
@@ -747,8 +749,10 @@ fn read(data_folder: &DataFolder) -> Result<Contents, HistoryError> {
         return damaged(data_folder);
     }
     match serde_json::from_slice::<Record>(&bytes) {
-        Ok(record) => Ok(Contents::Ready(record)),
-        Err(_damaged) => damaged(data_folder),
+        Ok(record) if record.runs.iter().all(|run| run.started <= LATEST_START) => {
+            Ok(Contents::Ready(record))
+        }
+        Ok(_) | Err(_) => damaged(data_folder),
     }
 }
 

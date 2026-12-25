@@ -169,9 +169,10 @@ fn identity(file: &File) -> io::Result<Identity> {
 
 /// The text of a line without terminal colours, other control codes and the line end, and with
 /// bytes that are no UTF-8 shown as such.
-fn readable(line: &[u8], cut: bool) -> String {
+pub(super) fn readable(line: &[u8], cut: bool) -> String {
     let mut kept = Vec::with_capacity(line.len());
-    let mut bytes = line.iter().copied();
+    // Without the zeros of UTF-16, which stand inside its terminal colours too.
+    let mut bytes = line.iter().copied().filter(|&byte| byte != 0);
     while let Some(byte) = bytes.next() {
         match byte {
             ESCAPE => skip_escape(&mut bytes),

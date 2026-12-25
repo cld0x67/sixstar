@@ -661,16 +661,15 @@ fn a_session_report_opens_copies_and_saves_through_the_portal() {
         "61.0 fps",
         "the last three runs' logs that are still kept:",
         "sixstar-run-000001.log (this run, above)",
-        "SixStar's settings:",
-        "\"game_folder\": \"~/around/games/my-game\"",
-        "larp's settings (settings.ini):",
+        "SixStar's settings now:",
+        "\"profile\": \"high\"",
+        "larp's settings now (settings.ini):",
         "gamma = 20",
         "card: A graphics card, driver a driver 1",
         "threads: 24",
         "display: 3840x2160",
         "processor:",
         "OS:",
-        "<secret>",
     ] {
         assert!(text.contains(wanted), "missing {wanted:?} in:\n{text}");
     }
@@ -812,6 +811,86 @@ fn a_session_report_opens_copies_and_saves_through_the_portal() {
         "{text}"
     );
     assert!(text.contains("average: 50 FPS"), "{text}");
+}
+
+/// Opens Logs on the record and logs in `home` and gives, for each game from the newest on, its
+/// start and its report.
+fn reports(home: &Home) -> Vec<(SystemTime, String)> {
+    let mut run = Run::start_with(home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenLogs);
+    let listed = run.until("the games", |screen| {
+        screen.page == Page::Logs && !screen.logs.games.is_empty()
+    });
+    let mut reports = Vec::new();
+    for (index, game) in listed.logs.games.iter().enumerate() {
+        if !game.recorded {
+            continue;
+        }
+        run.handle(Event::PickGame(index));
+        run.handle(Event::ShowReport);
+        let opened = run.until("its report", |screen| {
+            screen.logs.chosen == index && matches!(screen.logs.report.state, ReportState::Ready(_))
+        });
+        let ReportState::Ready(view) = &opened.logs.report.state else {
+            unreachable!("the report is ready");
+        };
+        assert_eq!(view.log_kept, game.has_log, "the list and the report");
+        reports.push((game.started, view.text.to_string()));
+    }
+    reports
+}
+
+/// A report holds the log of its own game and no other's: once the logs were cleared a later game's
+/// log has the name of an earlier one's, and a run recorded before logs were named has its own.
+#[test]
+fn a_report_holds_the_log_of_its_own_game_only() {
+    const GONE: &str = "the log of this run is no longer kept.";
+    let run_of =
+        |started: u64, log: &str| run_json(started, 600, "larp", "v1.3.0", "High", 60.0, 40.0, log);
+    let home = Home::new("history-own-log");
+    keep(&home, &picked(&home));
+    let logs = home.folders().data.join("logs");
+    fs::create_dir_all(&logs).expect("make the logs folder");
+    fs::write(
+        logs.join("sixstar-run-000001.log"),
+        "the later game's line\n",
+    )
+    .expect("write a log");
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_secs();
+    let (first, second) = (now - 10_000, now);
+    let mut unnamed = run_of(second, "");
+    drop(unnamed.as_object_mut().expect("a run").remove("log"));
+    for later in [run_of(second, "sixstar-run-000001.log"), unnamed] {
+        put_record(
+            &home.folders().data,
+            &record(1200, &[run_of(first, "sixstar-run-000001.log"), later]),
+        );
+        let [(newer, its_own), (older, others)] = &reports(&home)[..] else {
+            panic!("two games");
+        };
+        assert_eq!((*newer, *older), (epoch(second), epoch(first)));
+        assert_eq!(its_own.matches("the later game's line").count(), 1);
+        assert!(!its_own.contains(GONE));
+        let (own, recent) = others
+            .split_once("the last three runs' logs")
+            .expect("the recent logs");
+        assert!(own.contains(GONE) && !own.contains("the later game's line"));
+        assert_eq!(recent.matches("the later game's line").count(), 1);
+    }
+
+    // The later game could not be recorded: its log still belongs to no other.
+    put_record(
+        &home.folders().data,
+        &record(600, &[run_of(first, "sixstar-run-000001.log")]),
+    );
+    let [(_, alone)] = &reports(&home)[..] else {
+        panic!("one recorded game");
+    };
+    assert!(alone.contains(GONE) && !alone.contains("the later game's line"));
 }
 
 /// Both halves joined: a record run and its log stand once, a log whose record names it by file
