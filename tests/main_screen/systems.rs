@@ -14,12 +14,12 @@ use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
 const NO_SANDBOX_WINDOWS: &str =
-    "On Windows the game runs without a sandbox and can reach your files.";
-const NO_SANDBOX_MACOS: &str = "On macOS the game runs without a sandbox and can reach your files.";
+    "No sandbox on Windows: the game can read and change all your files.";
+const NO_SANDBOX_MACOS: &str = "No sandbox on macOS: the game can read and change all your files.";
 const UNTESTED_WINDOWS: &str = "Untested on Windows.";
 const UNTESTED_MACOS: &str = "Untested on macOS.";
-const UNTESTED_CARD: &str = "Untested on this graphics card.";
-const SANDBOX_OFF: &str = "The sandbox is off: the game can read and change all your files.";
+const UNTESTED_CARD: &str = "Untested card";
+const SANDBOX_OFF: &str = "Sandbox off: the game can read and change all your files.";
 /// Windows' check, blocking on a computer without Microsoft's runtime.
 const NO_RUNTIME: &str = "Microsoft's Visual C++ runtime is missing \
                           (MSVCP140.dll). Install the Microsoft Visual C++ 2015-2022 \
@@ -179,10 +179,9 @@ fn linux_has_no_line_of_a_system_without_the_sandbox() {
             opened.headless.resize(width, height);
             let words = opened.words();
             assert!(
-                !words
-                    .iter()
-                    .any(|word| word.contains("without a sandbox")
-                        || word.starts_with("Untested on ")),
+                !words.iter().any(|word| word.contains("No sandbox on")
+                    || word.contains("without a sandbox")
+                    || word.starts_with("Untested on ")),
                 "{state} at {width}x{height}: {words:?}"
             );
         }
@@ -214,8 +213,8 @@ fn linux_marks_an_untested_card_in_every_state() {
     assert!(!opened.words().iter().any(|word| word == UNTESTED_CARD));
 }
 
-/// Windows and macOS leave out the sandbox's switches, the Proton section, the Advanced
-/// section's sandbox switch, its red line and the extra folders; Linux keeps them.
+/// Windows and macOS leave out the sandbox's switches, the Proton tab, the Safety group's sandbox
+/// switch, its red line and the extra folders; Linux keeps them.
 #[test]
 fn windows_and_macos_leave_out_the_sandboxs_parts() {
     let opened = Opened::new(&on(Platform::Linux, screens::empty()), SIZES[0]);
@@ -234,23 +233,22 @@ fn windows_and_macos_leave_out_the_sandboxs_parts() {
                 has("Sound"),
                 has("Controller"),
                 has("Microphone"),
-                words.iter().any(|word| word == "THE GAME MAY USE"),
                 words.iter().any(|word| word == SANDBOX_OFF),
             ),
-            (kept, kept, kept, kept, kept),
+            (kept, kept, kept, kept),
             "{platform:?} on Play: {words:?}"
         );
 
-        let mut advanced = on(platform, screens::settings(Section::Advanced));
-        advanced.more.advanced.sandbox_off = false;
-        opened.display(&advanced);
+        let mut safety = on(platform, screens::settings(Section::Safety));
+        safety.more.advanced.sandbox_off = false;
+        opened.display(&safety);
         assert_eq!(
             (
                 names(&opened).iter().any(|name| name == "Proton"),
                 names(&opened).iter().any(|name| name == "Sandbox"),
             ),
             (kept, kept),
-            "{platform:?} on Advanced: {:?}",
+            "{platform:?} on Safety: {:?}",
             names(&opened)
         );
 
@@ -280,7 +278,7 @@ fn windows_and_macos_leave_out_the_sandboxs_parts() {
     }
 }
 
-/// Elevate stands beside the shader heap's advice while the screen offers it, says so to a
+/// The Fix button stands beside the shader heap's advice while the screen offers it, says so to a
 /// screen reader, and reports its press; it waits while the fix runs, and is gone without it.
 #[test]
 fn elevate_stands_beside_the_advice_it_fixes() {
@@ -293,8 +291,8 @@ fn elevate_stands_beside_the_advice_it_fixes() {
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
         opened.settle();
-        opened.assert_tidy_in_view(&format!("Elevate at {width}x{height}"));
-        let button = opened.control("Elevate");
+        opened.assert_tidy_in_view(&format!("Fix at {width}x{height}"));
+        let button = opened.control("Fix");
         assert!(button.enabled);
         let status = opened.text(HEAP_ADVICE);
         assert!(
@@ -303,15 +301,13 @@ fn elevate_stands_beside_the_advice_it_fixes() {
         );
     }
     opened.events();
-    opened
-        .headless
-        .click(opened.control("Elevate").edges.centre());
+    opened.headless.click(opened.control("Fix").edges.centre());
     assert_eq!(opened.events(), vec![Event::Elevate]);
 
     opened.display(&advised(Elevate::Running));
-    assert!(!opened.control("Elevate").enabled);
+    assert!(!opened.control("Fix").enabled);
     opened.display(&advised(Elevate::None));
-    assert!(opened.controls().iter().all(|node| node.name != "Elevate"));
+    assert!(opened.controls().iter().all(|node| node.name != "Fix"));
 }
 
 /// While a slot holds no path the line under Play asks for it, and the button of the advice that
@@ -330,7 +326,7 @@ fn elevate_is_away_with_its_advice_while_a_slot_is_empty() {
     let shown = |opened: &Opened| {
         (
             opened.words().iter().any(|text| text == HEAP_ADVICE),
-            opened.controls().iter().any(|node| node.name == "Elevate"),
+            opened.controls().iter().any(|node| node.name == "Fix"),
         )
     };
     let whole = advised(Elevate::Offered, folder(), exe());

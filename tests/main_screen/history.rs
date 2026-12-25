@@ -1,5 +1,5 @@
-//! Play's play-time strip: no run, one short run, a long total, and the length in front of the
-//! after-game line.
+//! Play's figures of how the game was played: no run, one short run, a long total, and the three
+//! figures after a game.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,10 +21,10 @@ fn save(opened: &Opened, name: &str, (width, height): (u16, u16)) {
     picture.write(&pictures().join(format!("{name}-{width}x{height}.ppm")));
 }
 
-/// PA1-g: the strip over the stars shows all play time and when the last run was played, or no
-/// play-time line before any run; under an hour it counts minutes; the after-game line begins
-/// with the run's length in the same form; with no play-time line nothing moves to fill its
-/// place; the strip stands as it was while a game runs, and leaves for a panel.
+/// PA1-g: Play's figures show the total play time and when the last run was played, and after a
+/// game the last game's average frames and video memory beside them; nothing shows before the
+/// first game, they leave for a panel and while a game runs, and the last-played time is in the
+/// time figure's tip.
 #[test]
 fn the_play_strip_shows_the_total_the_last_played_time_and_the_last_game() {
     let now = SystemTime::now();
@@ -35,85 +35,85 @@ fn the_play_strip_shows_the_total_the_last_played_time_and_the_last_game() {
         opened.settle();
         let what = format!("{width}x{height}");
 
-        // No run recorded: no play-time line.
+        // No run recorded: no figure at all.
         opened.display(&empty);
         save(&opened, "play-no-run", (width, height));
         assert!(
-            !opened
-                .words()
+            opened
+                .controls()
                 .iter()
-                .any(|word| word.starts_with("Play time:")),
-            "{what}: a play-time line before any run"
+                .all(|control| !control.name.starts_with("Time played:")),
+            "{what}: a play-time figure before any run"
         );
 
-        // One short run: under an hour, counted in minutes.
+        // One short run: under an hour, counted in minutes, with the last played time in its tip.
         let short = screens::short_run(now);
         opened.display(&short);
         save(&opened, "play-short-run", (width, height));
-        let short_line = opened.text("Play time: 42 min. Last played 2 hours ago.");
-        assert!(!short_line.is_cut, "{what}: {short_line:?}");
+        let time = opened.control("Time played: 42 min");
+        assert!(time.enabled, "{what}");
+        assert!(
+            time.description.contains("Last played 2 hours ago"),
+            "{what}: {}",
+            time.description
+        );
 
         // A long total and the last played time.
         let long = screens::long_total(now);
         opened.display(&long);
         save(&opened, "play-long-total", (width, height));
-        let long_line = opened.text("Play time: 14 h 22 min. Last played 2 days ago.");
-        assert!(!long_line.is_cut, "{what}: {long_line:?}");
+        let time = opened.control("Time played: 14 h 22 min");
+        assert!(
+            time.description.contains("Last played 2 days ago"),
+            "{what}: {}",
+            time.description
+        );
 
-        // After a game: the same strip, and the after-game line with its length in front.
+        // After a game: the three figures in a row, over the stars.
         let after = screens::after_game(now);
         opened.display(&after);
         save(&opened, "after-game", (width, height));
-        let after_line = opened.text(
-            "14 min. Last game: 87 FPS average, 52 FPS lowest, 9.4\u{a0}GB of video memory. \
-             Generated frames excluded.",
-        );
-        assert!(!after_line.is_cut, "{what}: {after_line:?}");
-        let play = opened
-            .text("Play time: 14 h 22 min. Last played 2 days ago.")
-            .edges;
-        let game = after_line.edges;
-        assert!(
-            play.bottom <= game.top && game.bottom <= opened.stars().edges.top,
-            "{what}: {play:?} and {game:?} over the stars"
-        );
+        let figures = [
+            opened.control("Time played: 14 h 22 min").edges,
+            opened.control("Last game: 87 FPS").edges,
+            opened.control("Video memory: 9.4\u{a0}GB").edges,
+        ];
+        let stars = opened.stars().edges;
+        let mut left = 0.0_f32;
+        for figure in figures {
+            assert!(
+                figure.left >= left && figure.bottom <= stars.top,
+                "{what}: {figure:?} beside {stars:?}"
+            );
+            left = figure.left;
+        }
         opened.assert_tidy_in_view(&format!("after-game {what}"));
 
-        // With no play-time line nothing moves to fill its place: the last game's line ends on
-        // the same bottom edge as with one, and the play-time line alone does too.
-        let only_game = Screen {
-            play_time: None,
-            ..after
-        };
-        opened.display(&only_game);
-        let game_alone = opened
-            .text(
-                "14 min. Last game: 87 FPS average, 52 FPS lowest, 9.4\u{a0}GB of video memory. \
-                 Generated frames excluded.",
-            )
-            .edges;
-        assert!(
-            (game_alone.bottom - game.bottom).abs() < 0.1,
-            "{what}: the game line moved from {game:?} to {game_alone:?}"
-        );
-        opened.display(&screens::long_total(now));
-        let line_alone = opened
-            .text("Play time: 14 h 22 min. Last played 2 days ago.")
-            .edges;
-        assert!(
-            (line_alone.bottom - play.bottom).abs() < 0.1,
-            "{what}: the play-time line moved from {play:?} to {line_alone:?}"
-        );
-
-        // While a game runs the line stands as it was.
+        // While a game runs the figures stand away; with only a time played, one figure stands.
         let running = Screen {
             stage: screens::running().stage,
-            ..screens::short_run(now)
+            ..after
         };
         opened.display(&running);
-        opened.text("Play time: 42 min. Last played 2 hours ago.");
+        assert!(
+            !opened
+                .words()
+                .iter()
+                .any(|word| word == "14 h 22 min" || word == "87 FPS"),
+            "{what}: figures over a running game: {:?}",
+            opened.words()
+        );
+        opened.display(&screens::long_total(now));
+        opened.control("Time played: 14 h 22 min");
+        assert!(
+            opened
+                .controls()
+                .iter()
+                .all(|control| !control.name.starts_with("Last game:")),
+            "{what}: a last-game figure with no last game"
+        );
     }
-    // Over a panel the strip is hidden whole.
+    // Over a panel the figures are hidden whole.
     let after = screens::after_game(now);
     for panel in [screens::getting(), screens::crash()] {
         let panel = Screen {
@@ -126,7 +126,7 @@ fn the_play_strip_shows_the_total_the_last_played_time_and_the_last_game() {
             !opened
                 .words()
                 .iter()
-                .any(|word| word.starts_with("Play time:") || word.starts_with("14 min. Last")),
+                .any(|word| word == "14 h 22 min" || word == "87 FPS"),
             "beside a panel: {:?}",
             opened.words()
         );

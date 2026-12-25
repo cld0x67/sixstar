@@ -28,76 +28,46 @@ fn pictures() -> PathBuf {
     dir
 }
 
+/// The Graphics tab's preset title row: from the top of its 36 px band down to the pink line
+/// under it, spanning the tab's part of the window.
 fn card_edges(opened: &Opened) -> Edges {
-    tree::painted(&opened.window)
+    let line = painted(&opened.window)
         .into_iter()
-        .filter(|shape| {
-            shape.contains(opened.text("PRESET").edges)
-                && shape.contains(opened.control("Back to recommended").edges)
+        .find(|shape| {
+            let height = shape.bottom - shape.top;
+            (1.5..=2.5).contains(&height) && shape.right - shape.left > 300.0 && shape.top < 200.0
         })
-        .min_by(|one, other| (one.bottom - one.top).total_cmp(&(other.bottom - other.top)))
-        .expect("the card")
-}
-
-/// The edges of each action row, in the order the test names them.
-fn action_rows(opened: &Opened, names: &[&[&str]]) -> Vec<Vec<Edges>> {
-    names
-        .iter()
-        .map(|row| {
-            row.iter()
-                .map(|name| opened.control(name).edges)
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
-/// Every boxed action is 24 px high, its rows end on one right edge, and the gap between
-/// neighbours along and between rows is one value, at least 8 px.
-fn assert_actions_lay_out(what: &str, rows: &[Vec<Edges>]) {
-    for row in rows {
-        for button in row {
-            let height = button.bottom - button.top;
-            assert!(
-                (height - 24.0).abs() < 0.75,
-                "{what}: an action is {height} px high"
-            );
-        }
+        .expect("the pink line under the preset title");
+    Edges {
+        left: line.left,
+        top: line.top - 34.0,
+        right: line.right,
+        bottom: line.bottom,
     }
-    let ends: Vec<f32> = rows
+}
+
+/// Every glyph button of the title row is 32 px square, its top at the row's, and none covers
+/// another.
+fn assert_title_buttons(what: &str, opened: &Opened, names: &[&str]) {
+    let buttons: Vec<(String, Edges)> = names
         .iter()
-        .map(|row| row.last().expect("an action in the row").right)
+        .map(|name| ((*name).to_owned(), opened.control(name).edges))
         .collect();
-    assert!(
-        ends.iter().all(|end| (end - ends[0]).abs() < 0.75),
-        "{what}: the rows end at {ends:?}"
-    );
-    let mut gaps = Vec::new();
-    for row in rows {
-        for pair in row.windows(2) {
-            gaps.push(pair[1].left - pair[0].right);
-        }
-    }
-    for pair in rows.windows(2) {
-        gaps.push(pair[1][0].top - pair[0][0].bottom);
-    }
-    let gap = gaps[0];
-    assert!(gap >= 8.0, "{what}: a gap between neighbours is {gap} px");
-    for other in &gaps {
+    for (name, button) in &buttons {
         assert!(
-            (*other - gap).abs() < 0.75,
-            "{what}: a gap of {other} px beside one of {gap} px"
+            ((button.right - button.left) - 32.0).abs() < 0.75
+                && ((button.bottom - button.top) - 32.0).abs() < 0.75,
+            "{what}: {name} at {button:?} is not 32 square"
         );
     }
-}
-
-/// The air above the first action row and below the last is the same.
-fn assert_action_air(what: &str, card: Edges, rows: &[Vec<Edges>]) {
-    let above = rows[0][0].top - card.top;
-    let below = card.bottom - rows[rows.len() - 1].last().expect("an action").bottom;
-    assert!(
-        (above - below).abs() < 0.75,
-        "{what}: {above} px above the first action row and {below} px below the last"
-    );
+    for pair in buttons.windows(2) {
+        assert!(
+            !pair[0].1.overlaps(pair[1].1),
+            "{what}: {} and {} overlap",
+            pair[0].0,
+            pair[1].0
+        );
+    }
 }
 
 fn own_screen() -> Screen {
@@ -145,14 +115,15 @@ fn two_changes() -> Vec<ChangedOption> {
     ]
 }
 
-/// W8-f, W9-a, W9-b: the card on the right offers the listed actions, stays under 112 px high,
-/// and each action reports its event.
+/// W8-f, W9-a, W9-b: the preset title row offers the listed glyph actions, each reports its
+/// event, and a locked page turns them off.
 #[test]
 fn the_card_offers_listed_actions_and_stays_low() {
-    const ROWS: &[&[&str]] = &[
-        &["Save as preset"],
-        &["Back to recommended"],
-        &["Import settings", "Export settings"],
+    const BUTTONS: [&str; 4] = [
+        "Save as new preset",
+        "Import settings",
+        "Export settings",
+        "Reset to recommended",
     ];
     let screen = screens::settings(Section::Graphics);
     let opened = Opened::new(&screen, SIZES[0]);
@@ -163,7 +134,20 @@ fn the_card_offers_listed_actions_and_stays_low() {
         opened.headless.point_at((1.0, 1.0));
         opened.clear_focus();
         opened.settle();
-        assert_actions_lay_out(&what, &action_rows(&opened, ROWS));
+        assert_title_buttons(&what, &opened, &BUTTONS);
+        let title = card_edges(&opened);
+        let preset = opened.text("Very High").edges;
+        assert!(
+            title.contains(preset),
+            "{what}: {preset:?} outside the title {title:?}"
+        );
+        for name in BUTTONS {
+            let button = opened.control(name).edges;
+            assert!(
+                title.contains(button),
+                "{what}: {name} at {button:?} outside the title {title:?}"
+            );
+        }
         opened
             .headless
             .picture(width, height)
@@ -173,18 +157,13 @@ fn the_card_offers_listed_actions_and_stays_low() {
             .iter()
             .map(|control| control.name.clone())
             .collect();
-        for wanted in [
-            "Save as preset",
-            "Back to recommended",
-            "Import settings",
-            "Export settings",
-        ] {
+        for wanted in BUTTONS {
             assert!(
                 names.iter().any(|name| name == wanted),
                 "{what}: no {wanted} in {names:?}"
             );
         }
-        for absent in ["Update preset", "Rename preset", "Delete preset"] {
+        for absent in ["Save to this preset", "Rename preset", "Delete preset"] {
             assert!(
                 !names.iter().any(|name| name == absent),
                 "{what}: {absent} on a listed preset"
@@ -195,49 +174,33 @@ fn the_card_offers_listed_actions_and_stays_low() {
     opened.headless.resize(SIZES[0].0, SIZES[0].1);
     opened.display(&screen);
     opened.settle();
-    let card = card_edges(&opened);
-    let height = card.bottom - card.top;
-    assert!(height <= 112.0, "the card is {height} px high");
-    assert_action_air("listed card", card, &action_rows(&opened, ROWS));
-
     for (name, event) in [
-        ("Save as preset", Event::OpenSavePreset),
-        ("Back to recommended", Event::Recommended(Section::Graphics)),
+        ("Save as new preset", Event::OpenSavePreset),
         ("Import settings", Event::Import),
         ("Export settings", Event::Export),
+        (
+            "Reset to recommended",
+            Event::Recommended(Section::Graphics),
+        ),
     ] {
         opened.events();
         opened.headless.click(opened.control(name).edges.centre());
         assert_eq!(opened.events(), [event], "{name}");
     }
 
-    // A settings file that cannot be opened now turns the card's actions off.
+    // A settings file that cannot be opened now turns the title's actions off.
     let mut locked = screens::settings(Section::Graphics);
     locked.more.graphics.locked = true;
     opened.display(&locked);
-    for name in [
-        "Save as preset",
-        "Back to recommended",
-        "Import settings",
-        "Export settings",
-    ] {
+    for name in BUTTONS {
         assert!(!opened.control(name).enabled, "{name}");
     }
 }
 
-/// W8-c, W8-f: an own preset offers UPDATE only with single changes open, RENAME and DELETE; each
-/// acts, and DELETE asks once with the safe answer focused.
+/// W8-c, W8-f: an own preset offers Save to this preset only with single changes open, and offers
+/// Rename and Delete; each acts, and Delete asks once with the safe answer focused.
 #[test]
 fn an_own_preset_offers_its_actions_and_delete_asks_first() {
-    const ROWS: &[&[&str]] = &[
-        &[
-            "Save as preset",
-            "Update preset",
-            "Rename preset",
-            "Delete preset",
-        ],
-        &["Back to recommended", "Import settings", "Export settings"],
-    ];
     let screen = own_screen();
     let opened = Opened::new(&screen, SIZES[0]);
     for (width, height) in SIZES {
@@ -247,28 +210,36 @@ fn an_own_preset_offers_its_actions_and_delete_asks_first() {
         opened.headless.point_at((1.0, 1.0));
         opened.clear_focus();
         opened.settle();
-        assert_actions_lay_out(&what, &action_rows(&opened, ROWS));
-        opened
-            .headless
-            .picture(width, height)
-            .write(&pictures().join(format!("graphics-card-own-{what}.ppm")));
+        let wanted = [
+            "Save as new preset",
+            "Save to this preset",
+            "Rename preset",
+            "Delete preset",
+            "Import settings",
+            "Export settings",
+            "Reset to recommended",
+        ];
+        assert_title_buttons(&what, &opened, &wanted);
         let names: Vec<String> = opened
             .controls()
             .iter()
             .map(|control| control.name.clone())
             .collect();
-        for wanted in [
-            "Save as preset",
-            "Update preset",
-            "Rename preset",
-            "Delete preset",
-            "Back to recommended",
-            "Import settings",
-            "Export settings",
-        ] {
+        for name in wanted {
             assert!(
-                names.iter().any(|name| name == wanted),
-                "{what}: no {wanted} in {names:?}"
+                names.iter().any(|known| known == name),
+                "{what}: no {name} in {names:?}"
+            );
+        }
+        opened
+            .headless
+            .picture(width, height)
+            .write(&pictures().join(format!("graphics-card-own-{what}.ppm")));
+        let title = card_edges(&opened);
+        for name in wanted {
+            assert!(
+                title.contains(opened.control(name).edges),
+                "{what}: {name} outside the title {title:?}"
             );
         }
         opened.assert_tidy_in_view(&format!("own card at {what}"));
@@ -276,22 +247,17 @@ fn an_own_preset_offers_its_actions_and_delete_asks_first() {
     opened.headless.resize(SIZES[0].0, SIZES[0].1);
     opened.display(&screen);
     opened.settle();
-    let card = card_edges(&opened);
-    let height = card.bottom - card.top;
-    assert!(height <= 100.0, "the own preset's card is {height} px high");
-    assert_action_air("own card", card, &action_rows(&opened, ROWS));
-
     opened.events();
     opened
         .headless
-        .click(opened.control("Update preset").edges.centre());
+        .click(opened.control("Save to this preset").edges.centre());
     assert_eq!(opened.events(), [Event::UpdatePreset]);
     opened
         .headless
         .click(opened.control("Rename preset").edges.centre());
     assert_eq!(opened.events(), [Event::OpenRenamePreset]);
 
-    // Without single changes, UPDATE is not offered at all.
+    // Without single changes, Save to this preset is not offered at all.
     let mut unchanged = screen.clone();
     unchanged.more.graphics.has_changes = false;
     opened.display(&unchanged);
@@ -299,8 +265,8 @@ fn an_own_preset_offers_its_actions_and_delete_asks_first() {
         opened
             .controls()
             .iter()
-            .all(|control| control.name != "Update preset"),
-        "UPDATE with no single changes"
+            .all(|control| control.name != "Save to this preset"),
+        "Save to this preset with no single changes"
     );
     opened.assert_tidy_in_view("own card without single changes");
 
@@ -365,8 +331,8 @@ fn the_save_form_focuses_its_field_and_saves() {
     let opened = with_form(GraphicsForm::Save { refused: None });
     assert_eq!(opened.focused().as_deref(), Some("Preset name"));
     assert!(
-        !opened.words().iter().any(|word| word == "PRESET"),
-        "the card is hidden: {:?}",
+        !opened.words().iter().any(|word| word == "Very High"),
+        "the preset title is hidden: {:?}",
         opened.words()
     );
     for (width, height) in SIZES {
@@ -436,21 +402,17 @@ fn a_refused_preset_name_stays_in_its_field_with_the_reason_beside_it() {
             problem.edges.top >= field.bottom && problem.edges.top - field.bottom < 24.0,
             "{what}: {problem:?} not beside {field:?}"
         );
-        // The field and its refusal stand inside the card's padding, as its other contents do.
-        let card = tree::painted(&opened.window)
-            .into_iter()
-            .filter(|shape| shape.contains(problem.edges))
-            .min_by(|one, other| (one.right - one.left).total_cmp(&(other.right - other.left)))
-            .expect("the card behind the form");
+        // The field and its refusal stand inside the title row's width, at its left edge.
+        let title = card_edges(&opened);
         assert!(
-            (problem.edges.left - card.left - 14.0).abs() < 0.75,
-            "{what}: the refusal at {:?} is not 14 px inside the card at {:?}",
+            (problem.edges.left - title.left).abs() < 0.75,
+            "{what}: the refusal at {:?} against the title at {:?}",
             problem.edges,
-            card
+            title
         );
         assert!(
-            (field.left - card.left - 22.0).abs() < 0.75,
-            "{what}: the field at {field:?} is not 14 px inside the card at {card:?} and its inset"
+            (field.left - title.left).abs() < 0.75 && field.right <= title.right,
+            "{what}: the field at {field:?} against the title at {title:?}"
         );
         opened
             .headless
@@ -663,7 +625,7 @@ fn own_preset_rows_and_an_unusable_setting_show_on_the_page() {
     let stretch = option("Stretch to the window");
     assert_eq!(stretch.value, "1");
     assert_eq!(stretch.source, Some(Source::Own));
-    assert_eq!(stretch.line, "Set by your preset - next start");
+    assert!(stretch.tip.contains("From your preset"), "{}", stretch.tip);
     let gamma = option("Gamma");
     assert_eq!(
         gamma.problem.as_deref(),
@@ -699,12 +661,16 @@ fn own_preset_rows_and_an_unusable_setting_show_on_the_page() {
         .expect("the stretch row");
     assert_eq!(stretch.value, "0");
     assert_eq!(stretch.source, Some(Source::Person));
-    assert_eq!(stretch.line, "Set by you - preset 1 - next start");
+    assert!(
+        stretch.tip.contains("Changed by you") && stretch.tip.contains("Preset: 1"),
+        "{}",
+        stretch.tip
+    );
 }
 
-/// W8-a, W8-f: Play's picker lists SixStar's presets then the person's own, marks each own one,
-/// keeps twelve dots inside the picker, cuts a 64-character name with an ellipsis and reaches
-/// every preset by its arrows.
+/// W8-a, W8-f: Play's picker lists SixStar's presets then the person's own, marks each own one
+/// with its glyph, keeps twelve dots inside the picker, cuts a 64-character name in its middle
+/// and reaches every preset by its arrows.
 #[test]
 fn the_play_picker_marks_own_presets_and_holds_twelve() {
     let long = "A preset name that is exactly sixty-four characters long right!!";
@@ -727,6 +693,14 @@ fn the_play_picker_marks_own_presets_and_holds_twelve() {
         ..screens::found()
     };
     let opened = Opened::new(&screen, SIZES[0]);
+    let own_mark = |opened: &Opened| -> Edges {
+        opened
+            .nodes()
+            .into_iter()
+            .find(|node| node.role == AccessibleRole::Image && node.name == "Your preset")
+            .unwrap_or_else(|| panic!("no own preset mark"))
+            .edges
+    };
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
@@ -734,8 +708,7 @@ fn the_play_picker_marks_own_presets_and_holds_twelve() {
         opened.headless.point_at((1.0, 1.0));
         opened.clear_focus();
         opened.settle();
-        opened.text("Mine 1 *");
-        opened.text("YOURS");
+        opened.text("Mine 1");
         let picker = opened
             .controls()
             .into_iter()
@@ -743,7 +716,7 @@ fn the_play_picker_marks_own_presets_and_holds_twelve() {
             .expect("the previous arrow")
             .edges;
         let next = opened.control("Next preset").edges;
-        let mark = opened.text("YOURS").edges;
+        let mark = own_mark(&opened);
         assert!(
             picker.right <= mark.left && mark.right <= next.left,
             "{what}: {mark:?} between arrows {picker:?} and {next:?}"
@@ -774,7 +747,7 @@ fn the_play_picker_marks_own_presets_and_holds_twelve() {
             .into_iter()
             .find(|control| control.name == "Mine 1")
             .expect("the own dot");
-        assert_eq!(own_dot.description, "Your preset", "{what}");
+        assert_eq!(own_dot.checked, Some(true), "{what}");
         opened
             .headless
             .picture(width, height)
@@ -815,15 +788,14 @@ fn the_play_picker_marks_own_presets_and_holds_twelve() {
         assert_eq!(opened.events(), [Event::PickProfile(index)], "dot {index}");
     }
 
-    // A 64-character own name is shortened in its middle inside the room between the arrows and
-    // the mark, keeping its end whole.
+    // A 64-character own name is shortened in its middle between the arrows and its mark,
+    // keeping its end whole.
     screen.picture.profiles = vec!["Very Low".into(), long.into()];
     screen.picture.own = vec![false, true];
     screen.picture.chosen = 1;
     opened.display(&screen);
-    let shown = format!("{long} *");
-    let split = shown.len() - 12;
-    let (head, tail) = shown.split_at(split);
+    let split = long.len() - 12;
+    let (head, tail) = long.split_at(split);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
@@ -841,23 +813,22 @@ fn the_play_picker_marks_own_presets_and_holds_twelve() {
             !last.is_cut && !last.is_clipped,
             "{what}: the 64-character name's end is not whole: {last:?}"
         );
-        let mark = opened.text("YOURS").edges;
+        let mark = own_mark(&opened);
         let previous = opened.control("Previous preset").edges;
         let next = opened.control("Next preset").edges;
         assert!(
-            first.edges.left >= previous.right
-                && last.edges.right <= mark.left + 0.5
-                && mark.right <= next.left + 0.5,
+            previous.right <= mark.left + 0.5
+                && mark.right <= first.edges.left + 0.5
+                && last.edges.right <= next.left + 0.5,
             "{what}: {first:?} and {last:?}, mark {mark:?}, arrows {previous:?} {next:?}"
         );
         opened.assert_tidy_in_view_cutting(&format!("long own name at {what}"), |text| {
             text.text == head || text.text == tail
         });
-        // The whole name, mark included, shows while the pointer is on the name.
+        // The whole name shows while the pointer is on the name.
         opened.headless.point_at(first.edges.centre());
         opened.settle();
-        let whole_name = format!("{long}\u{a0}*");
-        let whole = opened.text(&whole_name);
+        let whole = opened.text(long);
         assert!(
             !whole.is_cut && !whole.is_clipped,
             "{what}: hover: {whole:?}"
@@ -867,14 +838,13 @@ fn the_play_picker_marks_own_presets_and_holds_twelve() {
     }
 }
 
-/// F5: a long own preset's name on the Graphics card is shortened in its middle and reads whole
-/// under the card while the pointer is on the name and while the keyboard is on the card's actions.
+/// F5: a long own preset's name on the Graphics title is shortened in its middle and reads whole
+/// in a tip under the title while the pointer is on the name and the keyboard is on an arrow.
 #[test]
 fn a_long_own_preset_name_on_the_card_shortens_in_the_middle_and_reads_whole() {
     let long = "A preset name that is exactly sixty-four characters long right!!";
-    let shown = format!("{long} *");
-    let split = shown.len() - 12;
-    let (head, tail) = shown.split_at(split);
+    let split = long.len() - 12;
+    let (head, tail) = long.split_at(split);
     let mut screen = screens::settings(Section::Graphics);
     screen.more.graphics.own = Some(long.into());
     screen.picture.profiles.push(long.into());
@@ -906,63 +876,45 @@ fn a_long_own_preset_name_on_the_card_shortens_in_the_middle_and_reads_whole() {
             "{what}: {first:?} and {last:?} inside the card {card:?}"
         );
         assert!(
-            !opened.words().iter().any(|word| word == &shown),
+            !opened.words().iter().any(|word| word == long),
             "{what}: the whole name shows at rest"
         );
         opened.assert_tidy_in_view_cutting(&format!("card long name at {what}"), |text| {
             text.text == head || text.text == tail
         });
 
-        // The pointer on the name shows the whole name under the card, the trailing ` *` kept with
-        // the last word.
+        // The pointer on the name shows the whole name in a tip under the title, inside the window.
         opened.headless.point_at(first.edges.centre());
         opened.settle();
-        let whole_name = format!("{long}\u{a0}*");
-        let whole = opened.text(&whole_name);
+        let whole = opened.text(long);
         assert!(
             !whole.is_cut && !whole.is_clipped,
             "{what}: hover: {whole:?}"
         );
-        let box_edges = painted(&opened.window)
-            .into_iter()
-            .filter(|shape| shape.contains(whole.edges))
-            .min_by(|one, other| {
-                let area = |edges: Edges| (edges.right - edges.left) * (edges.bottom - edges.top);
-                area(*one).total_cmp(&area(*other))
-            })
-            .expect("the box around the whole name");
         assert!(
-            box_edges.top >= card.bottom && box_edges.bottom <= f32::from(height),
-            "{what}: hover: {box_edges:?} under the card {card:?}"
+            whole.edges.top >= card.bottom - 0.5
+                && whole.edges.bottom <= f32::from(height)
+                && whole.edges.left >= 0.0
+                && whole.edges.right <= f32::from(width),
+            "{what}: hover: {whole:?} against the card {card:?}"
         );
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
         assert!(
-            !opened.words().iter().any(|word| word == &whole_name),
+            !opened.words().iter().any(|word| word == long),
             "{what}: the whole name stayed after the pointer left"
         );
 
-        // The keyboard on one of the card's actions shows the whole name under the card too.
+        // The keyboard on an arrow shows the whole name too.
         opened.clear_focus();
-        opened.tab_to("Rename preset");
+        opened.tab_to("Next preset");
         opened.settle();
-        let whole = opened.text(&whole_name);
+        let whole = opened.text(long);
         assert!(
             !whole.is_cut && !whole.is_clipped,
             "{what}: focus: {whole:?}"
         );
-        let box_edges = painted(&opened.window)
-            .into_iter()
-            .filter(|shape| shape.contains(whole.edges))
-            .min_by(|one, other| {
-                let area = |edges: Edges| (edges.right - edges.left) * (edges.bottom - edges.top);
-                area(*one).total_cmp(&area(*other))
-            })
-            .expect("the box around the whole name");
-        assert!(
-            box_edges.top >= card.bottom && box_edges.bottom <= f32::from(height),
-            "{what}: focus: {box_edges:?} under the card {card:?}"
-        );
+        opened.headless.press(Key::Escape);
         opened.clear_focus();
         opened.settle();
     }
@@ -1221,7 +1173,7 @@ fn the_changed_question_leaves_a_crash_panel_in_front() {
     let mut crashed = changed_screen(two_changes());
     crashed.stage = Stage::Crashed(vec!["00:14:41 game   stopped, exit 1".into()]);
     let opened = Opened::new(&crashed, SIZES[0]);
-    opened.text("THE GAME STOPPED");
+    opened.text("The game crashed");
     opened.control("Open full log");
     assert!(
         !asks_about_changes(&opened),

@@ -14,8 +14,7 @@ use crate::common::screens::{self, SIZES};
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
-const G0: &str = "A 2.8\u{a0}GB download and shader compilation (10-30min) are required on first \
-                  launch.";
+const G0: &str = "The first start takes 10 to 30 minutes.";
 const B12: &str = "Your desktop can't restrict the game's window, so the game can read the \
                    clipboard or record the screen.";
 const R21: &str = "Can't give the game the network in this version yet.";
@@ -36,8 +35,8 @@ fn getting() -> Screen {
     };
     Screen {
         stage: Stage::Getting(Getting {
-            about: Some(G0.to_owned()),
-            eta: Some("~12 min left.".to_owned()),
+            share: 412,
+            left: Some("~12 min to download, then 10 to 30 min for shaders.".to_owned()),
             steps: vec![
                 step(
                     "larp v1.3.1",
@@ -63,6 +62,7 @@ fn running(phase: Phase, lines: &[&str]) -> Screen {
     Screen {
         stage: Stage::Running(Running {
             phase,
+            since: None,
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
         }),
         ..screens::found()
@@ -75,7 +75,13 @@ fn states() -> [(&'static str, Screen, Screen); 4] {
         ("getting-41", getting(), screens::getting()),
         (
             "shaders",
-            running(Phase::Shaders(41), &[]),
+            running(
+                Phase::Shaders {
+                    left: 59,
+                    all: Some(100),
+                },
+                &[],
+            ),
             screens::running(),
         ),
         (
@@ -159,41 +165,97 @@ fn every_text_of_play_stands_out_from_what_is_behind_it() {
     }
 }
 
-/// The lines under Play say the status, then each sentence that holds, one under the other.
+/// The bar names the phase and its progress, and the lines under it say each sentence that
+/// holds, one under the other; a finished game says nothing.
 #[test]
 fn the_line_under_play_follows_the_start_and_names_what_holds_under_it() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
-    for (stage, expected) in [
-        (Phase::Starting, "Starting the game!"),
-        (Phase::Shaders(41), "Compiling shaders: 41%."),
-        (Phase::Playing, "The game is running!"),
-        (Phase::Stopping, "Stopping the game."),
+    for (stage, words_expected, images) in [
+        (Phase::Starting, vec!["Stop"], vec!["Starting the game"]),
+        (
+            Phase::Shaders {
+                left: 59,
+                all: Some(100),
+            },
+            vec!["Compiling shaders", "41%", "41 of 100 shaders"],
+            vec![],
+        ),
+        (Phase::Playing, vec!["Stop"], vec![]),
+        (Phase::Stopping, vec!["Stopping"], vec!["Stopping the game"]),
     ] {
         opened.display(&running(stage, &[B12, R21]));
         let words = opened.words();
         assert!(
-            words.contains(&format!("{expected}\n{B12}\n{R21}")),
+            words.contains(&format!("{B12}\n{R21}")),
             "{stage:?}: {words:?}"
         );
+        for wanted in words_expected {
+            assert!(
+                words.iter().any(|word| word == wanted),
+                "{stage:?}: no {wanted}: {words:?}"
+            );
+        }
+        let shown_images: Vec<String> = opened
+            .nodes()
+            .into_iter()
+            .filter(|node| node.role == AccessibleRole::Image)
+            .map(|node| node.name)
+            .collect();
+        for wanted in images {
+            assert!(
+                shown_images.iter().any(|name| name.as_str() == wanted),
+                "{stage:?}: no {wanted}: {shown_images:?}"
+            );
+        }
     }
-    for (stage, expected) in [
-        (Stage::Stopped, "The game was stopped."),
-        (Stage::Closed, "The game closed normally."),
-    ] {
+    // The first start's shader work counts larp's own total and says how long it takes.
+    opened.display(&running(
+        Phase::Shaders {
+            left: 54_173,
+            all: None,
+        },
+        &[G0],
+    ));
+    let words = opened.words();
+    assert!(
+        words.iter().any(|word| word == "Compiling shaders"),
+        "{words:?}"
+    );
+    assert!(
+        words.iter().any(|word| word == "54,173 shaders left"),
+        "{words:?}"
+    );
+    assert!(words.contains(&G0.to_owned()), "{words:?}");
+
+    for stage in [Stage::Stopped, Stage::Closed] {
         opened.display(&Screen {
-            stage: stage.clone(),
+            stage,
             ..screens::found()
         });
-        assert!(opened.words().contains(&expected.to_owned()), "{stage:?}");
+        assert!(opened.control("Play").enabled);
+        assert!(
+            !opened
+                .words()
+                .iter()
+                .any(|word| word.contains("The game was stopped")
+                    || word.contains("The game closed normally")),
+            "a sentence for a finished game"
+        );
     }
     opened.display(&getting());
     let words = opened.words();
-    assert!(words.contains(&G0.to_owned()), "{words:?}");
-    assert!(words.contains(&"~12 min left.".to_owned()), "{words:?}");
-    assert!(
-        words.contains(&"Getting larp v1.3.1: 41%.".to_owned()),
-        "{words:?}"
-    );
+    for wanted in [
+        "Getting ready",
+        "41%",
+        "larp v1.3.1",
+        "53 of 129\u{a0}MB",
+        "~12 min to download, then 10 to 30 min for shaders.",
+    ] {
+        assert!(
+            words.iter().any(|word| word == wanted),
+            "no {wanted}: {words:?}"
+        );
+    }
 }
 
 /// G3 and G3-list: a download waiting to retry says so and keeps what it has.
@@ -211,13 +273,11 @@ fn a_download_waiting_to_retry_says_so() {
     });
     let words = opened.words();
     assert!(
-        words.contains(
-            &"Connection lost. Retrying, keeping the 1.1\u{a0}GB already downloaded.".to_owned()
-        ),
+        words.contains(&"Proton GE-Proton11-17".to_owned()),
         "{words:?}"
     );
     assert!(
-        words.contains(&"Waiting for the connection".to_owned()),
+        words.contains(&"Connection lost. Retrying.".to_owned()),
         "{words:?}"
     );
     opened.assert_tidy("reconnecting");
@@ -227,7 +287,16 @@ fn a_download_waiting_to_retry_says_so() {
 /// a Stop that is under way reports nothing, and a screen reader finds each with its role.
 #[test]
 fn play_controls_answer_the_pointer_and_the_keyboard() {
-    let opened = Opened::new(&running(Phase::Shaders(41), &[]), SIZES[0]);
+    let opened = Opened::new(
+        &running(
+            Phase::Shaders {
+                left: 59,
+                all: None,
+            },
+            &[],
+        ),
+        SIZES[0],
+    );
     let stop = opened.control("Stop");
     assert_eq!((stop.role, stop.enabled), (AccessibleRole::Button, true));
     opened.headless.click(stop.edges.centre());
@@ -237,10 +306,11 @@ fn play_controls_answer_the_pointer_and_the_keyboard() {
     assert_eq!(opened.events(), [Event::Stop]);
 
     opened.display(&running(Phase::Stopping, &[B12]));
-    let stop = opened.control("Stop");
-    assert!(!stop.enabled);
-    opened.headless.click(stop.edges.centre());
-    opened.invoke("Stop");
+    let stopping = opened.control("Stopping");
+    assert!(!stopping.enabled);
+    opened.headless.click(stopping.edges.centre());
+    opened.invoke("Stopping");
+    assert!(opened.controls().iter().all(|node| node.name != "Stop"));
     assert_eq!(opened.events(), []);
 
     opened.display(&getting());
@@ -323,7 +393,7 @@ fn closing_without_a_game_closes_at_once() {
 #[test]
 fn the_tools_on_the_proton_page_are_off_with_why_and_say_what_a_reset_kept() {
     const WHY: &str =
-        "Proton didn't start. Open Logs to see why, or pick a different Proton in More settings.";
+        "Proton didn't start. Open Logs to see why, or pick a different Proton in Settings.";
     let mut screen = screens::settings(sixstar::ui::Section::Proton);
     screen.more.proton.unavailable = Some("Choose the game exe.".to_owned());
     let opened = Opened::new(&screen, SIZES[0]);

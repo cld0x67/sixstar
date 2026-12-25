@@ -245,7 +245,7 @@ fn tab_reaches_each_listed_path_after_its_slot_and_enter_takes_it() {
     let opened = Opened::new(&Screen::default(), SIZES[0]);
     for (step, slot, which) in [
         ("several", "Change game folder", Which::Folder),
-        ("several-exes", "Choose exe", Which::Exe),
+        ("several-exes", "Choose game exe", Which::Exe),
     ] {
         let (_, screen) = steps
             .iter()
@@ -309,7 +309,7 @@ fn long_list(which: Which, count: usize) -> (Screen, &'static str) {
                 },
                 ..Screen::default()
             },
-            "Choose exe",
+            "Choose game exe",
         ),
     }
 }
@@ -321,9 +321,9 @@ fn resizing_with_matches_keeps_the_hint_clear_of_the_chooser() {
     opened.display(&screen);
     for (width, height) in [SIZES[1], SIZES[0], SIZES[1]] {
         let picture = opened.headless.picture(width, height);
-        let field = opened.control("Choose exe").edges;
+        let field = opened.control("Choose game exe").edges;
         let (_, list) = row_and_box(&opened, &listed(Which::Folder, 0));
-        assert!(list.bottom <= opened.text("Game exe").edges.top);
+        assert!(list.bottom <= field.top);
         let texts = opened.texts();
         let hint = texts
             .iter()
@@ -458,7 +458,7 @@ fn a_long_list_shows_a_bar_and_scrolls_by_wheel_and_drag() {
     let opened = Opened::new(&Screen::default(), SIZES[0]);
     for which in [Which::Folder, Which::Exe] {
         // Rows each size shows, and the share of five rows that is in view.
-        for ((width, height), (shown, share)) in SIZES.into_iter().zip([(3, 0.6), (2, 0.4)]) {
+        for ((width, height), (shown, share)) in SIZES.into_iter().zip([(4, 0.8), (3, 0.6)]) {
             let what = format!("{} list at {width}x{height}", slot_name(which));
 
             // A list that fits shows every row and no bar.
@@ -584,7 +584,7 @@ fn a_list_scrolled_away_from_the_keyboard_leaves_it_on_a_row_in_view() {
     for which in [Which::Folder, Which::Exe] {
         // The first row all in view once five rows are scrolled to their end, and a row that a
         // short turn of the wheel leaves in view.
-        for (size, (first, stays)) in SIZES.into_iter().zip([(2, 2), (3, 1)]) {
+        for (size, (first, stays)) in SIZES.into_iter().zip([(1, 1), (2, 1)]) {
             let (slot, (width, height)) = (slot_name(which), size);
             for how in [Scroll::Wheel, Scroll::DragRows, Scroll::DragBar] {
                 let what = format!("{slot} list at {width}x{height}, {how:?}");
@@ -628,15 +628,15 @@ fn a_list_scrolled_away_from_the_keyboard_leaves_it_on_a_row_in_view() {
 fn a_lower_window_leaves_the_keyboard_on_a_row_in_view() {
     let opened = Opened::new(&Screen::default(), SIZES[0]);
     for which in [Which::Folder, Which::Exe] {
-        // Three rows fit at 680 high and two at 560.
+        // Four rows fit at 680 high and three at 560.
         for (from, to) in [
             ((1000, 680), (1000, 560)),
             ((760, 680), (760, 560)),
             (SIZES[0], SIZES[1]),
         ] {
-            // The third row leaves the box and the keyboard goes to the last row in it; the
+            // The fourth row leaves the box and the keyboard goes to the last row in it; the
             // second stays in the box and keeps the keyboard.
-            for (row, wanted) in [(2, 1), (1, 1)] {
+            for (row, wanted) in [(3, 2), (1, 1)] {
                 let what = format!(
                     "{} list, row {row}, {}x{} to {}x{}",
                     slot_name(which),

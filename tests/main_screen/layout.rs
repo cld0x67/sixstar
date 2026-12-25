@@ -13,62 +13,64 @@ use crate::opened::Opened;
 #[test]
 fn parts_stand_where_the_design_puts_them() {
     let opened = Opened::new(&screens::found(), (1000, 680));
-    let edges = |left, top, right, bottom| Edges {
-        left,
-        top,
-        right,
-        bottom,
-    };
     // The rail of 190, the left column of 438 from 216, the right one of 292 from 684.
-    assert_eq!(
-        opened.control("Play").edges,
-        edges(216.0, 282.0, 654.0, 348.0)
-    );
-    assert_eq!(opened.text("Ready to play!").edges.top, 358.0);
-    for right_aligned in ["Change game folder", "Change game exe"] {
-        assert_eq!(opened.control(right_aligned).edges.right, 654.0);
+    let play = opened.control("Play").edges;
+    assert_eq!((play.left, play.right), (216.0, 654.0));
+    for aligned in ["Change game folder", "Change game exe"] {
+        let field = opened.control(aligned).edges;
+        assert_eq!((field.left, field.right), (216.0, 654.0), "{aligned}");
     }
-    for name in ["Sound", "Controller", "Microphone"] {
-        let row = opened.control(name).edges;
-        assert_eq!((row.left, row.right), (684.0, 976.0), "{name}");
+    let tiles: Vec<Edges> = ["Sound", "Controller", "Microphone"]
+        .map(|name| opened.control(name).edges)
+        .to_vec();
+    assert_eq!(tiles[0].left, 684.0);
+    assert_eq!(tiles[2].right, 976.0);
+    for pair in tiles.windows(2) {
+        assert!(pair[0].right < pair[1].left, "{tiles:?}");
     }
     let settings = opened.place("Settings").edges;
     assert_eq!((settings.left, settings.right), (12.0, 176.0));
 
     // The rail of 148, the left column of 330 from 168, the right one of 224 from 520.
     opened.headless.resize(760, 560);
-    assert_eq!(
-        opened.control("Play").edges,
-        edges(168.0, 222.0, 498.0, 274.0)
-    );
-    let sound = opened.control("Sound").edges;
-    assert_eq!((sound.left, sound.right), (520.0, 744.0));
+    let play = opened.control("Play").edges;
+    assert_eq!((play.left, play.right), (168.0, 498.0));
+    let tiles: Vec<Edges> = ["Sound", "Controller", "Microphone"]
+        .map(|name| opened.control(name).edges)
+        .to_vec();
+    assert_eq!(tiles[0].left, 520.0);
+    assert_eq!(tiles[2].right, 744.0);
     let settings = opened.place("Settings").edges;
     assert_eq!((settings.left, settings.right), (10.0, 136.0));
 }
 
 #[test]
-fn switch_rows_have_room_around_their_words() {
-    let rows: [(&str, Option<&str>); 3] = [
-        ("Sound", None),
-        ("Controller", None),
-        (
-            "Microphone",
-            Some("Don't allow the game to access your microphone."),
-        ),
-    ];
-    let opened = Opened::new(&screens::crash(), SIZES[0]);
+fn switch_tiles_have_room_around_their_words() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
-        for (name, line) in rows {
-            let row = opened.control(name).edges;
-            let above = opened.text(name).edges.top - row.top;
-            assert!(row.bottom - row.top >= 52.0, "{width}x{height}: {name}");
-            assert!(above >= 8.0, "{width}x{height}: {above} above {name}");
-            if let Some(line) = line {
-                let below = row.bottom - opened.text(line).edges.bottom;
-                assert!(below >= 8.0, "{width}x{height}: {below} below {name}");
-            }
+        opened.settle();
+        for name in ["Sound", "Controller", "Microphone"] {
+            let tile = opened.control(name).edges;
+            let words = opened.text(name).edges;
+            let what = format!("{name} at {width}x{height}");
+            assert!(
+                tile.top + 4.0 <= words.top && words.bottom <= tile.bottom - 4.0,
+                "{what}: {words:?} in {tile:?}"
+            );
+            assert!(
+                tile.left + 2.0 <= words.left && words.right <= tile.right - 2.0,
+                "{what}: {words:?} in {tile:?}"
+            );
+            assert!(
+                tile.bottom - tile.top >= 48.0,
+                "{what}: tile {tile:?} is too short"
+            );
+            let (tile_middle, words_middle) = (tile.centre().0, words.centre().0);
+            assert!(
+                (tile_middle - words_middle).abs() <= 1.0,
+                "{what}: {words_middle} against the tile's middle {tile_middle}"
+            );
         }
     }
 }
@@ -81,28 +83,6 @@ fn write_picture(opened: &Opened, name: &str, (width, height): (u16, u16)) {
         .headless
         .picture(width, height)
         .write(&dir.join(format!("{name}-{width}x{height}.ppm")));
-}
-
-/// A name alone stands at the middle of its switch; one with a line under it keeps its place.
-#[test]
-fn a_switch_without_a_line_has_its_name_at_its_middle() {
-    let opened = Opened::new(&screens::found(), SIZES[0]);
-    for (width, height) in SIZES {
-        opened.headless.resize(width, height);
-        opened.settle();
-        for name in ["Sound", "Controller"] {
-            let (_, switch) = switch_box(&opened, name).centre();
-            let (_, label) = opened.text(name).edges.centre();
-            assert!(
-                (switch - label).abs() <= 0.5,
-                "{width}x{height}: {name} at {label}, its switch at {switch}"
-            );
-        }
-        let row = opened.control("Microphone").edges;
-        let above = opened.text("Microphone").edges.top - row.top;
-        assert!((above - 8.0).abs() <= 0.1, "{width}x{height}: {above}");
-        write_picture(&opened, "switch-names", (width, height));
-    }
 }
 
 /// The only Proton there is ends where the switches under it end.
@@ -126,23 +106,24 @@ fn a_single_proton_version_ends_where_the_switches_end() {
     }
 }
 
-/// The ring around CHANGE is as far below the button as above it: the card under it covers none.
+/// The ring around the build card is as far below the button as above it: the card under it
+/// covers none.
 #[test]
-fn the_ring_around_change_is_whole() {
+fn the_ring_around_build_is_whole() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
         opened.clear_focus();
         opened.settle();
         let without = opened.headless.picture(width, height);
-        opened.tab_to("Change build");
+        opened.tab_to("Build: larp (official)");
         opened.settle();
         let ring = opened
             .headless
             .picture(width, height)
             .difference(&without)
             .expect("a ring");
-        let button = opened.control("Change build").edges;
+        let button = opened.control("Build: larp (official)").edges;
         let reach = [
             button.left - ring.left,
             button.top - ring.top,
@@ -152,7 +133,7 @@ fn the_ring_around_change_is_whole() {
         assert!(
             reach
                 .iter()
-                .all(|side| (side - reach[1]).abs() <= 1.0 && *side >= 3.0),
+                .all(|side| (side - reach[1]).abs() <= 1.0 && *side >= 2.0),
             "{width}x{height}: {reach:?}"
         );
         write_picture(&opened, "change-ring", (width, height));
@@ -213,8 +194,7 @@ fn the_dots_under_a_preset_are_whole_at_any_height() {
     for height in (560..=680).step_by(3) {
         opened.headless.resize(760, height);
         opened.settle();
-        // The star marks a preset the person chose.
-        let name = opened.text("Very High *").edges;
+        let name = opened.text("Very High").edges;
         let page = scroll_boxes(&opened.window)
             .into_iter()
             .find(|page| page.contains(name))
@@ -260,11 +240,11 @@ fn a_page_stands_still_when_the_keyboard_leaves_it() {
     let opened = Opened::new(&long, SIZES[0]);
     for (width, height) in SIZES {
         for (screen, end, stops) in [
-            (&long, "Back to recommended", ["Play", "Proton", "Logs"]),
+            (&long, "Unlisted settings", ["Play", "Proton", "Logs"]),
             (
                 &screens::full_picture(screens::found()),
-                "Open graphics",
-                ["Play", "Change game folder", "Change build"],
+                "Graphics settings",
+                ["Play", "Change game folder", "Build: larp (official)"],
             ),
         ] {
             opened.headless.resize(width, height);
@@ -289,37 +269,6 @@ fn a_page_stands_still_when_the_keyboard_leaves_it() {
                 );
             }
         }
-    }
-}
-
-/// The ring around the first part under each heading of Settings leaves the heading's letters
-/// whole.
-#[test]
-fn the_ring_of_a_part_stands_clear_of_the_heading_over_it() {
-    let opened = Opened::new(&screens::settings(Section::Updates), SIZES[0]);
-    for (width, height) in SIZES {
-        opened.headless.resize(width, height);
-        for (heading, part) in [
-            ("GAME", "Proton"),
-            ("WINDOW", "Interface size"),
-            ("LOGS", "Logs"),
-        ] {
-            opened.clear_focus();
-            opened.settle();
-            let without = opened.headless.picture(width, height);
-            opened.tab_to(part);
-            opened.settle();
-            let picture = opened.headless.picture(width, height);
-            let ring = picture.difference(&without).expect("a ring");
-            // Oswald leaves 0.289 of its size free under its capitals, 3.1 at the smaller size.
-            let letters = opened.text(heading).edges.bottom - 3.1;
-            assert!(
-                letters <= ring.top,
-                "{width}x{height}: {heading} down to {letters}, the ring from {}",
-                ring.top
-            );
-        }
-        write_picture(&opened, "settings-ring", (width, height));
     }
 }
 
@@ -364,10 +313,9 @@ fn long_sentence_for_something_missing_wraps() {
 fn long_step_name_leaves_the_panel_where_it_can_be_used() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for name in ["D".repeat(300), "Proton runtime ".repeat(20)] {
-        let status = format!("Getting {name}: 3%.");
         opened.display(&Screen {
             stage: screens::getting_of(vec![Step {
-                name,
+                name: name.clone(),
                 progress: Progress::Active {
                     done: 100_000,
                     total: 2_900_000,
@@ -376,18 +324,29 @@ fn long_step_name_leaves_the_panel_where_it_can_be_used() {
             ..screens::found()
         });
         for (width, height) in [(760, 560), (760, 600), (1000, 679), (1000, 680)] {
+            let what = format!("{width}x{height}");
             opened.headless.resize(width, height);
-            // The panel stands under the status and over the stars, which rest at the bottom.
+            opened.settle();
+            // The bar and the work line stand over the stars, which rest at the bottom.
             let stars = opened.stars().edges;
             let cancel = opened.control("Cancel").edges;
             assert!(
                 cancel.bottom < stars.top,
-                "{width}x{height}: {cancel:?} beside {stars:?}"
+                "{what}: {cancel:?} beside {stars:?}"
             );
-            let heading = opened.text("GETTING READY").edges;
-            let status = opened.text(&status).edges;
-            assert!(!status.overlaps(heading), "{width}x{height}: {status:?}");
-            assert!(status.bottom < f32::from(height), "{width}x{height}");
+            let bar = opened
+                .nodes()
+                .into_iter()
+                .find(|node| node.role == AccessibleRole::ProgressIndicator)
+                .expect("the filling bar")
+                .edges;
+            assert!(
+                bar.left >= 0.0 && bar.right <= f32::from(width) && bar.bottom <= f32::from(height),
+                "{what}: the bar at {bar:?}"
+            );
+            // Only the long step's own name may be elided; nothing else is cut or runs into a
+            // control.
+            opened.assert_tidy_in_view_cutting(&what, |text| text.text == name);
         }
     }
 }

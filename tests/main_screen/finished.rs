@@ -118,16 +118,16 @@ fn flipped_pages() -> [Flip; 4] {
     let updates = screens::settings(Section::Updates);
     let mut daily = updates.clone();
     daily.more.updates.daily = true;
-    let mut sandbox_off = screens::settings(Section::Advanced);
+    let mut sandbox_off = screens::settings(Section::Safety);
     sandbox_off.more.advanced.sandbox_off = true;
-    let sandbox_on = screens::settings(Section::Advanced);
+    let sandbox_on = screens::settings(Section::Safety);
     [
         Flip {
             page: "proton",
             before: proton,
             after: hdr,
             switch: "HDR",
-            other_row: "Folders",
+            other_row: "Storage",
         },
         Flip {
             page: "folders",
@@ -141,10 +141,10 @@ fn flipped_pages() -> [Flip; 4] {
             before: updates,
             after: daily,
             switch: "Check every day",
-            other_row: "Advanced",
+            other_row: "Launcher",
         },
         Flip {
-            page: "advanced",
+            page: "safety",
             before: sandbox_off,
             after: sandbox_on,
             switch: "Sandbox",
@@ -215,32 +215,44 @@ fn the_second_run(opened: &Opened) -> Edges {
     opened.starts()[1].edges
 }
 
-/// The field of the slot titled `title`: the first shape a row high under its title, starting
-/// on the column with the title.
-fn slot_field(opened: &Opened, title: &str) -> Edges {
-    let label = opened.text(title).edges;
-    painted(&opened.window)
+/// The two slot fields of Play, top to bottom: the game folder's and the exe's.
+fn slot_fields(opened: &Opened) -> [Edges; 2] {
+    let mut fields: Vec<Edges> = painted(&opened.window)
         .into_iter()
         .filter(|shape| {
             let height = shape.bottom - shape.top;
-            (20.0..50.0).contains(&height)
-                && (shape.left - label.left).abs() <= 0.5
-                && shape.top >= label.bottom
+            (30.0..=45.0).contains(&height) && shape.right - shape.left > 200.0
         })
-        .min_by(|one, other| one.top.total_cmp(&other.top))
-        .unwrap_or_else(|| panic!("the field under {title}"))
+        .collect();
+    fields.sort_by(|one, other| one.top.total_cmp(&other.top));
+    let mut distinct: Vec<Edges> = Vec::new();
+    for field in fields {
+        if distinct.last().is_none_or(|last| {
+            (field.top - last.top).abs() > 1.0 || (field.left - last.left).abs() > 1.0
+        }) {
+            distinct.push(field);
+        }
+    }
+    let [folder, exe] = distinct[..] else {
+        panic!("the two slot fields: {distinct:?}");
+    };
+    [folder, exe]
 }
 
 /// The game folder's field.
 fn folder_field(opened: &Opened) -> Edges {
-    slot_field(opened, "Game folder")
+    slot_fields(opened)[0]
+}
+
+/// The game exe's field.
+fn exe_field(opened: &Opened) -> Edges {
+    slot_fields(opened)[1]
 }
 
 /// The field is the button, including when the slot has no path.
 struct SlotFieldCase {
     what: &'static str,
     screen: Screen,
-    title: &'static str,
     button: &'static str,
     event: Event,
     inside: Option<&'static str>,
@@ -271,23 +283,20 @@ fn slot_field_cases() -> Vec<SlotFieldCase> {
         SlotFieldCase {
             what: "empty folder",
             screen: screens::empty(),
-            title: "Game folder",
-            button: "Choose folder",
+            button: "Choose game folder",
             event: Event::ChooseFolder,
             inside: Some("The folder with game files (~208GB)."),
         },
         SlotFieldCase {
             what: "empty exe",
             screen: screens::empty(),
-            title: "Game exe",
-            button: "Choose exe",
+            button: "Choose game exe",
             event: Event::ChooseExe,
             inside: Some("The game executable (game_scarlett_master.exe)."),
         },
         SlotFieldCase {
             what: "filled folder",
             screen: screens::found(),
-            title: "Game folder",
             button: "Change game folder",
             event: Event::ChooseFolder,
             inside: Some("/mnt/games/my-game"),
@@ -295,7 +304,6 @@ fn slot_field_cases() -> Vec<SlotFieldCase> {
         SlotFieldCase {
             what: "filled exe",
             screen: screens::found(),
-            title: "Game exe",
             button: "Change game exe",
             event: Event::ChooseExe,
             inside: Some("/mnt/games/my-game-exe/game.exe"),
@@ -303,7 +311,6 @@ fn slot_field_cases() -> Vec<SlotFieldCase> {
         SlotFieldCase {
             what: "refused folder",
             screen: refused(),
-            title: "Game folder",
             button: "Change game folder",
             event: Event::ChooseFolder,
             inside: Some("/mnt/games/downloads"),
@@ -311,7 +318,6 @@ fn slot_field_cases() -> Vec<SlotFieldCase> {
         SlotFieldCase {
             what: "refused exe",
             screen: refused_exe,
-            title: "Game exe",
             button: "Change game exe",
             event: Event::ChooseExe,
             inside: Some("/mnt/games/my-game-exe/game.exe"),
@@ -319,24 +325,21 @@ fn slot_field_cases() -> Vec<SlotFieldCase> {
         SlotFieldCase {
             what: "refused folder without a path",
             screen: refused_without_path,
-            title: "Game folder",
-            button: "Choose folder",
+            button: "Choose game folder",
             event: Event::ChooseFolder,
             inside: None,
         },
         SlotFieldCase {
             what: "not found folder",
             screen: folder_not_found,
-            title: "Game folder",
-            button: "Choose folder",
+            button: "Choose game folder",
             event: Event::ChooseFolder,
             inside: None,
         },
         SlotFieldCase {
             what: "not found exe",
             screen: screens::stuck(),
-            title: "Game exe",
-            button: "Choose exe",
+            button: "Choose game exe",
             event: Event::ChooseExe,
             inside: None,
         },
@@ -464,13 +467,6 @@ fn fill_of_arrow(name: &'static str) -> impl Fn(&Opened, &Picture) -> Rgb {
     }
 }
 
-fn button_edge(name: &'static str) -> impl Fn(&Opened, &Picture) -> Rgb {
-    move |opened: &Opened, picture: &Picture| {
-        let button = opened.control(name).edges;
-        pixel(picture, (button.left + 4.0, button.bottom - 1.0))
-    }
-}
-
 fn fill_of_switch(name: &'static str) -> impl Fn(&Opened, &Picture) -> Rgb {
     move |opened: &Opened, picture: &Picture| pixel(picture, switch_fill(opened, name))
 }
@@ -481,8 +477,9 @@ fn changes() -> Vec<Change> {
     let proton = screens::settings(Section::Proton);
     let folders = screens::settings(Section::Folders);
     let updates = screens::settings(Section::Updates);
-    let advanced = screens::settings(Section::Advanced);
     let graphics = screens::settings(Section::Graphics);
+    let mut launcher = screens::settings(Section::Launcher);
+    launcher.more.window.changed = true;
     let logs = screens::logs(SystemTime::now());
     let mut changes: Vec<Change> = flipped_pages()
         .into_iter()
@@ -492,8 +489,6 @@ fn changes() -> Vec<Change> {
     raw_input_off.more.proton.on.remove(&ProtonSwitch::RawInput);
     let mut refused_build = proton.clone();
     refused_build.more.proton.builds[1].refused = Some("Not usable on this card.".into());
-    let mut recommended = advanced.clone();
-    recommended.more.advanced.changed = false;
     changes.extend(vec![
         Change::flip(
             "proton: a switch turned off",
@@ -504,14 +499,14 @@ fn changes() -> Vec<Change> {
         Change::new(
             "proton: menu row under the pointer",
             proton.clone(),
-            point_at("Folders"),
-            fill_of_row("Folders"),
+            point_at("Storage"),
+            fill_of_row("Storage"),
         ),
         Change::new(
             "proton: another menu row chosen",
             proton.clone(),
             show(folders.clone()),
-            text_colour("Folders"),
+            text_colour("Storage"),
         ),
         Change::new(
             "proton: picker under the pointer",
@@ -558,16 +553,13 @@ fn changes() -> Vec<Change> {
             fill_of_arrow("Window mode"),
         ),
         Change::new(
-            "advanced: text button turning usable",
-            recommended,
-            show(advanced.clone()),
-            button_edge("Back to recommended"),
-        ),
-        Change::new(
-            "advanced: text button under the pointer",
-            advanced,
-            point_at("Back to recommended"),
-            text_colour("BACK TO RECOMMENDED"),
+            "launcher: reset glyph under the pointer",
+            launcher,
+            point_at("Reset to recommended"),
+            |opened: &Opened, picture: &Picture| {
+                let button = opened.control("Reset to recommended").edges;
+                pixel(picture, (button.left + 6.0, button.centre().1))
+            },
         ),
         Change::new(
             "logs: start of the game under the pointer",
@@ -651,10 +643,10 @@ fn pictures_of_each_state_at_both_sizes() {
         opened.headless.resize(width, height);
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
-        let start = opened.text("Game exe").edges;
+        let field = exe_field(&opened);
         opened
             .headless
-            .point_at((start.left + 40.0, start.bottom + 16.0));
+            .point_at((field.left + 40.0, field.centre().1));
         opened.settle();
         let picture = opened.headless.picture(width, height);
         picture.write(&dir.join(format!("long-path-hover-{width}x{height}.ppm")));
@@ -715,17 +707,11 @@ fn pictures_of_each_state_at_both_sizes() {
 #[test]
 fn each_path_stands_in_a_field_of_its_own() {
     let slots = [
+        ("/mnt/games/my-game", "Change game folder", "Found"),
         (
-            "Game folder",
-            "/mnt/games/my-game",
-            None,
-            "Change game folder",
-        ),
-        (
-            "Game exe",
             "/mnt/games/my-game-exe/game.exe",
-            Some("Auto-detected."),
             "Change game exe",
+            "Found automatically.",
         ),
     ];
     let opened = Opened::new(&screens::found(), SIZES[0]);
@@ -734,24 +720,19 @@ fn each_path_stands_in_a_field_of_its_own() {
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
         let picture = opened.headless.picture(width, height);
-        for (title, path, note, button) in slots {
-            let what = format!("{title} at {width}x{height}");
+        for (path, button, glyph) in slots {
+            let what = format!("{path} at {width}x{height}");
             let field = field_around(&opened, path)
                 .unwrap_or_else(|| panic!("{what}: the path stands in no field"));
             let text = opened.text(path);
             assert!(
-                field.left + 8.0 <= text.ink.left
+                field.left + 36.0 <= text.ink.left
                     && text.ink.right + 8.0 <= field.right
                     && field.top + 3.0 <= text.edges.top
                     && text.edges.bottom + 3.0 <= field.bottom,
                 "{what}: no room around the path: {text:?} in {field:?}"
             );
-            assert!(opened.text(title).edges.bottom <= field.top, "{what}");
-            if let Some(note) = note {
-                assert!(opened.text(note).edges.top >= field.bottom, "{what}");
-            }
             assert_eq!(opened.control(button).edges, field, "{what}: the hit area");
-
             // Its own fill, darker than the page beside it, and an edge that shows.
             let (_, centre) = field.centre();
             let inside = pixel(&picture, (field.right - 4.0, centre));
@@ -767,17 +748,37 @@ fn each_path_stands_in_a_field_of_its_own() {
                 sum(edge) >= sum(under_edge) + 30,
                 "{what}: edge {edge:?} over {under_edge:?}"
             );
+            // The glyph that says how the path stands stands in the field.
+            let state = opened
+                .nodes()
+                .into_iter()
+                .find(|node| {
+                    node.role == AccessibleRole::Image
+                        && node.name == glyph
+                        && node.edges.overlaps(field)
+                })
+                .unwrap_or_else(|| panic!("{what}: no {glyph} in {field:?}"));
+            assert!(
+                field.contains(state.edges),
+                "{what}: {state:?} outside {field:?}"
+            );
         }
+        // The two fields stand one above the other, not on top of each other.
+        let [folder, exe] = slot_fields(&opened);
+        assert!(
+            !folder.overlaps(exe),
+            "{width}x{height}: {folder:?} and {exe:?}"
+        );
     }
 }
 
 #[test]
 fn an_empty_slot_shows_its_hint_inside_its_field() {
     let hints = [
-        ("The folder with game files (~208GB).", "Choose folder"),
+        ("The folder with game files (~208GB).", "Choose game folder"),
         (
             "The game executable (game_scarlett_master.exe).",
-            "Choose exe",
+            "Choose game exe",
         ),
     ];
     let opened = Opened::new(&screens::empty(), SIZES[0]);
@@ -794,7 +795,7 @@ fn an_empty_slot_shows_its_hint_inside_its_field() {
             assert_eq!(field, opened.control(button).edges, "{what}: {hint}");
         }
         let field = field_around(&opened, hints[0].0).expect("the folder's field");
-        let spot = (field.left + 4.0, field.centre().1);
+        let spot = (field.right - 8.0, field.centre().1);
 
         // A filled field stands at the same place, darker.
         opened.display(&screens::found());
@@ -945,11 +946,14 @@ fn every_animation_takes_the_main_screen_switches_motion() {
     let opened = Opened::new(&screens::found(), size);
     let mut microphone = screens::found();
     microphone.allowed.insert(Access::Microphone);
-    let main = Change::flip(
+    let main = Change::new(
         "the main screen's switch",
         screens::found(),
-        microphone,
-        "Microphone",
+        show(microphone),
+        |opened: &Opened, picture: &Picture| {
+            let tile = opened.control("Microphone").edges;
+            pixel(picture, (tile.left + 4.0, tile.top + 4.0))
+        },
     );
     // The 8-bit picture rounds each channel's premultiplied composite, so a small change between
     // two nearby colours measures a few steps off: the tolerance allows four steps of its distance.
@@ -965,7 +969,6 @@ fn every_animation_takes_the_main_screen_switches_motion() {
         (main_half - EASE_OUT_AT_HALF).abs() <= tolerance && filled[3] == filled[4],
         "the main screen's switch: {filled:?}, {main_half:.3} halfway"
     );
-    assert_square_slides(&main, &opened, size, duration);
     for change in changes() {
         let what = change.what;
         if change.switch.is_some() {
@@ -974,7 +977,7 @@ fn every_animation_takes_the_main_screen_switches_motion() {
         let [before, start, halfway, end, stopped] = change.moved(&opened, size, duration);
         // Flipping the sandbox switch puts the permanent line above the title on or off, which
         // moves the page: the sample point keeps its place on the switch, not on the page.
-        if what != "advanced" {
+        if what != "safety" {
             assert_starts_where_it_was(what, before, start);
         }
         assert!(
@@ -1041,10 +1044,12 @@ fn differs_inside(one: &Picture, other: &Picture, area: Edges) -> bool {
 #[test]
 fn every_more_settings_control_shows_a_hover_and_a_pressed_look() {
     let logs = screens::logs(SystemTime::now());
+    let mut launcher = screens::settings(Section::Launcher);
+    launcher.more.window.changed = true;
     let pages = [
         (
             screens::settings(Section::Proton),
-            ["Folders", "HDR", "Next Proton version", "Open winecfg"].as_slice(),
+            ["Storage", "HDR", "Next Proton version", "Open winecfg"].as_slice(),
         ),
         (
             screens::settings(Section::Folders),
@@ -1055,15 +1060,15 @@ fn every_more_settings_control_shows_a_hover_and_a_pressed_look() {
             ["Check every day", "Check now"].as_slice(),
         ),
         (
-            screens::settings(Section::Advanced),
-            ["Sandbox", "Back to recommended"].as_slice(),
+            launcher,
+            ["Start maximized", "Reset to recommended"].as_slice(),
         ),
         (
             screens::settings(Section::Graphics),
-            ["Stretch to the window", "Back to recommended"].as_slice(),
+            ["Stretch to the window", "Reset to recommended"].as_slice(),
         ),
-        // Logs is a part of Settings now: its row in their list, and its starts below.
-        (logs.clone(), ["Advanced"].as_slice()),
+        // Logs is a tab of Settings now: its row in their list, and its starts below.
+        (logs.clone(), ["Launcher"].as_slice()),
     ];
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for (width, height) in SIZES {
@@ -1084,11 +1089,16 @@ fn every_more_settings_control_shows_a_hover_and_a_pressed_look() {
             opened.headless.point_at((1.0, 1.0));
             opened.display(screen);
             let area = opened.control(&name).edges;
+            let spot = if name == "Stretch to the window" {
+                (area.left + 16.0, area.centre().1)
+            } else {
+                area.centre()
+            };
             let resting = opened.headless.picture(width, height);
-            opened.headless.point_at(area.centre());
+            opened.headless.point_at(spot);
             opened.settle();
             let pointed = opened.headless.picture(width, height);
-            press(&opened, area.centre());
+            press(&opened, spot);
             opened.settle();
             let pressed = opened.headless.picture(width, height);
             let_go_elsewhere(&opened);
@@ -1117,7 +1127,7 @@ fn a_menu_row_under_the_pointer_fades_out_to_its_right_more_faintly_than_the_cho
         opened.headless.point_at((1.0, 1.0));
         opened.display(&screen);
         let resting = opened.headless.picture(width, height);
-        let row = opened.control("Folders").edges;
+        let row = opened.control("Storage").edges;
         let chosen = opened.control("Proton").edges;
         let y = row.top + 3.0;
         // How much lighter than the page the row is at `x`.
@@ -1190,125 +1200,82 @@ fn a_menu_row_under_the_pointer_fades_out_to_its_right_more_faintly_than_the_cho
     }
 }
 
-/// One slot: its title, the text standing in its field, its note line if it has one, and its
-/// button's name.
-type SlotCase = (
+/// A screen whose left column is checked: its name, its state, the two slot buttons and the note
+/// under the folder's field if it has one.
+type ColumnCase = (
+    &'static str,
+    Screen,
     &'static str,
     &'static str,
     Option<&'static str>,
-    &'static str,
 );
-/// A screen whose left column is checked: its name, its state, and both slots.
-type ColumnCase = (&'static str, Screen, &'static [SlotCase]);
 
 #[test]
-fn every_field_stands_on_the_left_column_with_its_label_note_separator_and_play() {
+fn every_field_stands_on_the_left_column_with_its_glyph_note_and_play() {
     let cases: [ColumnCase; 3] = [
         (
             "filled",
             screens::found(),
-            &[
-                (
-                    "Game folder",
-                    "/mnt/games/my-game",
-                    None,
-                    "Change game folder",
-                ),
-                (
-                    "Game exe",
-                    "/mnt/games/my-game-exe/game.exe",
-                    Some("Auto-detected."),
-                    "Change game exe",
-                ),
-            ],
+            "Change game folder",
+            "Change game exe",
+            None,
         ),
         (
             "empty",
             screens::empty(),
-            &[
-                (
-                    "Game folder",
-                    "The folder with game files (~208GB).",
-                    None,
-                    "Choose folder",
-                ),
-                (
-                    "Game exe",
-                    "The game executable (game_scarlett_master.exe).",
-                    None,
-                    "Choose exe",
-                ),
-            ],
+            "Choose game folder",
+            "Choose game exe",
+            None,
         ),
         (
             "refused",
             refused(),
-            &[
-                (
-                    "Game folder",
-                    "/mnt/games/downloads",
-                    Some("No game files found."),
-                    "Change game folder",
-                ),
-                (
-                    "Game exe",
-                    "The game executable (game_scarlett_master.exe).",
-                    None,
-                    "Choose exe",
-                ),
-            ],
+            "Change game folder",
+            "Choose game exe",
+            Some("No game files found."),
         ),
     ];
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
-        for (state, screen, slots) in &cases {
+        for (state, screen, folder, exe, note) in &cases {
+            let what = format!("{state} at {width}x{height}");
             opened.display(screen);
             opened.headless.point_at((1.0, 1.0));
             opened.settle();
             let play = opened.control("Play").edges;
-            for (title, shown, note, button) in *slots {
-                let what = format!("{state}, {title} at {width}x{height}");
-                let label = opened.text(title).edges;
-                let field = field_around(&opened, shown)
-                    .unwrap_or_else(|| panic!("{what}: {shown} stands in no field"));
-                assert_eq!(
-                    field.left, label.left,
-                    "{what}: field {field:?} against label {label:?}"
+            let fields = [opened.control(folder).edges, opened.control(exe).edges];
+            assert_eq!(
+                (fields[0].left, fields[0].right),
+                (play.left, play.right),
+                "{what}: the folder field against Play"
+            );
+            assert_eq!(
+                (fields[1].left, fields[1].right),
+                (play.left, play.right),
+                "{what}: the exe field against Play"
+            );
+            assert!(
+                fields[0].bottom <= fields[1].top && fields[1].bottom <= play.top,
+                "{what}: {fields:?} against Play {play:?}"
+            );
+            // The glyph at the field's left end leaves the path or the hint after it.
+            let shown = match *state {
+                "filled" => "/mnt/games/my-game",
+                "refused" => "/mnt/games/downloads",
+                _ => "The folder with game files (~208GB).",
+            };
+            let hint = opened.text(shown).edges;
+            assert!(
+                hint.left >= fields[0].left + 30.0 && hint.right <= fields[0].right,
+                "{what}: {hint:?} in {fields:?}"
+            );
+            if let Some(note) = note {
+                let line = opened.text(note).edges;
+                assert!(
+                    line.top >= fields[0].bottom && line.left >= fields[0].left,
+                    "{what}: note {line:?} under {fields:?}"
                 );
-                if let Some(note) = note {
-                    let line = opened.text(note).edges;
-                    assert_eq!(
-                        line.left, label.left,
-                        "{what}: note {line:?} against label {label:?}"
-                    );
-                }
-                assert_eq!(
-                    play.left, label.left,
-                    "{what}: Play {play:?} against label {label:?}"
-                );
-                let separators: Vec<Edges> = painted(&opened.window)
-                    .into_iter()
-                    .filter(|shape| {
-                        let height = shape.bottom - shape.top;
-                        (0.5..1.5).contains(&height)
-                            && shape.left <= play.left + 0.5
-                            && shape.right >= play.right - 0.5
-                    })
-                    .collect();
-                assert_eq!(
-                    separators.len(),
-                    2,
-                    "{what}: separator lines {separators:?}"
-                );
-                for line in separators {
-                    assert_eq!(
-                        line.left, label.left,
-                        "{what}: separator {line:?} against label {label:?}"
-                    );
-                }
-                assert_eq!(field.right, play.right, "{what}: field ends before Play");
-                assert_eq!(opened.control(button).edges, field, "{what}: hit area");
             }
         }
     }
@@ -1367,10 +1334,10 @@ fn a_path_read_whole_breaks_between_its_names_where_they_fit() {
         opened.headless.resize(width, height);
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
-        let start = opened.text("Game exe").edges;
+        let field = exe_field(&opened);
         opened
             .headless
-            .point_at((start.left + 40.0, start.bottom + 16.0));
+            .point_at((field.left + 40.0, field.centre().1));
         opened.settle();
         let whole = opened.text(&path).edges;
         let picture = opened.headless.picture(width, height);
@@ -1404,92 +1371,6 @@ fn a_path_read_whole_breaks_between_its_names_where_they_fit() {
 }
 
 #[test]
-fn the_graphics_heading_stands_with_more_room_and_a_hairline_like_the_switches_heading() {
-    let opened = Opened::new(&screens::found(), SIZES[0]);
-    for (width, height) in SIZES {
-        let what = format!("{width}x{height}");
-        opened.display(&screens::found());
-        opened.headless.resize(width, height);
-        opened.headless.point_at((1.0, 1.0));
-        opened.settle();
-        let picture = opened.headless.picture(width, height);
-        picture.write(&pictures().join(format!("graphics-{width}x{height}.ppm")));
-
-        let words = opened.words();
-        assert!(
-            words.iter().any(|text| text == "GRAPHICS"),
-            "{what}: {words:?}"
-        );
-        assert!(
-            !words.iter().any(|text| text == "PICTURE"),
-            "{what}: {words:?}"
-        );
-        opened.assert_tidy(&what);
-
-        let may_use = opened.text("THE GAME MAY USE").edges;
-        let graphics = opened.text("GRAPHICS").edges;
-        let last_row = opened.control("Microphone").edges;
-        let room = graphics.top - last_row.bottom;
-        assert!(room >= 10.0, "{what}: only {room} px above GRAPHICS");
-
-        let hairlines: Vec<Edges> = painted(&opened.window)
-            .into_iter()
-            .filter(|shape| (0.5..1.5).contains(&(shape.bottom - shape.top)))
-            .collect();
-        let line_below = |heading: Edges| {
-            hairlines
-                .iter()
-                .copied()
-                .filter(|line| {
-                    (line.left - heading.left).abs() < 0.5 && line.top >= heading.bottom - 0.5
-                })
-                .min_by(|one, other| one.top.total_cmp(&other.top))
-                .unwrap_or_else(|| panic!("{what}: no hairline under {heading:?}"))
-        };
-        let may_line = line_below(may_use);
-        let graphics_line = line_below(graphics);
-        assert!(
-            (graphics_line.top - graphics.bottom - (may_line.top - may_use.bottom)).abs() < 0.5,
-            "{what}: graphics hairline {graphics_line:?} under {graphics:?}, switches hairline {may_line:?} under {may_use:?}"
-        );
-        assert!(
-            (graphics_line.left - may_line.left).abs() < 0.5
-                && (graphics_line.right - may_line.right).abs() < 0.5,
-            "{what}: graphics hairline {graphics_line:?}, switches hairline {may_line:?}"
-        );
-        for (name, line) in [("GRAPHICS", graphics_line), ("THE GAME MAY USE", may_line)] {
-            let x = line.left + 4.0;
-            let on = pixel(&picture, (x, line.top));
-            let above = pixel(&picture, (x, line.top - 3.0));
-            assert!(
-                sum(on) >= sum(above) + 20,
-                "{what}: {name}'s hairline {on:?} over {above:?}"
-            );
-        }
-        let arrows = opened.control("Previous preset").edges;
-        assert!(
-            graphics_line.bottom <= arrows.top,
-            "{what}: {graphics_line:?} over {arrows:?}"
-        );
-
-        // The keyboard's ring round the arrow under the line stays clear of it.
-        opened.clear_focus();
-        opened.tab_to("Previous preset");
-        opened.settle();
-        let ring = painted(&opened.window)
-            .into_iter()
-            .filter(|shape| shape.contains(arrows) && shape.top < arrows.top)
-            .min_by(|one, other| (one.right - one.left).total_cmp(&(other.right - other.left)))
-            .unwrap_or_else(|| panic!("{what}: no ring round {arrows:?}"));
-        assert!(
-            graphics_line.bottom < ring.top,
-            "{what}: the ring {ring:?} round the profile's arrow runs into the hairline {graphics_line:?}"
-        );
-        opened.clear_focus();
-    }
-}
-
-#[test]
 fn the_whole_slot_field_opens_its_chooser_by_click_space_and_return() {
     let opened = Opened::new(&screens::empty(), SIZES[0]);
     for (width, height) in SIZES {
@@ -1500,7 +1381,7 @@ fn the_whole_slot_field_opens_its_chooser_by_click_space_and_return() {
             opened.headless.point_at((1.0, 1.0));
             opened.settle();
             opened.events();
-            let field = slot_field(&opened, case.title);
+            let field = opened.control(case.button).edges;
             if let Some(inside) = case.inside {
                 let text = opened.text(inside);
                 assert!(
@@ -1545,7 +1426,7 @@ fn every_slot_field_lights_up_under_the_pointer_and_on_keyboard_focus() {
             opened.clear_focus();
             opened.headless.point_at((1.0, 1.0));
             opened.settle();
-            let field = slot_field(&opened, case.title);
+            let field = opened.control(case.button).edges;
             let spot = (field.centre().0, field.top);
             let resting = pixel(&opened.headless.picture(width, height), spot);
 
@@ -1594,7 +1475,7 @@ fn a_field_showing_the_typing_box_stays_a_text_box() {
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
         opened.events();
-        let field = slot_field(&opened, "Game folder");
+        let field = opened.control("Choose game folder").edges;
         opened.headless.click(field.centre());
         opened.settle();
         assert_eq!(opened.events(), [], "{what}: a click on the typing box");
@@ -1626,10 +1507,10 @@ fn a_field_showing_the_typing_box_stays_a_text_box() {
         );
         opened.display(&typing);
         opened.clear_focus();
-        opened.tab_to("Choose folder");
+        opened.tab_to("Choose game folder");
         assert_eq!(
             opened.focused().as_deref(),
-            Some("Choose folder"),
+            Some("Choose game folder"),
             "{what}: the button still takes the keyboard"
         );
     }

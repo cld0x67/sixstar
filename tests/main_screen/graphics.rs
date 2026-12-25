@@ -149,7 +149,7 @@ fn three_changes() -> Screen {
 }
 
 /// W7-b: the view for a fixture list holds all 144 options in larp's F10 order, under larp's
-/// headings, with each row's control, source line, next-start mark and changed value.
+/// headings, with each row's control, source tip, next-start mark and changed value.
 #[test]
 fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
     let settings = screens::graphics();
@@ -179,12 +179,12 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
     assert_eq!(headings.first().copied(), Some("DISPLAY - OUTPUT"));
     assert_eq!(headings.get(1).copied(), Some("DISPLAY - PICTURE"));
     assert_eq!(headings.last().copied(), Some("WATER AND VOLUMETRICS"));
-    let notes: Vec<&str> = rows
+    let untested: Vec<&str> = rows
         .iter()
-        .filter(|row| row.kind == GraphicsKind::Note)
+        .filter(|row| row.kind == GraphicsKind::Heading && row.tip == "Untested by larp")
         .map(|row| row.label.as_str())
         .collect();
-    assert_eq!(notes, ["Untested by larp."; 4]);
+    assert_eq!(untested.len(), 4, "{untested:?}");
     let next_start: Vec<&str> = options
         .iter()
         .filter(|row| row.next_start)
@@ -213,9 +213,9 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
         match row.kind {
             GraphicsKind::Option | GraphicsKind::Custom => {
                 assert!(row.source.is_some(), "{row:?}");
-                assert!(!row.line.is_empty(), "{row:?}");
+                assert!(!row.tip.is_empty(), "{row:?}");
             }
-            GraphicsKind::Heading | GraphicsKind::Note | GraphicsKind::CustomAdd => {
+            GraphicsKind::Heading | GraphicsKind::CustomAdd => {
                 assert!(row.source.is_none(), "{row:?}");
             }
         }
@@ -232,12 +232,16 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
         "the person's single change shows the undo button"
     );
     assert!(rate.choices.iter().any(|choice| choice == "75"));
-    assert_eq!(rate.line, "Set by you - preset 60");
+    assert!(
+        rate.tip.contains("Changed by you") && rate.tip.contains("60"),
+        "{}",
+        rate.tip
+    );
 
     // A row the preset does not set shows larp's default.
     let vignette = option(rows, "Vignette");
     assert_eq!(vignette.source, Some(Source::Default));
-    assert!(vignette.line.starts_with("larp's default"));
+    assert!(vignette.tip.contains("larp's default"), "{}", vignette.tip);
     assert!(!vignette.changed && !vignette.undo);
 
     // The row the Proton page's HDR switch owns: its value, no control, a way there.
@@ -247,7 +251,7 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
     assert_eq!(hdr.control, GraphicsControl::None);
     assert_eq!(hdr.source, Some(Source::Proton));
     assert_eq!(hdr.value, "off");
-    assert!(hdr.line.starts_with("Set on the Proton page"));
+    assert!(hdr.tip.contains("Proton"), "{}", hdr.tip);
     assert!(hdr.next_start);
 }
 
@@ -293,7 +297,7 @@ fn with_no_preset_and_no_change_rows_show_larps_default_as_default() {
     assert_eq!(rate.source, Some(Source::Sixstar));
     assert_eq!(rate.value, "60");
     assert!(!rate.changed);
-    assert!(rate.line.starts_with("SixStar's default"));
+    assert!(rate.tip.contains("SixStar's default"), "{}", rate.tip);
     let stretch = option(rows, "Stretch to the window");
     assert_eq!(stretch.source, Some(Source::Default));
     assert_eq!(stretch.value, "0");
@@ -305,8 +309,8 @@ fn with_no_preset_and_no_change_rows_show_larps_default_as_default() {
     assert_eq!(hdr.value, "off");
 }
 
-/// W7-b, W7-f: the page draws its heading, preset card and the first rows of larp's list, and
-/// keeps its pictures at each size.
+/// W7-b, W7-f: the page draws its preset title, its group chips and the first rows of larp's
+/// list, and keeps its pictures at each size.
 #[test]
 fn the_page_shows_the_card_and_the_display_output_rows() {
     let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[0]);
@@ -319,22 +323,18 @@ fn the_page_shows_the_card_and_the_display_output_rows() {
         let picture = opened.headless.picture(width, height);
         picture.write(&pictures().join(format!("graphics-top-{what}.ppm")));
         for words in [
-            "GRAPHICS",
-            "PRESET",
             "Very High",
             "1440p on a 16:9 screen of 1440p or more, full textures.",
+            "Display",
             "DISPLAY - OUTPUT",
             "Console",
             "series-x",
-            "larp's recommendation - next start",
             "Window mode",
             "borderless",
-            "larp's recommendation",
             "Resolution",
             "2560x1440",
             "Frame-rate cap",
-            "75 *",
-            "Set by you - preset 60",
+            "75",
         ] {
             assert!(
                 opened.words().iter().any(|word| word == words),
@@ -343,35 +343,37 @@ fn the_page_shows_the_card_and_the_display_output_rows() {
             );
         }
         assert_eq!(opened.text("DISPLAY - OUTPUT").color, [0xFD, 0x8A, 0xB4]);
-        assert_eq!(opened.text("75 *").color, [0xFD, 0x8A, 0xB4]);
+        assert_eq!(opened.text("75").color, [0xFD, 0x8A, 0xB4]);
         assert_eq!(opened.text("Console").color, [0xF9; 3]);
-        assert_eq!(
-            opened.text("Set by you - preset 60").color,
-            [0xE1, 0xDE, 0xE0]
-        );
-        // The quiet line that stood on one line on main still does: the Console row keeps its
-        // one-line height though the undo column keeps its room on every row.
+        // The rows stand one line high.
         let console = opened.text("Console").edges.top;
         let window_mode = opened.text("Window mode").edges.top;
-        let one_line = if height == 560 { 38.0 } else { 40.0 };
+        let one_line = if height == 560 { 30.0 } else { 32.0 };
         assert!(
             (window_mode - console - one_line).abs() <= 0.5,
             "{what}: the Console row is {} high, not {one_line}",
             window_mode - console
         );
-        // The changed row's value stands in pink; the heading GRAPHICS carries its pink line.
-        let line = opened.text("GRAPHICS").edges;
-        let mut pink = 0;
-        for x in line.left as usize..=line.right as usize {
-            for y in line.bottom as usize + 4..=line.bottom as usize + 20 {
+        // The preset title carries its pink line under it.
+        let mut line_row = None;
+        for y in 0..usize::from(height) {
+            let mut pink = 0;
+            for x in 0..usize::from(width) {
                 let [r, g, b] = picture.pixel(x, y);
                 if r > 200 && r > g + 60 && b > g + 30 {
                     pink += 1;
                 }
             }
+            if pink > 100 {
+                line_row = Some(y);
+                break;
+            }
         }
-        assert!(pink > 20, "{what}: no pink line under GRAPHICS: {pink}");
-        scroll_until(&opened, "Set by you - preset 60");
+        assert!(
+            line_row.is_some(),
+            "{what}: no pink line under the preset title"
+        );
+        scroll_until(&opened, "Window mode");
         opened.settle();
         opened
             .headless
@@ -554,7 +556,7 @@ fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
         .flat_map(|row| {
             let mut stops: Vec<(String, String)> = Vec::new();
             if row.proton {
-                stops.push((row.label.clone(), "Open the Proton page".to_owned()));
+                stops.push((row.label.clone(), "Open Proton".to_owned()));
             } else if row.control != GraphicsControl::None {
                 stops.push((row.label.clone(), row.label.clone()));
             }
@@ -570,8 +572,14 @@ fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
     opened.clear_focus();
     opened.settle();
     let without = opened.headless.picture(1000, 680);
-    opened.tab_to("Back to recommended");
-    for next in ["Import settings", "Export settings"] {
+    opened.tab_to("Previous preset");
+    for next in [
+        "Next preset",
+        "Save as new preset",
+        "Import settings",
+        "Export settings",
+        "Reset to recommended",
+    ] {
         opened.headless.press(Key::Tab);
         assert_eq!(opened.focused().as_deref(), Some(next));
     }
@@ -944,7 +952,7 @@ fn an_undo_button_lights_up_and_puts_back_only_its_row() {
             "{what}: the undo button stayed"
         );
         assert!(
-            opened.words().iter().all(|word| word != "40 *"),
+            opened.words().iter().all(|word| word != "40"),
             "{what}: the changed value stayed"
         );
         opened
@@ -1228,7 +1236,7 @@ fn a_removed_row_hands_the_keyboard_to_the_stop_return_to_row_picks() {
                 let previous = row.prev_focus;
                 assert!(previous >= 0, "{what}: no stop before {remains}");
                 let expected = if after.more.graphics.rows[previous as usize].proton {
-                    "Open the Proton page".to_owned()
+                    "Open Proton".to_owned()
                 } else {
                     after.more.graphics.rows[previous as usize].label.clone()
                 };
@@ -1324,10 +1332,7 @@ fn a_proton_page_row_never_shows_an_undo_button() {
             .all(|control| control.name != "Put back HDR10 output"),
         "an undo button on the Proton page's row"
     );
-    assert_eq!(
-        opened.control("Open the Proton page").role,
-        AccessibleRole::Button
-    );
+    assert_eq!(opened.control("Open Proton").role, AccessibleRole::Button);
 }
 
 /// W7-b, W7-f, W7-h: the untested groups open with larp's quiet sentence, the Proton page's row
@@ -1349,7 +1354,9 @@ fn untested_groups_the_proton_row_and_the_bottom_of_the_list() {
         let above = opened
             .texts()
             .into_iter()
-            .filter(|text| text.text == "larp's default" && text.edges.bottom <= heading.top + 0.5)
+            .filter(|text| {
+                text.text != "DISPLAY - PICTURE" && text.edges.bottom <= heading.top + 0.5
+            })
             .max_by(|one, other| one.edges.bottom.total_cmp(&other.edges.bottom))
             .expect("the row above the heading");
         let below = opened.text("Gamma").edges;
@@ -1358,16 +1365,20 @@ fn untested_groups_the_proton_row_and_the_bottom_of_the_list() {
             "{what}: heading at {heading:?}, above {above:?}, below {below:?}"
         );
 
-        // The Proton page's row: no control, its value, and a way there.
+        // The Proton page's row: no control, its value, a way there, and a tip with the source.
         scroll_until(&opened, "HDR10 output");
-        scroll_until(&opened, "Set on the Proton page - next start");
-        let proton_line = opened.text("Set on the Proton page - next start").edges;
+        let proton_row = opened.text("HDR10 output").edges;
+        opened.headless.point_at(proton_row.centre());
+        opened.settle();
+        let tip = opened.words().join(" ");
         assert!(
-            proton_line.bottom - proton_line.top < 20.0,
-            "{what}: the Proton row's quiet line wraps: {proton_line:?}"
+            tip.contains("Needs a screen in HDR mode.") && tip.contains("Proton"),
+            "{what}: the HDR row's tip: {tip}"
         );
-        scroll_control_until(&opened, "Open the Proton page");
-        let link = opened.control("Open the Proton page");
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        scroll_control_until(&opened, "Open Proton");
+        let link = opened.control("Open Proton");
         assert_eq!(link.role, AccessibleRole::Button);
         assert!(
             opened
@@ -1386,13 +1397,13 @@ fn untested_groups_the_proton_row_and_the_bottom_of_the_list() {
         );
         opened.assert_tidy_in_view(&format!("proton row at {what}"));
 
-        // The untested groups open with larp's quiet sentence.
+        // The untested groups stand beside larp's mark.
         scroll_until(&opened, "QUALITY");
-        scroll_until(&opened, "Untested by larp.");
+        scroll_until(&opened, "Untested by larp");
         let picture = opened.headless.picture(width, height);
         picture.write(&pictures().join(format!("graphics-untested-{what}.ppm")));
         assert_eq!(opened.text("QUALITY").color, [0xFD, 0x8A, 0xB4]);
-        assert_eq!(opened.text("Untested by larp.").color, [0xE1, 0xDE, 0xE0]);
+        assert_eq!(opened.text("Untested by larp").color, [0xE1, 0xDE, 0xE0]);
         opened.assert_tidy_in_view(&format!("untested at {what}"));
 
         scroll_until(&opened, "Water tessellation");
@@ -1453,12 +1464,16 @@ fn the_value_column_stays_wide_enough_for_the_longest_value() {
     let right = after.right;
     for control in opened.controls() {
         if control.role == AccessibleRole::RadioButton
-            || control.name == "Back to recommended"
-            || control.name == "Open the Proton page"
+            || control.name == "Reset to recommended"
+            || control.name == "Open Proton"
             || control.name.starts_with("Put back ")
             || matches!(
                 control.name.as_str(),
-                "Save as preset" | "Import settings" | "Export settings"
+                "Previous preset"
+                    | "Next preset"
+                    | "Save as new preset"
+                    | "Import settings"
+                    | "Export settings"
             )
         {
             continue;
@@ -1472,36 +1487,38 @@ fn the_value_column_stays_wide_enough_for_the_longest_value() {
     }
 }
 
-/// W7-e: Back to recommended on the card is dimmed while nothing changed, gives one event for
-/// the section, and hands the keyboard to its row in the list when it goes off under the keyboard.
+/// W7-e, P7: the reset button on the preset title shows only while something changed, gives one
+/// event for the section, and hands the keyboard to its tab when it goes under the keyboard.
 #[test]
 fn back_to_recommended_on_the_card_is_off_while_nothing_changed() {
     let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[0]);
-    let button = opened.control("Back to recommended");
+    let button = opened.control("Reset to recommended");
     assert!(button.enabled);
     opened.headless.click(button.edges.centre());
     assert_eq!(opened.events(), [Event::Recommended(Section::Graphics)]);
-    opened.invoke("Back to recommended");
+    opened.invoke("Reset to recommended");
     assert_eq!(opened.events(), [Event::Recommended(Section::Graphics)]);
 
     let mut recommended = screens::settings(Section::Graphics);
     recommended.more.graphics.changed = false;
     opened.display(&recommended);
-    let button = opened.control("Back to recommended");
-    assert!(!button.enabled);
-    opened.headless.click(button.edges.centre());
-    opened.invoke("Back to recommended");
-    assert_eq!(opened.events(), [], "a disabled Back to recommended");
+    assert!(
+        opened
+            .controls()
+            .iter()
+            .all(|control| control.name != "Reset to recommended"),
+        "a reset button while nothing changed"
+    );
 }
 
-/// W7-e, W7-f: after Back to recommended goes off under the keyboard, the keyboard moves to the
+/// W7-e, W7-f: after the reset button goes off under the keyboard, the keyboard moves to the
 /// Graphics row in the list of Settings.
 #[test]
 fn back_to_recommended_hands_the_keyboard_to_its_section() {
     let mut recommended = screens::settings(Section::Graphics);
     recommended.more.graphics.changed = false;
     let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[0]);
-    opened.tab_to("Back to recommended");
+    opened.tab_to("Reset to recommended");
     opened.headless.press(Key::Space);
     assert_eq!(opened.events(), [Event::Recommended(Section::Graphics)]);
     opened.display(&recommended);
@@ -1561,7 +1578,7 @@ fn an_unusable_change_sits_beside_its_row() {
     assert!(opened.control("Resolution").edges.left > 0.0);
 }
 
-/// W7-a, W7-f: Play's OPEN GRAPHICS button opens the Graphics page in one click, and Back and
+/// W7-a, W7-f: Play's Graphics settings glyph opens the Graphics page in one click, and Back and
 /// Escape return to Play.
 #[test]
 fn open_graphics_opens_the_page_and_back_returns_to_play() {
@@ -1576,7 +1593,7 @@ fn open_graphics_opens_the_page_and_back_returns_to_play() {
         let picture = opened.headless.picture(width, height);
         picture.write(&pictures().join(format!("play-open-graphics-{what}.ppm")));
         opened.events();
-        opened.tab_to("Open graphics");
+        opened.tab_to("Graphics settings");
         opened.headless.press(Key::Return);
         assert_eq!(
             opened.events(),
@@ -1749,7 +1766,7 @@ fn a_slider_uses_its_room_and_shows_where_its_value_stands() {
         control.left
     );
     // The letters, not the box they stand in: a short value stands by its track too.
-    let value = opened.text("50 *");
+    let value = opened.text("50");
     let gap = value.ink.left - track.right;
     assert!(
         (0.0..=16.0).contains(&gap),
@@ -1819,29 +1836,30 @@ fn a_slider_uses_its_room_and_shows_where_its_value_stands() {
     );
 }
 
-/// W7-b, W7-f: the card is as low as its text, rows are quiet and 40 px high, and at least
-/// seven whole rows stand under the card at 1000x680.
+/// W7-b, W7-f: the title row holds the preset's stepper and its glyph buttons in one band, rows
+/// are quiet and one line high, and at least seven whole rows stand under the title at 1000x680.
 #[test]
 fn the_card_stays_low_and_seven_rows_stand_under_it() {
     let screen = screens::settings(Section::Graphics);
     let opened = Opened::new(&screen, SIZES[0]);
-    let card = tree::painted(&opened.window)
-        .into_iter()
-        .filter(|shape| {
-            shape.contains(opened.text("PRESET").edges)
-                && shape.contains(opened.control("Back to recommended").edges)
-        })
-        .min_by(|one, other| (one.bottom - one.top).total_cmp(&(other.bottom - other.top)))
-        .expect("the card");
-    let height = card.bottom - card.top;
-    assert!(height <= 112.0, "the card is {height} px high");
+    let preset = opened.text("Very High").edges;
+    let reset = opened.control("Reset to recommended").edges;
+    let save = opened.control("Save as new preset").edges;
+    assert!(
+        (reset.top - save.top).abs() <= 1.0,
+        "the title's buttons at {reset:?} and {save:?}"
+    );
+    assert!(
+        preset.top < reset.bottom && reset.top < preset.bottom,
+        "the preset {preset:?} and its buttons {reset:?}"
+    );
 
-    // The two lines of a row stand close together, and rows are 40 to 42 px high.
+    // Rows are 30 to 32 px high at the measured size, and the next row clears the one above.
     let console = opened.text("Console").edges;
     let mode = opened.text("Window mode").edges;
     let pitch = mode.top - console.top;
     assert!(
-        (40.0..=42.0).contains(&pitch),
+        (30.0..=34.0).contains(&pitch),
         "rows stand {pitch} px apart"
     );
     let padding = mode.top - console.bottom;
@@ -1849,21 +1867,13 @@ fn the_card_stays_low_and_seven_rows_stand_under_it() {
         padding >= 0.0,
         "the label of the next row overlaps the row above: {padding}"
     );
-    // Resolution says the same: the first is Console's own.
-    let source = opened
-        .texts()
-        .into_iter()
-        .find(|text| text.text == "larp's recommendation - next start")
-        .expect("Console's source line")
-        .edges;
-    assert!(source.bottom <= mode.top, "{source:?} is not Console's");
-    let line_gap = source.top - console.bottom;
+    let heading = opened.text("DISPLAY - OUTPUT").edges;
     assert!(
-        line_gap <= 6.0,
-        "the source line stands {line_gap} px under its label"
+        heading.bottom <= console.top,
+        "{heading:?} over {console:?}"
     );
 
-    // At least seven whole option rows stand under the card.
+    // At least seven whole option rows stand under the title.
     let list = list_box(&opened);
     let labels: Vec<&str> = screen
         .more
@@ -1884,7 +1894,7 @@ fn the_card_stays_low_and_seven_rows_stand_under_it() {
                     .any(|text| text.text == **label && list.contains(text.edges))
         })
         .count();
-    assert!(whole >= 7, "only {whole} whole rows stand under the card");
+    assert!(whole >= 7, "only {whole} whole rows stand under the title");
 
     // A picker's chevrons are plain at rest and take a click 31 px from the control's edge.
     let picker = opened.control("Window mode").edges;

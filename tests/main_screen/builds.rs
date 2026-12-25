@@ -177,8 +177,8 @@ fn all_said(opened: &Opened) -> Vec<String> {
     said
 }
 
-/// No text says "PLAY STARTS"; the heading over the cards keeps its place with its working
-/// text, and the card of the chosen build stands apart by its look alone.
+/// No text says "PLAY STARTS"; Play's card opens the sheet, and in the sheet the chosen card
+/// stands apart by its look alone.
 #[cfg(target_os = "linux")]
 #[test]
 fn nothing_says_play_starts_and_the_chosen_card_stands_apart_by_its_look() {
@@ -210,10 +210,10 @@ fn nothing_says_play_starts_and_the_chosen_card_stands_apart_by_its_look() {
                 continue;
             }
             if name == "play-two-builds" {
-                // Above the cards.
-                let heading = opened.text("BUILD").edges;
-                let first = opened.control("larp (official)").edges;
-                assert!(heading.bottom <= first.top, "{what}: {heading:?} {first:?}");
+                let card = opened.control("Build: Fast");
+                assert_eq!(card.description, "v1", "{what}");
+                assert!(card.enabled, "{what}");
+                continue;
             }
             let chosen = opened.control("Fast");
             let other = opened.control("larp (official)");
@@ -243,9 +243,8 @@ fn edge_colour(picture: &Picture, card: &Node) -> [u8; 3] {
     picture.pixel(card.edges.left as usize + 1, middle as usize)
 }
 
-/// The cards on Play each choose their build, one not installed cannot be chosen,
-/// CHANGE opens the sheet, and the sheet's cards choose too; CLOSE and Escape close it and
-/// MANAGE BUILDS opens the Builds page.
+/// Play's one card opens the sheet, the sheet's cards choose, one not installed cannot be chosen;
+/// Close and Escape close it, and All builds opens the Builds page.
 #[cfg(target_os = "linux")]
 #[test]
 fn cards_and_the_sheet_choose_and_the_sheet_closes_or_leads_to_the_builds_page() {
@@ -254,67 +253,32 @@ fn cards_and_the_sheet_choose_and_the_sheet_closes_or_leads_to_the_builds_page()
     let play: Vec<_> = opened
         .controls()
         .into_iter()
-        .filter(|node| {
-            ["Change build", "larp (official)", "Fast", "Wide"].contains(&node.name.as_str())
-        })
+        .filter(|node| node.name.starts_with("Build: "))
         .map(told)
         .collect();
     assert_eq!(
         play,
-        [
-            (
-                AccessibleRole::Button,
-                "Change build".to_owned(),
-                None,
-                true
-            ),
-            (
-                AccessibleRole::RadioButton,
-                "larp (official)".to_owned(),
-                Some(true),
-                true
-            ),
-            (
-                AccessibleRole::RadioButton,
-                "Fast".to_owned(),
-                Some(false),
-                true
-            ),
-            (
-                AccessibleRole::RadioButton,
-                "Wide".to_owned(),
-                Some(false),
-                false
-            ),
-        ]
+        [(
+            AccessibleRole::Button,
+            "Build: larp (official)".to_owned(),
+            None,
+            true
+        )]
     );
-    assert_eq!(opened.control("Fast").description, "v1 · Installed");
-    assert_eq!(opened.control("Wide").description, "Not installed");
-    for (name, events) in [
-        (
-            "Fast",
-            vec![Event::ChooseBuild(BuildRef::Id("fast".to_owned()))],
-        ),
-        (
-            "larp (official)",
-            vec![Event::ChooseBuild(BuildRef::Official)],
-        ),
-        ("Wide", vec![]),
-        ("Change build", vec![Event::OpenBuildSheet]),
-    ] {
-        opened.headless.click(opened.control(name).edges.centre());
-        assert_eq!(opened.events(), events, "{name}");
-    }
+    assert_eq!(
+        opened.control("Build: larp (official)").description,
+        "v1.3.1"
+    );
+    opened
+        .headless
+        .click(opened.control("Build: larp (official)").edges.centre());
+    assert_eq!(opened.events(), [Event::OpenBuildSheet]);
 
     opened.display(&sheet(three()));
     let words = opened.words();
-    assert!(words.iter().any(|text| text == "CHOOSE BUILD"), "{words:?}");
-    assert!(
-        words
-            .iter()
-            .any(|text| text == "Wide, a build of the test's own."),
-        "{words:?}"
-    );
+    assert!(words.iter().any(|text| text == "BUILD"), "{words:?}");
+    assert_eq!(opened.control("Fast").description, "v1");
+    assert_eq!(opened.control("Wide").description, "Not installed");
     // The right column gives way to the sheet.
     assert!(!opened.controls().iter().any(|node| node.name == "Sound"));
     assert_eq!(opened.focused().as_deref(), Some("larp (official)"));
@@ -324,8 +288,8 @@ fn cards_and_the_sheet_choose_and_the_sheet_closes_or_leads_to_the_builds_page()
             vec![Event::ChooseBuild(BuildRef::Id("fast".to_owned()))],
         ),
         ("Wide", vec![]),
-        ("Close build sheet", vec![Event::CloseBuildSheet]),
-        ("Manage builds", vec![Event::OpenBuilds]),
+        ("Close", vec![Event::CloseBuildSheet]),
+        ("All builds", vec![Event::OpenBuilds]),
     ] {
         opened.headless.click(opened.control(name).edges.centre());
         assert_eq!(opened.events(), events, "{name}");
@@ -340,85 +304,19 @@ fn cards_and_the_sheet_choose_and_the_sheet_closes_or_leads_to_the_builds_page()
         opened.assert_tidy_in_view(&format!("the sheet at {width}x{height}"));
     }
 
-    // Closed again, the keyboard is back on CHANGE.
+    // Closed again, the keyboard is back on Play's card.
     opened.display(&three());
-    assert_eq!(opened.focused().as_deref(), Some("Change build"));
+    assert_eq!(opened.focused().as_deref(), Some("Build: larp (official)"));
 }
 
-/// The sheet closing because another page opens leaves the keyboard off the hidden CHANGE.
+/// The sheet closing because another page opens leaves the keyboard off Play's hidden card.
 #[test]
 fn the_sheet_closing_for_another_page_leaves_focus_off_the_hidden_change() {
     let opened = Opened::new(&sheet(three()), SIZES[0]);
     let mut builds = three();
     builds.page = Page::Builds;
     opened.display(&builds);
-    assert_ne!(opened.focused().as_deref(), Some("Change build"));
-}
-
-/// Play shows as many cards as it has room for, the first ones in the list's order with
-/// the chosen one always among them; the sheet shows them all.
-#[cfg(target_os = "linux")]
-#[test]
-fn play_shows_the_cards_it_has_room_for_with_the_chosen_one_among_them() {
-    let cards = |chosen| {
-        with_builds(
-            vec![
-                BuildCard::official(Some("v1.3.1".to_owned()), true),
-                card("Fast", Some("v1"), true),
-                card("Wide", Some("v3"), true),
-                card("Last", Some("v4"), true),
-            ],
-            chosen,
-        )
-    };
-    let names = ["larp (official)", "Fast", "Wide", "Last"];
-    let shown = |opened: &Opened| -> Vec<String> {
-        opened
-            .controls()
-            .into_iter()
-            .map(|node| node.name)
-            .filter(|name| names.contains(&name.as_str()))
-            .collect()
-    };
-    let opened = Opened::new(&cards(0), SIZES[0]);
-    // 1000x680 has room for three, 760x560 for two.
-    for (chosen, at_1000, at_760) in [
-        (
-            0,
-            vec!["larp (official)", "Fast", "Wide"],
-            vec!["larp (official)", "Fast"],
-        ),
-        (
-            1,
-            vec!["larp (official)", "Fast", "Wide"],
-            vec!["larp (official)", "Fast"],
-        ),
-        (
-            2,
-            vec!["larp (official)", "Fast", "Wide"],
-            vec!["larp (official)", "Wide"],
-        ),
-        (
-            3,
-            vec!["larp (official)", "Fast", "Last"],
-            vec!["larp (official)", "Last"],
-        ),
-    ] {
-        opened.display(&cards(chosen));
-        for ((width, height), expected) in SIZES.into_iter().zip([at_1000, at_760]) {
-            let what = format!("chosen {chosen} at {width}x{height}");
-            opened.headless.resize(width, height);
-            opened.settle();
-            assert_eq!(shown(&opened), expected, "{what}");
-            opened.assert_tidy(&what);
-        }
-        opened.display(&sheet(cards(chosen)));
-        for (width, height) in SIZES {
-            opened.headless.resize(width, height);
-            opened.settle();
-            assert_eq!(shown(&opened), names, "the sheet, chosen {chosen}");
-        }
-    }
+    assert_ne!(opened.focused().as_deref(), Some("Build: larp (official)"));
 }
 
 /// Installing a build whose warning is not answered asks first, with Cancel focused;
@@ -588,7 +486,7 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
             "v1.3.1 · Installed",
             "Checked against SixStar's signed list.",
             "Fast",
-            "v2 · Not installed",
+            "Not installed",
             "Fast, a build of the test's own.",
             "INSTALL 96\u{a0}MB",
             "Wide",
@@ -1022,40 +920,10 @@ fn cards_act_by_build_identity_with_identical_display_names() {
             .filter(|node| node.name == "Twin")
             .collect()
     };
-    let cards = twins_at(&opened);
-    assert_eq!(cards.len(), 2, "{cards:?}");
-    assert_ne!(cards[0].edges, cards[1].edges);
-    opened.headless.click(cards[0].edges.centre());
-    assert_eq!(
-        opened.events(),
-        [Event::ChooseBuild(BuildRef::Id("one".to_owned()))]
-    );
-    opened.headless.click(cards[1].edges.centre());
-    assert_eq!(
-        opened.events(),
-        [Event::ChooseBuild(BuildRef::Id("two".to_owned()))]
-    );
-    opened
-        .headless
-        .click(opened.control("larp (official)").edges.centre());
-    assert_eq!(opened.events(), [Event::ChooseBuild(BuildRef::Official)]);
-
-    // At 760x560 Play has room for the first two cards only: the visible twin is still its own.
-    opened.headless.resize(SIZES[1].0, SIZES[1].1);
-    opened.settle();
-    let shown = twins_at(&opened);
-    assert_eq!(shown.len(), 1, "{shown:?}");
-    opened.headless.click(shown[0].edges.centre());
-    assert_eq!(
-        opened.events(),
-        [Event::ChooseBuild(BuildRef::Id("one".to_owned()))]
-    );
-    opened.headless.resize(SIZES[0].0, SIZES[0].1);
-    opened.settle();
-
     opened.display(&sheet(twins()));
     let cards = twins_at(&opened);
     assert_eq!(cards.len(), 2, "{cards:?}");
+    assert_ne!(cards[0].edges, cards[1].edges);
     opened.headless.click(cards[0].edges.centre());
     assert_eq!(
         opened.events(),
@@ -1284,6 +1152,7 @@ fn pictures_of_the_open_question_and_the_refreshed_cards() {
 #[test]
 fn one_press_acts_once_on_the_intended_card() {
     let opened = Opened::new(&three(), SIZES[0]);
+    opened.display(&sheet(three()));
     opened.headless.click(opened.control("Fast").edges.centre());
     assert_eq!(
         opened.events(),
@@ -1294,7 +1163,7 @@ fn one_press_acts_once_on_the_intended_card() {
         opened.events(),
         [Event::ChooseBuild(BuildRef::Id("fast".to_owned()))]
     );
-    opened.display(&three());
+    opened.display(&sheet(three()));
     opened.clear_focus();
     opened.tab_to("Fast");
     opened.headless.press(Key::Space);
@@ -1320,7 +1189,7 @@ fn one_press_acts_once_on_the_intended_card() {
         opened.events(),
         [Event::ChooseBuild(BuildRef::Id("fast".to_owned()))]
     );
-    opened.invoke("Close build sheet");
+    opened.invoke("Close");
     assert_eq!(opened.events(), [Event::CloseBuildSheet]);
 
     opened.display(&page());
@@ -1345,7 +1214,7 @@ fn one_press_acts_once_on_the_intended_card() {
     );
 
     // Two cards of one display name: pointer, keyboard and screen reader each reach their own.
-    opened.display(&twins());
+    opened.display(&sheet(twins()));
     let cards: Vec<Node> = opened
         .controls()
         .into_iter()
@@ -1559,7 +1428,7 @@ fn open_sheet(opened: &Opened, mut screen: Screen, what: &str) {
     screen.builds.sheet = false;
     opened.display(&screen);
     assert!(
-        !opened.words().iter().any(|text| text == "CHOOSE BUILD"),
+        !opened.words().iter().any(|text| text == "BUILD"),
         "{what}: the sheet stayed open"
     );
     screen.builds.sheet = true;
@@ -1613,19 +1482,7 @@ fn the_keyboard_stays_in_view_through_a_long_build_sheet() {
             [Event::ChooseBuild(BuildRef::Official)],
             "{what}"
         );
-
-        // The cards above the one the keyboard is on grow.
         walk(&opened, Key::Tab, "Build 5", 5.0, is_card, &what);
-        let mut grown = sheet(many(9));
-        for card in &mut grown.builds.cards[..5] {
-            card.line = "A line that takes far more room than the one before it did, over \
-                         several lines of the narrow sheet that shows it whole."
-                .to_owned();
-        }
-        opened.display(&grown);
-        assert_eq!(focused_in_view(&opened, 5.0, &what).name, "Build 5");
-        let picture = opened.headless.picture(width, height);
-        picture.write(&pictures("builds").join(format!("sheet-refreshed-{width}x{height}.ppm")));
     }
 
     // The window gets smaller under the card the keyboard is on.

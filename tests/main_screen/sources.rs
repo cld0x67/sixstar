@@ -313,8 +313,14 @@ fn the_page_shows_its_sources_and_every_control_reports() {
             scroll_to_control(&opened, name);
             assert!(opened.control(name).enabled, "{what}: {name}");
         }
-        scroll_to_control(&opened, "Back to recommended");
-        assert!(!opened.control("Back to recommended").enabled, "{what}");
+        scroll_to_control(&opened, "Add List hosts");
+        assert!(
+            opened
+                .controls()
+                .iter()
+                .all(|control| control.name != "Reset sources"),
+            "{what}: a reset with nothing changed"
+        );
     }
 
     // With two addresses, a host and a link in use: the person's entries stand above the
@@ -368,18 +374,18 @@ fn the_page_shows_its_sources_and_every_control_reports() {
             &opened,
             "Remove https://hosts.example/list/ from List hosts",
         );
-        scroll_to_control(&opened, "Back to recommended");
-        assert!(opened.control("Back to recommended").enabled, "{what}");
+        scroll_to_control(&opened, "Reset sources");
+        assert!(opened.control("Reset sources").enabled, "{what}");
     }
     scroll_to_top(&opened);
     opened
         .headless
         .click(opened.control("Use the official larp").edges.centre());
     assert_eq!(opened.events(), [Event::ClearLarpSource]);
-    scroll_to_control(&opened, "Back to recommended");
+    scroll_to_control(&opened, "Reset sources");
     opened
         .headless
-        .click(opened.control("Back to recommended").edges.centre());
+        .click(opened.control("Reset sources").edges.centre());
     assert_eq!(opened.events(), [Event::Recommended(Section::Sources)]);
     scroll_to_control(
         &opened,
@@ -730,11 +736,11 @@ fn the_page_locks_while_another_window_or_a_game_holds_the_settings() {
             .control("Remove https://mirror.example/proton/extra-one.tar.gz from Proton")
             .enabled
     );
-    scroll_to_control(&opened, "Back to recommended");
-    assert!(!opened.control("Back to recommended").enabled);
+    scroll_to_control(&opened, "Reset sources");
+    assert!(!opened.control("Reset sources").enabled);
     opened
         .headless
-        .click(opened.control("Back to recommended").edges.centre());
+        .click(opened.control("Reset sources").edges.centre());
     assert!(opened.events().is_empty(), "a locked page reports nothing");
     assert!(
         !opened.words().iter().any(|word| word == WARNING_TITLE),
@@ -921,8 +927,7 @@ fn the_permanent_line_stands_on_every_page_and_under_the_sandbox_line() {
         opened.settle();
         let picture = opened.headless.picture(width, height);
         save(&picture, "play-both-marks", (width, height));
-        let sandbox =
-            opened.text("The sandbox is off: the game can read and change all your files.");
+        let sandbox = opened.text("Sandbox off: the game can read and change all your files.");
         let mark = opened.text(MARK);
         assert!(
             sandbox.edges.top < mark.edges.top,

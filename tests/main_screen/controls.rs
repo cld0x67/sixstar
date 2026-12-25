@@ -1,5 +1,5 @@
 use i_slint_core::items::AccessibleRole;
-use sixstar::ui::{Access, BuildRef, Event, Screen, Slot, Stage};
+use sixstar::ui::{Access, Event, Screen, Slot, Stage};
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
@@ -14,21 +14,20 @@ pub(crate) const RAIL: [(&str, Event); 5] = [
     ("Saves", Event::OpenSaves),
     ("Settings", Event::OpenSettings),
 ];
-const RIGHT_COLUMN: [(&str, Event); 11] = [
-    ("Change build", Event::OpenBuildSheet),
-    ("larp (official)", Event::ChooseBuild(BuildRef::Official)),
+const RIGHT_COLUMN: [(&str, Event); 10] = [
+    ("Build: larp (official)", Event::OpenBuildSheet),
     ("Sound", Event::Allow(Access::Sound, false)),
     ("Controller", Event::Allow(Access::Controller, false)),
     ("Microphone", Event::Allow(Access::Microphone, true)),
+    (
+        "Graphics settings",
+        Event::ShowSection(sixstar::ui::Section::Graphics),
+    ),
     ("Previous preset", Event::PickProfile(0)),
     ("Next preset", Event::PickProfile(2)),
     ("Sharp", Event::PickProfile(0)),
     ("Balanced", Event::PickProfile(1)),
     ("Light", Event::PickProfile(2)),
-    (
-        "Open graphics",
-        Event::ShowSection(sixstar::ui::Section::Graphics),
-    ),
 ];
 
 /// Where a stop of the keyboard stands: in the rail or on the page beside it.
@@ -47,8 +46,8 @@ type StateControls = (&'static str, Screen, Vec<Stop>);
 /// Everything that can be used in each state, in reading order, with what it asks for: the rail,
 /// then Play's left column with the panel under it, then its right column.
 fn controls_of_states() -> [StateControls; 6] {
-    let choose_folder = ("Choose folder", Event::ChooseFolder);
-    let choose_exe = ("Choose exe", Event::ChooseExe);
+    let choose_folder = ("Choose game folder", Event::ChooseFolder);
+    let choose_exe = ("Choose game exe", Event::ChooseExe);
     let change_folder = ("Change game folder", Event::ChooseFolder);
     let change_exe = ("Change game exe", Event::ChooseExe);
     let cancel = ("Cancel", Event::CancelGetting);
@@ -86,7 +85,7 @@ fn controls_of_states() -> [StateControls; 6] {
         (
             "getting",
             screens::getting(),
-            order(&[change_folder.clone(), change_exe.clone()], &[cancel]),
+            order(&[change_folder.clone(), change_exe.clone(), cancel], &[]),
         ),
         (
             "stuck",
@@ -100,9 +99,9 @@ fn controls_of_states() -> [StateControls; 6] {
                 &[
                     change_folder.clone(),
                     change_exe.clone(),
-                    ("Play again", Event::Play),
+                    ("Play", Event::Play),
                 ],
-                &[full_log, copy],
+                &[copy, full_log],
             ),
         ),
         (
@@ -160,11 +159,7 @@ fn tab_walks_the_controls_and_space_or_enter_presses_them() {
         opened.headless.press(Key::Tab);
         assert!(opened.focus_is_in_rail(), "{state}: not back in the rail");
         opened.headless.press(Key::Backtab);
-        assert_eq!(
-            opened.focused().as_deref(),
-            Some("Open graphics"),
-            "{state}"
-        );
+        assert_eq!(opened.focused().as_deref(), Some("Light"), "{state}");
     }
 }
 
@@ -181,10 +176,10 @@ fn tab_reaches_the_panel_right_after_play_where_it_stands_under_it() {
         [
             "Change game folder",
             "Change game exe",
-            "Play again",
-            "Open full log",
+            "Play",
             "Copy report",
-            "Change build",
+            "Open full log",
+            "Build: larp (official)",
         ]
     );
 }
@@ -211,13 +206,8 @@ fn disabled_play_reports_nothing() {
     let cases = [
         ("empty", screens::empty(), "Play"),
         ("stuck", screens::stuck(), "Play"),
-        ("getting", screens::getting(), "Play"),
         ("blocked", blocked, "Play"),
-        (
-            "crash without a folder",
-            crashed_without_folder,
-            "Play again",
-        ),
+        ("crash without a folder", crashed_without_folder, "Play"),
     ];
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for (state, screen, name) in cases {
@@ -298,7 +288,7 @@ fn click_shows_no_ring_and_tab_goes_on_from_there() {
         "a ring nobody asked for"
     );
     opened.headless.press(Key::Tab);
-    assert_eq!(opened.focused().as_deref(), Some("Change build"));
+    assert_eq!(opened.focused().as_deref(), Some("Build: larp (official)"));
 }
 
 #[test]
@@ -324,20 +314,19 @@ fn screen_reader_finds_role_name_and_state_of_every_control() {
     let expected = [
         (Button, "Change game folder", None, true),
         (Button, "Change game exe", None, true),
-        (Button, "Play again", None, true),
-        (Button, "Open full log", None, true),
+        (Button, "Play", None, true),
         (Button, "Copy report", None, true),
-        (Button, "Change build", None, true),
-        (RadioButton, "larp (official)", Some(true), true),
+        (Button, "Open full log", None, true),
+        (Button, "Build: larp (official)", None, true),
         (Switch, "Sound", Some(true), true),
         (Switch, "Controller", Some(true), true),
         (Switch, "Microphone", Some(false), true),
+        (Button, "Graphics settings", None, true),
         (Button, "Previous preset", None, true),
         (Button, "Next preset", None, true),
         (RadioButton, "Sharp", Some(false), true),
         (RadioButton, "Balanced", Some(true), true),
         (RadioButton, "Light", Some(false), true),
-        (Button, "Open graphics", None, true),
     ];
     assert_eq!(
         opened.controls().into_iter().map(told).collect::<Vec<_>>(),
@@ -353,14 +342,20 @@ fn screen_reader_hears_how_far_the_download_is() {
         let node = nodes
             .iter()
             .find(|node| node.role == role && node.name == name);
-        node.map(|node| node.value.as_str())
+        node.map(|node| (node.description.clone(), node.value.clone()))
     };
-    let status = "Getting Proton 9.0: 41%.";
+    let bar = told(AccessibleRole::ProgressIndicator, "Getting ready");
+    assert_eq!(bar, Some((String::new(), "0.412".to_owned())));
     assert_eq!(
-        told(AccessibleRole::ProgressIndicator, status),
-        Some("0.413")
+        told(AccessibleRole::Image, "larp 1.3.0"),
+        Some(("Done".to_owned(), String::new()))
     );
-    assert_eq!(told(AccessibleRole::Text, "Launcher 1.3.0"), Some("Done"));
-    assert_eq!(told(AccessibleRole::Text, "Proton 9.0"), Some("41%"));
-    assert_eq!(told(AccessibleRole::Text, "Proton runtime"), Some(""));
+    assert_eq!(
+        told(AccessibleRole::Image, "Proton 9.0"),
+        Some(("Under way".to_owned(), String::new()))
+    );
+    assert_eq!(
+        told(AccessibleRole::Image, "Proton runtime"),
+        Some(("Waiting".to_owned(), String::new()))
+    );
 }

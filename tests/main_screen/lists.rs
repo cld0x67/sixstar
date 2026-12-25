@@ -21,20 +21,20 @@ use crate::common::tree::{self, Edges};
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
-const LIST_LABEL: &str = "Settings SixStar doesn't know";
+const LIST_LABEL: &str = "Unlisted settings";
 const LIST_OFF_LINE: &str =
     "SixStar refuses variables, larp settings and Proton versions it doesn't know.";
 const LIST_ON_LINE: &str = "SixStar passes on whatever you type. The game may not start.";
-const ASK_TITLE: &str = "Turn on settings SixStar doesn't know?";
+const ASK_TITLE: &str = "Turn on unlisted settings?";
 const ASK_TEXT: &str = "SixStar will pass on variables, larp settings and Proton versions it \
                         doesn't know. The game may not start or may run badly. With the sandbox \
                         off, an older Proton may download its own runtime. Downloads and the \
                         signed list stay checked.";
 const FORM_PROBLEM: &str = "larp wouldn't read that back as typed.";
 const ROW_LEFT_OUT: &str =
-    "Left out: SixStar doesn't know this setting. Turn the switch on in Advanced to use it.";
-const OWN_HEADING: &str = "YOUR OWN SETTINGS";
-const ADD_LINE: &str = "A setting of larp's that isn't on this page.";
+    "Left out: SixStar doesn't know this setting. Turn on Unlisted settings to use it.";
+const OWN_HEADING: &str = "YOURS";
+const ADD_LINE: &str = "Other setting";
 
 fn pictures() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lists-window");
@@ -107,13 +107,13 @@ fn type_in(opened: &Opened, field: &str, text: &str) {
     opened.headless.type_text(text);
 }
 
-/// The Advanced row asks before turning the switch on, CANCEL has the keyboard, Escape and Cancel
-/// leave it off with no event, TURN ON reports it, the on line says what happens, turning it off
-/// asks nothing, and every state is drawn at both sizes.
+/// The Unlisted settings row asks before turning its switch on, CANCEL has the keyboard, Escape
+/// and Cancel leave it off with no event, TURN ON reports it, the on line says what happens,
+/// turning it off asks nothing, and every state is drawn at both sizes.
 #[test]
 fn the_advanced_switch_asks_first_and_says_what_it_does() {
     let dir = pictures();
-    let opened = Opened::new(&screens::settings(Section::Advanced), SIZES[0]);
+    let opened = Opened::new(&screens::settings(Section::Safety), SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
         opened.headless.point_at((1.0, 1.0));
@@ -202,7 +202,7 @@ fn the_advanced_switch_asks_first_and_says_what_it_does() {
     assert_eq!(opened.control(LIST_LABEL).checked, Some(false));
 
     // While it is on, the quiet line says what the switch does, and turning it off asks nothing.
-    let mut on = screens::settings(Section::Advanced);
+    let mut on = screens::settings(Section::Safety);
     on.more.advanced.lists_off = true;
     opened.display(&on);
     for (width, height) in SIZES {
@@ -247,7 +247,7 @@ fn the_advanced_switch_asks_first_and_says_what_it_does() {
     );
 
     // Closing the window over the question asks for nothing either.
-    opened.display(&screens::settings(Section::Advanced));
+    opened.display(&screens::settings(Section::Safety));
     opened
         .headless
         .click(opened.control(LIST_LABEL).edges.centre());
@@ -588,7 +588,16 @@ fn a_custom_row_keeps_its_value_and_remove_works_dimmed() {
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
         scroll_until(&opened, "foo");
-        opened.text("Picture - Set by you");
+        let row = opened.text("foo").edges;
+        assert!(
+            opened.nodes().into_iter().any(|node| {
+                node.role == AccessibleRole::Image
+                    && node.name == "Changed by you"
+                    && node.edges.top < row.bottom + 8.0
+                    && node.edges.bottom > row.top - 8.0
+            }),
+            "{width}x{height}: no source glyph at {row:?}"
+        );
         assert_eq!(opened.field("Value of foo").value, "7");
         assert_eq!(opened.control("Remove foo").role, AccessibleRole::Button);
         opened.assert_tidy_in_view(&format!("custom rows at {width}x{height}"));
@@ -754,13 +763,9 @@ fn a_revealed_row_comes_into_view_and_the_import_line_counts_custom_rows() {
     imported.more.graphics.reveal = None;
     imported.more.graphics.reveal_serial = 0;
     imported.more.graphics.notice = Some(GraphicsNotice {
-        text:
-            "Imported 4 settings! 3 of them aren't on this page and stand under YOUR OWN SETTINGS."
-                .into(),
+        text: "Imported 4 settings! 3 of them aren't on this page and stand under YOURS.".into(),
         failed: false,
     });
     opened.display(&imported);
-    opened.text(
-        "Imported 4 settings! 3 of them aren't on this page and stand under YOUR OWN SETTINGS.",
-    );
+    opened.text("Imported 4 settings! 3 of them aren't on this page and stand under YOURS.");
 }

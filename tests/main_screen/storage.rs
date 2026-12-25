@@ -37,12 +37,41 @@ fn with_storage(storage: StoragePage) -> Screen {
     screen
 }
 
-fn drawn(opened: &Opened, text: &str) -> Vec<DrawnText> {
-    opened
-        .texts()
+/// Scrolls the Storage tab's box down to its parts, which stand under the data folder and the
+/// extra folders.
+fn scroll_parts(opened: &Opened) {
+    let Some(view) = crate::common::tree::scroll_boxes(&opened.window)
         .into_iter()
-        .filter(|drawn| drawn.text == text)
-        .collect()
+        .max_by(|one, other| (one.right - one.left).total_cmp(&(other.right - other.left)))
+    else {
+        return;
+    };
+    for _ in 0..6 {
+        opened.headless.scroll(view.centre(), -400.0);
+    }
+    opened.settle();
+}
+
+fn at_storage(screen: &Screen, size: (u16, u16)) -> Opened {
+    let opened = Opened::new(screen, size);
+    scroll_parts(&opened);
+    opened
+}
+
+fn drawn(opened: &Opened, text: &str) -> Vec<DrawnText> {
+    let find = || {
+        opened
+            .texts()
+            .into_iter()
+            .filter(|drawn| drawn.text == text)
+            .collect::<Vec<_>>()
+    };
+    let found = find();
+    if found.is_empty() {
+        scroll_parts(opened);
+        return find();
+    }
+    found
 }
 
 fn one(opened: &Opened, text: &str) -> DrawnText {
@@ -90,7 +119,7 @@ fn save(picture: &Picture, name: &str, (width, height): (u16, u16)) {
 /// data, the bar's colours in the rows' order, and CLEAR on the three clearable rows only.
 #[test]
 fn the_page_shows_the_six_parts_their_sizes_and_their_bar() {
-    let opened = Opened::new(&with_storage(screens::storage_filled()), SIZES[0]);
+    let opened = at_storage(&with_storage(screens::storage_filled()), SIZES[0]);
     let names = [
         "Game data (larp)",
         "Proton",
@@ -119,6 +148,7 @@ fn the_page_shows_the_six_parts_their_sizes_and_their_bar() {
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
+        scroll_parts(&opened);
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
         let picture = opened.headless.picture(width, height);
@@ -249,10 +279,11 @@ fn the_page_shows_the_six_parts_their_sizes_and_their_bar() {
 /// the rows; an empty part shows 0 B and no CLEAR; a part holding one byte still takes 3 px.
 #[test]
 fn the_bar_total_and_rows_are_one_count_and_an_empty_part_has_no_clear() {
-    let opened = Opened::new(&with_storage(screens::storage_counting()), SIZES[0]);
+    let opened = at_storage(&with_storage(screens::storage_counting()), SIZES[0]);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
+        scroll_parts(&opened);
         opened.settle();
         let picture = opened.headless.picture(width, height);
         save(&picture, "storage-counting", (width, height));
@@ -306,9 +337,11 @@ fn the_bar_total_and_rows_are_one_count_and_an_empty_part_has_no_clear() {
     // An empty part shows 0 B and no CLEAR.
     let empty = with_storage(screens::storage_empty_part());
     opened.display(&empty);
+    scroll_parts(&opened);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
+        scroll_parts(&opened);
         opened.settle();
         let picture = opened.headless.picture(width, height);
         save(&picture, "storage-empty", (width, height));
@@ -348,9 +381,11 @@ fn the_bar_total_and_rows_are_one_count_and_an_empty_part_has_no_clear() {
     };
     tiny.total = STORAGE_TOTAL - STORAGE_BYTES[5] + 1;
     opened.display(&with_storage(tiny));
+    scroll_parts(&opened);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
+        scroll_parts(&opened);
         opened.settle();
         let picture = opened.headless.picture(width, height);
         let row = bar_row(&picture).expect("the bar");
@@ -375,10 +410,11 @@ fn the_total_adds_up_the_sizes_its_rows_show() {
         part.builds.clear();
     }
     page.total = bytes.iter().sum();
-    let opened = Opened::new(&with_storage(page.clone()), SIZES[0]);
+    let opened = at_storage(&with_storage(page.clone()), SIZES[0]);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
+        scroll_parts(&opened);
         opened.settle();
         one(&opened, "27\u{a0}KB used");
         for (size, count) in [
@@ -408,6 +444,7 @@ fn the_total_adds_up_the_sizes_its_rows_show() {
     }
     page.total = small.iter().sum();
     opened.display(&with_storage(page));
+    scroll_parts(&opened);
     one(&opened, "3\u{a0}KB used");
     for (size, count) in [
         ("1\u{a0}KB", 2),
@@ -431,13 +468,15 @@ fn the_total_adds_up_the_sizes_its_rows_show() {
 /// ready, CLEAR is dimmed and one line says why.
 #[test]
 fn the_row_says_when_it_clears_and_clear_is_dimmed_with_its_reason() {
-    let opened = Opened::new(&with_storage(screens::storage_filled()), SIZES[0]);
+    let opened = at_storage(&with_storage(screens::storage_filled()), SIZES[0]);
     let mut clearing = screens::storage_filled();
     clearing.clearing = Some(StorageClear::ShaderCache);
     opened.display(&with_storage(clearing));
+    scroll_parts(&opened);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
+        scroll_parts(&opened);
         opened.settle();
         one(&opened, "Clearing…");
         assert_eq!(
@@ -458,9 +497,11 @@ fn the_row_says_when_it_clears_and_clear_is_dimmed_with_its_reason() {
     let mut blocked = screens::storage_filled();
     blocked.blocked = Some("CLEAR waits while the game runs.".into());
     opened.display(&with_storage(blocked));
+    scroll_parts(&opened);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
+        scroll_parts(&opened);
         opened.settle();
         one(&opened, "CLEAR waits while the game runs.");
         for name in [
@@ -478,7 +519,7 @@ fn the_row_says_when_it_clears_and_clear_is_dimmed_with_its_reason() {
 /// Cancel and Escape change nothing; the risky answer asks for the clear.
 #[test]
 fn the_clear_question_names_what_goes_and_stays_and_safe_has_the_focus() {
-    let opened = Opened::new(&with_storage(screens::storage_filled()), SIZES[0]);
+    let opened = at_storage(&with_storage(screens::storage_filled()), SIZES[0]);
     let questions = [
         (
             "Clear Shader cache",
@@ -505,8 +546,11 @@ fn the_clear_question_names_what_goes_and_stays_and_safe_has_the_focus() {
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
+        scroll_parts(&opened);
         opened.settle();
         opened.display(&with_storage(screens::storage_filled()));
+        scroll_parts(&opened);
+        scroll_parts(&opened);
         for (index, (button, title, frees, goes, safe_name)) in questions.iter().enumerate() {
             let control = opened.control(button);
             opened.headless.click(control.edges.centre());
@@ -582,6 +626,8 @@ fn the_clear_question_names_what_goes_and_stays_and_safe_has_the_focus() {
                     "{what}: confirm"
                 );
                 opened.display(&with_storage(screens::storage_filled()));
+                scroll_parts(&opened);
+                scroll_parts(&opened);
             } else {
                 opened.headless.press(Key::Escape);
                 opened.settle();
@@ -595,10 +641,11 @@ fn the_clear_question_names_what_goes_and_stays_and_safe_has_the_focus() {
 /// and the sizes are the count after the clear.
 #[test]
 fn after_a_clear_the_page_says_what_freed_what_stayed_and_counts_again() {
-    let opened = Opened::new(&with_storage(screens::storage_cleared()), SIZES[0]);
+    let opened = at_storage(&with_storage(screens::storage_cleared()), SIZES[0]);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
+        scroll_parts(&opened);
         opened.settle();
         let picture = opened.headless.picture(width, height);
         save(&picture, "storage-cleared", (width, height));
@@ -633,6 +680,7 @@ fn after_a_clear_the_page_says_what_freed_what_stayed_and_counts_again() {
         error: true,
     }];
     opened.display(&with_storage(refused));
+    scroll_parts(&opened);
     let shown = one(&opened, "Couldn't open the folder in the file manager.");
     assert_eq!(shown.color, ERROR);
     assert_eq!(
@@ -652,7 +700,7 @@ fn after_a_clear_the_page_says_what_freed_what_stayed_and_counts_again() {
 /// text.
 #[test]
 fn a_row_opens_its_folder_when_the_folder_is_there() {
-    let opened = Opened::new(&with_storage(screens::storage_filled()), SIZES[0]);
+    let opened = at_storage(&with_storage(screens::storage_filled()), SIZES[0]);
     let names = [
         ("Open Game data (larp)", StorageKind::GameData),
         ("Open Proton", StorageKind::Proton),
@@ -679,7 +727,10 @@ fn a_row_opens_its_folder_when_the_folder_is_there() {
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
+        scroll_parts(&opened);
         opened.display(&with_storage(screens::storage_filled()));
+        scroll_parts(&opened);
+        scroll_parts(&opened);
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
         let resting = opened.headless.picture(width, height);
@@ -702,6 +753,7 @@ fn a_row_opens_its_folder_when_the_folder_is_there() {
         part.openable = false;
     }
     opened.display(&with_storage(missing));
+    scroll_parts(&opened);
     for (name, _) in names {
         assert!(
             !opened.controls().iter().any(|node| node.name == name),
@@ -727,14 +779,16 @@ fn a_row_opens_its_folder_when_the_folder_is_there() {
 /// stands whole.
 #[test]
 fn a_long_data_folder_is_cut_in_the_middle_and_keeps_its_last_part() {
-    let opened = Opened::new(&with_storage(screens::storage_filled()), SIZES[0]);
+    let opened = at_storage(&with_storage(screens::storage_filled()), SIZES[0]);
     let long = "/home/someone/a/very/long/place/for/the/data/folder/of/a/quite/long/chain/of/some/more/folders/sixstar";
     let mut screen = with_storage(screens::storage_filled());
     screen.more.folders.data_folder = Some(long.into());
     opened.display(&screen);
+    scroll_parts(&opened);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
+        scroll_parts(&opened);
         opened.settle();
         let words = opened.words();
         assert!(
@@ -766,41 +820,16 @@ fn a_long_data_folder_is_cut_in_the_middle_and_keeps_its_last_part() {
     }
     // At 1000x680 the sample path is short enough to stand whole.
     opened.display(&with_storage(screens::storage_filled()));
+    scroll_parts(&opened);
     opened.headless.resize(1000, 680);
     opened.settle();
     assert_eq!(one(&opened, "Data folder: /mnt/games/sixstar").color, BODY);
 }
 
-/// The row sizes and lines are the same scene at every size; a row shorter than the page keeps its
-/// clearable rows open at 760x560 without scrolling.
-#[test]
-fn the_filled_page_fits_at_the_small_window() {
-    let opened = Opened::new(&with_storage(screens::storage_filled()), SIZES[1]);
-    for (width, height) in SIZES {
-        let what = format!("{width}x{height}");
-        opened.headless.resize(width, height);
-        opened.settle();
-        for name in [
-            "Clear Shader cache",
-            "Clear Downloaded updates",
-            "Clear Logs",
-        ] {
-            let control = opened.control(name);
-            assert!(control.edges.bottom <= f32::from(height), "{what}: {name}");
-            assert!(control.enabled, "{what}: {name}");
-        }
-        one(
-            &opened,
-            "Clearing caches frees space. The game rebuilds or downloads what it needs on the \
-             next Play.",
-        );
-    }
-}
-
 /// A count that failed leaves every size unknown, never "0 B", and offers no CLEAR.
 #[test]
 fn a_failed_count_leaves_sizes_unknown_not_zero() {
-    let opened = Opened::new(&with_storage(screens::storage_filled()), SIZES[0]);
+    let opened = at_storage(&with_storage(screens::storage_filled()), SIZES[0]);
     let mut failed = screens::storage_filled();
     for part in &mut failed.parts {
         part.bytes = None;
@@ -813,9 +842,11 @@ fn a_failed_count_leaves_sizes_unknown_not_zero() {
         error: true,
     }];
     opened.display(&with_storage(failed));
+    scroll_parts(&opened);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
+        scroll_parts(&opened);
         opened.settle();
         one(
             &opened,

@@ -557,11 +557,11 @@ fn on_display(opened: &Opened, (width, height): (f32, f32)) {
     opened.window.set_display_height(height);
 }
 
-/// The Interface size part of Settings, keeping the size at `index` of [`INTERFACE_SIZES`].
+/// The Launcher tab of Settings, keeping the interface size at `index` of [`INTERFACE_SIZES`].
 fn keeping(index: usize) -> Screen {
-    let mut screen = screens::settings(Section::InterfaceSize);
+    let mut screen = screens::settings(Section::Launcher);
     screen.more.window.interface_size = index;
-    screen.more.window.size_changed = index != 2;
+    screen.more.window.changed = index != 2;
     screen
 }
 
@@ -651,12 +651,12 @@ fn interface_size_draws_the_same_layout_larger_or_smaller() {
     }
 }
 
-/// W13-k: the two parts of Settings show the kept values, report a change, and their Back to
-/// recommended is off while they hold the recommended ones.
+/// W13-k: the Launcher tab shows the kept values, reports a change, and its reset button shows
+/// only while they differ from the recommended ones.
 #[test]
 fn interface_size_and_start_maximized_show_their_values_and_report_changes() {
     let opened = Opened::new(&keeping(2), (1000, 680));
-    opened.text("INTERFACE SIZE");
+    opened.text("LAUNCHER");
     opened.text("100%");
     for (name, event) in [
         ("Smaller interface", Event::InterfaceSize(1)),
@@ -673,10 +673,13 @@ fn interface_size_and_start_maximized_show_their_values_and_report_changes() {
         opened.headless.press(slint::platform::Key::Return);
         assert_eq!(opened.events(), [event], "Enter on {name}");
     }
-    let recommended = opened.control("Back to recommended");
-    assert!(!recommended.enabled);
-    opened.headless.click(recommended.edges.centre());
-    assert_eq!(opened.events(), []);
+    assert!(
+        opened
+            .controls()
+            .iter()
+            .all(|node| node.name != "Reset to recommended"),
+        "a reset with the recommended values"
+    );
 
     // At either end the arrow that leads further is off.
     for (index, shown, off, on, event) in [
@@ -708,10 +711,10 @@ fn interface_size_and_start_maximized_show_their_values_and_report_changes() {
         assert_eq!(opened.events(), [event], "{shown}: {on}");
         opened
             .headless
-            .click(opened.control("Back to recommended").edges.centre());
+            .click(opened.control("Reset to recommended").edges.centre());
         assert_eq!(
             opened.events(),
-            [Event::Recommended(Section::InterfaceSize)],
+            [Event::Recommended(Section::Launcher)],
             "{shown}"
         );
         // A change that could not be saved says so under its row.
@@ -727,30 +730,33 @@ fn interface_size_and_start_maximized_show_their_values_and_report_changes() {
     }
 
     // The measured window again, once its interface is back at 100%.
-    let mut screen = screens::settings(Section::StartMaximized);
+    let mut screen = screens::settings(Section::Launcher);
     opened.display(&screen);
     opened.headless.resize(1000, 680);
     opened.settle();
-    opened.text("START MAXIMIZED");
-    // The part's row in the list of Settings has the name its switch would have.
-    let switch = opened.control("Start the window maximized");
+    opened.text("LAUNCHER");
+    // The switch of the Start maximized row reports its change.
+    let switch = opened.control("Start maximized");
     assert_eq!(switch.checked, Some(false));
     opened.headless.click(switch.edges.centre());
     assert_eq!(opened.events(), [Event::StartMaximized(true)]);
-    assert!(!opened.control("Back to recommended").enabled);
+    assert!(
+        opened
+            .controls()
+            .iter()
+            .all(|node| node.name != "Reset to recommended"),
+        "a reset with the recommended values"
+    );
     screen.more.window.start_maximized = true;
-    screen.more.window.maximized_changed = true;
+    screen.more.window.changed = true;
     screen.more.unsaved = Some(Spot::StartMaximized);
     opened.display(&screen);
-    let switch = opened.control("Start the window maximized");
+    let switch = opened.control("Start maximized");
     assert_eq!(switch.checked, Some(true));
     opened.headless.click(switch.edges.centre());
     assert_eq!(opened.events(), [Event::StartMaximized(false)]);
-    opened.invoke("Back to recommended");
-    assert_eq!(
-        opened.events(),
-        [Event::Recommended(Section::StartMaximized)]
-    );
+    opened.invoke("Reset to recommended");
+    assert_eq!(opened.events(), [Event::Recommended(Section::Launcher)]);
     opened.text(D11);
 }
 
@@ -890,16 +896,16 @@ fn a_maximized_or_full_screen_window_keeps_its_size() {
     };
     let opened = Opened::new(&play_at(2), (1000, 680));
     let window = opened.window.window();
-    // The line beside Play is 15 high as designed.
-    for (maximized, index, letters) in [(true, 4, 18.75), (false, 5, 22.5)] {
+    // A path's letters are 14 of the interface's pixels, which a larger size draws larger.
+    for (maximized, index, letters) in [(true, 4, 17.5), (false, 5, 21.0)] {
         window.set_maximized(maximized);
         window.set_fullscreen(!maximized);
         opened.display(&play_at(index));
         assert_eq!(window_size(&opened), (1000, 680), "maximized: {maximized}");
-        let status = opened.text("Ready to play!").size;
+        let path = opened.text("/mnt/games/my-game").size;
         assert!(
-            is_near(status, letters),
-            "maximized: {maximized}: the status line's letters are {status}"
+            is_near(path, letters),
+            "maximized: {maximized}: the path's letters are {path}"
         );
     }
 

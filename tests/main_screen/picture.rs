@@ -2,9 +2,10 @@ use std::fs;
 use std::path::Path;
 
 use sixstar::ui::{Event, Picture, Reason, Screen, Section};
+use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::{Edges, painted, scroll_boxes};
+use crate::common::tree::scroll_boxes;
 use crate::opened::Opened;
 
 const CONTROLS: [&str; 2] = ["Previous preset", "Next preset"];
@@ -45,12 +46,13 @@ fn picture_part_is_left_out_without_a_profile() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
     opened.display(&Screen::default());
     let words = opened.words();
-    assert!(
-        !words
-            .iter()
-            .any(|text| text == "GRAPHICS" || text == "Chosen by you."),
-        "{words:?}"
-    );
+    assert!(!words.iter().any(|text| text == "GRAPHICS"), "{words:?}");
+    for name in CONTROLS.into_iter().chain(["Graphics settings"]) {
+        assert!(
+            opened.controls().iter().all(|control| control.name != name),
+            "{name}"
+        );
+    }
     opened.assert_tidy("no profile");
 }
 
@@ -69,14 +71,27 @@ fn single_profile_has_nothing_to_choose() {
 #[test]
 fn own_choice_marks_the_preset() {
     let mut screen = with_profiles(&["Sharp", "Balanced"], 0);
+    screen.picture.own = vec![true, false];
     screen.picture.reason = Reason::ChosenByPerson;
     let opened = Opened::new(&screen, SIZES[0]);
-    opened.text("Sharp *");
+    opened.text("Sharp");
+    let nodes = opened.nodes();
+    assert!(
+        nodes.iter().any(
+            |node| node.role == i_slint_core::items::AccessibleRole::Image
+                && node.name == "Your preset"
+        ),
+        "{nodes:?}"
+    );
+    assert!(
+        !nodes.iter().any(|node| node.name == "Recommended"),
+        "{nodes:?}"
+    );
     assert!(
         !opened
             .words()
             .iter()
-            .any(|text| text == "Chosen by you." || text.starts_with("Recommended for your")),
+            .any(|text| text.contains(" *") || text == "Chosen by you."),
         "{:?}",
         opened.words()
     );
@@ -85,21 +100,31 @@ fn own_choice_marks_the_preset() {
 #[test]
 fn own_choice_marks_the_preset_on_the_graphics_page() {
     let mut screen = screens::settings(Section::Graphics);
+    screen.picture.own = vec![false, false, false, false, true];
     screen.picture.reason = Reason::ChosenByPerson;
     let opened = Opened::new(&screen, SIZES[0]);
-    opened.text("Very High *");
+    opened.text("Very High");
+    let nodes = opened.nodes();
+    assert!(
+        nodes.iter().any(
+            |node| node.role == i_slint_core::items::AccessibleRole::Image
+                && node.name == "Your preset"
+        ),
+        "{nodes:?}"
+    );
     assert!(
         !opened
             .words()
             .iter()
-            .any(|text| text == "Chosen by you." || text.starts_with("Recommended for your")),
+            .any(|text| text.contains(" *") || text == "Chosen by you."),
         "{:?}",
         opened.words()
     );
 }
 
 /// F5, W8-a, W1-e: a long preset name is shortened in its middle so its end stays readable, and
-/// the whole name shows while the pointer is on it and while the keyboard is in the picker.
+/// the whole name shows in the tip while the pointer is on it and while the keyboard is on an
+/// arrow.
 #[test]
 fn long_names_shorten_in_the_middle_and_read_whole_on_hover_and_focus() {
     let name = "Low memory, lower picture quality";
@@ -142,7 +167,7 @@ fn long_names_shorten_in_the_middle_and_read_whole_on_hover_and_focus() {
             text.text == head || text.text == tail
         });
 
-        // The pointer on the name shows the whole name over the picker.
+        // The pointer on the name shows the whole name as its tip, inside the window.
         opened.headless.point_at(first.edges.centre());
         opened.settle();
         let whole = opened.text(name);
@@ -177,29 +202,23 @@ fn long_names_shorten_in_the_middle_and_read_whole_on_hover_and_focus() {
     }
 }
 
-/// K2: the whole name box of Play's picker stands under its row, over the dots, so the arrows,
-/// their ring and the shortened name stay visible, the box stays inside the column's scroller and
-/// the window, and a trailing ` *` never breaks onto a line of its own.
+/// K2: a long own preset name is shortened in its middle with no trailing mark, and its whole
+/// shows in the tip under the name row, inside the window, clear of the picker's controls; Escape
+/// closes the tip.
 #[test]
 fn the_whole_preset_name_box_stands_under_the_picker_row() {
     const LONG: &str = "Evening Pier Nights: Six Settings Tuned By Hand, Saved For Dawn!";
-    let whole_name = format!("{LONG}\u{a0}*");
     let screen = Screen {
         picture: Picture {
             profiles: vec![LONG.into(), "Balanced".into()],
             own: vec![true, false],
             chosen: 0,
             reason: Reason::ChosenByPerson,
-            computer: Some(
-                "Your PC: AMD Radeon RX 7900 XTX, 24 GB VRAM, 64 GB RAM, 24 threads, 1000x680."
-                    .into(),
-            ),
             ..Picture::default()
         },
         ..screens::found()
     };
-    let shown_line = format!("{LONG} *");
-    let (head, tail) = shown_line.split_at(shown_line.len() - 12);
+    let (head, tail) = LONG.split_at(LONG.len() - 12);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
     fs::create_dir_all(&dir).expect("create the picture directory");
     let opened = Opened::new(&screen, SIZES[0]);
@@ -217,71 +236,77 @@ fn the_whole_preset_name_box_stands_under_the_picker_row() {
             !last.is_cut && !last.is_clipped,
             "{what}: the name's end is not whole: {last:?}"
         );
+        assert!(
+            !opened.words().iter().any(|word| word.contains(" *")),
+            "{what}: an old trailing mark"
+        );
         let previous = opened.control("Previous preset").edges;
         let next = opened.control("Next preset").edges;
         let scroller = scroll_boxes(&opened.window)
             .into_iter()
             .find(|area| area.contains(previous))
             .expect("the preset picker's scroller");
-        let check_box = || {
-            let whole = opened.text(&whole_name);
+        let check_tip = || {
+            let whole = opened.text(LONG);
             assert!(!whole.is_cut && !whole.is_clipped, "{what}: {whole:?}");
-            let box_edges = painted(&opened.window)
-                .into_iter()
-                .filter(|shape| shape.contains(whole.edges))
-                .min_by(|one, other| {
-                    let area =
-                        |edges: Edges| (edges.right - edges.left) * (edges.bottom - edges.top);
-                    area(*one).total_cmp(&area(*other))
-                })
-                .expect("the box around the whole name");
-            // The arrows' ring reaches 5 px past their row (3 px gap and a 2 px border).
             assert!(
-                box_edges.top >= previous.bottom + 5.0 && box_edges.top >= next.bottom + 5.0,
-                "{what}: the box {box_edges:?} covers the arrows' ring under {previous:?} {next:?}"
+                whole.edges.left >= 0.0
+                    && whole.edges.top >= 0.0
+                    && whole.edges.right <= f32::from(width)
+                    && whole.edges.bottom <= f32::from(height),
+                "{what}: the tip {whole:?} leaves the window"
             );
             assert!(
-                !box_edges.overlaps(previous)
-                    && !box_edges.overlaps(next)
-                    && !box_edges.overlaps(first.edges)
-                    && !box_edges.overlaps(last.edges),
-                "{what}: the box {box_edges:?} covers the picker's row"
+                whole.edges.right - whole.edges.left <= 280.0,
+                "{what}: the tip {whole:?} is wider than 280"
             );
             assert!(
-                box_edges.left >= 0.0
-                    && box_edges.top >= 0.0
-                    && box_edges.right <= f32::from(width)
-                    && box_edges.bottom <= f32::from(height),
-                "{what}: the box {box_edges:?} leaves the window"
+                !whole.edges.overlaps(previous)
+                    && !whole.edges.overlaps(next)
+                    && !whole.edges.overlaps(first.edges)
+                    && !whole.edges.overlaps(last.edges),
+                "{what}: the tip {whole:?} covers the picker's row"
             );
             assert!(
-                scroller.contains(box_edges),
-                "{what}: the box {box_edges:?} leaves the scroller {scroller:?}"
+                scroller.overlaps(whole.edges) || whole.edges.top >= scroller.bottom,
+                "{what}: the tip {whole:?} stands over the scroller {scroller:?}"
             );
         };
-        // The keyboard on either arrow shows the box under the row.
+        // The keyboard on either arrow shows the whole name.
         for arrow in ["Previous preset", "Next preset"] {
             opened.clear_focus();
             opened.tab_to(arrow);
             opened.settle();
             assert_eq!(opened.focused().as_deref(), Some(arrow), "{what}");
-            check_box();
+            check_tip();
             if arrow == "Previous preset" {
                 opened
                     .headless
                     .picture(width, height)
                     .write(&dir.join(format!("play-picker-long-name-{width}x{height}.ppm")));
             }
+            opened.headless.press(Key::Escape);
+            opened.settle();
         }
         // The pointer on the shortened name shows it under the row too.
         opened.clear_focus();
         opened.headless.point_at(first.edges.centre());
         opened.settle();
-        check_box();
+        check_tip();
+        opened.headless.press(Key::Escape);
+        opened.settle();
+        assert!(
+            !opened.words().iter().any(|word| word == LONG),
+            "{what}: the whole name stayed after Escape"
+        );
+        // The pointer leaving closes it too.
+        opened.headless.point_at(first.edges.centre());
+        opened.settle();
+        opened.text(LONG);
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
         assert!(
-            !opened.words().iter().any(|word| word == &whole_name),
+            !opened.words().iter().any(|word| word == LONG),
             "{what}: the whole name stayed after the pointer left"
         );
     }

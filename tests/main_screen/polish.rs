@@ -75,8 +75,7 @@ fn hover_views_of_each_page_and_the_questions() {
             .write(&dir.join(format!("hover-{name}.ppm")));
     };
     for (page, mut screen) in every_place() {
-        screen.more.window.size_changed = true;
-        screen.more.window.maximized_changed = true;
+        screen.more.window.changed = true;
         opened.display(&screen);
         let target = match screen.page {
             Page::Main => opened.control("Microphone"),
@@ -84,7 +83,7 @@ fn hover_views_of_each_page_and_the_questions() {
             Page::Settings(_) => opened
                 .controls()
                 .into_iter()
-                .find(|node| node.name == "Back to recommended" && node.enabled)
+                .find(|node| node.name == "Reset to recommended" && node.enabled)
                 .unwrap_or_else(|| opened.control("Proton")),
             Page::Builds | Page::Mods | Page::Saves => opened.place("Settings"),
         };
@@ -92,7 +91,7 @@ fn hover_views_of_each_page_and_the_questions() {
     }
     for (section, button) in [
         (Section::Proton, "Reset Windows folder"),
-        (Section::Advanced, "Sandbox"),
+        (Section::Safety, "Sandbox"),
     ] {
         opened.display(&screens::settings(section));
         opened.headless.click(opened.control(button).edges.centre());
@@ -152,6 +151,47 @@ fn assert_switch(opened: &Opened, name: &str, label: &str, checked: bool, event:
     }
 }
 
+/// The points a tile of Play's switches takes: its word, its middle and two opposite corners.
+fn tile_points(opened: &Opened, name: &str) -> [(f32, f32); 4] {
+    let tile = opened.control(name);
+    assert_eq!(tile.role, AccessibleRole::Switch);
+    let words = opened
+        .texts()
+        .into_iter()
+        .find(|text| text.text == name && tile.edges.contains(text.edges))
+        .expect("label inside the tile")
+        .ink;
+    let centre = tile.edges.centre();
+    [
+        words.centre(),
+        centre,
+        (tile.edges.left + 4.0, tile.edges.top + 4.0),
+        (tile.edges.right - 4.0, tile.edges.bottom - 4.0),
+    ]
+}
+
+fn assert_tile(opened: &Opened, name: &str, checked: bool, event: &Event) {
+    assert_eq!(opened.control(name).checked, Some(checked));
+    for point in tile_points(opened, name) {
+        opened.headless.click(point);
+        assert_eq!(
+            opened.events(),
+            std::slice::from_ref(event),
+            "{name} {point:?}"
+        );
+    }
+    opened.clear_focus();
+    opened.tab_to(name);
+    for key in [Key::Space, Key::Return] {
+        opened.headless.press(key);
+        assert_eq!(
+            opened.events(),
+            std::slice::from_ref(event),
+            "{name} {key:?}"
+        );
+    }
+}
+
 #[test]
 fn each_part_of_a_switch_row_flips_only_that_switch_once() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
@@ -162,7 +202,7 @@ fn each_part_of_a_switch_row_flips_only_that_switch_once() {
             let mut proton = screens::settings(Section::Proton);
             let mut folders = screens::settings(Section::Folders);
             let mut updates = screens::settings(Section::Updates);
-            let mut window = screens::settings(Section::StartMaximized);
+            let mut window = screens::settings(Section::Launcher);
             let switches = [
                 ("Wayland driver: raw mouse input", ProtonSwitch::RawInput),
                 ("Wayland driver: no window frame", ProtonSwitch::NoFrame),
@@ -185,7 +225,7 @@ fn each_part_of_a_switch_row_flips_only_that_switch_once() {
                 ("Controller", Access::Controller),
                 ("Microphone", Access::Microphone),
             ] {
-                assert_switch(&opened, name, name, on, &Event::Allow(access, !on));
+                assert_tile(&opened, name, on, &Event::Allow(access, !on));
             }
             opened.display(&proton);
             for (name, key) in switches {
@@ -213,7 +253,7 @@ fn each_part_of_a_switch_row_flips_only_that_switch_once() {
             opened.display(&window);
             assert_switch(
                 &opened,
-                "Start the window maximized",
+                "Start maximized",
                 "Start maximized",
                 on,
                 &Event::StartMaximized(!on),
@@ -224,7 +264,7 @@ fn each_part_of_a_switch_row_flips_only_that_switch_once() {
 
 #[test]
 fn the_sandbox_row_still_asks_and_the_disabled_row_does_nothing() {
-    let mut page = screens::settings(Section::Advanced);
+    let mut page = screens::settings(Section::Safety);
     let opened = Opened::new(&page, SIZES[0]);
     for point in switch_points(&opened, "Sandbox", "Sandbox") {
         opened.headless.click(point);

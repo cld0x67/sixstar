@@ -6,7 +6,7 @@ use std::thread;
 
 #[cfg(target_os = "linux")]
 use i_slint_core::{MotionPreference, context};
-use sixstar::ui::{Access, Screen, Stage};
+use sixstar::ui::{Access, Screen, Section, Stage};
 
 use crate::common::screens::{self, SIZES};
 use crate::common::tree::{self, DrawnText, Edges};
@@ -163,7 +163,7 @@ fn a_text_on_a_fill_of_its_own_is_read_against_that_fill() {
         let texts = opened.texts();
         let index = texts
             .iter()
-            .position(|text| text.text == "CHANGE LARP_UPSCALER_SCALE AND PLAY AGAIN")
+            .position(|text| text.text == "FIX AND PLAY")
             .expect("the crash panel's first button");
         let measured = lowest_contrast(&opened, &picture, &texts, index);
         assert!(
@@ -175,14 +175,14 @@ fn a_text_on_a_fill_of_its_own_is_read_against_that_fill() {
 
 #[test]
 fn button_under_the_pointer_turns_pink() {
-    // The one text button of Play whose word no other one shares stands in the panel after a crash.
-    let opened = Opened::new(&screens::crash(), SIZES[0]);
-    assert_eq!(opened.text("OPEN FULL LOG").color, [0xF9, 0xF9, 0xF9]);
+    // A text button of Settings whose word no other one shares.
+    let opened = Opened::new(&screens::settings(Section::Proton), SIZES[0]);
+    assert_eq!(opened.text("OPEN WINECFG").color, [0xF9, 0xF9, 0xF9]);
     opened
         .headless
-        .point_at(opened.control("Open full log").edges.centre());
+        .point_at(opened.control("Open winecfg").edges.centre());
     opened.settle();
-    assert_eq!(opened.text("OPEN FULL LOG").color, [0xFE, 0xC4, 0xD7]);
+    assert_eq!(opened.text("OPEN WINECFG").color, [0xFE, 0xC4, 0xD7]);
 }
 
 /// Linux's window alone: Windows and macOS stand their permanent lines above the title.
@@ -218,11 +218,25 @@ fn text_without_room_ends_in_dots_and_never_in_half_a_letter() {
         });
         opened.headless.picture(width, height)
     };
-    // The box has room for 46 of the log's letters, which are all equally wide: 395 wide, and a
-    // letter of 14 takes 8.43.
-    let cut = log("0123456789".repeat(10));
-    let dotted = log("0123456789".repeat(5)[..45].to_owned() + "\u{2026}");
-    assert_eq!(cut.difference(&dotted), None);
+    let digits = "0123456789".repeat(20);
+    let cut = log(digits.clone());
+    let fits = |count: usize| {
+        let dotted = log(format!("{}\u{2026}", &digits[..count]));
+        cut.difference(&dotted).is_none()
+    };
+    // The longest run of whole letters that fits before the dots.
+    let (mut low, mut high) = (20_usize, 80_usize);
+    assert!(fits(low), "even twenty letters do not fit");
+    assert!(!fits(high), "eighty letters fit in the box");
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if fits(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    assert!(fits(low), "{low} letters do not fit before the dots");
 }
 
 fn with_other_switches(screen: Screen) -> Screen {
@@ -334,8 +348,9 @@ fn scaled_pictures_are_sharp_and_smooth() {
         assert!(white >= at(4.0) && half <= 2, "scale {scale}: {letter:?}");
 
         // Along the bar of Play, below its label: ever darker, never in a visible step.
-        let bar: Vec<u8> = (at(220.0)..at(652.0))
-            .map(|x| picture.pixel(x, at(342.0))[1])
+        let play = opened.control("Play").edges;
+        let bar: Vec<u8> = (at(play.left + 4.0)..at(play.right - 4.0))
+            .map(|x| picture.pixel(x, at(play.bottom - 5.0))[1])
             .collect();
         assert!(
             bar.array_windows()
@@ -343,18 +358,15 @@ fn scaled_pictures_are_sharp_and_smooth() {
             "scale {scale}: {bar:?}"
         );
 
-        // The lines between the rows are all equally thick.
-        let thickness = |(x, line): (f32, f32)| {
-            let [behind, ..] = picture.pixel(at(x), at(line - 6.0));
-            (at(line - 3.0)..at(line + 4.0))
-                .filter(|&y| picture.pixel(at(x), y)[0] > behind + 12)
-                .count()
-        };
-        // Each slot's line is the last row of its 90, from 85 down; the two switch rows with an
-        // empty line are 53 high, their lines at 257 and 310, and the last row has none.
-        let slots = [(330.0, 175.0), (330.0, 265.0)].map(thickness);
-        let switches = [(700.0, 257.0), (700.0, 310.0)].map(thickness);
-        let whole = scale.round() as usize;
-        assert_eq!((slots, switches), ([whole; 2], [whole; 2]), "scale {scale}");
+        // The pink line under the title is two design pixels thick.
+        let x = at(226.0);
+        let behind = picture.pixel(x, at(80.0))[0];
+        let pink = (at(64.0)..at(78.0))
+            .filter(|&y| picture.pixel(x, y)[0] > behind + 40)
+            .count();
+        assert!(
+            2.0_f32.mul_add(-scale, pink as f32).abs() <= 1.0,
+            "scale {scale}: the pink line is {pink} pixels"
+        );
     }
 }

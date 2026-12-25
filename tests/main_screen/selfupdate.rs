@@ -1,6 +1,6 @@
-//! The newer launcher's notice on the Updates page and beside Play: its rows drawn at 1000x680 and
-//! 760x560, the one button each asks by click, keyboard and screen reader, and the page shown after
-//! the opening and the system check.
+//! The newer launcher's notice on the Updates page and the rail's Update pill: its rows drawn at
+//! 1000x680 and 760x560, the one button each asks by click, keyboard and screen reader, and the
+//! page shown after the opening and the system check.
 
 use std::cell::Cell;
 use std::fs;
@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use slint::platform::Key;
 
-use sixstar::ui::{Event, LauncherAction, NewLauncher, Page, Screen, Section, Stage};
+use sixstar::ui::{Event, LauncherAction, NewLauncher, Page, Screen, Section};
 
 use crate::common::screens::{self, SIZES};
 use crate::opened::Opened;
@@ -202,8 +202,8 @@ fn each_way_asks_once(opened: &Opened, screen: &Screen, name: &str, event: &Even
     assert_eq!(opened.events(), once, "Space on {name}");
 }
 
-/// Each row shows its notice at both sizes with its one control, and a Play picture shows the line
-/// beside Play.
+/// Each row shows its notice at both sizes with its one control; on Play the notice is not shown,
+/// and the rail's Update pill opens the Updates tab instead.
 #[test]
 fn pictures_of_the_self_update_notices_and_the_play_line() {
     let states = rows();
@@ -254,14 +254,13 @@ fn pictures_of_the_self_update_notices_and_the_play_line() {
         }
     }
 
-    // Beside Play, the line says the same sentence as the page's notice.
+    // On Play the notice is not drawn; the rail's Update pill opens Updates instead.
     for (name, notice) in [
         ("updated", states[2].1.clone()),
         ("package", states[4].1.clone()),
     ] {
         let mut screen = screens::found();
         screen.page = Page::Main;
-        screen.stage = Stage::Advised(notice.sentence.clone());
         screen.more.updates.new_launcher = Some(notice.clone());
         opened.display(&screen);
         for (width, height) in SIZES {
@@ -274,13 +273,24 @@ fn pictures_of_the_self_update_notices_and_the_play_line() {
             picture
                 .write(&pictures().join(format!("self-update-play-{name}-{width}x{height}.ppm")));
             assert_clean(&opened, &picture, &what);
-            opened.text(&notice.sentence);
+            assert!(
+                !opened.words().iter().any(|word| word == &notice.sentence),
+                "{what}: the notice on Play"
+            );
             assert!(
                 opened
                     .controls()
                     .iter()
                     .all(|control| control.name != "Relaunch SixStar"),
-                "{what}: no button beside Play"
+                "{what}: a button beside Play"
+            );
+            let pill = opened.control("Update");
+            assert!(pill.edges.left < 200.0, "{what}: the pill outside the rail");
+            opened.headless.click(pill.edges.centre());
+            assert_eq!(
+                opened.events(),
+                [Event::ShowSection(Section::Updates)],
+                "{what}: the pill"
             );
         }
     }

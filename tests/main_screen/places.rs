@@ -1,6 +1,5 @@
-//! The rail and the places it opens: Play, Builds, Mods, Saves and Settings with its list of parts,
-//! the lines that stay over every place, and the controls whose part of the program is still to
-//! come.
+//! The rail and the places it opens: Play, Builds, Mods, Saves and Settings with its six tabs,
+//! the lines that stay over every place, and that the removed pages show nowhere.
 
 use std::time::SystemTime;
 
@@ -8,23 +7,19 @@ use sixstar::ui::{Event, Page, Screen, Section, Slot, Which};
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::{Edges, Node, painted};
+use crate::common::tree::{Edges, painted};
 use crate::controls::RAIL;
 use crate::opened::Opened;
 
-/// The mark a control shows while its part of the program is still to come, and what a screen
-/// reader says about it.
-const MARK: &str = "NOT BUILT";
-const REASON: &str = "Not built yet.";
-const SANDBOX_OFF: &str = "The sandbox is off: the game can read and change all your files.";
+const SANDBOX_OFF: &str = "Sandbox off: the game can read and change all your files.";
 const RAIL_COLOUR: [u8; 3] = [0x15, 0x0B, 0x29];
 const WHITE: [u8; 3] = [0xF9; 3];
 
 /// Where the columns stand at each of `SIZES`: the left column from and to, the right one from
 /// and to.
 const COLUMNS: [[f32; 4]; 2] = [[216.0, 654.0, 684.0, 976.0], [168.0, 498.0, 520.0, 744.0]];
-/// The list of Settings ends there, and the chosen part's controls start from there.
-const SETTINGS_COLUMNS: [[f32; 2]; 2] = [[400.0, 438.0], [318.0, 342.0]];
+/// The list of Settings ends there, and the chosen tab's controls start from there.
+const SETTINGS_COLUMNS: [[f32; 2]; 2] = [[366.0, 398.0], [290.0, 310.0]];
 
 /// Each place: the page that shows it, its row in the rail and its title.
 fn places() -> [(Page, &'static str, &'static str); 6] {
@@ -186,31 +181,34 @@ fn a_place_keeps_what_it_holds_while_another_one_is_open() {
     }
 }
 
-/// W13-b: Play holds the main screen's parts in two columns: the slots, Play, its line and the
-/// panel under it on the left, the build, the switches and the preset on the right, and the stars
-/// under the left column.
+/// W13-b: Play holds the main screen's parts in two columns: the slots, the Play bar, what it
+/// says and the panel under it on the left, the build, the tiles and the preset on the right, and
+/// the stars under the left column.
 #[test]
 fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
-    // Each state: its controls of the left column top to bottom, the panel's controls among
-    // them last, and the status.
-    let states: [(&str, Screen, &[&str], &str); 5] = [
+    // Each state: its controls of the left column top to bottom, and what stands under the bar.
+    let states: [(&str, Screen, &[&str], &[&str]); 5] = [
         (
             "empty",
             screens::empty(),
-            &["Choose folder", "Choose exe", "Play"],
-            "Choose the game folder or exe. The other is auto-detected.",
+            &["Choose game folder", "Choose game exe", "Play"],
+            &["Choose the game folder or exe. The other is auto-detected."],
         ),
         (
             "found",
             screens::found(),
             &["Change game folder", "Change game exe", "Play"],
-            "Ready to play!",
+            &[],
         ),
         (
             "getting",
             screens::getting(),
-            &["Change game folder", "Change game exe", "Play", "Cancel"],
-            "Getting Proton 9.0: 41%.",
+            &["Change game folder", "Change game exe", "Cancel"],
+            &[
+                "Proton 9.0",
+                "1.2 of 2.8\u{a0}GB",
+                "~4 min to download, then 10 to 30 min for shaders.",
+            ],
         ),
         (
             "crash",
@@ -218,30 +216,33 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
             &[
                 "Change game folder",
                 "Change game exe",
-                "Play again",
-                "Open full log",
+                "Play",
                 "Copy report",
+                "Open full log",
             ],
-            "The game crashed.",
+            &["The game crashed"],
         ),
         (
             "running",
             screens::running(),
             &["Change game folder", "Change game exe", "Stop"],
-            "The game is running!",
+            &[],
         ),
     ];
     let right = [
-        "Change build",
-        "larp (official)",
+        "Build: larp (official)",
         "Sound",
         "Controller",
         "Microphone",
+        "Graphics settings",
         "Previous preset",
+        "Next preset",
+        "Sharp",
         "Balanced",
+        "Light",
     ];
     let opened = Opened::new(&screens::found(), SIZES[0]);
-    for (state, screen, left, status) in states {
+    for (state, screen, left, under) in states {
         opened.display(&screen);
         for ((width, height), [left_from, left_to, right_from, right_to]) in
             SIZES.into_iter().zip(COLUMNS)
@@ -259,28 +260,55 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
                 assert!(control.top >= above, "{what}: {name} above {above}");
                 above = control.top;
             }
-            let line = opened.text(status).edges;
-            assert!(
-                (line.left - left_from).abs() < 0.01 && line.right <= left_to,
-                "{what}: the status at {line:?}"
-            );
-            let play = opened.control(left[2]).edges;
-            assert_eq!((play.left, play.right), (left_from, left_to), "{what}");
-            assert!(
-                play.bottom <= line.top,
-                "{what}: Play at {play:?} over its line at {line:?}"
-            );
-            // What stands in the panel stands under the line, and over the stars.
+            // The bar itself fills the column whether it is a button or fills with work.
+            let bar = opened.control(left[2]).edges;
+            if state == "getting" {
+                let progress = opened
+                    .nodes()
+                    .into_iter()
+                    .find(|node| {
+                        node.role == i_slint_core::items::AccessibleRole::ProgressIndicator
+                    })
+                    .expect("the filling bar");
+                assert!(
+                    left_from <= progress.edges.left && progress.edges.right <= left_to,
+                    "{what}: the bar at {:?}",
+                    progress.edges
+                );
+            } else {
+                assert_eq!((bar.left, bar.right), (left_from, left_to), "{what}");
+            }
+            for text in under {
+                let line = opened.text(text).edges;
+                assert!(
+                    left_from <= line.left && line.right <= left_to,
+                    "{what}: {text} at {line:?}"
+                );
+            }
+            // What stands in the panel stands under the bar, and over the stars.
             let stars = opened.stars().edges;
             assert!(
                 (stars.left - left_from).abs() < 0.01 && stars.right <= left_to,
                 "{what}: the stars at {stars:?}"
             );
+            let play_bottom = if state == "getting" {
+                opened
+                    .nodes()
+                    .into_iter()
+                    .find(|node| {
+                        node.role == i_slint_core::items::AccessibleRole::ProgressIndicator
+                    })
+                    .expect("the filling bar")
+                    .edges
+                    .bottom
+            } else {
+                bar.bottom
+            };
             for name in &left[3..] {
                 let control = opened.control(name).edges;
                 assert!(
-                    line.bottom <= control.top && control.bottom <= stars.top,
-                    "{what}: {name} at {control:?}, between {line:?} and {stars:?}"
+                    play_bottom <= control.top && control.bottom <= stars.top,
+                    "{what}: {name} at {control:?}, between {play_bottom} and {stars:?}"
                 );
             }
             let mut above = 0.0_f32;
@@ -297,22 +325,12 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
     }
 }
 
-/// W13-c: Settings shows its parts in a list at the columns' left edge, and the chosen part's
+/// W13-c: Settings shows its six tabs in a list at the columns' left edge, and the chosen tab's
 /// controls beside it; Logs is the last of them.
 #[test]
 fn settings_shows_its_list_at_the_left_and_the_chosen_parts_controls_beside_it() {
     let list = [
-        "Graphics",
-        "Proton",
-        "Folders",
-        "Updates",
-        "Sources",
-        "Advanced",
-        "Storage",
-        "Add to Steam",
-        "Interface size",
-        "Start maximized",
-        "Logs",
+        "Graphics", "Proton", "Storage", "Updates", "Launcher", "Logs",
     ];
     let shown = crate::settings::LISTED
         .map(|section| (screens::settings(section), format!("{section:?}")))
@@ -369,7 +387,7 @@ fn settings_shows_its_list_at_the_left_and_the_chosen_parts_controls_beside_it()
 /// W13-c: a question stands over the page as before, and the rail waits for its answer.
 #[test]
 fn a_question_stands_over_the_page_and_the_rail_waits_for_its_answer() {
-    let opened = Opened::new(&screens::settings(Section::Advanced), SIZES[0]);
+    let opened = Opened::new(&screens::settings(Section::Safety), SIZES[0]);
     opened
         .headless
         .click(opened.control("Sandbox").edges.centre());
@@ -452,124 +470,12 @@ fn the_sandbox_off_line_stands_above_the_title_across_both_columns_on_every_plac
     }
 }
 
-/// The controls of the page that wait for a later part of the program: off, and saying so to a
-/// screen reader.
-fn waiting(opened: &Opened) -> Vec<Node> {
-    opened
-        .controls()
-        .into_iter()
-        .filter(|node| node.description == REASON)
-        .collect()
-}
-
-/// Every place and part, with the controls on it that wait for a later part of the program, in
-/// reading order.
-fn places_with_waiting_controls() -> Vec<(&'static str, Screen, Vec<&'static str>)> {
-    let settings = |section| screens::settings(section);
-    vec![
-        ("play", screens::found(), vec![]),
-        ("play-after-a-crash", screens::crash(), vec![]),
-        // The build cards, the sheet and the Builds page work.
-        ("builds", on(Page::Builds, screens::found()), vec![]),
-        ("mods", on(Page::Mods, screens::found()), vec![]),
-        ("saves", on(Page::Saves, screens::found()), vec![]),
-        ("sources", settings(Section::Sources), vec![]),
-        ("storage", settings(Section::Storage), vec![]),
-        ("key-bindings", settings(Section::KeyBindings), vec![]),
-        ("release-notes", settings(Section::ReleaseNotes), vec![]),
-        ("add-to-steam", settings(Section::AddToSteam), vec![]),
-        // The parts whose engine is there hold no such control.
-        ("proton", settings(Section::Proton), vec![]),
-        ("folders", settings(Section::Folders), vec![]),
-        ("updates", settings(Section::Updates), vec![]),
-        ("advanced", settings(Section::Advanced), vec![]),
-        ("interface-size", settings(Section::InterfaceSize), vec![]),
-        ("start-maximized", settings(Section::StartMaximized), vec![]),
-        ("logs", screens::logs(SystemTime::now()), vec![]),
-    ]
-}
-
-/// W13-h: every control whose part of the program is still to come stands in its place with the
-/// mark, says why to a screen reader, and does nothing by pointer, keyboard or screen reader.
 #[test]
-fn controls_that_wait_for_a_later_part_are_marked_and_do_nothing() {
-    let opened = Opened::new(&screens::found(), SIZES[0]);
-    for (place, screen, expected) in places_with_waiting_controls() {
-        opened.display(&screen);
-        for (width, height) in SIZES {
-            let what = format!("{place} at {width}x{height}");
-            opened.headless.resize(width, height);
-            opened.clear_focus();
-            opened.settle();
-            let waiting = waiting(&opened);
-            let names: Vec<&str> = waiting.iter().map(|node| node.name.as_str()).collect();
-            assert_eq!(names, expected, "{what}");
-            let marks: Vec<Edges> = opened
-                .texts()
-                .into_iter()
-                .filter(|text| text.text == MARK)
-                .map(|text| {
-                    assert_eq!(text.color, [0xFE, 0xC4, 0xD7], "{what}: the mark's colour");
-                    text.edges
-                })
-                .collect();
-            for control in &waiting {
-                assert_eq!(
-                    marks
-                        .iter()
-                        .filter(|mark| control.edges.contains(**mark))
-                        .count(),
-                    1,
-                    "{what}: the mark on {}",
-                    control.name
-                );
-                assert!(!control.enabled, "{what}: {control:?}");
-                opened.headless.click(control.edges.centre());
-                opened.invoke(&control.name);
-                assert_eq!(
-                    opened.events(),
-                    [],
-                    "{what}: {} did something",
-                    control.name
-                );
-            }
-            // A mark stands on a control that waits, or on the card where a list will be.
-            let on_cards = marks
-                .iter()
-                .filter(|mark| !waiting.iter().any(|control| control.edges.contains(**mark)))
-                .count();
-            let cards = usize::from(matches!(place, "key-bindings" | "release-notes"));
-            assert_eq!(on_cards, cards, "{what}: marks on no control");
-
-            // The keyboard passes them: Tab goes once round, through the rail first, without
-            // standing on one.
-            opened.clear_focus();
-            let stops = opened.places().len() + opened.controls().len();
-            let mut in_rail = 0;
-            for _ in 0..stops {
-                opened.headless.press(Key::Tab);
-                let on = opened.focused_node().expect("the keyboard on something");
-                in_rail += usize::from(on.is_place());
-                assert!(on.description != REASON, "{what}: Tab stands on {on:?}");
-            }
-            assert!(
-                in_rail >= opened.places().len(),
-                "{what}: Tab left out the rail"
-            );
-            assert_eq!(opened.events(), [], "{what}: Tab pressed something");
-            opened.assert_tidy_in_view(&what);
-        }
-    }
-}
-
-#[test]
-fn empty_mods_offers_both_local_choices_without_a_waiting_control() {
+fn empty_mods_offers_both_local_choices() {
     let opened = Opened::new(&on(Page::Mods, screens::found()), SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
         opened.settle();
-        assert_eq!(waiting(&opened), []);
-        assert!(!opened.words().iter().any(|word| word == MARK));
         let add = opened.control("Add mod +");
         assert!(add.enabled);
         opened.headless.click(add.edges.centre());
@@ -581,62 +487,5 @@ fn empty_mods_offers_both_local_choices_without_a_waiting_control() {
         opened.settle();
         assert_eq!(opened.focused().as_deref(), Some("Add mod +"));
         assert_eq!(opened.events(), []);
-    }
-}
-
-/// W13-h: a place whose whole engine is still to come opens on its final layout, empty: what it
-/// is for, the card where its list will stand, and its note.
-#[test]
-fn a_place_whose_engine_is_still_to_come_opens_on_its_empty_layout() {
-    let settings = |section| screens::settings(section);
-    // The place, its title or its part's heading, and the lines it shows.
-    let places: [(Screen, &str, &[&str]); 2] = [
-        (
-            settings(Section::KeyBindings),
-            "KEY BINDINGS",
-            &[
-                "Keys and controller buttons that drive SixStar.",
-                "No bindings to show yet.",
-            ],
-        ),
-        (
-            settings(Section::ReleaseNotes),
-            "RELEASE NOTES",
-            &[
-                "What changed in each version of SixStar.",
-                "No notes to show yet.",
-            ],
-        ),
-    ];
-    let opened = Opened::new(&screens::found(), SIZES[0]);
-    for (screen, heading, lines) in places {
-        opened.display(&screen);
-        for (width, height) in SIZES {
-            let what = format!("{heading} at {width}x{height}");
-            opened.headless.resize(width, height);
-            opened.settle();
-            // The part's heading comes before its controls, whose words may match it.
-            let mut below = opened
-                .texts()
-                .into_iter()
-                .find(|text| text.text == heading)
-                .unwrap_or_else(|| panic!("{what}: no heading {heading}"))
-                .edges
-                .bottom;
-            for line in lines {
-                let shown = opened.text(line).edges;
-                assert!(shown.top >= below - 0.01, "{what}: {line} at {shown:?}");
-                below = shown.top;
-            }
-            // No part of Settings that is still to come offers its own Back to recommended.
-            assert!(
-                opened
-                    .controls()
-                    .iter()
-                    .all(|control| control.name != "Back to recommended"),
-                "{what}: a Back to recommended with nothing to set back"
-            );
-            opened.assert_tidy_in_view(&what);
-        }
     }
 }

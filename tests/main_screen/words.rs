@@ -1,142 +1,16 @@
-use std::fs;
-use std::path::Path;
+//! The words that remain visible on Play, the slots and the crash panel: what is missing, how a
+//! path was found, what the switches let the game do, which steps and log lines show, and the
+//! errors that stand beside Play.
 
 use i_slint_core::items::AccessibleRole;
-use sixstar::ui::{Access, Origin, Progress, Reason, Screen, Slot, Stage, Step, Which};
+use sixstar::ui::{
+    Access, Origin, Progress, Reason, Recommended, Screen, Slot, Stage, Step, Which,
+};
 
 use crate::common::screens::{self, SIZES, filled};
 use crate::opened::Opened;
 
-/// The rail's words and the page's title, before anything of Play's own. The launcher's version
-/// stands between the word mark and the places.
-const RAIL: [&str; 6] = ["SIXSTAR", "Play", "Builds", "Mods", "Saves", "Settings"];
-const TITLE: &str = "PLAY";
-/// The builds at the top of the right column: larp's official release alone, before its version
-/// is known.
-const BUILD: [&str; 3] = ["BUILD", "CHANGE", "larp (official)"];
-const SWITCHES: [&str; 5] = [
-    "THE GAME MAY USE",
-    "Sound",
-    "Controller",
-    "Microphone",
-    "Don't allow the game to access your microphone.",
-];
-const PROFILE: [&str; 4] = [
-    "GRAPHICS",
-    "Balanced",
-    "Recommended for your Radeon RX 7900 XTX, 24\u{a0}GB.",
-    "OPEN GRAPHICS",
-];
-const FOUND_SLOTS: [&str; 5] = [
-    "Game folder",
-    "/mnt/games/my-game",
-    "Game exe",
-    "/mnt/games/my-game-exe/game.exe",
-    "Auto-detected.",
-];
-const STUCK_SLOTS: [&str; 4] = [
-    "Game folder",
-    "/mnt/games/my-game",
-    "Game exe",
-    "No exe found.",
-];
-const EMPTY_SLOTS: [&str; 4] = [
-    "Game folder",
-    "The folder with game files (~208GB).",
-    "Game exe",
-    "The game executable (game_scarlett_master.exe).",
-];
-const GETTING: [&str; 9] = [
-    "GETTING READY",
-    "CANCEL",
-    "Launcher 1.3.0",
-    "Done",
-    "Proton 9.0",
-    "41%",
-    "Proton runtime",
-    "Controller support",
-    "Shader compiler",
-];
-/// The panel after a crash nothing is known of: the log's last three lines, and the report's
-/// button.
-const CRASH: [&str; 6] = [
-    "THE GAME STOPPED",
-    "OPEN FULL LOG",
-    "00:14:26 game   scene loaded",
-    "00:14:41 game   stopped, exit 1",
-    "00:14:41 save   log kept",
-    "COPY REPORT",
-];
 const CHOOSE_ONE: &str = "Choose the game folder or exe. The other is auto-detected.";
-
-/// The words before Play's own: the rail with the launcher's version, and the title.
-fn head() -> Vec<String> {
-    let version = format!("Launcher {}", env!("CARGO_PKG_VERSION"));
-    let [mark, places @ ..] = RAIL;
-    [mark, version.as_str()]
-        .into_iter()
-        .chain(places)
-        .chain([TITLE])
-        .map(String::from)
-        .collect()
-}
-
-/// A state's name and its words: the slots, Play with its status, and the panel.
-type StateWords = (
-    &'static str,
-    &'static [&'static str],
-    [&'static str; 2],
-    &'static [&'static str],
-);
-
-#[test]
-fn every_state_says_its_words_in_reading_order() {
-    let states: [StateWords; 6] = [
-        ("empty", &EMPTY_SLOTS, ["Play", CHOOSE_ONE], &[]),
-        ("found", &FOUND_SLOTS, ["Play", "Ready to play!"], &[]),
-        (
-            "getting",
-            &FOUND_SLOTS,
-            ["Play", "Getting Proton 9.0: 41%."],
-            &GETTING,
-        ),
-        ("stuck", &STUCK_SLOTS, ["Play", "Choose the game exe."], &[]),
-        (
-            "crash",
-            &FOUND_SLOTS,
-            ["Play again", "The game crashed."],
-            &CRASH,
-        ),
-        (
-            "running",
-            &FOUND_SLOTS,
-            ["Stop", "The game is running!"],
-            &[],
-        ),
-    ];
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("main-screen");
-    fs::create_dir_all(&dir).expect("create the picture directory");
-
-    let opened = Opened::new(&Screen::default(), SIZES[0]);
-    for ((state, screen), (expected_state, slots, play, panel)) in
-        screens::all().into_iter().zip(states)
-    {
-        assert_eq!(state, expected_state);
-        opened.display(&screen);
-        // The rail, then the left column with the panel under Play, then the right column, at
-        // every size.
-        let page = [slots, &play, panel, &BUILD, &SWITCHES, &PROFILE].concat();
-        let expected: Vec<String> = head()
-            .into_iter()
-            .chain(page.into_iter().map(String::from))
-            .collect();
-        for (width, height) in SIZES {
-            let picture = opened.headless.picture(width, height);
-            picture.write(&dir.join(format!("{state}-{width}x{height}.ppm")));
-            assert_eq!(opened.words(), expected, "{state} at {width}x{height}");
-        }
-    }
-}
 
 #[test]
 fn status_names_the_one_missing_thing() {
@@ -217,12 +91,7 @@ fn status_names_the_one_missing_thing() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for (missing, screen, sentence) in cases {
         opened.display(&screen);
-        let play = if matches!(screen.stage, Stage::Crashed(_)) {
-            "Play again"
-        } else {
-            "Play"
-        };
-        assert!(!opened.control(play).enabled, "{missing}");
+        assert!(!opened.control("Play").enabled, "{missing}");
         assert!(
             opened.words().iter().any(|text| text == sentence),
             "{missing}: {:?}",
@@ -236,39 +105,13 @@ fn status_names_the_one_missing_thing() {
         };
         assert_eq!(opened.text(sentence).color, colour, "{missing}");
         for (slot, choose) in [
-            (&screen.folder, "Choose folder"),
-            (&screen.exe, "Choose exe"),
+            (&screen.folder, "Choose game folder"),
+            (&screen.exe, "Choose game exe"),
         ] {
             if slot.path().is_none() {
                 assert!(opened.control(choose).enabled, "{missing}: {choose}");
             }
         }
-    }
-}
-
-#[test]
-fn download_between_two_steps_says_getting_ready() {
-    let steps = |progress: &[Progress]| {
-        let step = |&progress: &Progress| Step {
-            name: "Proton".into(),
-            progress,
-        };
-        screens::getting_of(progress.iter().map(step).collect())
-    };
-    let opened = Opened::new(&screens::found(), SIZES[0]);
-    for stage in [
-        steps(&[]),
-        steps(&[Progress::Waiting]),
-        steps(&[Progress::Done, Progress::Waiting]),
-        steps(&[Progress::Done]),
-    ] {
-        opened.display(&Screen {
-            stage: stage.clone(),
-            ..screens::found()
-        });
-        // After the rail and the title, the slots and Play's own word.
-        let status = &opened.words()[head().len() + FOUND_SLOTS.len() + 1];
-        assert_eq!(status, "Getting everything ready...", "{stage:?}");
     }
 }
 
@@ -285,69 +128,93 @@ fn text_from_outside_stays_on_one_line() {
 
     let mut screen = screens::found();
     screen.picture.profiles = vec!["Low\nmemory".into()];
+    screen.picture.chosen = 0;
     screen.picture.reason = Reason::PickedFor {
         card: "Radeon\nRX".into(),
         memory_gb: 8,
     };
+    screen.picture.recommended = Some(Recommended {
+        profile: 0,
+        card: "Radeon\nRX".into(),
+        memory_gb: 8,
+    });
     screen.stage = screens::getting_of(vec![Step {
         name: "Pro\nton".into(),
         progress: Progress::Active { done: 0, total: 0 },
     }]);
     opened.display(&screen);
-    for shown in [
-        "Low\u{fffd}memory",
-        "Recommended for your Radeon\u{fffd}RX, 8\u{a0}GB.",
-        "Getting Pro\u{fffd}ton.",
-        "Pro\u{fffd}ton",
-    ] {
-        opened.text(shown);
-    }
+    opened.text("Low\u{fffd}memory");
+    opened.text("Pro\u{fffd}ton");
+    let nodes = opened.nodes();
+    assert!(
+        nodes
+            .iter()
+            .any(|node| node.description == "Recommended for your Radeon\u{fffd}RX, 8\u{a0}GB."),
+        "{nodes:?}"
+    );
 }
+
+type SlotNotes = (
+    Slot,
+    Option<&'static str>,
+    Option<(&'static str, &'static str)>,
+);
 
 #[test]
 fn slots_say_how_each_path_was_found() {
     let path = "/mnt/games/my-game";
-    let cases: [(Slot, &[&str]); 5] = [
-        (filled(path, Origin::Chosen), &[]),
+    let cases: [SlotNotes; 5] = [
+        (filled(path, Origin::Chosen), Some("Found"), None),
         (
             filled(path, Origin::FoundInside),
-            &["Auto-detected.", "Auto-detected."],
+            Some("Found automatically."),
+            None,
         ),
         (
             filled(path, Origin::FoundBeside),
-            &["Auto-detected.", "Auto-detected."],
+            Some("Found automatically."),
+            None,
         ),
         (
             filled(path, Origin::FoundAbove),
-            &["Auto-detected.", "Auto-detected."],
+            Some("Found automatically."),
+            None,
         ),
         (
             Slot::NotFound,
-            &["No game folder detected.", "No exe found."],
+            None,
+            Some(("No game folder found.", "No game exe found.")),
         ),
     ];
     let opened = Opened::new(&Screen::default(), (760, 560));
-    for (slot, notes) in cases {
+    for (slot, found, notes) in cases {
         opened.display(&Screen {
             folder: slot.clone(),
             exe: slot.clone(),
             ..Screen::default()
         });
-        let words = opened.words();
-        let said: Vec<_> = words
-            .iter()
-            .map(String::as_str)
-            .filter(|text| {
-                matches!(
-                    *text,
-                    "Auto-detected."
-                        | "Chosen by you."
-                        | "No game folder detected."
-                        | "No exe found."
-                )
+        let names: Vec<String> = opened
+            .nodes()
+            .into_iter()
+            .filter(|node| {
+                node.role == AccessibleRole::Image
+                    && (node.name == "Found" || node.name == "Found automatically.")
             })
+            .map(|node| node.name)
             .collect();
-        assert_eq!(said, notes, "{slot:?}");
+        match found {
+            Some(name) => assert_eq!(names, [name, name], "{slot:?}"),
+            None => assert!(names.is_empty(), "{slot:?}: {names:?}"),
+        }
+        if let Some((folder, exe)) = notes {
+            let words = opened.words();
+            for note in [folder, exe] {
+                assert!(
+                    words.iter().any(|text| text == note),
+                    "{slot:?}: no {note}: {words:?}"
+                );
+            }
+        }
         opened.assert_tidy(&format!("{slot:?}"));
     }
 }
@@ -357,10 +224,9 @@ fn a_slow_search_names_what_the_chosen_slot_looks_for() {
     let opened = Opened::new(&Screen::default(), SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
-        for (which, note, slot) in [
+        for (which, slot) in [
             (
                 Which::Folder,
-                "Searching for the exe.",
                 Slot::Searching {
                     path: "/mnt/games/my-game".into(),
                     slow: true,
@@ -368,7 +234,6 @@ fn a_slow_search_names_what_the_chosen_slot_looks_for() {
             ),
             (
                 Which::Exe,
-                "Searching for the game folder.",
                 Slot::Searching {
                     path: "/mnt/games/my-game/game.exe".into(),
                     slow: true,
@@ -384,14 +249,21 @@ fn a_slow_search_names_what_the_chosen_slot_looks_for() {
                 exe,
                 ..Screen::default()
             });
-            opened.text(note);
+            let searching: Vec<_> = opened
+                .nodes()
+                .into_iter()
+                .filter(|node| node.role == AccessibleRole::Image && node.name == "Searching")
+                .collect();
+            assert_eq!(searching.len(), 1, "{width}x{height}: {which:?}");
+            let field = opened
+                .controls()
+                .into_iter()
+                .find(|control| control.edges.contains(searching[0].edges))
+                .unwrap_or_else(|| panic!("{width}x{height}: {which:?}: spinner outside a field"));
             assert!(
-                !opened
-                    .words()
-                    .iter()
-                    .any(|text| text.starts_with("Searching for") && text != note),
-                "{width}x{height}: {which:?}: {:?}",
-                opened.words()
+                field.name.starts_with("Change") || field.name.starts_with("Choose"),
+                "{width}x{height}: {which:?}: spinner in {}",
+                field.name
             );
             opened.assert_tidy(&format!("{which:?} at {width}x{height}"));
         }
@@ -408,7 +280,6 @@ fn switches_say_what_they_let_the_game_do() {
         },
         SIZES[0],
     );
-    // The build cards are radio buttons; only the switches say what the game may use.
     let lines = opened.controls().into_iter().filter_map(|node| {
         if node.role != AccessibleRole::Switch {
             return None;
@@ -417,13 +288,9 @@ fn switches_say_what_they_let_the_game_do() {
         Some((node.name, checked, node.description))
     });
     let expected = [
-        ("Sound", false, ""),
-        ("Controller", false, ""),
-        (
-            "Microphone",
-            true,
-            "Allow the game to access your microphone.",
-        ),
+        ("Sound", false, "The game stays silent."),
+        ("Controller", false, "The game sees no controllers."),
+        ("Microphone", true, "The game can hear your microphone."),
     ];
     assert_eq!(
         lines.collect::<Vec<_>>(),
@@ -437,7 +304,7 @@ fn steps_and_log_lines_past_the_room_make_place_for_the_newest() {
         name: format!("Step {number}"),
         progress,
     };
-    let reached = |active: usize, count: usize| {
+    let reached = |active: usize, count: usize| -> Vec<Step> {
         let progress = |number: usize| match number.cmp(&active) {
             std::cmp::Ordering::Less => Progress::Done,
             std::cmp::Ordering::Equal => Progress::Active {
@@ -446,42 +313,52 @@ fn steps_and_log_lines_past_the_room_make_place_for_the_newest() {
             },
             std::cmp::Ordering::Greater => Progress::Waiting,
         };
-        let steps = (1..=count).map(|number| step(number, progress(number)));
-        screens::getting_of(steps.collect())
+        (1..=count)
+            .map(|number| step(number, progress(number)))
+            .collect()
     };
-    let log = |count: usize| Stage::Crashed((1..=count).map(|n| format!("Line {n}")).collect());
-    // The panel under Play has room for five steps, and for three lines of a log.
-    let cases: [(&str, Stage, &[&str]); 9] = [
-        ("no step", screens::getting_of(vec![]), &[]),
-        ("one step", reached(1, 1), &["Step 1"]),
-        (
-            "the first of seven",
-            reached(1, 7),
-            &["Step 1", "Step 2", "Step 3", "Step 4", "Step 5"],
-        ),
-        (
-            "the fifth of seven",
-            reached(5, 7),
-            &["Step 2", "Step 3", "Step 4", "Step 5", "Step 6"],
-        ),
-        (
-            "the last of seven",
-            reached(7, 7),
-            &["Step 3", "Step 4", "Step 5", "Step 6", "Step 7"],
-        ),
-        ("no line", log(0), &[]),
-        ("one line", log(1), &["Line 1"]),
-        ("three lines", log(3), &["Line 1", "Line 2", "Line 3"]),
-        ("four lines", log(4), &["Line 2", "Line 3", "Line 4"]),
-    ];
     let opened = Opened::new(&screens::found(), (760, 560));
-    for (what, stage, expected) in cases {
+    // Every step of the work stands as a segment, whichever is under way.
+    for (what, active, count) in [
+        ("no step", 0, 0),
+        ("one step", 1, 1),
+        ("the first of seven", 1, 7),
+        ("the fifth of seven", 5, 7),
+        ("the last of seven", 7, 7),
+    ] {
+        let steps: Vec<Step> = if count == 0 {
+            vec![]
+        } else {
+            reached(active, count)
+        };
+        let expected: Vec<String> = (1..=count).map(|number| format!("Step {number}")).collect();
         opened.display(&Screen {
-            stage,
+            stage: screens::getting_of(steps),
+            ..screens::found()
+        });
+        let names: Vec<String> = opened
+            .nodes()
+            .into_iter()
+            .filter(|node| node.name.starts_with("Step "))
+            .map(|node| node.name)
+            .collect();
+        assert_eq!(names, expected, "{what}");
+        opened.assert_tidy(what);
+    }
+    // The crash panel keeps the last three lines of the log.
+    let log = |count: usize| Stage::Crashed((1..=count).map(|n| format!("Line {n}")).collect());
+    for (what, count, expected) in [
+        ("no line", 0, &[][..]),
+        ("one line", 1, &["Line 1"][..]),
+        ("three lines", 3, &["Line 1", "Line 2", "Line 3"][..]),
+        ("four lines", 4, &["Line 2", "Line 3", "Line 4"][..]),
+    ] {
+        opened.display(&Screen {
+            stage: log(count),
             ..screens::found()
         });
         let mut words = opened.words();
-        words.retain(|text| text.starts_with("Step ") || text.starts_with("Line "));
+        words.retain(|text| text.starts_with("Line "));
         assert_eq!(words, expected, "{what}");
         opened.assert_tidy(what);
     }
@@ -508,46 +385,28 @@ fn long_log_line_stays_on_its_row_in_the_box() {
 
 #[test]
 fn download_progress_counts_in_percent_and_never_looks_finished_early() {
-    let cases = [
-        ((1_200_000_000, 2_900_000_000), Some("41%")),
-        ((0, 2_900_000_000), Some("0%")),
-        ((2_899_999_999, 2_900_000_000), Some("99%")),
-        ((999_999_999, 1_000_000_000), Some("99%")),
-        ((3_900_000, 40_000_000), Some("9%")),
-        ((1_250_000, 9_990_000), Some("12%")),
-        ((2_900_000_000, 2_900_000_000), Some("100%")),
-        // A server that sends more than it announced.
-        ((5_000_000_000, 2_900_000_000), Some("100%")),
-        ((u64::MAX - 1, u64::MAX), Some("99%")),
-        ((u64::MAX, u64::MAX), Some("100%")),
-        // A total nobody knows.
-        ((5, 0), None),
-    ];
     let opened = Opened::new(&screens::found(), SIZES[0]);
-    for ((done, total), percent) in cases {
-        let step = Step {
-            name: "Proton 9.0".into(),
-            progress: Progress::Active { done, total },
-        };
+    for (share, percent) in [(412_u16, "41%"), (0, "0%"), (999, "99%"), (1000, "100%")] {
+        let stage = Stage::Getting(sixstar::ui::Getting {
+            share,
+            left: None,
+            steps: Vec::new(),
+        });
         opened.display(&Screen {
-            stage: screens::getting_of(vec![step]),
+            stage,
             ..screens::found()
         });
         let words = opened.words();
-        let status = percent.map_or_else(
-            || "Getting Proton 9.0.".to_owned(),
-            |percent| format!("Getting Proton 9.0: {percent}."),
+        assert!(
+            words.iter().any(|word| word == percent),
+            "{share}: no {percent} in {words:?}"
         );
-        // A row without an amount is followed by the right column's first word.
-        let row = words.iter().position(|text| text == "Proton 9.0");
-        assert_eq!(
-            (
-                words.get(head().len() + FOUND_SLOTS.len() + 1),
-                row.and_then(|row| words.get(row + 1))
-            ),
-            (Some(&status), Some(&percent.unwrap_or("BUILD").to_owned())),
-            "{done} of {total}: {words:?}"
-        );
+        if share < 1000 {
+            assert!(
+                !words.iter().any(|word| word == "100%"),
+                "{share}: looks finished early: {words:?}"
+            );
+        }
     }
 }
 

@@ -32,14 +32,14 @@ pub(crate) fn long_path() -> String {
     path
 }
 
-/// The texts that show the path: they stand between the row's title and its note.
+/// The texts that show the exe's path: one, or the shortened parts of it, inside its field.
 fn path_texts(opened: &Opened) -> Vec<DrawnText> {
-    let texts = opened.texts();
-    let after = |text: &str| {
-        let at = texts.iter().position(|drawn| drawn.text == text);
-        at.expect("a text of the row")
-    };
-    texts[after("Game exe") + 1..after("Auto-detected.")].to_vec()
+    let field = opened.control("Change game exe").edges;
+    opened
+        .texts()
+        .into_iter()
+        .filter(|text| !text.text.is_empty() && field.contains(text.edges))
+        .collect()
 }
 
 #[test]
@@ -145,22 +145,28 @@ fn whole_path_shows_under_the_pointer_and_for_the_keyboard() {
         let [start, end] = path_texts(&opened).try_into().expect("two texts");
         let pointer = start.edges.centre();
         opened.headless.point_at(pointer);
+        opened.settle();
         let whole = opened.text(&path);
         assert!(!whole.is_cut, "{width}x{height}: {whole:?}");
-        // The long form starts at the first letter and covers the note without repeating it.
+        // The long form starts at the first letter and ends where the shortened form ends.
         assert_eq!(
             (whole.edges.left, whole.edges.top, whole.edges.right),
             (start.edges.left, start.edges.top, end.edges.right),
             "{width}x{height}"
         );
-        let covered = opened.text("Auto-detected.");
-        assert!(covered.edges.top < whole.edges.bottom, "{covered:?}");
+        let field = opened.control("Change game exe").edges;
+        assert!(
+            whole.edges.bottom >= field.bottom,
+            "{width}x{height}: {whole:?} above the field {field:?}"
+        );
         assert_eq!(drawn_over(&opened.window, &whole), []);
         assert!(whole.edges.bottom <= f32::from(height));
         opened.headless.point_at((pointer.0 + 1.0, pointer.1));
+        opened.settle();
         assert!(is_shown(), "gone while the pointer is still on the path");
 
         opened.headless.point_at((1.0, 1.0));
+        opened.settle();
         assert!(!is_shown(), "still shown after the pointer left");
 
         opened.clear_focus();
@@ -330,7 +336,7 @@ fn list_of(which: Which, paths: &[(OsString, String, String)]) -> (Screen, &'sta
                 },
                 ..Screen::default()
             },
-            "Choose exe",
+            "Choose game exe",
         ),
     }
 }
@@ -380,10 +386,6 @@ fn each_listed_path_unfolds_whole_under_the_pointer_and_for_the_keyboard() {
     for which in [Which::Folder, Which::Exe] {
         let paths = far_apart(which);
         let (screen, before) = list_of(which, &paths);
-        let note = match which {
-            Which::Folder => None,
-            Which::Exe => Some("Auto-detected."),
-        };
         for (width, height) in SIZES {
             let size = format!("{which:?} list at {width}x{height}");
             opened.headless.resize(width, height);
@@ -443,20 +445,6 @@ fn each_listed_path_unfolds_whole_under_the_pointer_and_for_the_keyboard() {
                 let whole = assert_drawn_whole(&opened, shown, (width, height), &what);
                 assert!(whole.text.contains(part.as_str()), "{what}");
                 let unfolded = box_of(&opened, &whole);
-                if let Some(note) = note {
-                    let again = opened
-                        .texts()
-                        .into_iter()
-                        .rev()
-                        .find(|text| text.text == note && unfolded.contains(text.edges))
-                        .unwrap_or_else(|| panic!("{what}: no note in {unfolded:?}"));
-                    assert_eq!(
-                        (again.edges.left, again.edges.top),
-                        (whole.edges.left, whole.edges.bottom),
-                        "{what}"
-                    );
-                    assert_eq!(drawn_over(&opened.window, &again), [], "{what}");
-                }
                 let picture = opened.headless.picture(width, height);
                 let name = format!("unfolded-{which:?}-{index}-{width}x{height}.ppm");
                 picture.write(&dir.join(name.to_lowercase()));
@@ -587,14 +575,14 @@ fn a_still_pointer_gives_way_to_the_keyboard_and_to_a_lower_window() {
     opened.settle();
     assert_eq!(shown(), [row(0)], "the pointer after the keyboard");
 
-    // A lower window leaves the third row out of the list's box: a pointer that stood on it
+    // A lower window leaves the fourth row out of the list's box: a pointer that stood on it
     // unfolds nothing there.
     opened.clear_focus();
     opened
         .headless
-        .point_at(opened.control(row(2)).edges.centre());
+        .point_at(opened.control(row(3)).edges.centre());
     opened.settle();
-    assert_eq!(shown(), [row(2)], "under the pointer at 680 high");
+    assert_eq!(shown(), [row(3)], "under the pointer at 680 high");
     opened.headless.resize(1000, 560);
     opened.settle();
     assert_eq!(

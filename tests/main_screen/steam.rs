@@ -1,5 +1,5 @@
-//! The Add to Steam page: what it says and its one button in each state, each account's own
-//! outcome, the Flatpak command, and the entry macOS does not offer.
+//! Steam on the Launcher tab: its one button in each state, each account's own outcome, the
+//! Flatpak command, and the entry macOS does not offer.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,11 +8,10 @@ use sixstar::ui::{Event, Platform, Screen, Section, SteamLine, SteamPage};
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::Edges;
 use crate::opened::Opened;
 
 const ERROR: [u8; 3] = [0xFE, 0xC4, 0xD7];
-const WHITE: [u8; 3] = [0xF9, 0xF9, 0xF9];
+const BODY: [u8; 3] = [0xE1, 0xDE, 0xE0];
 const COMMAND: &str = "flatpak override --user --talk-name=org.freedesktop.Flatpak \
                        com.valvesoftware.Steam";
 
@@ -23,7 +22,7 @@ fn pictures() -> PathBuf {
 }
 
 fn with_steam(steam: SteamPage) -> Screen {
-    let mut screen = screens::settings(Section::AddToSteam);
+    let mut screen = screens::settings(Section::Launcher);
     screen.steam = Box::new(steam);
     screen
 }
@@ -44,8 +43,15 @@ fn assert_clean(opened: &Opened, picture: &crate::common::Picture, what: &str) {
     }
 }
 
-/// The page has two sentences on what it does and one button; a press asks for the add, the
-/// working state dims the button, and an add dims it once every account has the entry.
+fn has_image(opened: &Opened, name: &str) -> bool {
+    opened
+        .nodes()
+        .into_iter()
+        .any(|node| node.role == i_slint_core::items::AccessibleRole::Image && node.name == name)
+}
+
+/// The Steam library row has one button: a press asks for the add, the working state shows a
+/// spinner and no button, and an add shows a check once every account has the entry.
 #[test]
 fn the_page_has_what_it_does_and_one_button_in_each_state() {
     let opened = Opened::new(&with_steam(screens::steam_ready()), SIZES[0]);
@@ -56,24 +62,27 @@ fn the_page_has_what_it_does_and_one_button_in_each_state() {
         opened.settle();
         let picture = opened.headless.picture(width, height);
         save(&picture, "steam-ready", (width, height));
-        opened.text("Add SixStar to your Steam library.");
-        opened.text("Steam starts the game through SixStar, as a non-Steam shortcut.");
-        let add = opened.control("Add SixStar to Steam");
+        opened.text("Steam library");
+        let add = opened.control("Add to Steam");
         assert!(add.enabled, "{what}");
+        assert_eq!(
+            add.description, "Adds SixStar to Steam as a non-Steam game.",
+            "{what}"
+        );
         assert!(
             opened
                 .texts()
                 .into_iter()
-                .any(|text| text.text == "ADD TO STEAM" && add.edges.contains(text.edges)),
+                .any(|text| text.text == "ADD" && add.edges.contains(text.edges)),
             "{what}: the button's word"
         );
         // A click, a screen-reader press and the keyboard all ask for the add.
         opened.headless.click(add.edges.centre());
         assert_eq!(opened.events(), [Event::AddToSteam], "{what}: click");
-        opened.invoke("Add SixStar to Steam");
+        opened.invoke("Add to Steam");
         assert_eq!(opened.events(), [Event::AddToSteam], "{what}: invoke");
         opened.clear_focus();
-        opened.tab_to("Add SixStar to Steam");
+        opened.tab_to("Add to Steam");
         opened.headless.press(Key::Space);
         assert_eq!(opened.events(), [Event::AddToSteam], "{what}: Space");
         // The button changes under the pointer.
@@ -94,26 +103,23 @@ fn the_page_has_what_it_does_and_one_button_in_each_state() {
         assert_clean(&opened, &picture, &what);
     }
 
-    // Working: the button says so and does nothing.
+    // Working: a spinner takes the button's place and nothing reports.
     let working = SteamPage {
         working: true,
         ..SteamPage::default()
     };
     opened.display(&with_steam(working));
-    let add = opened.control("Adding SixStar to Steam");
-    assert!(!add.enabled);
     assert!(
         opened
-            .texts()
-            .into_iter()
-            .any(|text| text.text == "ADDING…" && add.edges.contains(text.edges)),
-        "the working button's word"
+            .controls()
+            .iter()
+            .all(|node| node.name != "Add to Steam"),
+        "the button stands while adding"
     );
-    opened.headless.click(add.edges.centre());
-    opened.invoke("Adding SixStar to Steam");
+    assert!(has_image(&opened, "Adding to Steam"));
     assert_eq!(opened.events(), []);
 
-    // Added: the sentence for one account, the button spent.
+    // Added: the line says so, and a check glyph takes the button's place.
     let added = SteamPage {
         added: true,
         lines: vec![SteamLine {
@@ -123,21 +129,17 @@ fn the_page_has_what_it_does_and_one_button_in_each_state() {
         ..SteamPage::default()
     };
     opened.display(&with_steam(added));
-    let spent = opened.control("Added to Steam");
-    assert!(!spent.enabled);
     assert!(
         opened
-            .texts()
-            .into_iter()
-            .any(|text| text.text == "ADDED" && spent.edges.contains(text.edges)),
-        "the added button's word"
+            .controls()
+            .iter()
+            .all(|node| node.name != "Add to Steam"),
+        "the button stands once added"
     );
+    assert!(has_image(&opened, "In your Steam library"));
     opened.text("Added to your Steam library! Steam shows it after its next start.");
-    opened.headless.click(spent.edges.centre());
-    opened.invoke("Added to Steam");
-    assert_eq!(opened.events(), []);
 
-    // Already there: said in one sentence, the button spent.
+    // Already there: said in one sentence, the check glyph still there.
     let there = SteamPage {
         added: true,
         lines: vec![SteamLine {
@@ -147,7 +149,7 @@ fn the_page_has_what_it_does_and_one_button_in_each_state() {
         ..SteamPage::default()
     };
     opened.display(&with_steam(there));
-    assert!(!opened.control("Added to Steam").enabled);
+    assert!(has_image(&opened, "In your Steam library"));
     opened.text("SixStar is already in your Steam library.");
 }
 
@@ -171,7 +173,14 @@ fn each_steam_account_keeps_its_own_outcome() {
         ] {
             assert!(words.iter().any(|word| word == line), "{what}: {words:?}");
         }
-        assert!(!opened.control("Added to Steam").enabled, "{what}");
+        assert!(has_image(&opened, "In your Steam library"), "{what}");
+        assert!(
+            opened
+                .controls()
+                .iter()
+                .all(|node| node.name != "Add to Steam"),
+            "{what}"
+        );
         assert_clean(&opened, &picture, &what);
     }
 
@@ -184,20 +193,17 @@ fn each_steam_account_keeps_its_own_outcome() {
         opened.settle();
         let picture = opened.headless.picture(width, height);
         save(&picture, "steam-one-failed", (width, height));
-        let add = opened.control("Add SixStar to Steam");
+        let add = opened.control("Add to Steam");
         assert!(add.enabled, "{what}: the button stays ready");
         assert!(
-            !opened
-                .controls()
-                .iter()
-                .any(|node| node.name == "Added to Steam"),
-            "{what}: the button says Added after an error"
+            !has_image(&opened, "In your Steam library"),
+            "{what}: the check glyph after an error"
         );
         assert!(
             opened
                 .texts()
                 .into_iter()
-                .any(|text| text.text == "ADD TO STEAM" && add.edges.contains(text.edges)),
+                .any(|text| text.text == "ADD" && add.edges.contains(text.edges)),
             "{what}: the button's word"
         );
         opened.text("Steam account 100: added.");
@@ -235,7 +241,7 @@ fn steam_running_none_found_and_an_unknown_state_say_so() {
         save(&picture, "steam-running", (width, height));
         let line = opened.text("Steam is running. Close it, then try again.");
         assert_eq!(line.color, ERROR, "{what}");
-        let add = opened.control("Add SixStar to Steam");
+        let add = opened.control("Add to Steam");
         assert!(add.enabled, "{what}: the same button tries again");
         opened.headless.click(add.edges.centre());
         assert_eq!(opened.events(), [Event::AddToSteam], "{what}");
@@ -257,7 +263,7 @@ fn steam_running_none_found_and_an_unknown_state_say_so() {
             .color,
         ERROR
     );
-    assert!(opened.control("Add SixStar to Steam").enabled);
+    assert!(opened.control("Add to Steam").enabled);
 
     // No Steam installation: said, and nothing was written.
     opened.display(&with_steam(screens::steam_none()));
@@ -269,8 +275,8 @@ fn steam_running_none_found_and_an_unknown_state_say_so() {
         let picture = opened.headless.picture(width, height);
         save(&picture, "steam-none", (width, height));
         let line = opened.text("SixStar found no Steam installation.");
-        assert_eq!(line.color, WHITE, "{what}");
-        assert!(opened.control("Add SixStar to Steam").enabled, "{what}");
+        assert_eq!(line.color, BODY, "{what}");
+        assert!(opened.control("Add to Steam").enabled, "{what}");
         assert_clean(&opened, &picture, &what);
     }
 
@@ -295,7 +301,7 @@ fn steam_running_none_found_and_an_unknown_state_say_so() {
         text.text
             .contains("/home/you/.local/share/Steam/userdata/100/config/shortcuts.vdf")
     );
-    assert!(opened.control("Add SixStar to Steam").enabled);
+    assert!(opened.control("Add to Steam").enabled);
     opened.assert_tidy_in_view("a file that is not Steam's");
 }
 
@@ -330,93 +336,54 @@ fn flatpak_without_its_permission_shows_the_command_to_copy() {
         assert_clean(&opened, &picture, &what);
     }
 
-    // Copying puts the command on the clipboard and says so.
+    // Copying puts the command on the clipboard and turns the copy glyph into a check.
     opened
         .headless
         .click(opened.control("Copy command").edges.centre());
     opened.settle();
     assert_eq!(opened.headless.copied().as_deref(), Some(COMMAND));
-    opened.text("Copied to the clipboard.");
-    // Another command clears the mark.
+    assert!(opened.control("Copied").enabled);
+    assert!(
+        opened
+            .controls()
+            .iter()
+            .all(|node| node.name != "Copy command"),
+        "the copy button stayed after copying"
+    );
+    // Another command clears the check.
     opened.display(&with_steam(screens::steam_ready()));
     opened.settle();
     opened.display(&with_steam(screens::steam_flatpak()));
     opened.settle();
-    assert!(
-        !opened
-            .words()
-            .iter()
-            .any(|word| word == "Copied to the clipboard.")
-    );
+    assert!(opened.control("Copy command").enabled);
 }
 
-/// On macOS neither the Storage page nor the Add to Steam page is offered; Linux and Windows
+/// On macOS the storage parts and the Add to Steam entry are not offered; Linux and Windows
 /// offer both.
 #[test]
-fn macos_offers_no_storage_and_no_add_to_steam_entry() {
-    let opened = Opened::new(&screens::settings(Section::Folders), SIZES[0]);
+fn macos_offers_no_storage_parts_and_no_add_to_steam_entry() {
+    let opened = Opened::new(&screens::settings(Section::Launcher), SIZES[0]);
     for (platform, offered) in [
         (Platform::Linux, true),
         (Platform::Windows, true),
         (Platform::MacOs, false),
     ] {
-        let mut screen = screens::settings(Section::Folders);
-        screen.platform = platform;
-        opened.display(&screen);
-        let names: Vec<String> = opened
-            .controls()
-            .into_iter()
-            .filter(|node| node.role == i_slint_core::items::AccessibleRole::RadioButton)
-            .map(|node| node.name)
-            .collect();
-        assert_eq!(
-            names.iter().any(|name| name == "Storage"),
-            offered,
-            "{platform:?}: {names:?}"
-        );
-        assert_eq!(
-            names.iter().any(|name| name == "Add to Steam"),
-            offered,
-            "{platform:?}: {names:?}"
-        );
-    }
-}
+        let mut launcher = screens::settings(Section::Launcher);
+        launcher.platform = platform;
+        opened.display(&launcher);
+        let has = |opened: &Opened, name: &str| {
+            opened.controls().into_iter().any(|node| node.name == name)
+        };
+        assert_eq!(has(&opened, "Add to Steam"), offered, "{platform:?}");
 
-/// The page's texts keep clear of each other at a narrow window and its button is the only
-/// control beside the settings list.
-#[test]
-fn the_button_is_the_only_control_on_the_page() {
-    let opened = Opened::new(&with_steam(screens::steam_ready()), SIZES[1]);
-    let controls: Vec<String> = opened
-        .controls()
-        .into_iter()
-        .map(|node| node.name)
-        .filter(|name| {
-            name != "Add SixStar to Steam"
-                && !matches!(
-                    name.as_str(),
-                    "Graphics"
-                        | "Proton"
-                        | "Folders"
-                        | "Updates"
-                        | "Sources"
-                        | "Advanced"
-                        | "Storage"
-                        | "Add to Steam"
-                        | "Interface size"
-                        | "Start maximized"
-                        | "Logs"
-                )
-        })
-        .collect();
-    assert!(controls.is_empty(), "{controls:?}");
-    let add = opened.control("Add SixStar to Steam").edges;
-    let heading: Edges = opened
-        .texts()
-        .into_iter()
-        .filter(|text| text.text == "ADD TO STEAM")
-        .min_by(|one, other| one.edges.top.total_cmp(&other.edges.top))
-        .expect("the page heading")
-        .edges;
-    assert!(add.top >= heading.bottom, "{add:?} over {heading:?}");
+        let mut storage = screens::settings(Section::Folders);
+        storage.platform = platform;
+        opened.display(&storage);
+        assert_eq!(
+            has(&opened, "Open Shader cache"),
+            offered,
+            "{platform:?}: the storage parts"
+        );
+        assert!(has(&opened, "Change data folder"), "{platform:?}");
+    }
 }

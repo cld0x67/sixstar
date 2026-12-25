@@ -1,5 +1,5 @@
 //! What Play and Settings say and offer after a crash, about the preset, about updates and about
-//! the last game, and that no part of the program that is still to come shows anywhere.
+//! the last game, and that nothing removed shows anywhere.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use sixstar::ui::{
     CopiedReport, CrashNews, Event, LauncherAction, NewLauncher, Offered, Origin, Page, Phase,
-    Picture, Reason, Running, Screen, Section, Stage, TO_COME,
+    Picture, Reason, Running, Screen, Section, Stage,
 };
 use slint::platform::Key;
 
@@ -18,7 +18,7 @@ use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
 const INSTALL: &str = "Install larp (official) v1.4.0";
-const FIX: &str = "Change LARP_UPSCALER_SCALE and play again";
+const FIX: &str = "Fix and play";
 
 /// Every place there is a way to, in the states that fill it.
 fn places_with_a_way() -> Vec<(String, Screen)> {
@@ -54,21 +54,11 @@ fn places_with_a_way() -> Vec<(String, Screen)> {
         .collect()
 }
 
-/// The list of what is still to come names these places and no other, and no picture, no Tab and no
-/// screen reader finds a way to one of them, or a mark of an unfinished part.
+/// The removed pages (key bindings, release notes), the NOT BUILT mark and the old fix
+/// wording show nowhere, and no picture, no Tab and no screen reader finds a way to one of
+/// them.
 #[test]
-fn nothing_that_is_still_to_come_shows_or_can_be_reached() {
-    let to_come: Vec<Page> = TO_COME.iter().map(|(page, _)| *page).collect();
-    assert_eq!(
-        to_come,
-        [
-            Page::Settings(Section::KeyBindings),
-            Page::Settings(Section::ReleaseNotes),
-        ]
-    );
-    for (page, waits_for) in TO_COME {
-        assert!(!page.is_here() && !waits_for.is_empty(), "{page:?}");
-    }
+fn nothing_removed_shows_or_can_be_reached() {
     let hidden = [
         "Key bindings",
         "Release notes",
@@ -125,6 +115,7 @@ fn pictures_of_the_crash_the_preset_the_offers_and_the_last_game() {
     let mut running = screens::offered();
     running.stage = Stage::Running(Running {
         phase: Phase::Playing,
+        since: None,
         lines: Vec::new(),
     });
     let not_backed_up = Screen {
@@ -198,7 +189,6 @@ fn pictures_of_each_preset() {
         Some("Estimate: 87 FPS average, measured on AMD Radeon RX 7900 XTX.".into());
     let mut unknown = plain;
     unknown.picture.reason = Reason::Unknown { card: None };
-    unknown.picture.computer = Some("Your PC: 16\u{a0}GB RAM, 24 threads, 1920x1080.".into());
     shown.extend([
         ("rest-preset-advice".to_owned(), advised),
         ("rest-preset-measured".to_owned(), measured),
@@ -237,15 +227,15 @@ fn each_way_asks_once(opened: &Opened, screen: &Screen, name: &str, event: &Even
     assert_eq!(opened.events(), once, "Space on {name}");
 }
 
-/// After a crash: larp's words, the cause, the button that names the one setting it changes, and no
-/// button where the person has to act or where Play is off.
+/// After a crash: larp's words, the cause as the title, the button that changes the one setting,
+/// what it changes, and no button where the person has to act or where Play is off.
 #[test]
 fn the_crash_panel_says_what_is_known_and_offers_the_one_change() {
     let known = screens::known_crash();
     let opened = Opened::new(&known, SIZES[0]);
     opened.text("larp says: Engine breakpoint / assertion (int3)");
-    opened.text("The Series S profile has no room for native 1080p upscaling.");
-    opened.text("CHANGE LARP_UPSCALER_SCALE AND PLAY AGAIN");
+    opened.text("The Series S profile has no room for native 1080p upscaling");
+    opened.text("Changes LARP_UPSCALER_SCALE.");
     each_way_asks_once(&opened, &known, FIX, &Event::ApplyFix);
 
     let blocked = Screen {
@@ -258,8 +248,11 @@ fn the_crash_panel_says_what_is_known_and_offers_the_one_change() {
     assert_eq!(opened.events(), []);
 
     let step = screens::crash_with_a_step();
+    let cause = step.crash.cause.as_deref().expect("a cause");
+    let (title, rest) = cause.split_once(". ").expect("a cause of two sentences");
     opened.display(&step);
-    opened.text(step.crash.cause.as_deref().expect("a cause"));
+    opened.text(title);
+    opened.text(rest);
     assert!(
         opened
             .controls()
@@ -299,8 +292,9 @@ fn a_copied_report_reaches_the_clipboard_once() {
     assert!(!opened.words().iter().any(|word| word == COPIED));
 }
 
-/// What Play says of the preset stands under its name in this order, and the keyboard on a dot
-/// brings what stands under it into view where the column is short.
+/// What Play says of the preset stands under its name in this order: the line, the dots, the
+/// warning, the reason and the advice; the star says which card the preset is recommended for; the
+/// measured frames are in the name's tip; and the keyboard on a dot keeps the warning in view.
 #[test]
 fn play_says_what_there_is_to_know_of_the_preset() {
     let screen = screens::full_picture(screens::found());
@@ -308,13 +302,10 @@ fn play_says_what_there_is_to_know_of_the_preset() {
     let opened = Opened::new(&screen, SIZES[0]);
     let mut sentences = vec![
         "Very High".to_owned(),
-        picture.line.expect("a line"),
-        "Recommended for your AMD Radeon RX 7900 XTX, 24\u{a0}GB.".to_owned(),
-        picture.short.expect("a warning"),
-        picture.frames.clone().expect("the frames"),
+        picture.line.clone().expect("a line"),
+        picture.short.clone().expect("a warning"),
     ];
-    sentences.extend(picture.advice);
-    sentences.push(picture.computer.expect("the computer"));
+    sentences.extend(picture.advice.clone());
     // The largest layout has room for all of it at once.
     opened.headless.resize(2560, 1440);
     opened.settle();
@@ -326,19 +317,50 @@ fn play_says_what_there_is_to_know_of_the_preset() {
     }
     assert!(opened.control("Play").enabled, "advice stops Play");
 
-    let frames = picture.frames.expect("the frames");
+    // The star says which card the preset is recommended for; the name's tip holds the measured
+    // frames.
+    let recommended = "Recommended for your Radeon RX 7900 XTX, 24\u{a0}GB.";
+    let frames = picture.frames.clone().expect("the frames");
+    let tips: Vec<(String, String)> = opened
+        .nodes()
+        .into_iter()
+        .filter(|node| node.role == i_slint_core::items::AccessibleRole::Image)
+        .map(|node| (node.name, node.description))
+        .collect();
+    assert!(
+        tips.contains(&("Recommended".to_owned(), recommended.to_owned())),
+        "{tips:?}"
+    );
+    assert!(
+        tips.contains(&("Very High".to_owned(), frames.clone())),
+        "{tips:?}"
+    );
+
+    // Hovering the name shows its tip under it, whole, inside the window, clear of the name.
+    let name = opened.text("Very High");
+    opened.headless.point_at(name.edges.centre());
+    opened.settle();
+    let tip = opened.text(&frames);
+    assert!(!tip.is_cut && !tip.is_clipped, "{tip:?}");
+    assert!(!tip.edges.overlaps(name.edges), "{tip:?} over {name:?}");
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
+    assert!(!opened.words().iter().any(|word| word == &frames));
+
+    // The keyboard on a dot keeps the dot and the warning under it in view at either size.
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
         opened.settle();
         opened.clear_focus();
         opened.tab_to("Low");
         opened.settle();
-        let (dot, below) = (opened.control("Low").edges, opened.text(&frames));
+        let dot = opened.control("Low").edges;
+        assert!(dot.bottom <= f32::from(height), "{width}x{height}: {dot:?}");
+        let warning = opened.text(picture.short.as_deref().expect("a warning"));
         assert!(
-            dot.bottom <= f32::from(height) && below.edges.top >= dot.bottom - 0.5,
-            "{width}x{height}: the dots at {dot:?}, {below:?}"
+            !warning.is_cut && !warning.is_clipped,
+            "{width}x{height}: {warning:?}"
         );
-        assert!(!below.is_clipped, "{width}x{height}: {below:?}");
     }
 }
 
@@ -352,35 +374,30 @@ fn downloading() -> NewLauncher {
     }
 }
 
-/// The first offer stands over the slots on Play, whole and with one button that names the size;
-/// it gives way to a panel, and every offer stands on the Updates page.
+/// Offers for larp stand on the Updates tab, whole and with one button that names the size;
+/// taken while the game runs, the offer says what it waits for and has no button; Play shows no
+/// offer over its slots.
 #[test]
-fn a_newer_larp_is_offered_on_play_and_among_the_updates() {
+fn a_newer_larp_is_offered_among_the_updates() {
     let offered = screens::offered();
     let sentence = offered.more.updates.offers[0].sentence.clone();
     let take = Event::TakeOffer(Offered::Larp, "v1.4.0".to_owned());
-    let opened = Opened::new(&offered, SIZES[0]);
+    let mut updates = offered.clone();
+    updates.page = Page::Settings(Section::Updates);
+    let opened = Opened::new(&updates, SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
         opened.settle();
-        let notice = opened.text(&sentence).edges;
-        assert!(
-            opened.text("PLAY").edges.bottom <= notice.top
-                && notice.bottom <= opened.text("Game folder").edges.top,
-            "{width}x{height}: {notice:?}"
-        );
+        opened.text(&sentence);
         opened.text("INSTALL 2.8\u{a0}GB");
     }
-    each_way_asks_once(&opened, &offered, INSTALL, &take);
-
-    let mut updates = offered.clone();
-    updates.page = Page::Settings(Section::Updates);
     each_way_asks_once(&opened, &updates, INSTALL, &take);
 
-    let mut crashed = offered;
-    crashed.stage = screens::crash().stage;
-    opened.display(&crashed);
-    assert!(!opened.words().contains(&sentence), "over a panel");
+    opened.display(&offered);
+    assert!(
+        !opened.words().contains(&sentence),
+        "an offer over Play's slots"
+    );
 
     // Taken while a game runs, it says what it waits for and has no button.
     let mut waits = updates;
@@ -418,33 +435,65 @@ fn a_newer_launcher_has_one_button_among_the_updates() {
     );
 }
 
-/// How the last game ran stands between the status and the stars, and leaves for a panel.
+/// The three figures of how the game was played stand in a row between Play's bar and the stars,
+/// open Logs, and leave for a panel or while a game runs; nothing shows before the first game.
 #[test]
 fn the_last_game_stands_over_the_stars() {
-    let screen = screens::offered();
-    let line = screen.last_game.clone().expect("the last game");
+    let now = SystemTime::now();
+    let screen = screens::after_game(now);
     let opened = Opened::new(&screen, SIZES[0]);
+    let figures = [
+        "Time played: 14 h 22 min",
+        "Last game: 87 FPS",
+        "Video memory: 9.4\u{a0}GB",
+    ];
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
         opened.settle();
-        let shown = opened.text(&line).edges;
+        let play = opened.control("Play").edges;
+        let stars = opened.stars().edges;
+        let mut left = 0.0_f32;
+        for name in figures {
+            let figure = opened.control(name);
+            assert!(figure.enabled, "{width}x{height}: {name}");
+            assert!(
+                figure.edges.left >= left
+                    && figure.edges.top >= play.bottom
+                    && figure.edges.bottom <= stars.top,
+                "{width}x{height}: {name} at {:?}, between {play:?} and {stars:?}",
+                figure.edges
+            );
+            left = figure.edges.left;
+        }
+    }
+    opened
+        .headless
+        .click(opened.control(figures[1]).edges.centre());
+    assert_eq!(opened.events(), [Event::OpenLogs]);
+
+    // Before the first game the row stands nowhere.
+    opened.display(&screens::found());
+    for name in figures {
         assert!(
-            opened.text("Ready to play!").edges.bottom <= shown.top
-                && shown.bottom <= opened.stars().edges.top,
-            "{width}x{height}: {shown:?}"
+            opened.controls().iter().all(|node| node.name != name),
+            "{name} before the first game"
         );
     }
-    for panel in [screens::getting(), screens::crash()] {
+    for panel in [screens::getting(), screens::crash(), screens::running()] {
         opened.display(&Screen {
-            last_game: Some(line.clone()),
+            last_game: screen.last_game.clone(),
+            play_time: screen.play_time.clone(),
             ..panel
         });
-        assert!(!opened.words().contains(&line), "beside a panel");
+        assert!(
+            !opened.words().iter().any(|word| word == "14 h 22 min"),
+            "beside a panel or a run"
+        );
     }
 }
 
-/// Why the backup after a game failed stands with how that game ended: under its line, and after a
-/// crash in the panel, which keeps the crash's own words and its way out.
+/// Why the backup after a game failed stands with how that game ended: under Play's line before a
+/// crash, and in the crash panel after it, which keeps the crash's own words and its way out.
 #[test]
 fn a_failed_backup_stands_with_how_the_game_ended() {
     const WHY: &str = "Not enough room for the backup. Free up space and try again.";
@@ -460,19 +509,23 @@ fn a_failed_backup_stands_with_how_the_game_ended() {
             stage: Stage::Closed,
             ..screens::found()
         }));
-        let said = opened.text(&format!("The game closed normally.\n{WHY}"));
+        let said = opened.text(WHY);
         assert!(!said.is_cut && !said.is_clipped, "{what}: {said:?}");
 
         let crash = screens::known_crash();
         opened.display(&not_backed_up(crash.clone()));
         let why = opened.text(WHY);
         assert!(!why.is_cut, "{what}: {why:?}");
-        for kept in [crash.crash.meaning, crash.crash.cause] {
-            let kept = opened.text(&kept.expect("a sentence of the crash"));
+        let title = "The Series S profile has no room for native 1080p upscaling";
+        let meaning = crash.crash.meaning.expect("a sentence of the crash");
+        for kept in [title, meaning.as_str()] {
+            let kept = opened.text(kept);
             assert!(kept.edges.bottom <= why.edges.top, "{what}: {kept:?}");
         }
-        opened.text("The game crashed.");
-        assert!(opened.control(FIX).edges.top >= why.edges.bottom, "{what}");
+        assert!(
+            opened.control(FIX).edges.top >= why.edges.bottom,
+            "{what}: the fix over the failed backup"
+        );
 
         // The way out, as a person goes it: where the panel is short, the keyboard or the wheel
         // brings a button into view.
