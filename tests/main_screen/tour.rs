@@ -7,9 +7,11 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use sixstar::ui::{
-    BuildCard, BuildRef, BuildSource, Page, Phase, Platform, Screen, Section, Slot, Stage,
+    BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, ChangedOption, ChangesQuestion, Event,
+    ModAction, ModCard, ModWarning, Page, Phase, Platform, Progress, Screen, Section, Slot, Stage,
     UntestedCard,
 };
+use slint::platform::Key;
 
 use crate::common::screens;
 use crate::opened::Opened;
@@ -146,15 +148,271 @@ fn settings() -> Vec<(&'static str, Screen)> {
 }
 
 fn places() -> Vec<(&'static str, Screen)> {
-    let at = |page| Screen {
-        page,
-        ..screens::found()
-    };
+    let mut saves = screens::found();
+    saves.page = Page::Saves;
+    let mut all = builds();
+    all.extend(mods());
+    all.push(("saves", saves));
+    all
+}
+
+fn offer(version: &str) -> BuildOffer {
+    BuildOffer {
+        version: version.into(),
+        size: 96 << 20,
+        repair: false,
+        changed: false,
+    }
+}
+
+/// The Builds page with larp's own release, one build with an update, one as it is and one that is
+/// not on the computer.
+fn build_page() -> Screen {
+    let mut screen = screens::found();
+    screen.page = Page::Builds;
+    screen.builds.cards = vec![
+        BuildCard::official(Some("v1.3.1".into()), true),
+        BuildCard {
+            offer: Some(offer("v6")),
+            ..maker("Alpine", "v5")
+        },
+        maker("Fast", "v1.2"),
+        BuildCard {
+            version: None,
+            installed: false,
+            offer: Some(offer("v2")),
+            ..maker("Wide", "v2")
+        },
+    ];
+    screen.builds.consents = vec![String::new(); 4];
+    screen
+}
+
+fn builds() -> Vec<(&'static str, Screen)> {
+    let mut chosen = build_page();
+    chosen.builds.chosen = 1;
+    let mut looking = build_page();
+    looking.builds.checking = true;
+    for card in &mut looking.builds.cards[1..] {
+        card.work = Some(BuildWork::LookingUp);
+    }
+    let mut installing = build_page();
+    installing.builds.cards[3].work = Some(BuildWork::Installing(Progress::Active {
+        done: 41,
+        total: 100,
+    }));
+    let mut removing = build_page();
+    removing.builds.cards[2].work = Some(BuildWork::Removing);
+    let mut playing = build_page();
+    playing.builds.unavailable = Some("Builds can't change while the game is running.".into());
+    let mut hidden = build_page();
+    hidden.builds.unavailable = Some("A build is being installed or removed.".into());
+    hidden.builds.busy = true;
+    hidden.builds.hidden_work = Some(BuildWork::Starting);
+    let mut faults = build_page();
+    faults.builds.cards[1].offer = Some(BuildOffer {
+        repair: true,
+        ..offer("v5")
+    });
+    faults.builds.cards[2].offer = Some(BuildOffer {
+        changed: true,
+        ..offer("v1.2")
+    });
+    faults.builds.cards[3].problem =
+        Some("releases.example is unreachable. Check your network.".into());
+    faults.builds.cards.push(BuildCard {
+        source: BuildSource::Unlisted,
+        line: String::new(),
+        version: None,
+        installed: false,
+        problem: Some("This build is no longer offered. Pick another one.".into()),
+        ..maker("Old", "")
+    });
+    faults.builds.consents.push(String::new());
+    faults.builds.chosen = 4;
+    let mut long = build_page();
+    long.builds.cards[1].name = "Alpine for older cards, with every speedup its maker found".into();
+    long.builds.cards[1].version = Some("v0.1.3-nightly.20261103".into());
+    long.builds.cards[1].offer = Some(offer("v0.1.4-nightly.20261224"));
+    let mut alone = screens::found();
+    alone.page = Page::Builds;
+    alone.builds.cards = vec![BuildCard::official(Some("v1.3.1".into()), true)];
     vec![
-        ("builds", at(Page::Builds)),
-        ("mods", at(Page::Mods)),
-        ("saves", at(Page::Saves)),
+        ("builds", build_page()),
+        ("builds-chosen", chosen),
+        ("builds-looking", looking),
+        ("builds-installing", installing),
+        ("builds-removing", removing),
+        ("builds-playing", playing),
+        ("builds-hidden-work", hidden),
+        ("builds-faults", faults),
+        ("builds-long", long),
+        ("builds-alone", alone),
     ]
+}
+
+fn mod_page() -> Screen {
+    let mut screen = screens::found();
+    screen.page = Page::Mods;
+    screen.mods.cards = vec![
+        ModCard {
+            key: "listed:1".into(),
+            name: "Night lights".into(),
+            line: "Adds a softer glow to street lights.".into(),
+            source: "Curated".into(),
+            credits: "MIT  /  Light kit".into(),
+            enabled: Some(true),
+            ..ModCard::default()
+        },
+        ModCard {
+            key: "local:1".into(),
+            name: "shade.dll".into(),
+            source: "Local".into(),
+            enabled: Some(false),
+            ..ModCard::default()
+        },
+        ModCard {
+            key: "listed:2".into(),
+            name: "Clear water".into(),
+            line: "Removes the foam from slow rivers.".into(),
+            source: "Curated".into(),
+            credits: "MIT  /  Water kit".into(),
+            ..ModCard::default()
+        },
+    ];
+    screen
+}
+
+fn mods() -> Vec<(&'static str, Screen)> {
+    let mut empty = screens::found();
+    empty.page = Page::Mods;
+    let mut busy = mod_page();
+    busy.mods.cards[2].work = Some("Downloading: 41%".into());
+    busy.mods.cards[2].progress = Some(41);
+    busy.mods.cards[2].cancel = true;
+    let mut switching = mod_page();
+    switching.mods.cards[1].work = Some("Turning on…".into());
+    let mut playing = mod_page();
+    playing.mods.status =
+        Some("Mods can't change while the game is running or getting ready.".into());
+    let mut faults = mod_page();
+    faults.mods.problem = Some("Choose a .dll or .asi file, not a folder.".into());
+    faults.mods.cards[1].problem = Some(
+        "Night lights (curated) already uses plugins/lights.dll. Turn off the conflicting mod \
+         first."
+            .into(),
+    );
+    faults.mods.cards[2].source = "Previously listed".into();
+    faults.mods.cards[2].enabled = Some(true);
+    vec![
+        ("mods", mod_page()),
+        ("mods-empty", empty),
+        ("mods-downloading", busy),
+        ("mods-switching", switching),
+        ("mods-playing", playing),
+        ("mods-faults", faults),
+    ]
+}
+
+/// Each question with the screen it stands over and the controls that ask it, in the order they
+/// are pressed; Escape answers it.
+fn questions() -> Vec<(&'static str, Screen, &'static [&'static str])> {
+    let mut asked = build_page();
+    for card in &mut asked.builds.cards {
+        card.ask_first = true;
+    }
+    let mut changed = screens::found();
+    *changed.changes = ChangesQuestion {
+        showing: true,
+        rows: [
+            ("Frame-rate cap", "60", "75"),
+            ("Window mode", "borderless", "exclusive fullscreen"),
+            ("Shadow quality", "medium", "very high"),
+        ]
+        .map(|(label, sixstar, game)| ChangedOption {
+            label: label.into(),
+            sixstar: sixstar.into(),
+            game: game.into(),
+        })
+        .into(),
+        ..ChangesQuestion::default()
+    };
+    let mut refused = changed.clone();
+    refused.changes.problem = Some("Couldn't save your answer.".into());
+    let safety = || screens::settings(Section::Safety);
+    let mut empty = screens::found();
+    empty.page = Page::Mods;
+    vec![
+        ("install-build", asked.clone(), &["Install Wide"]),
+        ("remove-build", asked, &["Remove Fast"]),
+        ("sandbox-off", safety(), &["Sandbox"]),
+        ("lists-off", safety(), &["Unlisted settings"]),
+        (
+            "windows-folder",
+            screens::settings(Section::Proton),
+            &["Reset Windows folder"],
+        ),
+        ("remove-mod", mod_page(), &["Remove shade.dll, Local"]),
+        ("mod-kinds", mod_page(), &["Add mod"]),
+        ("mod-kinds-empty", empty, &["Add a .dll, .asi or folder"]),
+        ("changed-in-game", changed, &[]),
+        ("changed-refused", refused, &[]),
+    ]
+}
+
+/// The question about a mod just chosen, which only the window's own request can open.
+fn ask_about_a_mod(opened: &Opened) {
+    opened.display(&mod_page());
+    opened.events();
+    opened.invoke("Add mod");
+    opened.settle();
+    opened.invoke("Choose a mod folder");
+    opened.settle();
+    let events = opened.events();
+    let [Event::Mod(ModAction::ChooseFolder(request))] = events.as_slice() else {
+        panic!("one folder request: {events:?}");
+    };
+    let mut warned = mod_page();
+    warned.mods.warning = Some(ModWarning {
+        request: *request,
+        name: "Softer rain".into(),
+        count: 3,
+    });
+    opened.display(&warned);
+}
+
+#[test]
+fn every_question_is_tidy() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tour");
+    fs::create_dir_all(&folder).expect("create the picture directory");
+    let opened = Opened::new(&screens::found(), WINDOWS[0]);
+    let mut untidy = Vec::new();
+    for (width, height) in WINDOWS {
+        opened.headless.resize(width, height);
+        let mut look = |name: &str| {
+            opened.settle();
+            let what = format!("question-{name}-{width}x{height}");
+            opened
+                .headless
+                .picture(width, height)
+                .write(&folder.join(format!("{what}.ppm")));
+            untidy.extend(opened.untidy(&what));
+            opened.headless.press(Key::Escape);
+            opened.settle();
+        };
+        for (name, screen, presses) in questions() {
+            opened.display(&screen);
+            for press in presses {
+                opened.invoke(press);
+                opened.settle();
+            }
+            look(name);
+        }
+        opened.display(&screens::found());
+        ask_about_a_mod(&opened);
+        look("add-mod");
+    }
+    assert!(untidy.is_empty(), "{}", untidy.join("\n"));
 }
 
 fn walk(part: &str, states: &[(&'static str, Screen)]) {

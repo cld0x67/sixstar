@@ -894,16 +894,12 @@ pub(crate) fn build_step(name: &str, version: &str) -> String {
 }
 
 /// The name of larp's official release on its card, beside the builds the signed list names.
-// PLACEHOLDER(copy): the name of larp's own release on its card.
 pub(crate) const OFFICIAL_BUILD: &str = "larp (official)";
-// PLACEHOLDER(copy): the line under the name of larp's own release on the Builds page.
-pub(crate) const OFFICIAL_LINE: &str = "Checked against SixStar's signed list.";
-// PLACEHOLDER(copy): a build's state on its card, without a version.
+/// A build's state without a version.
 pub(crate) const NOT_INSTALLED: &str = "Not installed";
 
-/// A build's version and whether it is on the computer, as its card says them.
+/// A build's version and whether it is on the computer.
 pub(crate) fn build_state(version: Option<&str>, installed: bool) -> String {
-    // PLACEHOLDER(copy): a build's state on its card.
     let state = if installed {
         "Installed"
     } else {
@@ -916,39 +912,46 @@ pub(crate) fn build_state(version: Option<&str>, installed: bool) -> String {
     }
 }
 
-/// The same with the newer release its maker offers, with the file the maker changed under the
-/// installed version, or with its files missing or changed when a fresh install repairs it, on the
-/// Builds page.
-pub(crate) fn build_state_with_offer(state: &str, offer: &BuildOffer) -> String {
-    // PLACEHOLDER(copy): a build's state with the newer release on offer, with the file its maker
-    // changed under the installed version, and with its files missing or changed so that a fresh
-    // install repairs it.
+/// What there is to know about the offer for an installed build, and whether it is calm: nothing
+/// is wrong with the build.
+pub(crate) fn build_offer_note(offer: &BuildOffer) -> (&'static str, bool) {
     if offer.repair {
-        format!("{state} · files missing or changed")
+        ("Files are missing or changed.", false)
     } else if offer.changed {
-        format!("{state} · the maker changed the file")
+        ("Its maker changed the file of this version.", false)
     } else {
-        format!("{state} · {} available", offer.version)
+        ("All shaders compile again (10-30 min).", true)
     }
 }
 
-/// INSTALL or UPDATE of a build's release with the size it downloads, when its size is known.
-pub(crate) fn build_install(update: bool, size: Option<u64>) -> String {
-    // PLACEHOLDER(copy): the button that installs or updates a build.
-    let action = if update { "UPDATE" } else { "INSTALL" };
+/// What the main act of a build's card does. Each of them downloads the build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuildAct {
+    Install,
+    Update,
+    /// The version it has, once more, because its files are missing or changed.
+    Repair,
+}
+
+/// The word of a build's main act with the size it downloads, when its size is known.
+pub(crate) fn build_install(act: BuildAct, size: Option<u64>) -> String {
+    let word = match act {
+        BuildAct::Install => "INSTALL",
+        BuildAct::Update => "UPDATE",
+        BuildAct::Repair => "REPAIR",
+    };
     match size {
-        Some(size) => format!("{action} {}", size_of_download(size)),
-        None => action.to_owned(),
+        Some(size) => format!("{word} {}", size_of_download(size)),
+        None => word.to_owned(),
     }
 }
 
-/// What a screen reader calls INSTALL or UPDATE of the build `name`.
-pub(crate) fn build_install_name(update: bool, name: &str) -> String {
-    // PLACEHOLDER(copy): what a screen reader calls the button that installs or updates a build.
-    if update {
-        format!("Update {name}")
-    } else {
-        format!("Install {name}")
+/// What a screen reader calls the main act of the build `name`.
+pub(crate) fn build_install_name(act: BuildAct, name: &str) -> String {
+    match act {
+        BuildAct::Install => format!("Install {name}"),
+        BuildAct::Update => format!("Update {name}"),
+        BuildAct::Repair => format!("Repair {name}"),
     }
 }
 
@@ -1050,35 +1053,25 @@ pub(crate) fn larp_source_warning(repository: &str, sandbox_off: bool) -> String
     let name = larp_source_name(repository);
     #[cfg(target_os = "linux")]
     {
-        // PLACEHOLDER(copy): the warning before a larp repository is used, with the sandbox on or
-        // off.
         let runs = if sandbox_off {
             "Its files run on your computer without the sandbox."
         } else {
             "Its files run on your computer inside the sandbox."
         };
-        format!(
-            "The larp from {name} isn't the official release and isn't checked against SixStar's \
-             signed list. {runs}"
-        )
+        format!("{name} isn't the official larp, and SixStar doesn't check it. {runs}")
     }
     #[cfg(windows)]
     {
         let _ = sandbox_off;
-        // PLACEHOLDER(copy): the warning before a larp repository is used on Windows.
         format!(
-            "The larp from {name} isn't the official release and isn't checked against SixStar's \
-             signed list. A larp from a repository can't start on Windows yet."
+            "{name} isn't the official larp, and SixStar doesn't check it. It can't start on \
+             Windows yet."
         )
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = sandbox_off;
-        // PLACEHOLDER(copy): the warning before a larp repository is used where it cannot start.
-        format!(
-            "The larp from {name} isn't the official release and isn't checked against SixStar's \
-             signed list."
-        )
+        format!("{name} isn't the official larp, and SixStar doesn't check it.")
     }
 }
 
@@ -1143,10 +1136,6 @@ pub(crate) fn larp_lookup_error(error: &LookupError, name: &str) -> Option<Strin
         ),
     })
 }
-
-/// The line under the name of the larp from a repository on its card.
-// PLACEHOLDER(copy): the line under the name of the larp from a repository on its card.
-pub(crate) const LINK_BUILD_LINE: &str = "Not checked against SixStar's signed list.";
 
 /// Beside the larp's version on the Updates page while a repository link is set.
 pub(crate) fn updates_larp_source(repository: &str) -> String {
@@ -1277,9 +1266,8 @@ pub(crate) fn start_files_error(error: &BuildsStartError, maker: Option<Maker>) 
 
 /// What a build's install or removal is doing, under its card.
 pub(crate) fn build_work(work: BuildWork) -> String {
-    // PLACEHOLDER(copy): what an install or a removal of a build is doing.
     match work {
-        BuildWork::LookingUp | BuildWork::Starting => "Checking for updates…".to_owned(),
+        BuildWork::LookingUp => "Checking for updates…".to_owned(),
         BuildWork::Installing(Progress::Active { done, total }) if total > 0 => {
             format!("Downloading: {}%", share_percent(done, total))
         }
@@ -1290,7 +1278,9 @@ pub(crate) fn build_work(work: BuildWork) -> String {
         BuildWork::Installing(Progress::Unpacking | Progress::Preparing | Progress::Done) => {
             "Unpacking…".to_owned()
         }
-        BuildWork::Installing(Progress::Waiting) => "Starting the download…".to_owned(),
+        BuildWork::Starting | BuildWork::Installing(Progress::Waiting) => {
+            "Starting the download…".to_owned()
+        }
         BuildWork::Removing => "Removing…".to_owned(),
     }
 }
@@ -1300,18 +1290,17 @@ fn size_of_download(bytes: u64) -> String {
     size(bytes, Round::Up)
 }
 
-// PLACEHOLDER(copy): why builds can't be installed, updated, removed or checked while the game
-// runs.
+/// Why builds can't be installed, updated, removed or checked while the game runs.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILDS_WHILE_PLAYING: &str = "Builds can't change while the game is running.";
-// PLACEHOLDER(copy): the same while Play gets the game ready, or a reset or winecfg runs.
+/// The same while Play gets the game ready, or a reset or winecfg runs.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILDS_WHILE_SETTING_UP: &str =
     "Builds can't change while the game is getting ready.";
-// PLACEHOLDER(copy): beside Play while a build is installed or removed.
+/// Beside Play while a build is installed or removed.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_WORK_UNDERWAY: &str = "A build is being installed or removed.";
-// PLACEHOLDER(copy): on the card of the chosen build that the signed list no longer names.
+/// On the card of the chosen build that the signed list no longer names.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_NOT_LISTED: &str = "This build is no longer offered. Pick another one.";
 
@@ -1323,7 +1312,6 @@ pub(crate) fn build_for_other_cards(cards: &OtherCards) -> String {
             "This build needs {}. Pick another one.",
             card_of_any(makers)
         ),
-        // PLACEHOLDER(copy): on the card of the chosen build that isn't for this card's maker.
         OtherCards::NotOf(maker) => format!(
             "This build isn't for {} cards. Pick another one.",
             listed_maker(*maker)
@@ -1353,7 +1341,7 @@ fn listed_maker(maker: CardMaker) -> &'static str {
     }
 }
 
-// PLACEHOLDER(copy): a build's look-up, install or removal failed.
+/// A build's look-up, install or removal failed for a reason the person can do nothing about.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_FAULT: &str =
     "A build step failed. Open Logs, and send the report from there.";
@@ -1361,7 +1349,6 @@ pub(crate) const BUILD_FAULT: &str =
 /// Play refused: the chosen build is not installed, or its files are gone.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn build_not_installed(name: &str) -> String {
-    // PLACEHOLDER(copy): Play refused because the chosen build isn't installed.
     format!("{name} isn't installed. Install it on the Builds page, or pick another build.")
 }
 
@@ -1375,7 +1362,6 @@ fn host_of(address: &str) -> Option<String> {
 /// for its downloads names itself and its build as the engine read them.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn lookup_error(error: &LookupError, name: &str) -> String {
-    // PLACEHOLDER(copy): a build's look-up failed.
     let from = |address: &str, sentence: fn(&str) -> String| {
         host_of(address).map_or_else(|| BUILD_FAULT.to_owned(), |host| sentence(&host))
     };
@@ -1406,7 +1392,6 @@ pub(crate) fn lookup_error(error: &LookupError, name: &str) -> String {
 /// Why the install of the build `name` failed, under its card; the version before stays.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
-    // PLACEHOLDER(copy): a build's install or update failed.
     let full =
         || format!("The drive filled up while getting {name}. Free some space, then try again.");
     match error {
@@ -1417,8 +1402,6 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
             FetchError::NoConnection { detail, .. }
                 if detail.contains(crate::engine::fetch::PRIVATE_NETWORK) =>
             {
-                // PLACEHOLDER(copy): a build's download address names this computer or a private
-                // network.
                 format!("The download address of {name} names this computer or a private network.")
             }
             FetchError::NoConnection { address, .. } => host_of(address).map_or_else(
@@ -1488,7 +1471,6 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
 /// Why the removal of the build `name` failed, under its card.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn remove_error(error: &InstallError, name: &str) -> String {
-    // PLACEHOLDER(copy): a build's removal failed.
     match error {
         InstallError::Busy => BUILD_BUSY.to_owned(),
         InstallError::InUse { .. } => build_in_use(name),
@@ -1509,18 +1491,16 @@ pub(crate) fn remove_error(error: &InstallError, name: &str) -> String {
 /// A file of the build `name` stayed open in another program past the wait.
 #[cfg(any(target_os = "linux", windows))]
 fn build_in_use(name: &str) -> String {
-    // PLACEHOLDER(copy): a build's install, update or removal stopped because a file is in use.
     format!(
         "{name} couldn't be changed because a file is still in use. Close what's using it, then try again."
     )
 }
 
-// PLACEHOLDER(copy): another install or removal of a build holds the data folder.
+/// Another install or removal of a build holds the data folder.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_BUSY: &str =
     "Another build is being installed or removed. Try again once it's done.";
-// PLACEHOLDER(copy): why a build cannot be installed, removed or looked at while Storage clears
-// the data folder.
+/// Why a build cannot be installed, removed or looked at while Storage clears the data folder.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILDS_WHILE_CLEARING: &str = "Builds wait while files are cleared.";
 
@@ -1705,24 +1685,28 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
     }
 }
 
+/// Where a mod comes from, on its badge: a mod SixStar's list names.
+pub(crate) const MOD_CURATED: &str = "Curated";
+/// One the person added.
+#[cfg(target_os = "linux")]
+pub(crate) const MOD_LOCAL: &str = "Local";
+/// One the list named when it was installed, and names no longer.
+pub(crate) const MOD_DELISTED: &str = "Previously listed";
+
 /// The sentence for a mod path typed without the full path it needs.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): the typed mod path needs to start with a full path.
 pub(crate) const MOD_FULL_PATH: &str = "The mod path needs a full path, starting with /.";
 
 /// The sentence for a typed mod file that is not there.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): the typed mod file does not exist.
 pub(crate) const MOD_FILE_MISSING: &str = "File not found.";
 
 /// The sentence for a typed mod folder that is not there.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): the typed mod folder does not exist.
 pub(crate) const MOD_FOLDER_MISSING: &str = "Folder not found.";
 
 /// The sentence for a mod path of the other kind than the choice asked for.
 #[cfg(target_os = "linux")]
-// PLACEHOLDER(copy): FILE got a folder, or FOLDER got a file.
 pub(crate) fn mod_wrong_kind(folder: bool) -> String {
     if folder {
         "Choose a folder with a .dll or .asi file inside, not a file.".to_owned()
@@ -1731,7 +1715,7 @@ pub(crate) fn mod_wrong_kind(folder: bool) -> String {
     }
 }
 
-// PLACEHOLDER(copy): each refusal belongs to the mod that caused it.
+/// Why a mod was refused, on the card of the mod that caused it.
 #[cfg(target_os = "linux")]
 pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
     use crate::engine::mods::Error;
@@ -1752,7 +1736,7 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
         }
         Error::Limit => "This mod exceeds the size or file limit. Choose a smaller package.",
         Error::Package | Error::Download(FetchError::Archive { .. }) => {
-            "The mod package is incomplete or unsafe."
+            "The mod package is incomplete or unsafe. Try another copy."
         }
         Error::Store => {
             "Your list of mods is damaged. Delete the folder tools/.mods in your data folder to \

@@ -165,6 +165,84 @@ export component Notice inherits Rectangle {
     }
 }
 
+/// Why something did not work, beside where it was tried. It is as high as its words; its owner
+/// gives it a width.
+export component ProblemLine inherits Rectangle {
+    in property <string> text;
+    /// The state it tells is one to know of, not one that went wrong.
+    in property <bool> calm;
+    in property <string> glyph: Glyphs.alert;
+    private property <length> line-height: Size.at(17, 18);
+
+    height: self.text == "" ? 0px : max(self.line-height, words.preferred-height);
+
+    Glyph {
+        x: 0;
+        y: (root.line-height - self.height) / 2;
+        visible: root.text != "";
+        size: 14 * Size.px;
+        path: root.glyph;
+        tint: words.color;
+    }
+
+    words := Text {
+        x: 22 * Size.px;
+        y: 0;
+        width: max(0px, parent.width - self.x);
+        height: self.preferred-height;
+        text: root.text;
+        color: root.calm ? Theme.body : Theme.error;
+        font-size: Size.at(12, 13);
+        line-height-factor: 18 / 15.6;
+        letter-spacing: Theme.dashes(self.text);
+        wrap: word-wrap;
+        accessible-live-region: root.calm ? AccessibleLiveness.off : AccessibleLiveness.polite;
+    }
+}
+
+/// A button with a glyph before its word, for an act that a glyph alone would not name.
+export component GlyphTextButton inherits Control {
+    in property <string> glyph;
+    in property <string> text;
+    private property <color> ink: !self.usable ? Theme.body
+        : self.has-hover || self.pressed ? Theme.error : Theme.white;
+
+    width: label.x + label.preferred-width + 12 * Size.px;
+    height: 32 * Size.px;
+    ring-gap: 1 * Size.px;
+
+    Rectangle {
+        border-radius: 3 * Size.px;
+        border-width: Size.edge;
+        border-color: !root.usable ? Theme.white.with-alpha(14%)
+            : root.has-hover ? Theme.error : Theme.white.with-alpha(50%);
+        background: !root.usable ? Theme.rail.with-alpha(20%)
+            : root.pressed ? Theme.field : root.has-hover ? Theme.arrow : Theme.card.with-alpha(78%);
+
+        animate border-color, background { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    Glyph {
+        x: 10 * Size.px;
+        size: 14 * Size.px;
+        path: root.glyph;
+        tint: root.ink;
+    }
+
+    label := Text {
+        x: 31 * Size.px;
+        height: parent.height;
+        text: root.text;
+        color: root.ink;
+        font-family: Theme.display-font;
+        font-size: 14 * Size.px;
+        font-weight: 500;
+        letter-spacing: 0.09 * self.font-size;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
 /// The name of a section over its rows. Its children stand at the right end as glyph buttons; the
 /// reset button comes after them, and only while something in the section differs from what SixStar
 /// recommends. A section that folds has its name as the control that opens it.

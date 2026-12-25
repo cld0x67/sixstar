@@ -132,21 +132,20 @@ impl Library {
         installed: Option<&Installed>,
         key: String,
     ) -> ModCard {
-        // PLACEHOLDER(copy): origin, installed state and attribution.
         let (name, line, source, credits) = match (listed, installed) {
             (Some(entry), _) => (
                 entry.name.clone(),
                 entry.line.clone(),
-                "Curated",
+                words::MOD_CURATED,
                 format!("{}  /  {}", entry.licence, entry.credits),
             ),
             (None, Some(item)) => (
                 item.name().to_owned(),
                 String::new(),
                 if item.is_local() {
-                    "Local"
+                    words::MOD_LOCAL
                 } else {
-                    "Previously listed"
+                    words::MOD_DELISTED
                 },
                 String::new(),
             ),
@@ -164,7 +163,6 @@ impl Library {
         }
         if let Some(item) = installed.filter(|item| !item.enabled()) {
             for clash in self.store.conflicts(item) {
-                // PLACEHOLDER(copy): keep every conflicting destination visible.
                 // The owner goes by the name its own card shows.
                 let owner = offers
                     .iter()
@@ -258,7 +256,6 @@ impl Worker {
     }
 
     pub(super) fn mod_work(&self) -> Option<String> {
-        // PLACEHOLDER(copy): why another operation must wait.
         (self.changing_mod()
             || matches!(
                 self.library.selection,
@@ -271,7 +268,6 @@ impl Worker {
     }
 
     fn mods_unavailable(&self) -> Option<String> {
-        // PLACEHOLDER(copy): a refusal is separate from an empty catalogue or a failed package.
         if let Some(job) = &self.job {
             let why = match job.kind {
                 Kind::Game => "Mods can't change while the game is running or getting ready.",
@@ -319,11 +315,11 @@ impl Worker {
             warning: None,
             typing: None,
         };
-        // PLACEHOLDER(copy): progress before a local mod has a card.
+        // A local mod has no card yet.
         if let Some(request) = &library.selection {
             match &request.step {
-                Step::Choosing(_) => shown.status = Some("Choosing a mod...".to_owned()),
-                Step::Inspecting(_) => shown.status = Some("Checking mod files...".to_owned()),
+                Step::Choosing(_) => shown.status = Some("Choosing a mod…".to_owned()),
+                Step::Inspecting(_) => shown.status = Some("Checking mod files…".to_owned()),
                 Step::Failed(problem) => shown.problem = Some(problem.clone()),
                 Step::Warning(chosen) => {
                     shown.warning = Some(ModWarning {
@@ -651,13 +647,12 @@ impl Worker {
         let conduct = fetch::Conduct::RELEASED;
         #[cfg(test)]
         let conduct = self.library.server.map_or(conduct, fetch::Conduct::through);
-        // PLACEHOLDER(copy): feedback at the initiating control.
         let label = match &change {
-            Change::Import(_) => "Copying mod files...",
-            Change::Enable(_, true) => "Enabling...",
-            Change::Enable(_, false) => "Disabling...",
-            Change::Remove(_) => "Removing...",
-            Change::Install(_) => "Starting download...",
+            Change::Import(_) => "Copying mod files…",
+            Change::Enable(_, true) => "Turning on…",
+            Change::Enable(_, false) => "Turning off…",
+            Change::Remove(_) => "Removing…",
+            Change::Install(_) => "Starting the download…",
         }
         .to_owned();
         match thread::Builder::new()
