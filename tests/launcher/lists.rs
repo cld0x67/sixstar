@@ -290,11 +290,7 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     });
     let custom = desktop_graphics_row(&shown, "picture/my_key");
     assert_eq!(
-        (
-            custom.label.as_str(),
-            custom.value.as_str(),
-            custom.source
-        ),
+        (custom.label.as_str(), custom.value.as_str(), custom.source),
         ("my_key", "7", Some(Source::Person))
     );
     assert!(!custom.dimmed && custom.left_out.is_none() && custom.remove);
@@ -417,9 +413,7 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     assert!(custom.dimmed);
     assert_eq!(
         custom.left_out.as_deref(),
-        Some(
-            "Left out: SixStar doesn't know this setting. Turn on Unlisted settings to use it."
-        )
+        Some("Left out: SixStar doesn't know this setting. Turn on Unlisted settings to use it.")
     );
     let frame = desktop_graphics_row(&shown, "LARP_FRAME_RATE");
     assert_eq!(

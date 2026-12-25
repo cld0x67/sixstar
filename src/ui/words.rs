@@ -53,8 +53,8 @@ use crate::engine::watch;
 #[cfg(target_os = "linux")]
 use crate::engine::{audio, sandbox};
 use crate::ui::screen::{
-    BuildOffer, BuildWork, Offered, Platform, Progress, Section, Source, SourceKind,
-    SteamLine, StorageClear, StorageKind, UntestedCard, Which,
+    BuildOffer, BuildWork, Offered, Platform, Progress, Section, Source, SourceKind, SteamLine,
+    StorageClear, StorageKind, UntestedCard, Which,
 };
 use crate::ui::view::printable;
 
@@ -608,8 +608,7 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
                 .to_owned()
         }
         StartError::DataFolder(Data::NotAbsolute { .. }) => {
-            "The data folder needs a full path, starting with /. Change it in Settings."
-                .to_owned()
+            "The data folder needs a full path, starting with /. Change it in Settings.".to_owned()
         }
         StartError::DataFolder(Data::NotAFolder { .. }) => {
             format!("The data folder is a file. {choose}")
@@ -3396,7 +3395,11 @@ pub(crate) fn setting_file(destination: Destination) -> &'static str {
 
 /// The tip of one of the person's own settings: the file it goes into and who set it.
 pub(crate) fn custom_setting_tip(destination: Destination, by: Source) -> String {
-    format!("In larp's {} settings. {}", setting_file(destination), source(by, None))
+    format!(
+        "In larp's {} settings. {}",
+        setting_file(destination),
+        source(by, None)
+    )
 }
 
 /// What a start or the page says of an entry one of the lists still refuses.
@@ -3441,8 +3444,7 @@ pub(crate) fn setting_left_out(fault: &Fault) -> String {
     match fault {
         Fault::UnknownSetting(_) => {
             // PLACEHOLDER(copy): the reason a saved setting of the person's is left out.
-            "SixStar doesn't know this setting. Turn on Unlisted settings to use it."
-                .to_owned()
+            "SixStar doesn't know this setting. Turn on Unlisted settings to use it.".to_owned()
         }
         other => left_out_fault(other),
     }
@@ -3453,8 +3455,7 @@ pub(crate) fn setting_refused(fault: &Fault) -> String {
     match fault {
         Fault::UnknownSetting(_) => {
             // PLACEHOLDER(copy): the reason the form refuses a setting name the table lacks.
-            "SixStar doesn't know this setting. Turn on Unlisted settings to add it."
-                .to_owned()
+            "SixStar doesn't know this setting. Turn on Unlisted settings to add it.".to_owned()
         }
         other => left_out_fault(other),
     }

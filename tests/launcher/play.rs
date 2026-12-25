@@ -695,6 +695,10 @@ fn play_gets_each_part_ready_with_its_version_and_share() {
 
 /// A first setup in the order the engine works: each part is fetched on its own, larp's folder is
 /// only finished once `SDL3.dll` is there, and the Windows folder comes last.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "`Parts::prepare` takes a setup that can fail"
+)]
 fn prepared_part_by_part(
     data: &DataFolder,
     _files: &Files,
@@ -803,12 +807,7 @@ fn the_bar_fills_once_and_names_the_part_that_is_worked_on() {
     }
     assert_eq!(
         worked_on,
-        [
-            "larp 1",
-            "Proton 1",
-            "Controller support",
-            "Windows folder"
-        ]
+        ["larp 1", "Proton 1", "Controller support", "Windows folder"]
     );
     assert_eq!(last, Getting::ALL_DONE);
     // Proton is nearly all of it: its download alone moves the bar most of the way.

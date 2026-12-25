@@ -12,9 +12,9 @@ use sixstar::ui::{
     AdvancedSettings, CrashNews, ExtraFolder, FolderSettings, Game, Getting, GraphicsSettings,
     Group, LastGame, LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture,
     Platform, PlayTime, Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Recommended,
-    Report, ReportState, ReportView, Running, Screen, Section, Slot, SourceKind, SourceRow, SourceSettings, Stage,
-    SteamLine, SteamPage, Step, StorageBuild, StorageKind, StorageLine, StoragePage, StoragePart,
-    UpdateSettings, WindowSettings,
+    Report, ReportState, ReportView, Running, Screen, Section, Slot, SourceKind, SourceRow,
+    SourceSettings, Stage, SteamLine, SteamPage, Step, StorageBuild, StorageKind, StorageLine,
+    StoragePage, StoragePart, UpdateSettings, WindowSettings,
 };
 
 /// Any well-formed key: a list read as the built-in one is not checked against it.

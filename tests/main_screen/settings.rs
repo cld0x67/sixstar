@@ -541,9 +541,7 @@ fn resets(opened: &Opened) -> Vec<String> {
     let mut at = first.clone();
     // The keyboard comes around to the rail once it has been everywhere.
     while at.is_some() && !opened.focus_is_in_rail() {
-        names.extend(at.filter(|name| {
-            RESETS.iter().any(|(_, reset)| reset == name)
-        }));
+        names.extend(at.filter(|name| RESETS.iter().any(|(_, reset)| reset == name)));
         opened.headless.press(Key::Tab);
         at = opened.focused();
     }

@@ -1993,10 +1993,7 @@ pub enum Phase {
     Starting,
     /// larp prepares shaders: how many are left, and how many there are where larp says so. On a
     /// first start it does not.
-    Shaders {
-        left: u64,
-        all: Option<u64>,
-    },
+    Shaders { left: u64, all: Option<u64> },
     /// The game shows pictures.
     Playing,
     /// Stop was pressed, and the game's processes are ending.

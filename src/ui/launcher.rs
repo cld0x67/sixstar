@@ -7371,7 +7371,7 @@ mod tests {
                 running_since: None,
                 stopping: false,
                 status: Status::default(),
-                    lost: BTreeSet::new(),
+                lost: BTreeSet::new(),
                 open: false,
                 close_after: false,
             });
