@@ -7,15 +7,21 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use sixstar::ui::{
-    BuildCard, BuildRef, BuildSource, Page, Phase, Platform, Screen, Section, Slot, Stage,
+    BackupRow, BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, ChangedOption,
+    ChangesQuestion, Event, ModAction, ModCard, ModWarning, Page, PathTyping, Phase, Platform,
+    Progress, SaveQuestion, SaveState, SavesPage, Screen, Section, SetCard, Slot, Stage,
     UntestedCard,
 };
+use slint::platform::Key;
 
 use crate::common::screens;
 use crate::opened::Opened;
 
 /// The three windows: measured, smallest, and a large one.
 const WINDOWS: [(u16, u16); 3] = [(1000, 680), (760, 560), (2560, 1440)];
+
+/// The one text of the walk that no window has room for: it ends in dots, and its tip says it.
+const LONG_NAME: &str = "Alpine for older cards, with every speedup its maker ever found";
 
 fn play() -> Vec<(&'static str, Screen)> {
     let now = SystemTime::now();
@@ -146,15 +152,477 @@ fn settings() -> Vec<(&'static str, Screen)> {
 }
 
 fn places() -> Vec<(&'static str, Screen)> {
-    let at = |page| Screen {
-        page,
-        ..screens::found()
+    let mut all = builds();
+    all.extend(mods());
+    all.extend(saves());
+    all
+}
+
+/// The Saves page with the shared saves in use, two backups, a build's own set and a named one.
+fn saves_page() -> Screen {
+    let backup = |id: &str, (date, ago): (&str, &str), detail: &str, set: &str| BackupRow {
+        id: id.into(),
+        date: date.into(),
+        ago: ago.into(),
+        bytes: 13_500_000,
+        detail: detail.into(),
+        set: set.into(),
+        work: String::new(),
+        problem: String::new(),
+        done: String::new(),
     };
+    let set = |key: &str, title: &str, second: &str| SetCard {
+        key: key.into(),
+        receipt: key.into(),
+        title: title.into(),
+        second: second.into(),
+        progress: true,
+        copy: true,
+        export: true,
+        ..SetCard::default()
+    };
+    let mut screen = screens::found();
+    screen.page = Page::Saves;
+    screen.saves = SavesPage {
+        request: 37,
+        state: SaveState::Ready,
+        build: "Alpine".into(),
+        progress: true,
+        rows: vec![
+            backup(
+                "later",
+                ("2024-02-29 12:34:56 UTC", "3 hours 12 minutes ago"),
+                "After playing Alpine v5",
+                "Shared saves",
+            ),
+            backup(
+                "earlier",
+                ("2024-02-28 11:23:45 UTC", "1 day ago"),
+                "Before Alpine v4",
+                "Alpine saves",
+            ),
+        ],
+        sets: vec![
+            SetCard {
+                in_play: true,
+                ..set("shared", "Shared saves", "12.8 MB")
+            },
+            SetCard {
+                delete: true,
+                ..set("own:alpine:o1", "Alpine saves", "12.3 MB")
+            },
+            SetCard {
+                rename: true,
+                delete: true,
+                use_right: true,
+                ..set(
+                    "named:1",
+                    "Before the harbour",
+                    "3.0 MB  /  Copied from Shared saves, 2 days ago",
+                )
+            },
+        ],
+        ..SavesPage::default()
+    };
+    screen
+}
+
+fn saves() -> Vec<(&'static str, Screen)> {
+    let mut empty = screens::found();
+    empty.page = Page::Saves;
+    empty.saves.state = SaveState::Ready;
+    empty.saves.sets = vec![SetCard {
+        key: "shared".into(),
+        receipt: "shared".into(),
+        title: "Shared saves".into(),
+        second: "No saves yet".into(),
+        in_play: true,
+        copy: true,
+        export: true,
+        ..SetCard::default()
+    }];
+    let mut renaming = saves_page();
+    renaming.saves.sets[2].naming = 2;
+    renaming.saves.sets[2].rename_problem = "That name is taken. Pick another.".into();
+    let mut copying = saves_page();
+    copying.saves.state = SaveState::Working;
+    copying.saves.sets[2].work = "Copying…".into();
+    let mut playing = saves_page();
+    playing.saves.state = SaveState::Playing;
+    let mut missing = saves_page();
+    missing.saves.state = SaveState::Missing;
+    missing.saves.private = true;
+    missing.saves.sets.truncate(1);
+    missing.saves.sets[0].in_play = false;
+    let mut failed = saves_page();
+    failed.saves.state = SaveState::Failed;
+    let mut answered = saves_page();
+    answered.saves.notice = Some("Saves backed up.".into());
+    answered.saves.rows[0].done = "Exported to ~/sixstar-saves-Shared saves-2024-02-29.zip.".into();
+    answered.saves.sets[1].problem =
+        "Couldn't remove the save files. Close any program using them or check the folder \
+         permissions, then try again."
+            .into();
+    answered.saves.set_problem = "This save set belongs to another game.".into();
+    let mut typing = saves_page();
+    typing.saves.typing = Some(Box::new(PathTyping {
+        export: false,
+        why: "The file chooser needs xdg-desktop-portal. Until it's installed, type the path."
+            .into(),
+    }));
     vec![
-        ("builds", at(Page::Builds)),
-        ("mods", at(Page::Mods)),
-        ("saves", at(Page::Saves)),
+        ("saves", saves_page()),
+        ("saves-empty", empty),
+        ("saves-renaming", renaming),
+        ("saves-copying", copying),
+        ("saves-playing", playing),
+        ("saves-missing", missing),
+        ("saves-failed", failed),
+        ("saves-answered", answered),
+        ("saves-typing", typing),
     ]
+}
+
+fn offer(version: &str) -> BuildOffer {
+    BuildOffer {
+        version: version.into(),
+        size: 96 << 20,
+        repair: false,
+        changed: false,
+    }
+}
+
+/// The Builds page with larp's own release, one build with an update, one as it is and one that is
+/// not on the computer.
+fn build_page() -> Screen {
+    let mut screen = screens::found();
+    screen.page = Page::Builds;
+    screen.builds.cards = vec![
+        BuildCard::official(Some("v1.3.1".into()), true),
+        BuildCard {
+            offer: Some(offer("v6")),
+            ..maker("Alpine", "v5")
+        },
+        maker("Fast", "v1.2"),
+        BuildCard {
+            version: None,
+            installed: false,
+            offer: Some(offer("v2")),
+            ..maker("Wide", "v2")
+        },
+    ];
+    screen.builds.consents = vec![String::new(); 4];
+    screen
+}
+
+fn builds() -> Vec<(&'static str, Screen)> {
+    let mut chosen = build_page();
+    chosen.builds.chosen = 1;
+    let mut looking = build_page();
+    looking.builds.checking = true;
+    for card in &mut looking.builds.cards[1..] {
+        card.work = Some(BuildWork::LookingUp);
+    }
+    let mut installing = build_page();
+    installing.builds.cards[3].work = Some(BuildWork::Installing(Progress::Active {
+        done: 41,
+        total: 100,
+    }));
+    let mut removing = build_page();
+    removing.builds.cards[2].work = Some(BuildWork::Removing);
+    let mut playing = build_page();
+    playing.builds.unavailable = Some("Builds can't change while the game is running.".into());
+    let mut hidden = build_page();
+    hidden.builds.unavailable = Some("A build is being installed or removed.".into());
+    hidden.builds.busy = true;
+    hidden.builds.hidden_work = Some(BuildWork::Starting);
+    let mut faults = build_page();
+    faults.builds.cards[1].offer = Some(BuildOffer {
+        repair: true,
+        ..offer("v5")
+    });
+    faults.builds.cards[2].offer = Some(BuildOffer {
+        changed: true,
+        ..offer("v1.2")
+    });
+    faults.builds.cards[3].problem =
+        Some("releases.example is unreachable. Check your network.".into());
+    faults.builds.cards.push(BuildCard {
+        source: BuildSource::Unlisted,
+        line: String::new(),
+        version: None,
+        installed: false,
+        problem: Some("This build is no longer offered. Pick another one.".into()),
+        ..maker("Old", "")
+    });
+    faults.builds.consents.push(String::new());
+    faults.builds.chosen = 4;
+    let mut long = build_page();
+    long.builds.cards[1].name = LONG_NAME.into();
+    long.builds.cards[1].version = Some("v0.1.3-nightly.20261103".into());
+    long.builds.cards[1].offer = Some(offer("v0.1.4-nightly.20261224"));
+    let mut alone = screens::found();
+    alone.page = Page::Builds;
+    alone.builds.cards = vec![BuildCard::official(Some("v1.3.1".into()), true)];
+    vec![
+        ("builds", build_page()),
+        ("builds-chosen", chosen),
+        ("builds-looking", looking),
+        ("builds-installing", installing),
+        ("builds-removing", removing),
+        ("builds-playing", playing),
+        ("builds-hidden-work", hidden),
+        ("builds-faults", faults),
+        ("builds-long", long),
+        ("builds-alone", alone),
+    ]
+}
+
+fn mod_page() -> Screen {
+    let mut screen = screens::found();
+    screen.page = Page::Mods;
+    screen.mods.cards = vec![
+        ModCard {
+            key: "listed:1".into(),
+            name: "Night lights".into(),
+            line: "Adds a softer glow to street lights.".into(),
+            source: "Curated".into(),
+            credits: "MIT  /  Light kit".into(),
+            enabled: Some(true),
+            ..ModCard::default()
+        },
+        ModCard {
+            key: "local:1".into(),
+            name: "shade.dll".into(),
+            source: "Local".into(),
+            enabled: Some(false),
+            ..ModCard::default()
+        },
+        ModCard {
+            key: "listed:2".into(),
+            name: "Clear water".into(),
+            line: "Removes the foam from slow rivers.".into(),
+            source: "Curated".into(),
+            credits: "MIT  /  Water kit".into(),
+            ..ModCard::default()
+        },
+    ];
+    screen
+}
+
+fn mods() -> Vec<(&'static str, Screen)> {
+    let mut empty = screens::found();
+    empty.page = Page::Mods;
+    let mut busy = mod_page();
+    busy.mods.cards[2].work = Some("Downloading: 41%".into());
+    busy.mods.cards[2].progress = Some(41);
+    busy.mods.cards[2].cancel = true;
+    let mut switching = mod_page();
+    switching.mods.cards[1].work = Some("Turning on…".into());
+    let mut playing = mod_page();
+    playing.mods.status =
+        Some("Mods can't change while the game is running or getting ready.".into());
+    let mut faults = mod_page();
+    faults.mods.problem = Some("Choose a .dll or .asi file, not a folder.".into());
+    faults.mods.cards[1].problem = Some(
+        "Night lights (curated) already uses plugins/lights.dll. Turn off the conflicting mod \
+         first."
+            .into(),
+    );
+    faults.mods.cards[2].source = "Previously listed".into();
+    faults.mods.cards[2].enabled = Some(true);
+    vec![
+        ("mods", mod_page()),
+        ("mods-empty", empty),
+        ("mods-downloading", busy),
+        ("mods-switching", switching),
+        ("mods-playing", playing),
+        ("mods-faults", faults),
+    ]
+}
+
+/// Each question with the screen it stands over and the controls that ask it, in the order they
+/// are pressed; Escape answers it.
+fn questions() -> Vec<(&'static str, Screen, &'static [&'static str])> {
+    let mut asked = build_page();
+    for card in &mut asked.builds.cards {
+        card.ask_first = true;
+    }
+    let mut changed = screens::found();
+    *changed.changes = ChangesQuestion {
+        showing: true,
+        rows: [
+            ("Frame-rate cap", "60", "75"),
+            ("Window mode", "borderless", "exclusive fullscreen"),
+            ("Shadow quality", "medium", "very high"),
+        ]
+        .map(|(label, sixstar, game)| ChangedOption {
+            label: label.into(),
+            sixstar: sixstar.into(),
+            game: game.into(),
+        })
+        .into(),
+        ..ChangesQuestion::default()
+    };
+    let mut refused = changed.clone();
+    refused.changes.problem = Some("Couldn't save your answer.".into());
+    let mut deleting = saves_page();
+    deleting.saves.question = Some(Box::new(SaveQuestion {
+        text: "Delete Before the harbour? It holds 3.0 MB and was copied from Shared saves, 2 \
+               days ago. It was never played. This can't be undone."
+            .into(),
+        risky_text: "DELETE".into(),
+        risky_name: "Delete".into(),
+        card: "named:1".into(),
+    }));
+    let mut using = saves_page();
+    using.saves.question = Some(Box::new(SaveQuestion {
+        text: "Use Before the harbour for Shared saves? Shared saves are backed up first, then \
+               replaced."
+            .into(),
+        risky_text: "USE".into(),
+        risky_name: "Use".into(),
+        card: "named:1".into(),
+    }));
+    let safety = || screens::settings(Section::Safety);
+    let mut empty = screens::found();
+    empty.page = Page::Mods;
+    vec![
+        ("install-build", asked.clone(), &["Install Wide"]),
+        ("remove-build", asked, &["Remove Fast"]),
+        ("sandbox-off", safety(), &["Sandbox"]),
+        ("lists-off", safety(), &["Unlisted settings"]),
+        (
+            "windows-folder",
+            screens::settings(Section::Proton),
+            &["Reset Windows folder"],
+        ),
+        ("remove-mod", mod_page(), &["Remove shade.dll, Local"]),
+        ("mod-kinds", mod_page(), &["Add mod"]),
+        ("mod-kinds-empty", empty, &["Add a .dll, .asi or folder"]),
+        (
+            "restore",
+            saves_page(),
+            &["Restore Shared saves from 2024-02-29 12:34:56 UTC"],
+        ),
+        ("delete-set", deleting, &[]),
+        ("use-set", using, &[]),
+        ("changed-in-game", changed, &[]),
+        ("changed-refused", refused, &[]),
+    ]
+}
+
+/// The question about a mod just chosen, which only the window's own request can open.
+fn ask_about_a_mod(opened: &Opened) {
+    opened.display(&mod_page());
+    opened.events();
+    opened.invoke("Add mod");
+    opened.settle();
+    opened.invoke("Choose a mod folder");
+    opened.settle();
+    let events = opened.events();
+    let [Event::Mod(ModAction::ChooseFolder(request))] = events.as_slice() else {
+        panic!("one folder request: {events:?}");
+    };
+    let mut warned = mod_page();
+    warned.mods.warning = Some(ModWarning {
+        request: *request,
+        name: "Softer rain".into(),
+        count: 3,
+    });
+    opened.display(&warned);
+}
+
+/// Both acts of a card that ask first stand side by side: whoever closes the question of one with
+/// the keyboard must not find it on the other.
+#[test]
+fn a_closed_question_gives_the_keyboard_back_to_the_act_that_asked() {
+    let opened = Opened::new(&saves_page(), WINDOWS[0]);
+    let asked = |text: &str| {
+        let mut screen = saves_page();
+        screen.saves.question = Some(Box::new(SaveQuestion {
+            text: text.into(),
+            risky_text: "GO ON".into(),
+            risky_name: "Go on".into(),
+            card: "named:1".into(),
+        }));
+        screen
+    };
+    for act in ["Use Before the harbour", "Delete Before the harbour"] {
+        opened.tab_to(act);
+        opened.headless.press(Key::Return);
+        opened.display(&asked("Do it? It costs something."));
+        assert_eq!(opened.focused().as_deref(), Some("Keep as is"), "{act}");
+        opened.headless.press(Key::Escape);
+        opened.display(&saves_page());
+        assert_eq!(opened.focused().as_deref(), Some(act));
+    }
+
+    // The set goes with its answer.
+    opened.headless.press(Key::Return);
+    opened.display(&asked("Do it? It costs something."));
+    let mut working = saves_page();
+    working.saves.state = SaveState::Working;
+    opened.display(&working);
+    let mut gone = saves_page();
+    gone.saves.sets.pop();
+    opened.display(&gone);
+    assert_eq!(opened.focused().as_deref(), Some("Import"));
+}
+
+/// The keyboard stays on a build's card while its acts come and go.
+#[test]
+fn an_install_hands_the_keyboard_on_to_what_stops_it_and_then_to_the_build() {
+    let mut page = build_page();
+    page.builds.cards[3].ask_first = false;
+    let opened = Opened::new(&page, WINDOWS[0]);
+    opened.tab_to("Install Wide");
+    opened.headless.press(Key::Return);
+    let mut installing = page.clone();
+    installing.builds.cards[3].work = Some(BuildWork::Starting);
+    opened.display(&installing);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Cancel the install of Wide")
+    );
+    let mut installed = page;
+    installed.builds.cards[3] = maker("Wide", "v2");
+    opened.display(&installed);
+    assert_eq!(opened.focused().as_deref(), Some("Wide"));
+}
+
+#[test]
+fn every_question_is_tidy() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tour");
+    fs::create_dir_all(&folder).expect("create the picture directory");
+    let opened = Opened::new(&screens::found(), WINDOWS[0]);
+    let mut untidy = Vec::new();
+    for (width, height) in WINDOWS {
+        opened.headless.resize(width, height);
+        let mut look = |name: &str| {
+            opened.settle();
+            let what = format!("question-{name}-{width}x{height}");
+            opened
+                .headless
+                .picture(width, height)
+                .write(&folder.join(format!("{what}.ppm")));
+            untidy.extend(opened.untidy(&what));
+            opened.headless.press(Key::Escape);
+            opened.settle();
+        };
+        for (name, screen, presses) in questions() {
+            opened.display(&screen);
+            for press in presses {
+                opened.invoke(press);
+                opened.settle();
+            }
+            look(name);
+        }
+        opened.display(&screens::found());
+        ask_about_a_mod(&opened);
+        look("add-mod");
+    }
+    assert!(untidy.is_empty(), "{}", untidy.join("\n"));
 }
 
 fn walk(part: &str, states: &[(&'static str, Screen)]) {
@@ -172,7 +640,12 @@ fn walk(part: &str, states: &[(&'static str, Screen)]) {
                 .headless
                 .picture(width, height)
                 .write(&folder.join(format!("{what}.ppm")));
-            untidy.extend(opened.untidy(&what));
+            untidy.extend(
+                opened
+                    .untidy(&what)
+                    .into_iter()
+                    .filter(|fault| !(fault.contains(": cut: ") && fault.contains(LONG_NAME))),
+            );
         }
     }
     assert!(untidy.is_empty(), "{}", untidy.join("\n"));

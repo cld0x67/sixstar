@@ -1,0 +1,304 @@
+// The questions that stand over every page.
+
+import { Size, Theme } from "theme.slint";
+import { Opening } from "stars.slint";
+import { Asking, Press, Question, TextButton } from "controls.slint";
+import { Glyph, Glyphs } from "glyphs.slint";
+import { ProblemLine } from "pieces.slint";
+import { BuildsView, Scroller } from "builds.slint";
+import { MainView } from "main-view.slint";
+import { QuestionBox, QuestionPanel, QuestionTitle } from "question-box.slint";
+import { SettingsView } from "settings.slint";
+
+/// The question that stands over every page while one is asked.
+export component Questions inherits Rectangle {
+    if Question.asking == Asking.lists-off: QuestionBox {
+        title: "Turn on unlisted settings?";
+        text: "The game may run badly or not start. With the sandbox off, an older Proton may download its own runtime. Downloads stay checked.";
+        safe-text: "KEEP OFF";
+        safe-name: "Keep off";
+        risky-text: "TURN ON";
+        risky-name: "Turn on";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                SettingsView.lists-off-asked(true);
+            }
+        }
+    }
+
+    if Question.asking == Asking.sandbox-off: QuestionBox {
+        glyph: Glyphs.shield-slash;
+        title: "Turn the sandbox off?";
+        text: "The game will be able to read and change all your files and reach the programs you run.";
+        safe-text: "KEEP ON";
+        safe-name: "Keep on";
+        risky-text: "TURN OFF";
+        risky-name: "Turn off";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                SettingsView.sandbox-off-asked(true);
+            }
+        }
+    }
+
+    if Question.asking == Asking.reset: QuestionBox {
+        glyph: Glyphs.reset;
+        title: "Reset the game's Windows folder?";
+        text: "Changes made in Windows settings are lost. Saves, game settings and shader caches stay.";
+        safe-text: "KEEP";
+        safe-name: "Keep";
+        risky-text: "RESET";
+        risky-name: "Reset";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                SettingsView.reset-windows-folder();
+            }
+        }
+    }
+
+    if Question.asking == Asking.close: QuestionBox {
+        title: "Stop the game and close?";
+        text: "The game is still running. Unsaved progress may be lost.";
+        safe-text: "KEEP PLAYING";
+        safe-name: "Keep playing";
+        risky-text: "STOP AND CLOSE";
+        risky-name: "Stop and close";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                MainView.stop-and-close();
+            }
+        }
+    }
+
+    if Question.asking == Asking.install-build: QuestionBox {
+        glyph: Glyphs.shield-alert;
+        title: "Install " + Question.build-name + " unchecked?";
+        text: MainView.sandboxed && !SettingsView.sandbox-off
+            ? "It comes straight from its maker. SixStar doesn't check it."
+            : "It comes straight from its maker. SixStar doesn't check it. No sandbox holds it: it can read and change all your files.";
+        safe-text: "DON'T INSTALL";
+        safe-name: "Don't install";
+        risky-text: "INSTALL";
+        risky-name: "Install";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                BuildsView.install(Question.build-official, Question.build-id, Question.build-consent, true);
+            }
+        }
+    }
+
+    if Question.asking == Asking.remove-build: QuestionBox {
+        glyph: Glyphs.remove;
+        title: "Remove " + Question.build-name + "?";
+        text: "Your saves and the other builds stay.";
+        safe-text: "KEEP";
+        safe-name: "Keep";
+        risky-text: "REMOVE";
+        risky-name: "Remove";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                BuildsView.remove(Question.build-official, Question.build-id, Question.build-consent);
+            }
+        }
+    }
+
+    if Question.asking == Asking.delete-preset: QuestionBox {
+        glyph: Glyphs.remove;
+        title: "Delete " + Question.preset-name + "?";
+        text: "This can't be undone.";
+        safe-text: "KEEP";
+        safe-name: "Keep";
+        risky-text: "DELETE";
+        risky-name: "Delete";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                SettingsView.delete-preset(Question.preset-name);
+            }
+        }
+    }
+
+    if Question.asking == Asking.larp-source: QuestionBox {
+        glyph: Glyphs.shield-alert;
+        title: "Use this larp source?";
+        text: Question.larp-warning;
+        safe-text: "DON'T USE";
+        safe-name: "Don't use";
+        risky-text: "USE";
+        risky-name: "Use this larp source";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                SettingsView.use-larp-source(Question.larp-link);
+            }
+        }
+    }
+}
+
+/// The question about settings changed in the game: each changed option in a scrolling list, from
+/// SixStar's value to the game's, and its two answers, of which the one that keeps has the
+/// keyboard. Escape answers neither.
+export component ChangedQuestion inherits Rectangle {
+    private property <length> pad: 22 * Size.px;
+    /// The opening has ended: the keyboard is the question's from then on.
+    private property <bool> opening-over: Opening.finished;
+    private property <length> row-height: Size.at(26, 30);
+    private property <length> most-height: max(140 * Size.px, self.height - 32 * Size.px);
+    private property <length> problem-height: SettingsView.changes-problem == ""
+        ? 0px : 8 * Size.px + problem.height;
+    /// All but the list.
+    private property <length> fixed-height: list.y + root.problem-height + 18 * Size.px
+        + answers.height + 18 * Size.px;
+
+    FocusScope {
+        enabled: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape && !SettingsView.changes-busy) {
+                Press.by-pointer = false;
+                SettingsView.dismiss-changes();
+                return accept;
+            }
+            reject
+        }
+
+        box := QuestionPanel {
+            x: round((parent.width - self.width) / (2 * Size.px)) * Size.px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+            width: min(472 * Size.px, parent.width - 56 * Size.px);
+            height: root.fixed-height + list.height;
+
+            Glyph {
+                x: root.pad;
+                y: head.y + (22 * Size.px - self.height) / 2;
+                size: 20 * Size.px;
+                path: Glyphs.settings;
+                tint: Theme.error;
+            }
+
+            head := QuestionTitle {
+                x: root.pad + 34 * Size.px;
+                y: 20 * Size.px;
+                width: parent.width - self.x - root.pad;
+                height: self.preferred-height;
+                text: "Keep the settings changed in the game?";
+            }
+
+            list := Scroller {
+                x: head.x;
+                y: head.y + head.height + 10 * Size.px;
+                width: head.width - 10 * Size.px;
+                height: max(0px, min(self.content-height, root.most-height - root.fixed-height));
+                // Its rows hold no control: the keyboard's going to an answer leaves it where it
+                // stands.
+                active: false;
+                content-height: SettingsView.changes-rows.length * root.row-height;
+
+                for row[index] in SettingsView.changes-rows: HorizontalLayout {
+                    y: index * root.row-height;
+                    width: list.width;
+                    height: root.row-height;
+                    spacing: 8 * Size.px;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 90 * Size.px;
+                        text: row.label;
+                        color: Theme.white;
+                        font-size: Size.at(13, 14);
+                        letter-spacing: Theme.dashes(self.text);
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        horizontal-stretch: 0;
+                        text: row.sixstar;
+                        color: Theme.muted;
+                        font-size: Size.at(13, 14);
+                        letter-spacing: Theme.dashes(self.text);
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-label: "SixStar: " + row.sixstar;
+                    }
+
+                    Rectangle {
+                        width: 12 * Size.px;
+
+                        Glyph {
+                            size: 12 * Size.px;
+                            path: Glyphs.becomes;
+                            tint: Theme.muted;
+                        }
+                    }
+
+                    Text {
+                        horizontal-stretch: 0;
+                        text: row.game;
+                        color: Theme.white;
+                        font-size: Size.at(13, 14);
+                        font-weight: 600;
+                        letter-spacing: Theme.dashes(self.text);
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-label: "In the game: " + row.game;
+                    }
+                }
+            }
+
+            problem := ProblemLine {
+                visible: SettingsView.changes-problem != "";
+                x: head.x;
+                y: list.y + list.height + 8 * Size.px;
+                width: head.width;
+                text: SettingsView.changes-problem;
+            }
+
+            answers := HorizontalLayout {
+                x: parent.width - self.width - root.pad;
+                y: parent.height - 18 * Size.px - self.height;
+                width: self.preferred-width;
+                height: 28 * Size.px;
+                spacing: 16 * Size.px;
+
+                keep := TextButton {
+                    height: 28 * Size.px;
+                    text: "KEEP";
+                    name: "Keep the game's changes";
+                    enabled: !SettingsView.changes-busy;
+                    activated => {
+                        SettingsView.keep-changes();
+                    }
+                }
+
+                TextButton {
+                    height: 28 * Size.px;
+                    text: "PUT BACK";
+                    name: "Put SixStar's values back";
+                    enabled: !SettingsView.changes-busy;
+                    activated => {
+                        SettingsView.restore-changes();
+                    }
+                }
+            }
+        }
+    }
+
+    // The opening holds the keyboard until it ends: the answer that keeps takes it then, and a
+    // question that comes after the opening takes it at once.
+    init => {
+        if (self.opening-over) {
+            keep.focus();
+        }
+    }
+    changed opening-over => {
+        if (self.opening-over) {
+            keep.focus();
+        }
+    }
+}

@@ -3,11 +3,11 @@
 // the one Settings scrolls in.
 
 import { Size, Theme } from "theme.slint";
+import { Asking, Control, FocusSpot, Heading, Motion, Press, Question } from "controls.slint";
+import { Glyph, Glyphs, Spinner } from "glyphs.slint";
 import {
-    Asking, Control, FocusSpot, Heading, Motion, Press, Question, TextButton
-} from "controls.slint";
-import { Glyph, Glyphs } from "glyphs.slint";
-import { IconButton, StateGlyph } from "pieces.slint";
+    Badge, GlyphTextButton, IconButton, MarkTile, ProblemLine, StateGlyph, WorkLine
+} from "pieces.slint";
 
 /// A box whose content scrolls when it is taller: a bar right of the box shows the part in view,
 /// the wheel and a drag along the bar move it, and the keyboard's control is brought into view.
@@ -134,25 +134,33 @@ export struct BuildCardView {
     line: string,
     /// The version it has; empty while unknown.
     version: string,
+    /// The other version an install or update brings; empty where none is on offer.
+    newer: string,
+    /// What an update costs or what is wrong with its files; empty where there is nothing to say.
+    note: string,
+    /// The note is one to know of and tells of nothing wrong.
+    note-calm: bool,
+    /// Its files are missing or changed, and its main act repairs them.
+    damaged: bool,
     /// SixStar checks it against its signed list.
     checked: bool,
     /// Its version and whether it is installed.
     state: string,
-    /// The same with the newer release its maker offers: the Builds page.
-    detail: string,
     /// Play can start it once it is chosen.
     can-choose: bool,
-    /// INSTALL or UPDATE with what it downloads; empty where the card offers neither.
+    /// What the main act says, with what it downloads; empty where the card offers none.
     install: string,
     /// What a screen reader calls that button.
     install-name: string,
     /// Installing it asks first whether to take a build SixStar does not check.
     ask-first: bool,
-    /// REMOVE stands on its card.
+    /// Its files can be removed.
     removable: bool,
     /// Its install, update and removal can be asked for now.
     changeable: bool,
-    /// What its install, removal or look-up is doing; empty while nothing is.
+    /// Its maker is asked for the newest release.
+    looking: bool,
+    /// What its install or removal is doing; empty while neither runs.
     work: string,
     /// How far its download is, from 0 to 1; below 0 while no share is known.
     progress: float,
@@ -386,7 +394,9 @@ component BuildSlot inherits Rectangle {
 
     button := BuildButton {
         visible: root.shown;
+        x: 0;
         y: 0;
+        width: root.width;
         card: root.card;
         chosen: root.chosen;
         activated => {
@@ -528,16 +538,8 @@ export component BuildSheet inherits Rectangle {
     }
 }
 
-component Words inherits Text {
-    color: Theme.body;
-    font-size: Size.at(13, 14);
-    line-height-factor: 19 / 16.8;
-    letter-spacing: Theme.dashes(self.text);
-    wrap: word-wrap;
-}
-
-/// A button on a build's row, which stays in view while the keyboard is on it.
-component RowButton inherits TextButton {
+/// The main act of a build's row, which stays in view while the keyboard is on it.
+component RowAct inherits GlyphTextButton {
     /// Counts the changes that can move it out of view.
     in property <int> moved;
 
@@ -550,35 +552,184 @@ component RowButton inherits TextButton {
     }
 }
 
-/// One build on the Builds page: its name, state and line, why its last try failed, what is being
-/// done to it, and what can be done with it.
+/// An act of a build's row that its glyph names, which stays in view as the main act does.
+component RowGlyph inherits IconButton {
+    in property <int> moved;
+
+    changed moved => {
+        if (self.has-focus) {
+            FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y - 6 * Size.px,
+                self.height + 12 * Size.px);
+        }
+    }
+}
+
+/// The version a build has and the one it would get, never cut: beside each other, or `stacked`
+/// where that is too wide.
+component Versions inherits Rectangle {
+    in property <string> version;
+    in property <string> newer;
+    in property <bool> stacked;
+    private property <bool> both: self.version != "" && self.newer != "";
+    private property <length> line-height: Size.at(16, 17);
+    private property <length> newer-x: self.stacked ? 0px : old.preferred-width + 6 * Size.px;
+    out property <length> full-width: (self.version == "" ? 0px : old.preferred-width)
+        + (self.both ? 24 * Size.px : 0px) + (self.newer == "" ? 0px : new.preferred-width);
+
+    width: self.stacked ? max(old.preferred-width, 18 * Size.px + new.preferred-width)
+        : self.full-width;
+    height: self.stacked ? 2 * self.line-height : self.line-height;
+
+    old := Text {
+        x: 0;
+        y: 0;
+        width: self.preferred-width;
+        height: root.stacked ? root.line-height : root.height;
+        text: root.version;
+        color: Theme.body;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+    }
+
+    if root.both: Glyph {
+        x: root.newer-x;
+        y: new.y + (new.height - self.height) / 2;
+        size: 12 * Size.px;
+        path: Glyphs.becomes;
+        tint: Theme.pink;
+    }
+
+    new := Text {
+        x: root.both ? root.newer-x + 18 * Size.px : 0px;
+        y: root.stacked ? root.line-height : 0px;
+        width: self.preferred-width;
+        height: old.height;
+        text: root.newer;
+        color: root.both ? Theme.white : Theme.body;
+        font-size: Size.at(12, 13);
+        font-weight: root.both ? 600 : 400;
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+        accessible-label: root.both ? "Update to " + root.newer : root.newer;
+    }
+}
+
+/// One build on the Builds page. The row itself picks the build, which a word on it says; at its
+/// right end stand the act that brings files and, apart from it, the glyph that removes them.
 component BuildRow inherits Rectangle {
     in property <BuildCardView> card;
     in property <bool> chosen;
     /// Counts the changes that can move the row.
     in property <int> moved;
-    private property <bool> has-actions: root.card.work != "" || root.card.can-cancel
-        || (root.card.can-choose && !root.chosen) || root.card.install != ""
-        || root.card.removable;
+    private property <length> pad: 12 * Size.px;
+    private property <length> band: 36 * Size.px;
+    private property <bool> pickable: root.card.can-choose && !root.chosen;
+    private property <bool> pointed: root.pickable && (pick.has-hover || shield.has-hover);
+    /// What the words of the row have, left of its acts.
+    private property <length> room:
+        (word.visible ? word.x : acts.x) - body.x - 12 * Size.px;
+    // A name gives way to a version, down to this much; then the versions get a line of their own.
+    private property <length> least-name: min(whole-name.preferred-width, 110 * Size.px);
+    private property <bool> versions-below: versions.full-width > self.room - self.least-name
+        - shield.width - 32 * Size.px - (self.card.looking ? 24 * Size.px : 0px);
+    private property <bool> name-cut:
+        whole-name.preferred-width > shown-name.width + 0.5px;
 
-    height: body.preferred-height;
+    /// The keyboard is on the act that brings files or on the one that stops it. Each stands only
+    /// while it can be pressed, so the one that comes takes the keyboard over from the one that
+    /// goes, and the row itself does once neither is there.
+    private property <bool> act-keyed;
+    private property <bool> has-act: self.card.install != "" || self.card.can-cancel;
+    changed has-act => {
+        if (!self.has-act && self.act-keyed && self.card.can-choose) {
+            self.act-keyed = false;
+            pick.take-focus();
+        }
+    }
+
+    versions := Versions {
+        visible: false;
+        version: root.card.version;
+        newer: root.card.newer;
+    }
+
+    whole-name := Text {
+        visible: false;
+        text: root.card.name;
+        font-size: shown-name.font-size;
+        font-weight: shown-name.font-weight;
+        letter-spacing: shown-name.letter-spacing;
+    }
+
+    height: max(2 * self.pad + self.band, body.y + body.height + self.pad);
+
+    function choose() {
+        if (root.pickable) {
+            BuildsView.choose(root.card.official, root.card.id);
+        }
+    }
+
+    changed moved => {
+        if (pick.has-focus) {
+            FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y - 4 * Size.px,
+                self.height + 8 * Size.px);
+        }
+    }
 
     CardGround {
         chosen: root.chosen;
+        hover: root.pointed;
+    }
+
+    pick := Control {
+        visible: root.card.can-choose;
+        enabled: root.card.can-choose;
+        x: 0;
+        y: 0;
+        width: acts.x - (acts.preferred-width > 0px ? 8 * Size.px : 0px);
+        height: 100%;
+        ring-width: root.width;
+        ring-gap: 0px;
+        name: root.card.name;
+        tip: root.name-cut ? root.card.name : "";
+        tip-x: body.x;
+        tip-y: body.y;
+        tip-width: root.room;
+        tip-height: 20 * Size.px;
+        accessible-role: radio-button;
+        accessible-checkable: true;
+        accessible-checked: root.chosen;
+        accessible-description: root.card.state;
+        activated => {
+            root.choose();
+        }
+    }
+
+    // A play glyph on the build Play starts, and on the one a press would make it.
+    MarkTile {
+        x: root.pad;
+        y: root.pad;
+        lit: root.chosen;
+        offered: root.pointed;
+        filled: self.lit || self.offered;
+        glyph: self.filled ? Glyphs.play : Glyphs.builds;
+        absent: !root.card.can-choose;
     }
 
     body := VerticalLayout {
-        padding-left: 16 * Size.px;
-        padding-right: 16 * Size.px;
-        padding-top: 10 * Size.px;
-        padding-bottom: 10 * Size.px;
-        spacing: 4 * Size.px;
+        x: root.pad + root.band + 14 * Size.px;
+        // One or two lines stand in the middle beside the mark.
+        y: root.pad + max(0px, (root.band - self.preferred-height) / 2);
+        width: root.room;
+        height: self.preferred-height;
+        spacing: 3 * Size.px;
 
         HorizontalLayout {
-            spacing: 12 * Size.px;
+            height: 20 * Size.px;
+            spacing: 10 * Size.px;
 
-            Text {
-                horizontal-stretch: 1;
+            shown-name := Text {
                 text: root.card.name;
                 color: Theme.white;
                 font-size: Size.at(15, 16);
@@ -588,135 +739,232 @@ component BuildRow inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            Text {
-                text: root.card.detail;
-                color: Theme.body;
-                font-size: Size.at(12, 13);
-                letter-spacing: Theme.dashes(self.text);
-                vertical-alignment: center;
-            }
-        }
-
-        if root.card.line != "": Words {
-            text: root.card.line;
-        }
-
-        if root.card.problem != "": Words {
-            text: root.card.problem;
-            color: Theme.error;
-        }
-
-        if root.has-actions: HorizontalLayout {
-            height: 24 * Size.px;
-            spacing: 18 * Size.px;
-
-            Text {
-                horizontal-stretch: 1;
-                text: root.card.work;
-                color: Theme.body;
-                font-size: Size.at(12, 13);
-                letter-spacing: Theme.dashes(self.text);
-                vertical-alignment: center;
-                accessible-live-region: AccessibleLiveness.polite;
+            if versions.full-width > 0px && !root.versions-below: Versions {
+                version: root.card.version;
+                newer: root.card.newer;
+                height: 20 * Size.px;
             }
 
-            if root.card.progress >= 0: Rectangle {
-                width: 120 * Size.px;
-                height: 24 * Size.px;
+            // Its place keeps the shield's width whichever it is.
+            shield := Rectangle {
+                property <bool> has-hover: checked.has-hover || unchecked.has-hover;
 
-                Rectangle {
-                    y: (parent.height - self.height) / 2;
-                    height: 4 * Size.px;
-                    border-radius: 2 * Size.px;
-                    background: Theme.white.with-alpha(20%);
+                width: root.card.checked ? checked.width : unchecked.width;
+
+                checked := BuildShield {
+                    visible: root.card.checked;
+                    checked: true;
+                    clicked => {
+                        root.press();
+                    }
                 }
 
-                Rectangle {
+                unchecked := Badge {
+                    visible: !root.card.checked;
                     x: 0;
-                    y: (parent.height - self.height) / 2;
-                    width: parent.width * clamp(root.card.progress, 0, 1);
-                    height: 4 * Size.px;
-                    border-radius: 2 * Size.px;
-                    background: Theme.pink;
-                }
-            }
-
-            if root.card.can-cancel: RowButton {
-                moved: root.moved;
-                // PLACEHOLDER(copy): the button that stops a build's install, and its name.
-                text: "CANCEL";
-                name: "Cancel the install of " + root.card.name;
-                activated => {
-                    BuildsView.cancel();
-                }
-            }
-
-            if root.card.can-choose && !root.chosen: RowButton {
-                moved: root.moved;
-                // PLACEHOLDER(copy): the button that makes a build the one Play starts, and its
-                // name.
-                text: "SELECT";
-                name: "Select " + root.card.name;
-                activated => {
-                    BuildsView.choose(root.card.official, root.card.id);
-                }
-            }
-
-            if root.card.install != "": RowButton {
-                moved: root.moved;
-                property <bool> asking: Question.asking == Asking.install-build
-                    && Question.build-official == root.card.official
-                    && Question.build-id == root.card.id;
-                text: root.card.install;
-                name: root.card.install-name;
-                enabled: root.card.changeable;
-                // The answer gives the keyboard back here, while this card is still its build.
-                changed asking => {
-                    if (!self.asking && Question.asking == Asking.nothing) {
-                        self.take-focus();
-                    }
-                }
-                activated => {
-                    if (root.card.ask-first) {
-                        Question.build-official = root.card.official;
-                        Question.build-id = root.card.id;
-                        Question.build-name = root.card.name;
-                        Question.build-consent = root.card.consent;
-                        Question.ask(Asking.install-build);
-                    } else {
-                        BuildsView.install(root.card.official, root.card.id, root.card.consent, false);
+                    glyph: Glyphs.shield-alert;
+                    text: "Unchecked";
+                    tint: Theme.error;
+                    tip: "Comes straight from its maker. SixStar doesn't check it.";
+                    clicked => {
+                        root.press();
                     }
                 }
             }
 
-            if root.card.removable: RowButton {
-                moved: root.moved;
-                property <bool> asking: Question.asking == Asking.remove-build
-                    && Question.build-official == root.card.official
-                    && Question.build-id == root.card.id;
-                // PLACEHOLDER(copy): the button that removes a build, and its name.
-                text: "REMOVE";
-                name: "Remove " + root.card.name;
-                enabled: root.card.changeable;
-                changed asking => {
-                    if (!self.asking && Question.asking == Asking.nothing) {
-                        self.take-focus();
-                    }
+            if root.card.looking: Rectangle {
+                width: 14 * Size.px;
+
+                Spinner {
+                    size: 14 * Size.px;
+                    name: "Checking for updates";
                 }
-                activated => {
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+        }
+
+        if root.versions-below: HorizontalLayout {
+            Versions {
+                version: root.card.version;
+                newer: root.card.newer;
+                stacked: self.full-width > root.room;
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+        }
+
+        if root.card.work != "": WorkLine {
+            text: root.card.work;
+            spins: root.card.progress < 0;
+        }
+
+        if root.card.work == "" && root.card.line != "": Text {
+            text: root.card.line;
+            color: Theme.body;
+            font-size: Size.at(12, 13);
+            letter-spacing: Theme.dashes(self.text);
+            wrap: word-wrap;
+        }
+
+        if root.card.work == "" && root.card.note != "": ProblemLine {
+            text: root.card.note;
+            calm: root.card.note-calm;
+            glyph: self.calm ? Glyphs.clock : Glyphs.alert;
+        }
+
+        if root.card.problem != "": ProblemLine {
+            text: root.card.problem;
+        }
+    }
+
+    // A click on the shield is one on the row under it.
+    function press() {
+        if (root.pickable) {
+            pick.take-focus();
+            root.choose();
+        }
+    }
+
+    // It belongs to the row, whose press it names.
+    word := Rectangle {
+        // Play refuses a build whose files are missing or changed: its repair stands alone.
+        visible: root.pickable && !root.card.damaged && root.card.work == "";
+        x: acts.x - self.width - 10 * Size.px;
+        y: root.pad + (root.band - self.height) / 2;
+        width: word-text.preferred-width + 24 * Size.px;
+        height: 32 * Size.px;
+        border-radius: 3 * Size.px;
+        border-width: Size.edge;
+        border-color: root.pointed ? Theme.error : Theme.white.with-alpha(50%);
+        background: root.pointed ? Theme.arrow : Theme.card.with-alpha(78%);
+
+        animate border-color, background { duration: Motion.duration; easing: Motion.easing; }
+
+        word-text := Text {
+            text: "PLAY THIS";
+            color: root.pointed ? Theme.error : Theme.white;
+            font-family: Theme.display-font;
+            font-size: 14 * Size.px;
+            font-weight: 500;
+            letter-spacing: 0.09 * self.font-size;
+            accessible-role: none;
+        }
+    }
+
+    acts := HorizontalLayout {
+        x: parent.width - self.width - (self.preferred-width > 0px ? root.pad : 2 * Size.px);
+        y: root.pad + (root.band - self.height) / 2;
+        width: self.preferred-width;
+        height: 32 * Size.px;
+        spacing: 12 * Size.px;
+
+        if root.card.install != "": RowAct {
+            moved: root.moved;
+            property <bool> asking: Question.asking == Asking.install-build
+                && Question.build-official == root.card.official
+                && Question.build-id == root.card.id;
+            glyph: Glyphs.updates;
+            text: root.card.install;
+            name: root.card.install-name;
+            init => {
+                if (root.act-keyed) {
+                    self.take-focus();
+                }
+            }
+            came => {
+                root.act-keyed = true;
+            }
+            keyboard-left => {
+                root.act-keyed = false;
+            }
+            // A row that cannot be picked has no other control to say its whole name.
+            tip: root.name-cut && !root.card.can-choose ? root.card.name : "";
+            enabled: root.card.changeable;
+            // The answer gives the keyboard back here, while this card is still its build.
+            changed asking => {
+                if (!self.asking && Question.asking == Asking.nothing) {
+                    self.take-focus();
+                }
+            }
+            activated => {
+                if (root.card.ask-first) {
                     Question.build-official = root.card.official;
                     Question.build-id = root.card.id;
                     Question.build-name = root.card.name;
                     Question.build-consent = root.card.consent;
-                    Question.ask(Asking.remove-build);
+                    Question.ask(Asking.install-build);
+                } else {
+                    BuildsView.install(root.card.official, root.card.id, root.card.consent, false);
                 }
             }
+        }
+
+        if root.card.can-cancel: RowGlyph {
+            moved: root.moved;
+            glyph: Glyphs.close;
+            name: "Cancel the install of " + root.card.name;
+            tip: "Cancel";
+            init => {
+                if (root.act-keyed) {
+                    self.take-focus();
+                }
+            }
+            came => {
+                root.act-keyed = true;
+            }
+            keyboard-left => {
+                root.act-keyed = false;
+            }
+            activated => {
+                BuildsView.cancel();
+            }
+        }
+
+        if root.card.removable: RowGlyph {
+            moved: root.moved;
+            property <bool> asking: Question.asking == Asking.remove-build
+                && Question.build-official == root.card.official
+                && Question.build-id == root.card.id;
+            glyph: Glyphs.remove;
+            name: "Remove " + root.card.name;
+            tip: "Remove";
+            enabled: root.card.changeable;
+            changed asking => {
+                if (!self.asking && Question.asking == Asking.nothing) {
+                    self.take-focus();
+                }
+            }
+            activated => {
+                Question.build-official = root.card.official;
+                Question.build-id = root.card.id;
+                Question.build-name = root.card.name;
+                Question.build-consent = root.card.consent;
+                Question.ask(Asking.remove-build);
+            }
+        }
+    }
+
+    // How far its download is, along the foot of its card.
+    if root.card.progress >= 0: Rectangle {
+        y: parent.height - self.height;
+        height: 3 * Size.px;
+        background: Theme.white.with-alpha(20%);
+
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.card.progress, 0, 1);
+            background: Theme.pink;
         }
     }
 }
 
-/// The Builds page: what it is for with CHECK FOR UPDATES beside it, why nothing can change now,
-/// every build on its card, and a note under them.
+/// The Builds page: every build on its row, why nothing can change now over them, and the look for
+/// updates at the right end of the page's title.
 export component BuildsPage inherits Rectangle {
     in property <length> top;
     in property <length> left-x;
@@ -725,24 +973,13 @@ export component BuildsPage inherits Rectangle {
     private property <length> rows-width: self.right-end - self.left-x;
     private property <length> gap: Size.at(8, 12);
 
-    about := Words {
-        x: root.left-x;
-        y: root.top + Size.at(8, 16);
-        width: root.rows-width - (check.visible ? check.width + 20 * Size.px : 0px);
-        height: self.preferred-height;
-        // PLACEHOLDER(copy): what the Builds page is for.
-        text: "Install, update or remove a build, and pick the one to play.";
-    }
-
-    // Without a maker to ask it is not there; off, it has its reason beside it or on a card.
-    check := TextButton {
+    // Without a maker to ask it is not there; off, it has its reason under the title or on a row.
+    check := IconButton {
         visible: BuildsView.checkable;
         x: root.right-end - self.width;
-        y: about.y - 3 * Size.px;
-        // PLACEHOLDER(copy): the button that asks every maker for its newest release, and its
-        // name.
-        text: "CHECK FOR UPDATES";
-        name: "Check for updates of the builds";
+        y: root.top - self.height - 4 * Size.px;
+        glyph: Glyphs.refresh;
+        name: "Check for updates";
         enabled: BuildsView.checkable && BuildsView.unavailable == ""
             && !BuildsView.checking && !BuildsView.busy;
         activated => {
@@ -750,23 +987,21 @@ export component BuildsPage inherits Rectangle {
         }
     }
 
-    unavailable := Words {
-        visible: BuildsView.unavailable != "";
+    unavailable := ProblemLine {
         x: root.left-x;
-        y: about.y + max(about.height, 24 * Size.px) + Size.at(4, 6);
-        width: root.rows-width - (hidden-cancel.visible ? hidden-cancel.width + 18 * Size.px : 0px);
-        height: self.visible ? self.preferred-height : 0px;
+        y: root.top + root.gap
+            + (hidden-cancel.visible ? max(0px, (hidden-cancel.height - self.height) / 2) : 0px);
+        width: root.rows-width - (hidden-cancel.visible ? hidden-cancel.width + 12 * Size.px : 0px);
         text: BuildsView.unavailable;
-        color: Theme.error;
+        calm: true;
+        glyph: Glyphs.clock;
     }
 
-    hidden-cancel := TextButton {
+    hidden-cancel := IconButton {
         visible: BuildsView.can-cancel-hidden;
         x: root.right-end - self.width;
-        y: unavailable.y - 3 * Size.px;
-        // PLACEHOLDER(copy): the button that stops an install whose card changed while it ran,
-        // and its name.
-        text: "CANCEL";
+        y: root.top + root.gap;
+        glyph: Glyphs.close;
         name: "Cancel the install";
         activated => {
             BuildsView.cancel();
@@ -774,17 +1009,18 @@ export component BuildsPage inherits Rectangle {
     }
 
     list := Scroller {
-        /// Counts the changes that can move the keyboard's button out of view.
+        /// Counts the changes that can move the keyboard's control out of view.
         property <int> moved;
 
         x: root.left-x;
-        y: max(unavailable.y + unavailable.height,
-            (hidden-cancel.visible ? hidden-cancel.y + hidden-cancel.height : 0px)) + root.gap;
+        y: root.top + root.gap + (hidden-cancel.visible
+            ? max(hidden-cancel.height, unavailable.height) + root.gap
+            : unavailable.height > 0px ? unavailable.height + root.gap : 0px) - self.ring-room;
         width: root.rows-width;
-        height: max(0px, min(rows.preferred-height,
-            root.height - root.bottom-edge - note.height - root.gap - self.y));
+        height: max(0px, min(self.content-height, root.height - root.bottom-edge - self.y));
         active: root.visible;
-        content-height: rows.preferred-height;
+        ring-room: 4 * Size.px;
+        content-height: self.ring-room + rows.preferred-height;
 
         changed height => {
             self.moved += 1;
@@ -795,7 +1031,7 @@ export component BuildsPage inherits Rectangle {
 
         rows := VerticalLayout {
             x: 0;
-            y: 0;
+            y: list.ring-room;
             width: list.inner-width;
             height: self.preferred-height;
             spacing: Size.at(8, 10);
@@ -806,14 +1042,5 @@ export component BuildsPage inherits Rectangle {
                 moved: list.moved;
             }
         }
-    }
-
-    note := Words {
-        x: root.left-x;
-        y: list.y + list.height + root.gap;
-        width: root.rows-width;
-        height: self.preferred-height;
-        // PLACEHOLDER(copy): the note under the list of builds.
-        text: "Removing a build keeps your saves.";
     }
 }

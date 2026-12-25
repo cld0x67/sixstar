@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::super::Worker;
 use super::{Work, row};
@@ -19,8 +19,10 @@ use crate::ui::{
     SetTarget, words,
 };
 
-// PLACEHOLDER(copy): a set card whose set changed or went, or whose click came from an older list.
+/// A set card whose set changed or went, or whose click came from an older list.
 pub(super) const CHANGED_SET: &str = "The saves changed. Try again.";
+/// A set without progress, where another says its size.
+const NO_SAVES: &str = "No saves yet";
 
 /// What a job of the save sets carries beyond the old ones.
 #[derive(Default)]
@@ -123,11 +125,15 @@ fn named_key(named: &NamedSet) -> String {
     format!("named:{}", named.number())
 }
 
+fn made_at(backup: &Backup) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(backup.seconds)
+}
+
 fn backup_set_label(backup: &Backup) -> String {
     if backup.private {
         format!("{} saves", backup.build.name)
     } else {
-        "Shared saves".to_owned()
+        words::SHARED_SAVES.to_owned()
     }
 }
 
@@ -173,14 +179,11 @@ fn file_stem(name: &str) -> String {
 /// file blocks where there is one.
 pub(super) fn refusal(error: &SetError, folder: Option<&Path>, home: Option<&Path>) -> String {
     match error {
-        // PLACEHOLDER(copy): a set name refused by the engine for an empty, taken or invalid name.
         SetError::NameTaken => "That name is taken. Pick another.".to_owned(),
-        // PLACEHOLDER(copy): a name refused for its length or characters.
         SetError::BadName => {
             "A name can have 1 to 80 characters and no line breaks or control characters."
                 .to_owned()
         }
-        // PLACEHOLDER(copy): an export or import path that is not a full path.
         SetError::Path => "Enter a full path.".to_owned(),
         SetError::Archive(error) => archive_refusal(error),
         SetError::Saves(Error::Changed) => CHANGED_SET.to_owned(),
@@ -190,7 +193,6 @@ pub(super) fn refusal(error: &SetError, folder: Option<&Path>, home: Option<&Pat
 
 fn saves_refusal(error: &Error, folder: Option<&Path>, home: Option<&Path>) -> String {
     match error {
-        // PLACEHOLDER(copy): a folder with a link or a special file that blocks the save store.
         Error::Unsafe => match folder {
             Some(folder) => format!(
                 "Remove links and special files from {} first.",
@@ -198,7 +200,6 @@ fn saves_refusal(error: &Error, folder: Option<&Path>, home: Option<&Path>) -> S
             ),
             None => super::problem(error).to_owned(),
         },
-        // PLACEHOLDER(copy): a delete or move refused because a file cannot be removed now.
         Error::Removal(_) => match folder {
             Some(folder) => format!(
                 "Couldn't remove the save files in {}. Close any program using them or check the \
@@ -207,7 +208,6 @@ fn saves_refusal(error: &Error, folder: Option<&Path>, home: Option<&Path>) -> S
             ),
             None => super::problem(error).to_owned(),
         },
-        // PLACEHOLDER(copy): a delete or move refused after it began, what is left in its place.
         Error::Left(_) => match folder {
             Some(folder) => format!(
                 "Some save files in {} couldn't be removed and stay in the list. Close any \
@@ -216,7 +216,6 @@ fn saves_refusal(error: &Error, folder: Option<&Path>, home: Option<&Path>) -> S
             ),
             None => super::problem(error).to_owned(),
         },
-        // PLACEHOLDER(copy): an interrupted operation that still blocks the save store.
         Error::Recovery => match folder {
             Some(folder) => format!(
                 "Couldn't recover the interrupted restore in {}. Keep its files intact.",
@@ -224,7 +223,6 @@ fn saves_refusal(error: &Error, folder: Option<&Path>, home: Option<&Path>) -> S
             ),
             None => super::problem(error).to_owned(),
         },
-        // PLACEHOLDER(copy): an import or export path that is not there.
         Error::File(error) if error.kind() == std::io::ErrorKind::NotFound => {
             "The file or folder wasn't found.".to_owned()
         }
@@ -234,10 +232,8 @@ fn saves_refusal(error: &Error, folder: Option<&Path>, home: Option<&Path>) -> S
                 std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
             ) =>
         {
-            // PLACEHOLDER(copy): a save-set operation that ran out of room.
             "Not enough room for the save files. Free up space and try again.".to_owned()
         }
-        // PLACEHOLDER(copy): the save folder cannot be reached or read.
         Error::File(_) => match folder {
             Some(folder) => format!(
                 "Couldn't access the save files in {}. Check the folder permissions.",
@@ -251,7 +247,6 @@ fn saves_refusal(error: &Error, folder: Option<&Path>, home: Option<&Path>) -> S
 
 /// Why an archive or a folder was not read as a save set: one sentence for each kind.
 fn archive_refusal(error: &ArchiveError) -> String {
-    // PLACEHOLDER(copy): one sentence for each kind of archive or folder an import refuses.
     match error {
         ArchiveError::Traversal => "The archive has an entry that climbs out of its folder.".into(),
         ArchiveError::Absolute => "The archive has an absolute path.".into(),
@@ -282,10 +277,7 @@ fn archive_refusal(error: &ArchiveError) -> String {
         ArchiveError::ExtraMember => "The archive holds a file its record doesn't name.".into(),
         ArchiveError::SizeMismatch => "A file's size doesn't match the archive's record.".into(),
         ArchiveError::HashMismatch => "A file's contents don't match the archive's record.".into(),
-        // PLACEHOLDER(copy): an archive for another game, naming both titles.
-        ArchiveError::WrongTitle { archive, ours } => {
-            format!("This save set belongs to another game ({archive}), not this one ({ours}).")
-        }
+        ArchiveError::WrongTitle { .. } => "This save set belongs to another game.".into(),
         ArchiveError::Shape => "The folder or archive isn't a save set for this game.".into(),
         ArchiveError::NoSaves => "The save set has no saves in it.".into(),
         ArchiveError::Unexpected => "The save set holds an unexpected file at its top.".into(),
@@ -375,7 +367,6 @@ impl Worker {
         );
         if !ready {
             let blocked = self.saves.blocked.clone();
-            // PLACEHOLDER(copy): a save-set control pressed before the page is ready.
             self.refuse_saves(blocked.unwrap_or_else(|| "The saves aren't ready yet.".to_owned()));
             return;
         }
@@ -503,8 +494,6 @@ impl Worker {
             Outcome::Exported(path) => {
                 if let Some(key) = card_key {
                     let shown = shown_path(&resolve(&path), self.parts.home.as_deref());
-                    // PLACEHOLDER(copy): the line under the card after an export, gone when the
-                    // page is left.
                     self.saves
                         .done
                         .insert(key.to_owned(), format!("Exported to {shown}."));
@@ -592,7 +581,7 @@ impl Worker {
 
     fn destination_label(&self, destination: Destination) -> String {
         match destination {
-            Destination::Shared => "Shared saves".to_owned(),
+            Destination::Shared => words::SHARED_SAVES.to_owned(),
             Destination::Own => format!("{} saves", self.current_build_label()),
         }
     }
@@ -716,15 +705,14 @@ impl Worker {
             extra,
             Running {
                 card: Some(card),
-                // PLACEHOLDER(copy): what a card says while its set is copied.
-                label: "Copying...".to_owned(),
+                label: "Copying…".to_owned(),
             },
         );
     }
 
     fn export_name(&self, target: &SetTarget) -> String {
         let label = match target {
-            SetTarget::Shared => "Shared saves".to_owned(),
+            SetTarget::Shared => words::SHARED_SAVES.to_owned(),
             SetTarget::Own { build, .. } => {
                 let label = if build.is_empty() {
                     words::OFFICIAL_BUILD.to_owned()
@@ -768,7 +756,6 @@ impl Worker {
             SetTarget::Own { .. } | SetTarget::Named(_) | SetTarget::Backup(_) => true,
         };
         if !progress {
-            // PLACEHOLDER(copy): the refusal under a set with no progress when copied or exported.
             self.saves
                 .problems
                 .insert(card, "No progress yet. Save in the game first.".to_owned());
@@ -803,8 +790,7 @@ impl Worker {
             extra,
             Running {
                 card: Some(card),
-                // PLACEHOLDER(copy): what a card says while its set is exported.
-                label: "Exporting...".to_owned(),
+                label: "Exporting…".to_owned(),
             },
         );
     }
@@ -903,8 +889,7 @@ impl Worker {
             extra,
             Running {
                 card: None,
-                // PLACEHOLDER(copy): what the page says under its heading while a save set imports.
-                label: "Importing...".to_owned(),
+                label: "Importing…".to_owned(),
             },
         );
     }
@@ -952,7 +937,6 @@ impl Worker {
         };
         let key = named_key(&named);
         if name.is_empty() {
-            // PLACEHOLDER(copy): a name box left empty when the person saves it.
             self.saves.problems.insert(key, "Enter a name.".to_owned());
             self.count_answer();
             return;
@@ -970,8 +954,7 @@ impl Worker {
             extra,
             Running {
                 card: Some(key),
-                // PLACEHOLDER(copy): what a card says while its set is renamed.
-                label: "Renaming...".to_owned(),
+                label: "Renaming…".to_owned(),
             },
         );
     }
@@ -1079,8 +1062,7 @@ impl Worker {
             extra,
             Running {
                 card: Some(card),
-                // PLACEHOLDER(copy): what a card says while its set moves into play.
-                label: "Moving...".to_owned(),
+                label: "Moving…".to_owned(),
             },
         );
     }
@@ -1088,9 +1070,8 @@ impl Worker {
     fn ask_use(&mut self, named: &NamedSet, destination: Destination) {
         let card = named_key(named);
         let label = self.destination_label(destination);
-        // PLACEHOLDER(copy): the question before a named set replaces a set in play that has saves.
         let text = format!(
-            "Use {} for {label}? {label} has saves, and a backup of it is made first.",
+            "Use {} for {label}? {label} are backed up first, then replaced.",
             named.name
         );
         self.saves.question = Some(Ask {
@@ -1135,8 +1116,7 @@ impl Worker {
                     extra,
                     Running {
                         card: Some(card),
-                        // PLACEHOLDER(copy): what a card says while its set is deleted.
-                        label: "Deleting...".to_owned(),
+                        label: "Deleting…".to_owned(),
                     },
                 );
             }
@@ -1168,15 +1148,14 @@ impl Worker {
                     extra,
                     Running {
                         card: Some(card),
-                        // PLACEHOLDER(copy): what a card says while its set moves into play.
-                        label: "Moving...".to_owned(),
+                        label: "Moving…".to_owned(),
                     },
                 );
             }
         }
     }
 
-    fn origin_phrase(&self, named: &NamedSet, now: std::time::SystemTime) -> String {
+    fn origin_phrase(&self, named: &NamedSet, now: SystemTime) -> String {
         let when = words::ago(UNIX_EPOCH + Duration::from_secs(named.seconds), now);
         let when = lower_first(&when);
         match named.source {
@@ -1188,7 +1167,8 @@ impl Worker {
         }
     }
 
-    fn last_play(&self, build: &str) -> String {
+    fn last_play(&self, build: &str, now: SystemTime) -> String {
+        let ago = |backup: &Backup| lower_first(&words::ago(made_at(backup), now));
         let id = (!build.is_empty()).then_some(build);
         let newest = self
             .saves
@@ -1197,10 +1177,9 @@ impl Worker {
             .find(|backup| backup.private && backup.build.id.as_deref() == id);
         match newest {
             Some(backup) if backup.kind == Kind::AfterGame => {
-                format!("last played {}", backup.date())
+                format!("last played {}", ago(backup))
             }
-            Some(backup) => format!("last backed up {}", backup.date()),
-            // PLACEHOLDER(copy): a build's own set with no backup yet, in its delete question.
+            Some(backup) => format!("last backed up {}", ago(backup)),
             None => "no play recorded".to_owned(),
         }
     }
@@ -1217,7 +1196,6 @@ impl Worker {
                 let key = named_key(named);
                 let size = crate::ui::saves::size(named.bytes);
                 let made = lower_first(&self.origin_phrase(named, now));
-                // PLACEHOLDER(copy): the question before a named set is deleted.
                 let text = format!(
                     "Delete {}? It holds {size} and was {made}. It was never played. This can't be \
                      undone.",
@@ -1234,20 +1212,12 @@ impl Worker {
                 let key = format!("backup:{}", backup.identity());
                 let set = backup_set_label(backup);
                 let size = crate::ui::saves::size(backup.bytes);
-                // PLACEHOLDER(copy): the question before a backup is deleted.
-                let text = if backup.kind == Kind::AfterGame {
-                    format!(
-                        "Delete the backup of {set}? It holds {size}, last played {}. This can't \
-                         be undone.",
-                        backup.date()
-                    )
-                } else {
-                    format!(
-                        "Delete the backup of {set} from {}? It holds {size}, and this can't be \
-                         undone.",
-                        backup.date()
-                    )
-                };
+                let text = format!(
+                    "Delete this backup of {set}? Made {}, on {}. It holds {size}. This can't be \
+                     undone.",
+                    lower_first(&words::ago(made_at(backup), now)),
+                    backup.date()
+                );
                 Some((key, text))
             }
             SetTarget::Own { build, identity } => {
@@ -1264,9 +1234,7 @@ impl Worker {
                 };
                 let title = format!("{label} saves");
                 let size = crate::ui::saves::size(own.bytes);
-                let last = self.last_play(build);
-                // PLACEHOLDER(copy): the question before a build's own set is deleted, saying
-                // that the build plays the shared saves again.
+                let last = self.last_play(build, now);
                 let text = format!(
                     "Delete {title}? It holds {size}, {last}. {label} will play the shared saves \
                      again."
@@ -1277,14 +1245,21 @@ impl Worker {
         }
     }
 
-    pub(super) fn rebuild_saves_page(&mut self) {
+    /// The backups as their rows show them now.
+    pub(super) fn backup_rows(&self) -> Vec<BackupRow> {
         let now = (self.parts.clock)();
-        let rows: Vec<BackupRow> = self
+        let made: Vec<_> = self
             .saves
             .backups
             .iter()
-            .map(|backup| {
-                let mut row = row(backup);
+            .map(|backup| (made_at(backup), backup.date()))
+            .collect();
+        self.saves
+            .backups
+            .iter()
+            .zip(words::told_apart(&made, now))
+            .map(|(backup, ago)| {
+                let mut row = row(backup, ago);
                 let key = format!("backup:{}", row.id);
                 if let Some(running) = &self.saves.work
                     && running.card.as_deref() == Some(key.as_str())
@@ -1299,7 +1274,12 @@ impl Worker {
                 }
                 row
             })
-            .collect();
+            .collect()
+    }
+
+    pub(super) fn rebuild_saves_page(&mut self) {
+        let now = (self.parts.clock)();
+        let rows = self.backup_rows();
         let current_own = self
             .data_folder()
             .and_then(|data| builds::saves_build_id(&self.more, &data))
@@ -1313,21 +1293,15 @@ impl Worker {
         let mut cards: Vec<SetCard> = Vec::new();
         if self.saves.seen {
             let in_play = !self.screen.saves.private;
-            let mut second = if self.saves.shared_progress {
+            let second = if self.saves.shared_progress {
                 crate::ui::saves::size(self.saves.shared_bytes)
             } else {
-                // PLACEHOLDER(copy): a set that holds no saves yet.
-                "No saves yet.".to_owned()
+                NO_SAVES.to_owned()
             };
-            if in_play {
-                // PLACEHOLDER(copy): the set the chosen build plays, on its card.
-                second.push_str("  /  In use");
-            }
             cards.push(SetCard {
                 key: "shared".to_owned(),
                 receipt: "shared".to_owned(),
-                // PLACEHOLDER(copy): the card of the shared save set.
-                title: "Shared saves".to_owned(),
+                title: words::SHARED_SAVES.to_owned(),
                 second,
                 in_play,
                 progress: self.saves.shared_progress,
@@ -1352,18 +1326,14 @@ impl Worker {
                 };
                 let key = format!("own:{build}");
                 let in_play = self.screen.saves.private && current_own == build;
-                let mut second = if set.progress {
+                let second = if set.progress {
                     crate::ui::saves::size(set.bytes)
                 } else {
-                    "No saves yet.".to_owned()
+                    NO_SAVES.to_owned()
                 };
-                if in_play {
-                    second.push_str("  /  In use");
-                }
                 cards.push(SetCard {
                     key: key.clone(),
                     receipt: format!("own:{build}:{}", set.identity),
-                    // PLACEHOLDER(copy): the card of a build's own save set.
                     title: format!("{label} saves"),
                     second,
                     in_play,

@@ -7,8 +7,9 @@ use std::rc::Rc;
 use slint::{ComponentHandle, SharedString};
 
 use super::{AppWindow, Event, Screen, printable, replace, text};
-use crate::markup::{Asking, ModCardView, ModsView, Question};
+use crate::markup::{Asking, ModCardView, ModOrigin, ModsView, Question};
 use crate::ui::screen::{ModAction, Page};
+use crate::ui::words;
 
 pub(super) fn display(window: &AppWindow, screen: &Screen, folder_changed: bool) {
     let view = window.global::<ModsView<'_>>();
@@ -21,17 +22,8 @@ pub(super) fn display(window: &AppWindow, screen: &Screen, folder_changed: bool)
     {
         return;
     }
-    let installed = mods
-        .cards
-        .iter()
-        .filter(|card| card.enabled.is_some())
-        .count();
-    // PLACEHOLDER(copy): installed count, including disabled mods.
-    view.set_count(if mods.unread {
-        SharedString::new()
-    } else {
-        slint::format!("{installed} installed")
-    });
+    // Nobody knows what an unread folder holds: its reason stands there instead.
+    view.set_empty(mods.cards.is_empty() && !(mods.unread && mods.status.is_some()));
     view.set_status(text(mods.status.as_deref()));
     view.set_problem(text(mods.problem.as_deref()));
     view.set_typing(mods.typing.is_some());
@@ -46,6 +38,12 @@ pub(super) fn display(window: &AppWindow, screen: &Screen, folder_changed: bool)
                 key: card.key.as_str().into(),
                 name: printable(&card.name).into(),
                 line: printable(&card.line).into(),
+                origin: match card.source.as_str() {
+                    words::MOD_CURATED => ModOrigin::Curated,
+                    words::MOD_DELISTED => ModOrigin::Delisted,
+                    // Whatever else it is called, nobody checked it.
+                    _ => ModOrigin::Local,
+                },
                 source: printable(&card.source).into(),
                 credits: printable(&card.credits).into(),
                 installed: card.enabled.is_some(),
@@ -70,13 +68,14 @@ pub(super) fn display(window: &AppWindow, screen: &Screen, folder_changed: bool)
         && warning.request == current
         && question.get_asking() == Asking::Nothing
     {
-        // PLACEHOLDER(copy): risk and effect of importing the selected package.
-        let name = printable(&warning.name);
-        let count = warning.count;
-        let files = if count == 1 { "file" } else { "files" };
+        view.set_warning_title(slint::format!("Add {}?", printable(&warning.name)));
+        let copied = match warning.count {
+            1 => "1 file is copied and turned on.".to_owned(),
+            count => format!("{count} files are copied and turned on."),
+        };
         view.set_warning(slint::format!(
-            "Copy and enable {name} ({count} {files})? SixStar doesn't check local mods. \
-             This code runs with the game's access and could damage your files."
+            "SixStar doesn't check local mods. This code runs with the game's access and could \
+             damage your files. {copied}"
         ));
         question.invoke_ask(Asking::ImportMod);
     } else if question.get_asking() == Asking::ImportMod && mods.warning.is_none() {

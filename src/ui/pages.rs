@@ -23,7 +23,7 @@ use crate::ui::screen::{
     Progress, ProtonSwitch, Screen, Section, SettingFile, Source, Spot, Stage, Variable,
 };
 use crate::ui::view::{printable, printable_lines, replace};
-use crate::ui::words;
+use crate::ui::words::{self, BuildAct};
 
 /// Shows the place of `screen` that is in front, and what the places other than Play hold.
 pub(super) fn display(window: &AppWindow, screen: &Screen) {
@@ -150,7 +150,7 @@ fn build_card(
     selectable: bool,
 ) -> BuildCardView {
     let (name, line) = match card.source {
-        BuildSource::Official => (words::OFFICIAL_BUILD, words::OFFICIAL_LINE),
+        BuildSource::Official => (words::OFFICIAL_BUILD, ""),
         BuildSource::Link | BuildSource::Maker | BuildSource::Unlisted => {
             (card.name.as_str(), card.line.as_str())
         }
@@ -160,11 +160,16 @@ fn build_card(
         (BuildSource::Official, None) => String::new(),
         _ => words::build_state(card.version.as_deref(), card.installed),
     };
-    let detail = match &card.offer {
-        Some(offer) if card.installed => words::build_state_with_offer(&state, offer),
-        Some(offer) => words::build_state(Some(&offer.version), false),
-        None => state.clone(),
-    };
+    let newer = card
+        .offer
+        .as_ref()
+        .map(|offer| offer.version.as_str())
+        .filter(|&version| card.version.as_deref() != Some(version));
+    let (note, note_calm) = card
+        .offer
+        .as_ref()
+        .filter(|_| card.installed)
+        .map_or(("", true), words::build_offer_note);
     let installing = matches!(
         card.work,
         Some(BuildWork::Starting | BuildWork::Installing(_) | BuildWork::Removing)
@@ -175,12 +180,15 @@ fn build_card(
     let install = match (card.source, &card.offer, card.installed) {
         (BuildSource::Maker | BuildSource::Link, _, _) if installing => None,
         (BuildSource::Maker | BuildSource::Link, Some(offer), _) if repair => {
-            Some((false, Some(offer.size)))
+            Some((BuildAct::Repair, Some(offer.size)))
         }
-        (BuildSource::Maker | BuildSource::Link, Some(offer), installed) => {
-            Some((installed, Some(offer.size)))
+        (BuildSource::Maker | BuildSource::Link, Some(offer), true) => {
+            Some((BuildAct::Update, Some(offer.size)))
         }
-        (BuildSource::Maker, None, false) => Some((false, None)),
+        (BuildSource::Maker | BuildSource::Link, Some(offer), false) => {
+            Some((BuildAct::Install, Some(offer.size)))
+        }
+        (BuildSource::Maker, None, false) => Some((BuildAct::Install, None)),
         (BuildSource::Maker, None, true)
         | (BuildSource::Link, None, _)
         | (BuildSource::Official | BuildSource::Unlisted, ..) => None,
@@ -203,13 +211,16 @@ fn build_card(
         version: text(card.version.as_deref()),
         checked: card.source == BuildSource::Official,
         state: printable(&state).into(),
-        detail: printable(&detail).into(),
+        newer: text(newer),
+        note: note.into(),
+        note_calm,
+        damaged: repair,
         can_choose: card.can_start() && !installing && selectable,
-        install: install.map_or_else(SharedString::new, |(update, size)| {
-            words::build_install(update, size).into()
+        install: install.map_or_else(SharedString::new, |(act, size)| {
+            words::build_install(act, size).into()
         }),
-        install_name: install.map_or_else(SharedString::new, |(update, _)| {
-            printable(&words::build_install_name(update, name)).into()
+        install_name: install.map_or_else(SharedString::new, |(act, _)| {
+            printable(&words::build_install_name(act, name)).into()
         }),
         ask_first: card.ask_first,
         removable: matches!(
@@ -218,8 +229,10 @@ fn build_card(
         ) && card.installed
             && !installing,
         changeable: changeable && card.work.is_none_or(|work| work == BuildWork::LookingUp),
+        looking: card.work == Some(BuildWork::LookingUp),
         work: card
             .work
+            .filter(|&work| work != BuildWork::LookingUp)
             .map_or_else(SharedString::new, |work| words::build_work(work).into()),
         progress,
         can_cancel: matches!(

@@ -23,6 +23,7 @@ pub(crate) fn page() -> Screen {
                 BackupRow {
                     id: "later".into(),
                     date: "2024-02-29 12:34:56 UTC".into(),
+                    ago: "3 hours ago".into(),
                     bytes: 1_500_000,
                     detail: "After playing Alpine v5".into(),
                     set: "Shared saves".into(),
@@ -33,6 +34,7 @@ pub(crate) fn page() -> Screen {
                 BackupRow {
                     id: "earlier".into(),
                     date: "2024-02-28 11:23:45 UTC".into(),
+                    ago: "1 day ago".into(),
                     bytes: 42,
                     detail: "Before Alpine v4".into(),
                     set: "Alpine saves".into(),
@@ -280,6 +282,7 @@ fn the_answer_to_a_press_on_saves_comes_into_view() {
     let row = |day: u8| BackupRow {
         id: format!("backup {day}"),
         date: format!("2024-02-{day:02} 12:34:56 UTC"),
+        ago: format!("{} days ago", 30 - day),
         bytes: 42,
         detail: "Manual Alpine".into(),
         set: "Shared saves".into(),

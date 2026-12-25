@@ -678,7 +678,7 @@ fn offer_view(offer: &Offer) -> OfferView {
         )
     } else {
         (
-            words::build_install(false, Some(*size)).into(),
+            words::build_install(words::BuildAct::Install, Some(*size)).into(),
             printable(&words::install_name(*what, version)).into(),
         )
     };

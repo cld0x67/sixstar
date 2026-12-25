@@ -342,7 +342,7 @@ fn the_link_looks_up_offers_installs_and_chooses_the_window_start() {
     let card = &offered.builds.cards[0];
     assert_eq!(card.id, BuildRef::Official);
     assert_eq!(card.name, "larp (forge.example/maker)");
-    assert_eq!(card.line, "Not checked against SixStar's signed list.");
+    assert_eq!(card.source, BuildSource::Link);
     assert!(!card.installed);
     assert!(!card.ask_first);
     let card_offer = card.offer.as_ref().expect("the card's offer");

@@ -621,8 +621,8 @@ fn each_press_on_saves_counts_one_answer_and_a_look_at_them_none() {
         .saves
         .request;
     for (answers, action, said) in [
-        (1, SaveAction::Backup, Some("Saves backed up!")),
-        (2, SaveAction::Backup, Some("Saves backed up!")),
+        (1, SaveAction::Backup, Some("Saves backed up.")),
+        (2, SaveAction::Backup, Some("Saves backed up.")),
         (3, SaveAction::Private(true), None),
         (
             4,
@@ -765,7 +765,7 @@ fn a_restore_looks_at_larps_files_again_before_play() {
     run.handle(Event::Saves(page.saves.request, SaveAction::Restore(id)));
     run.until("restored", |screen| {
         screen.saves.state == SaveState::Ready
-            && screen.saves.notice.as_deref() == Some("Saves restored!")
+            && screen.saves.notice.as_deref() == Some("Saves restored.")
     });
     let shown = run.until("the question after the restore", |screen| {
         screen.changes.showing
@@ -1499,7 +1499,6 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
     let shared = page.saves.sets[0].clone();
     assert_eq!(shared.title, "Shared saves");
     assert!(shared.in_play);
-    assert!(shared.second.ends_with("In use"));
     assert!(shared.copy && shared.export && !shared.delete && !shared.use_right);
 
     run.handle(Event::Saves(
@@ -1746,16 +1745,6 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
     let refused = run.until("the wrong archive refused", |screen| {
         screen.saves.set_problem.contains("another game")
     });
-    assert!(
-        refused.saves.set_problem.contains("11111111"),
-        "{}",
-        refused.saves.set_problem
-    );
-    assert!(
-        refused.saves.set_problem.contains("00000000"),
-        "{}",
-        refused.saves.set_problem
-    );
     assert_eq!(refused.saves.sets.len(), count);
 
     run.handle(Event::Saves(
@@ -1766,7 +1755,11 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
     let question = asked.saves.question.clone().expect("the question");
     assert!(question.text.contains("Run A"), "{}", question.text);
     assert!(question.text.contains("Shared saves"), "{}", question.text);
-    assert!(question.text.contains("backup"), "{}", question.text);
+    assert!(
+        question.text.contains("backed up first"),
+        "{}",
+        question.text
+    );
     assert_eq!(question.risky_text, "USE");
     assert_eq!(question.card, run_a.key);
     run.handle(Event::Saves(asked.saves.request, SaveAction::Answer(false)));
@@ -1799,7 +1792,7 @@ fn save_sets_copy_rename_export_import_use_and_delete_over_the_worker() {
         .find(|card| card.title == "Shared saves")
         .cloned()
         .expect("shared");
-    assert_eq!(played.second, format!("{shared_size}  /  In use"));
+    assert_eq!(played.second, shared_size);
     assert!(played.in_play);
     let safety = moved
         .saves
@@ -2013,7 +2006,7 @@ fn deleting_a_builds_own_set_asks_about_its_play_and_refuses_a_changed_tree() {
             .saves
             .sets
             .iter()
-            .any(|card| card.title == "Shared saves" && card.second.ends_with("In use"))
+            .any(|card| card.title == "Shared saves" && card.in_play)
     );
     assert_eq!(fs::read(folder.join("slot")).unwrap(), b"old");
     assert!(deleted.saves.rows.iter().any(|row| row.set == "larp saves"));
@@ -2411,13 +2404,7 @@ fn play_does_not_start_while_a_set_operation_works() {
         screen.saves.state == SaveState::Working
     });
     assert!(matches!(working.stage, Stage::Blocked(_)));
-    assert!(
-        working
-            .saves
-            .sets
-            .iter()
-            .any(|set| set.work == "Copying...")
-    );
+    assert!(working.saves.sets.iter().any(|set| set.work == "Copying…"));
     let later = run.until("the copy refused by the lock", |screen| {
         screen.saves.state != SaveState::Working
     });

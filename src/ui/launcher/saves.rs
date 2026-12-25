@@ -20,8 +20,7 @@ use crate::engine::{builds, find};
 use crate::ui::{BackupRow, Page, SaveAction, SaveState, SavesPage, SetTarget, Stage};
 use sets::{JobExtra, Outcome};
 
-// PLACEHOLDER(copy): progress and recovery messages on Saves and Play.
-pub(super) const BACKED_UP: &str = "Saves backed up!";
+pub(super) const BACKED_UP: &str = words::SAVES_BACKED_UP;
 const BUSY: &str = "A game or save operation is still running.";
 pub(super) const CHECKING: &str = "Checking your saves.";
 const CHANGED: &str = "The saves changed. Choose the backup again.";
@@ -31,7 +30,6 @@ const NOT_SAVED: &str = "Couldn't save this choice. Try again.";
 const RECOVERED: &str = "A save operation was interrupted. Check your saves before playing.";
 
 pub(super) fn problem(error: &Error) -> &'static str {
-    // PLACEHOLDER(copy): distinguish a committed restore from a verified rollback.
     match error.interrupted() {
         Some(Interrupted::Cleanup) => return "Saves restored. Retry to finish cleanup.",
         Some(Interrupted::RolledBack) => {
@@ -39,7 +37,6 @@ pub(super) fn problem(error: &Error) -> &'static str {
         }
         None => {}
     }
-    // PLACEHOLDER(copy): one remedy for each refusal.
     match error {
         Error::Busy => BUSY,
         Error::Changed => CHANGED,
@@ -50,12 +47,10 @@ pub(super) fn problem(error: &Error) -> &'static str {
         Error::Config(_) => "The game's config can't be read to find the saves.",
         Error::NotChosen => "Choose the game folder and exe on Play again.",
         Error::Unsafe => "Remove links and special files from the save folder first.",
-        // PLACEHOLDER(copy): a delete refused because a file in the set cannot be removed now.
         Error::Removal(_) => {
             "Couldn't remove the save files. Close any program using them or check the folder \
              permissions, then try again."
         }
-        // PLACEHOLDER(copy): a delete refused after it began, leaving what is left in its place.
         Error::Left(_) => {
             "Some save files couldn't be removed and stay in the list. Close any program using \
              them, then try again."
@@ -324,8 +319,7 @@ impl Job {
             }
             SaveAction::Restore(_) => {
                 saves.restore(self.backup.as_ref().ok_or(Error::Changed)?)?;
-                // PLACEHOLDER(copy): verified restore.
-                *notice = Some("Saves restored!".into());
+                *notice = Some(words::SAVES_RESTORED.into());
             }
             SaveAction::Refresh => {}
             SaveAction::Copy(target) => {
@@ -741,7 +735,6 @@ impl Worker {
             }
             _ => false,
         };
-        // PLACEHOLDER(copy): a save control pressed before the page is ready.
         if !enabled {
             let blocked = self.saves.blocked.clone();
             self.refuse_saves(blocked.unwrap_or_else(|| "The saves aren't ready yet.".to_owned()));
@@ -989,7 +982,7 @@ impl Worker {
         self.saves.blocked = inventory.missing.then(|| MISSING.to_owned());
         self.screen.saves.progress = inventory.progress;
         self.saves.backups = inventory.backups;
-        self.screen.saves.rows = self.saves.backups.iter().map(row).collect();
+        self.screen.saves.rows = self.backup_rows();
         self.screen.saves.stored = inventory
             .stored
             .iter()
@@ -1015,10 +1008,9 @@ impl Worker {
         if let Some(decision) = inventory.recovery
             && (decision != Recovery::Interrupted || self.saves.notice.is_none())
         {
-            // PLACEHOLDER(copy): what survived an interrupted restore.
             let notice = match decision {
                 Recovery::Interrupted => RECOVERED,
-                Recovery::Restored => "Saves restored! Cleanup finished.",
+                Recovery::Restored => words::SAVES_RESTORED,
                 Recovery::RolledBack => "Restore interrupted. Your previous saves are back.",
             };
             self.saves.notice = Some(notice.into());
@@ -1140,9 +1132,9 @@ impl Worker {
     }
 }
 
-fn row(backup: &Backup) -> BackupRow {
+/// `ago`: how long ago it was made.
+fn row(backup: &Backup, ago: String) -> BackupRow {
     let build = &backup.build;
-    // PLACEHOLDER(copy): what triggered a backup and which set it can restore.
     let kind = match backup.kind {
         Kind::Manual => "Manual",
         Kind::BeforeVersion => "Before",
@@ -1152,12 +1144,13 @@ fn row(backup: &Backup) -> BackupRow {
     BackupRow {
         id: backup.identity(),
         date: backup.date(),
+        ago,
         bytes: backup.bytes,
         detail: format!("{kind} {}", build.label()),
         set: if backup.private {
             format!("{} saves", build.name)
         } else {
-            "Shared saves".into()
+            words::SHARED_SAVES.into()
         },
         work: String::new(),
         problem: String::new(),

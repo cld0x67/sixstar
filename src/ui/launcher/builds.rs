@@ -1250,7 +1250,7 @@ impl Worker {
             Some(build) => BuildCard {
                 id: BuildRef::Official,
                 name: words::larp_card_name(&build.repository),
-                line: words::LINK_BUILD_LINE.to_owned(),
+                line: String::new(),
                 source: BuildSource::Link,
                 version: link_installed.clone(),
                 installed: link_installed.is_some(),
@@ -1342,7 +1342,7 @@ impl Worker {
             cards.push(BuildCard {
                 id: BuildRef::Id(key.clone()),
                 name: words::larp_card_name(&leftover.build.repository),
-                line: words::LINK_BUILD_LINE.to_owned(),
+                line: String::new(),
                 source: BuildSource::Unlisted,
                 version,
                 installed,

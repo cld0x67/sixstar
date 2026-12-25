@@ -1,13 +1,23 @@
+// The Saves page: the progress in use, its backups and the other save sets. Every row carries its
+// acts at its right end as glyphs.
+
 import { Size, Theme } from "theme.slint";
 import {
-    Control, FocusSpot, Heading, Motion, PathEntry, Press, SwitchBox, TextBox, TextButton
+    BoxLeaving, FocusSpot, PathEntry, Press, TextBox
 } from "controls.slint";
+import { Glyph, Glyphs, Spinner } from "glyphs.slint";
+import {
+    GlyphTextButton, IconButton, MarkTile, NameLine, ProblemLine, SectionTitle, TipSpot, WorkLine
+} from "pieces.slint";
 import { Scroller } from "builds.slint";
-import { QuestionBox } from "settings.slint";
+import { Row, Switch } from "rows.slint";
+import { QuestionBox } from "question-box.slint";
 
 export struct BackupView {
     id: string,
+    /// When it was made, to the second, and how long ago that was.
     date: string,
+    ago: string,
     size: string,
     detail: string,
     set: string,
@@ -40,6 +50,8 @@ export global SavesView {
     in property <bool> automatic;
     in property <bool> private-set;
     in property <bool> ready;
+    /// The set in use holds progress that can be backed up now.
+    in property <bool> can-back-up;
     in property <bool> missing;
     in property <bool> retry;
     in property <bool> available;
@@ -47,7 +59,14 @@ export global SavesView {
     in property <bool> can-change;
     in property <string> build;
     in property <string> stored;
+    /// What the person must know of the saves; empty while they are as they should be.
     in property <string> status;
+    /// The status says that something worked.
+    in property <bool> status-good;
+    /// The status says why something waits, and nothing is wrong.
+    in property <bool> status-calm;
+    /// What the page itself is doing, for the spinner in its title; empty while nothing.
+    in property <string> busy;
     /// Counts the answers to what the person pressed, which `status` says.
     in property <int> answers;
     in property <string> total;
@@ -56,21 +75,27 @@ export global SavesView {
     in property <[BackupView]> rows;
     in property <string> rows-signature;
     in property <[SetCardView]> sets;
+    /// The set the chosen build plays, from `sets`; without a receipt while nobody knows it.
+    in property <SetCardView> current;
+    /// `sets` holds one that is not in use.
+    in property <bool> has-others;
     in property <string> sets-work;
     in property <string> sets-problem;
     in property <bool> typing;
     in property <bool> typing-export;
     in property <string> typing-why;
-    /// The question the worker asks, at most one: its text is empty while none.
+    /// The question the worker asks, at most one: its title is empty while none.
     in property <string> question;
+    in property <string> question-text;
     in property <string> question-risky-text;
     in property <string> question-risky-name;
     in property <string> question-card;
-    /// The card a copy or import just opened, and how many times one was asked for.
-    in property <string> card-to-open;
-    in property <int> open-serial;
-    /// The one open card's key, in both lists together.
-    in-out property <string> open-card;
+    /// The act that was pressed last among those that ask, and its card: a card has two of them, and
+    /// only the one that asked takes the keyboard back.
+    in-out property <string> asked-act;
+    in-out property <string> asked-card;
+    /// That card is not listed any more.
+    in property <bool> asked-gone;
     /// The card whose name box is open, and the name it started with.
     in property <string> naming-key;
     in property <string> naming-name;
@@ -99,79 +124,25 @@ export global SavesView {
     callback export-path(string, string);
     callback export-choose(string);
     callback cancel-typing(string);
+
+    /// Presses an act that asks first, on the card `card` with the receipt `receipt`.
+    public function ask(act: string, card: string, receipt: string) {
+        self.asked-act = act;
+        self.asked-card = card;
+        self.card-action(self.request, act, receipt);
+    }
+
+    /// The question that stands is the one `act` of the card `card` asked.
+    public pure function asks(act: string, card: string) -> bool {
+        self.question != "" && self.question-card == card && self.asked-act == act
+    }
 }
 
 component Line inherits Text {
     color: Theme.body;
-    font-size: Size.at(13, 14);
+    font-size: Size.at(12, 13);
     letter-spacing: Theme.dashes(self.text);
-    vertical-alignment: center;
     wrap: word-wrap;
-}
-
-component Toggle inherits Control {
-    in property <bool> on;
-    height: Size.at(32, 36);
-    accessible-role: switch;
-    accessible-checkable: true;
-    accessible-checked: root.on;
-    ring-x: box.x;
-    ring-y: box.y;
-    ring-width: box.width;
-    ring-height: box.height;
-    Text {
-        x: 0;
-        width: box.x - 12 * Size.px;
-        height: parent.height;
-        text: root.name;
-        color: root.enabled ? Theme.white : Theme.body;
-        font-size: Size.at(14, 15);
-        font-weight: 600;
-        letter-spacing: Theme.dashes(self.text);
-        vertical-alignment: center;
-        overflow: elide;
-        accessible-role: none;
-    }
-    box := SwitchBox {
-        x: parent.width - self.width;
-        y: (parent.height - self.height) / 2;
-        on: root.on;
-        hover: root.has-hover;
-        pressed: root.pressed;
-        opacity: root.enabled ? 1 : 0.55;
-    }
-}
-
-/// A small chevron at a card's left end, pointing right and down while the card is open.
-component CardChevron inherits Rectangle {
-    in property <bool> down;
-    in property <bool> lit: true;
-
-    width: 8 * Size.px;
-    height: 14 * Size.px;
-
-    if !root.down: Path {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: 6 * Size.px;
-        height: 11 * Size.px;
-        stroke: root.lit ? Theme.body : Theme.muted;
-        stroke-width: 2 * Size.px;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-        commands: "M 0 0 L 1 1 L 0 2";
-    }
-    if root.down: Path {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: 11 * Size.px;
-        height: 6 * Size.px;
-        stroke: root.lit ? Theme.body : Theme.muted;
-        stroke-width: 2 * Size.px;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-        commands: "M 0 0 L 1 1 L 2 0";
-    }
 }
 
 /// A box to type a card's name in, in place of the name. Escape closes it without renaming.
@@ -185,7 +156,7 @@ component NameBox inherits FocusScope {
     callback edited();
 
     enabled: false;
-    height: Size.at(26, 28);
+    height: 32 * Size.px;
 
     key-pressed(event) => {
         if (event.text == Key.Escape) {
@@ -237,127 +208,110 @@ component NameBox inherits FocusScope {
     }
 }
 
-/// One backup, which opens downwards to its COPY, EXPORT and DELETE. Its RESTORE stays at its
-/// right end and works without opening it.
-component BackupCard inherits Rectangle {
+/// An act whose question gives the keyboard back to it once it is answered, or as soon as the act
+/// can be pressed again.
+component AskingGlyph inherits IconButton {
+    in property <bool> asking;
+    in property <bool> page-shown;
+    private property <bool> wants;
+
+    changed asking => {
+        if (!self.asking && self.page-shown && SavesView.question == "") {
+            if (self.enabled) {
+                self.take-focus();
+            } else {
+                self.wants = true;
+            }
+        }
+    }
+    changed enabled => {
+        if (self.enabled && self.wants) {
+            self.wants = false;
+            if (self.page-shown && SavesView.question == "") {
+                self.take-focus();
+            }
+        }
+    }
+}
+
+/// One backup: when it was made, its size, what made it, and its acts.
+component BackupRow inherits Rectangle {
     in property <BackupView> receipt;
-    in property <bool> latest;
     /// Its page is in front: another question over the page keeps the keyboard out of it.
     in property <bool> page-shown: true;
-
-    private property <string> key: "backup:" + root.receipt.id;
-    private property <bool> open: SavesView.open-card == root.key;
+    private property <string> key: "backup:" + self.receipt.id;
     private property <bool> can: SavesView.can-change;
-    private property <length> header-height: Size.at(50, 60);
-    private property <length> line-height: Size.at(36, 40);
-    private property <length> open-height: root.open ? root.line-height : 0px;
-    private property <length> text-x: Size.at(26, 30);
-    private property <length> inset: Size.at(12, 16);
-    private property <length> gap: 10 * Size.px;
-    private property <length> panel-height: root.header-height + root.open-height;
-    private property <length> problem-height: root.receipt.problem == ""
-        ? 0px : 3 * Size.px + problem-measure.preferred-height;
-    private property <length> done-height: root.receipt.done == ""
-        ? 0px : 3 * Size.px + done-measure.preferred-height;
-    private property <bool> keyed: open-control.has-focus || restore.has-focus
-        || copy.has-focus || export.has-focus || delete.has-focus;
-    private property <bool> hovered: open-control.has-hover || restore.has-hover
-        || copy.has-hover || export.has-hover || delete.has-hover;
+    private property <string> what: self.receipt.set + " from " + self.receipt.date;
+    private property <length> pad: 10 * Size.px;
+    private property <length> band: 34 * Size.px;
 
-    height: root.panel-height + root.problem-height + root.done-height;
+    height: max(2 * self.pad + self.band, body.y + body.height + self.pad);
+    background: Theme.card.with-alpha(62%);
+    border-width: Size.edge;
+    border-color: Theme.white.with-alpha(14%);
+    border-radius: 2 * Size.px;
 
-    animate open-height { duration: Motion.duration; easing: Motion.easing; }
+    body := VerticalLayout {
+        x: 16 * Size.px;
+        y: root.pad + max(0px, (root.band - self.preferred-height) / 2);
+        width: acts.x - self.x - 12 * Size.px;
+        height: self.preferred-height;
+        spacing: 1 * Size.px;
 
-    // The card's own stop, under the panel so the buttons inside it take the pointer first.
-    open-control := Control {
-        x: 0;
-        y: 0;
-        // Up to its RESTORE button, which keeps the pointer and the keyboard for itself.
-        width: restore.x;
-        height: root.header-height;
-        // PLACEHOLDER(copy): what a screen reader calls a backup card, and says of it.
-        name: "Backup " + root.receipt.set + " from " + root.receipt.date;
-        accessible-description: root.receipt.detail;
-        enabled: root.can || root.open;
-        activated => {
-            SavesView.open-card = root.open ? "" : root.key;
+        HorizontalLayout {
+            spacing: 14 * Size.px;
+
+            NameLine {
+                width: self.full-width;
+                text: root.receipt.ago;
+                tip: root.receipt.date;
+                name: root.receipt.ago + ", " + root.receipt.date;
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.receipt.size;
+                color: Theme.body;
+                font-size: Size.at(12, 13);
+                vertical-alignment: center;
+            }
+        }
+
+        if root.receipt.work == "": Line {
+            // Whose saves it holds goes without saying where they are those in use.
+            text: root.receipt.set == SavesView.current.title ? root.receipt.detail
+                : root.receipt.detail + "  /  " + root.receipt.set;
+        }
+
+        if root.receipt.work != "": WorkLine {
+            text: root.receipt.work;
+        }
+
+        if root.receipt.problem != "": ProblemLine {
+            text: root.receipt.problem;
+        }
+
+        if root.receipt.done != "": ProblemLine {
+            text: root.receipt.done;
+            calm: true;
+            glyph: Glyphs.check;
         }
     }
 
-    panel := Rectangle {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.panel-height;
-        background: root.hovered ? Theme.arrow : Theme.card.with-alpha(90%);
-        border-width: Size.edge;
-        border-color: root.hovered ? Theme.pink : Theme.white.with-alpha(20%);
-        border-radius: 2 * Size.px;
+    acts := HorizontalLayout {
+        x: parent.width - self.width - 12 * Size.px;
+        y: root.pad + (root.band - self.height) / 2;
+        width: self.preferred-width;
+        height: 32 * Size.px;
+        spacing: 2 * Size.px;
 
-        if root.latest: Rectangle {
-            x: 0;
-            y: 0;
-            width: 3 * Size.px;
-            height: parent.height;
-            background: Theme.pink;
-        }
-
-        CardChevron {
-            x: Size.at(7, 11);
-            y: (root.header-height - self.height) / 2;
-            down: root.open;
-            lit: root.can;
-        }
-
-        Line {
-            x: root.text-x;
-            y: (root.header-height - self.height) / 2;
-            width: root.date-width;
-            height: Size.at(18, 20);
-            text: root.receipt.date;
-            color: Theme.white;
-            font-size: Size.at(12, 14);
-            font-weight: 600;
-        }
-
-        Line {
-            x: root.size-x;
-            y: (root.header-height - self.height) / 2;
-            width: root.date-width * 0.44;
-            height: Size.at(18, 20);
-            text: root.receipt.size;
-            font-size: Size.at(12, 13);
-        }
-
-        VerticalLayout {
-            x: root.detail-x;
-            y: (root.header-height - self.height) / 2;
-            width: root.detail-width;
-            height: self.preferred-height;
-            spacing: 2 * Size.px;
-            Text {
-                text: root.receipt.work != "" ? root.receipt.work : root.receipt.detail;
-                color: Theme.white;
-                font-size: Size.at(13, 14);
-                letter-spacing: Theme.dashes(self.text);
-                overflow: elide;
-            }
-            Text {
-                text: root.receipt.set;
-                color: Theme.body;
-                font-size: Size.at(12, 13);
-                letter-spacing: Theme.dashes(self.text);
-                overflow: elide;
-            }
-        }
-
-        restore := TextButton {
+        GlyphTextButton {
             property <bool> asking: SavesView.asking && SavesView.chosen.id == root.receipt.id;
-            x: root.width - self.width - Size.at(12, 18);
-            y: (root.header-height - self.height) / 2;
-            // PLACEHOLDER(copy): receipt action and accessible name.
+            glyph: Glyphs.restore;
             text: "RESTORE";
-            name: "Restore " + root.receipt.set + " from " + root.receipt.date;
+            name: "Restore " + root.what;
+            // The keyboard reaches the exact time here.
+            tip: root.receipt.date;
             enabled: SavesView.ready || SavesView.missing;
             activated => {
                 SavesView.chosen = root.receipt;
@@ -374,349 +328,182 @@ component BackupCard inherits Rectangle {
             }
         }
 
-        // The second line: its buttons in order, then hidden while the card is closed.
-        second := Rectangle {
-            visible: root.open-height > 0px;
-            clip: true;
-            x: 0;
-            y: root.header-height;
-            width: parent.width;
-            height: root.open-height;
+        Rectangle {
+            width: 6 * Size.px;
+        }
 
-            HorizontalLayout {
-                x: root.text-x;
-                y: (root.line-height - self.height) / 2;
-                width: root.width - root.text-x - root.inset;
-                height: Size.at(24, 24);
-                spacing: 14 * Size.px;
-
-                copy := TextButton {
-                    // PLACEHOLDER(copy): a backup card's second-line actions and their names.
-                    text: "COPY";
-                    name: "Copy " + root.receipt.set + " from " + root.receipt.date;
-                    enabled: root.can;
-                    activated => { SavesView.card-action(SavesView.request,"copy", root.key); }
-                }
-                export := TextButton {
-                    text: "EXPORT";
-                    name: "Export " + root.receipt.set + " from " + root.receipt.date;
-                    enabled: root.can;
-                    activated => { SavesView.card-action(SavesView.request,"export", root.key); }
-                }
-                delete := TextButton {
-                    property <bool> asking: SavesView.question != ""
-                        && SavesView.question-card == root.key;
-                    property <bool> wants: false;
-                    text: "DELETE";
-                    name: "Delete " + root.receipt.set + " from " + root.receipt.date;
-                    enabled: root.can;
-                    activated => { SavesView.card-action(SavesView.request, "delete", root.key); }
-                    changed asking => {
-                        if (!self.asking && root.page-shown && SavesView.question == "") {
-                            if (self.enabled) {
-                                self.take-focus();
-                            } else {
-                                self.wants = true;
-                            }
-                        }
-                    }
-                    changed enabled => {
-                        if (self.enabled && self.wants) {
-                            self.wants = false;
-                            if (root.page-shown && SavesView.question == "") {
-                                self.take-focus();
-                            }
-                        }
-                    }
-                }
+        IconButton {
+            glyph: Glyphs.copy;
+            name: "Copy " + root.what;
+            tip: "Copy to save sets";
+            enabled: root.can;
+            activated => {
+                SavesView.card-action(SavesView.request, "copy", root.key);
             }
         }
-    }
 
-    if root.receipt.problem != "": Line {
-        x: root.text-x;
-        y: root.panel-height + 3 * Size.px;
-        width: root.width - root.text-x - root.inset;
-        height: self.preferred-height;
-        text: root.receipt.problem;
-        color: Theme.error;
-        font-size: Size.at(12, 13);
-    }
-    if root.receipt.done != "": Line {
-        x: root.text-x;
-        y: root.panel-height + root.problem-height + 3 * Size.px;
-        width: root.width - root.text-x - root.inset;
-        height: self.preferred-height;
-        text: root.receipt.done;
-        font-size: Size.at(12, 13);
-    }
+        IconButton {
+            glyph: Glyphs.export;
+            name: "Export " + root.what;
+            tip: "Export";
+            enabled: root.can;
+            activated => {
+                SavesView.card-action(SavesView.request, "export", root.key);
+            }
+        }
 
-    // The date column's width, the size's place and the detail column's room, at this card's width.
-    private property <length> date-width: (root.width - root.text-x) * 0.29;
-    private property <length> size-x: root.text-x + root.date-width + 8 * Size.px;
-    private property <length> detail-x: root.size-x + root.date-width * 0.44 + 10 * Size.px;
-    private property <length> detail-width: max(0px,
-        restore.x - root.detail-x - root.gap);
+        // What cannot be taken back stands apart.
+        Rectangle {
+            width: 12 * Size.px;
+        }
 
-    problem-measure := Text {
-        visible: false;
-        x: 0;
-        y: 0;
-        width: root.width - root.text-x - root.inset;
-        text: root.receipt.problem;
-        font-size: Size.at(12, 13);
-        line-height-factor: 17 / 15.6;
-        letter-spacing: Theme.dashes(self.text);
-        wrap: word-wrap;
-    }
-    done-measure := Text {
-        visible: false;
-        x: 0;
-        y: 0;
-        width: root.width - root.text-x - root.inset;
-        text: root.receipt.done;
-        font-size: Size.at(12, 13);
-        line-height-factor: 17 / 15.6;
-        letter-spacing: Theme.dashes(self.text);
-        wrap: word-wrap;
-    }
-
-    // Focus falling off the second line as the card closes goes back to the card itself.
-    changed open => {
-        if (!root.open && root.page-shown
-            && (copy.has-focus || export.has-focus || delete.has-focus || restore.has-focus)) {
-            open-control.take-focus();
+        AskingGlyph {
+            asking: SavesView.asks("delete", root.key);
+            page-shown: root.page-shown;
+            glyph: Glyphs.remove;
+            name: "Delete " + root.what;
+            tip: "Delete";
+            enabled: root.can;
+            activated => {
+                SavesView.ask("delete", root.key, root.key);
+            }
         }
     }
 }
 
-/// One set of the SAVE SETS list: the shared set, a build's own set or a named set. It opens
-/// downwards to its actions; a named set's USE stays at its right end.
+/// One save set: the shared one, a build's own or a named one. Its children stand before its
+/// glyphs.
 component SetCard inherits Rectangle {
     in property <SetCardView> card;
     /// Its page is in front: another question over the page keeps the keyboard out of it.
     in property <bool> page-shown: true;
-
-    private property <bool> open: SavesView.open-card == root.card.key;
-    private property <bool> narrow: Size.small > 0.5;
+    /// The set the chosen build plays: its mark is lit.
+    in property <bool> in-use;
     private property <bool> can: SavesView.can-change;
-    // Its click area: beside its own controls, which keep the pointer for themselves.
-    private property <length> open-width: root.naming
-        ? root.text-x
-        : root.card.use_right ? use-button.x : root.width;
-    private property <length> text-x: Size.at(26, 30);
-    private property <length> inset: Size.at(12, 16);
-    private property <length> gap: 10 * Size.px;
-    private property <length> header-min: Size.at(50, 60);
-    private property <length> line-height: Size.at(36, 40);
-    private property <length> pad-y: Size.at(4, 8);
-    private property <length> name-box-height: Size.at(26, 28);
-    private property <length> title-size: Size.at(13, 15);
-    private property <length> second-size: Size.at(11, 12);
-    private property <length> open-height: root.open ? root.line-height : 0px;
-    private property <bool> naming: root.card.naming != 0;
-    private property <bool> renaming: root.card.naming == 2;
-    private property <bool> keyed: open-control.has-focus || use-button.has-focus
-        || copy.has-focus || rename.has-focus || export.has-focus || delete.has-focus
-        || save-button.has-focus || cancel-button.has-focus;
-    private property <bool> hovered: open-control.has-hover || use-button.has-hover
-        || copy.has-hover || rename.has-hover || export.has-hover || delete.has-hover
-        || save-button.has-hover || cancel-button.has-hover;
+    private property <bool> naming: self.card.naming != 0;
+    /// The name box closed: the keyboard goes to the act that opens it again.
+    private property <bool> returning;
+    private property <length> pad: 12 * Size.px;
+    private property <length> band: 36 * Size.px;
 
-    // The space left of the right end button, for the name and the second text.
-    private property <length> text-room: max(0px,
-        root.width - root.text-x - root.inset
-        - (root.card.use_right ? use-button.width + root.gap : 0px));
-    private property <length> second-width: root.narrow
-        ? root.text-room
-        : min(second-natural.preferred-width, root.text-room * 0.5);
-    private property <length> title-width: root.narrow
-        ? root.text-room
-        : max(0px, root.text-room - root.second-width - root.gap);
-    private property <bool> name-too-long: title-line.preferred-width > root.title-width + 0.5px;
-    // The whole name while the card has the keyboard or the pointer, over the cards below.
-    private property <bool> whole: !root.naming && root.name-too-long
-        && (root.keyed || root.hovered);
-    private property <length> title-height: root.naming
-        ? root.name-box-height
-        : root.whole ? title-wrap.preferred-height : title-line.preferred-height;
-    private property <length> second-height: second-measure.preferred-height;
-    private property <length> content-height: root.narrow
-        ? root.title-height + 2 * Size.px + root.second-height
-        : max(root.title-height, root.second-height);
-    private property <length> header-height: max(root.header-min,
-        root.content-height + 2 * root.pad-y);
-    private property <length> rename-height: root.naming && root.card.rename_problem != ""
-        ? 4 * Size.px + rename-measure.preferred-height : 0px;
-    private property <length> panel-height:
-        root.header-height + root.rename-height + root.open-height;
-    private property <length> problem-height: root.card.problem == ""
-        ? 0px : 3 * Size.px + problem-measure.preferred-height;
-    private property <length> done-height: root.card.done == ""
-        ? 0px : 3 * Size.px + done-measure.preferred-height;
-    // The name box shrinks by the two buttons of a rename.
-    private property <length> name-width: max(60 * Size.px,
-        root.title-width
-        - (root.renaming ? save-button.width + cancel-button.width + 2 * root.gap : 0px));
-    private property <length> title-y: root.narrow
-        ? (root.header-height - root.content-height) / 2
-        : (root.header-height - root.title-height) / 2;
-    private property <length> second-y: root.narrow
-        ? root.title-y + root.title-height + 2 * Size.px
-        : (root.header-height - root.second-height) / 2;
-    private property <length> second-x: root.narrow
-        ? root.text-x : root.text-x + root.title-width + root.gap;
+    height: max(2 * self.pad + self.band, body.y + body.height + self.pad);
+    background: Theme.card.with-alpha(self.in-use ? 86% : 62%);
+    border-width: Size.edge;
+    border-color: self.in-use ? Theme.pink.with-alpha(70%) : Theme.white.with-alpha(14%);
+    border-radius: 2 * Size.px;
 
-    height: root.panel-height + root.problem-height + root.done-height;
-
-    animate open-height { duration: Motion.duration; easing: Motion.easing; }
-
-    // The card's own stop, under the panel so its buttons take the pointer first.
-    open-control := Control {
-        x: 0;
-        y: 0;
-        width: root.open-width;
-        height: root.header-height;
-        // PLACEHOLDER(copy): what a screen reader calls a set card, and says of it.
-        name: root.card.title;
-        accessible-description: root.card.second;
-        enabled: root.can || root.open;
-        activated => {
-            SavesView.open-card = root.open ? "" : root.card.key;
+    changed naming => {
+        if (!self.naming && self.card.title != "" && self.page-shown && !SavesView.asking
+            && SavesView.question == "") {
+            self.returning = true;
         }
     }
 
-    panel := Rectangle {
+    if root.in-use: Rectangle {
         x: 0;
-        y: 0;
-        width: root.width;
-        height: root.panel-height;
-        background: root.hovered ? Theme.arrow : Theme.card.with-alpha(90%);
-        border-width: Size.edge;
-        border-color: root.hovered ? Theme.pink : Theme.white.with-alpha(20%);
-        border-radius: 2 * Size.px;
+        width: 3 * Size.px;
+        background: Theme.pink;
+    }
 
-        if root.card.in_play: Rectangle {
-            x: 0;
-            y: 0;
-            width: 3 * Size.px;
-            height: parent.height;
-            background: Theme.pink;
-        }
+    MarkTile {
+        x: root.pad;
+        y: root.pad;
+        lit: root.in-use;
+        glyph: Glyphs.saves;
+        absent: !root.card.progress;
+    }
 
-        CardChevron {
-            x: Size.at(7, 11);
-            y: (root.header-height - self.height) / 2;
-            down: root.open;
-            lit: root.can;
-        }
+    body := VerticalLayout {
+        x: root.pad + root.band + 14 * Size.px;
+        y: root.pad + max(0px, (root.band - self.preferred-height) / 2);
+        width: acts.x - self.x - 12 * Size.px;
+        height: self.preferred-height;
+        spacing: 1 * Size.px;
 
-        // The name, cut at its end while the card is not read.
-        if !root.naming && !root.whole: Text {
-            x: root.text-x;
-            y: root.title-y;
-            width: root.title-width;
-            height: root.title-height;
+        if !root.naming: NameLine {
             text: root.card.title;
-            color: root.can ? Theme.white : Theme.body;
-            font-size: root.title-size;
-            font-weight: 600;
-            line-height-factor: 18 / 15;
-            letter-spacing: Theme.dashes(self.text);
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-role: none;
-        }
-        if !root.naming && root.whole: Text {
-            x: root.text-x;
-            y: root.title-y;
-            width: root.title-width;
-            height: root.title-height;
-            text: root.card.title;
-            color: Theme.white;
-            font-size: root.title-size;
-            font-weight: 600;
-            line-height-factor: 18 / 15;
-            letter-spacing: Theme.dashes(self.text);
-            wrap: word-wrap;
-            overflow: clip;
-            accessible-role: none;
+            name: root.in-use ? self.text + ", in use" : self.text;
         }
 
         if root.naming: NameBox {
-            x: root.text-x;
-            y: root.title-y;
-            width: root.name-width;
-            // PLACEHOLDER(copy): what a screen reader calls a set's name box.
             name: "Set name";
             mode: root.card.naming;
             enabled: root.can;
             accepted => {
-                SavesView.card-rename(SavesView.request,root.card.receipt, SavesView.naming-draft);
+                SavesView.card-rename(SavesView.request, root.card.receipt, SavesView.naming-draft);
             }
             cancelled => {
-                SavesView.card-cancel(SavesView.request,root.card.receipt);
+                SavesView.card-cancel(SavesView.request, root.card.receipt);
             }
             edited => {
-                if (root.card.rename_problem != "") {
-                    SavesView.card-edited(SavesView.request,root.card.receipt);
+                if (root.card.rename-problem != "") {
+                    SavesView.card-edited(SavesView.request, root.card.receipt);
                 }
             }
         }
-        save-button := TextButton {
-            visible: root.renaming;
-            x: root.text-x + root.name-width + root.gap;
-            y: root.title-y + (root.name-box-height - self.height) / 2;
-            // PLACEHOLDER(copy): the rename form's two buttons and their names.
-            text: "SAVE";
+
+        if root.card.rename-problem != "": ProblemLine {
+            text: root.card.rename-problem;
+        }
+
+        if root.card.work == "" && root.card.second != "" && !root.naming: Line {
+            text: root.card.second;
+        }
+
+        if root.card.work != "": WorkLine {
+            text: root.card.work;
+        }
+
+        if root.card.problem != "": ProblemLine {
+            text: root.card.problem;
+        }
+
+        if root.card.done != "": ProblemLine {
+            text: root.card.done;
+            calm: true;
+            glyph: Glyphs.check;
+        }
+    }
+
+    acts := HorizontalLayout {
+        x: parent.width - self.width - root.pad;
+        y: root.pad + (root.band - self.height) / 2;
+        width: self.preferred-width;
+        height: 32 * Size.px;
+        spacing: 2 * Size.px;
+
+        @children
+
+        if root.naming: IconButton {
+            glyph: Glyphs.check;
             name: "Save set name";
+            tip: "Save";
             enabled: root.can;
             activated => {
-                SavesView.card-rename(SavesView.request,root.card.receipt, SavesView.naming-draft);
+                SavesView.card-rename(SavesView.request, root.card.receipt, SavesView.naming-draft);
             }
         }
-        cancel-button := TextButton {
-            visible: root.renaming;
-            x: save-button.x + save-button.width + root.gap;
-            y: save-button.y;
-            // PLACEHOLDER(copy): the rename form's cancel button.
-            text: "CANCEL";
+
+        if root.naming: IconButton {
+            glyph: Glyphs.close;
             name: "Cancel rename";
+            tip: "Cancel";
             enabled: root.can;
             activated => {
-                SavesView.card-cancel(SavesView.request,root.card.receipt);
+                SavesView.card-cancel(SavesView.request, root.card.receipt);
             }
         }
 
-        // The second text: its size and the set's state, or what the card is doing now.
-        Text {
-            x: root.second-x;
-            y: root.second-y;
-            width: root.second-width;
-            height: root.second-height;
-            text: root.card.work != "" ? root.card.work : root.card.second;
-            color: root.card.work != "" ? Theme.white : Theme.body;
-            font-size: root.second-size;
-            line-height-factor: 16 / 13;
-            letter-spacing: Theme.dashes(self.text);
-            vertical-alignment: root.narrow ? top : center;
-            wrap: word-wrap;
-            overflow: clip;
-            accessible-role: none;
-        }
-
-        use-button := TextButton {
-            visible: root.card.use_right;
-            property <bool> asking: SavesView.question != ""
-                && SavesView.question-card == root.card.key;
-            property <bool> wants: false;
-            x: root.width - self.width - root.inset;
-            y: (root.header-height - self.height) / 2;
-            // PLACEHOLDER(copy): the action that moves a named set into play, and its name.
+        if root.card.use-right && !root.naming: GlyphTextButton {
+            property <bool> asking: SavesView.asks("use", root.card.key);
+            property <bool> wants;
+            glyph: Glyphs.play;
             text: "USE";
             name: "Use " + root.card.title;
             enabled: root.can && root.card.progress;
-            activated => { SavesView.card-action(SavesView.request, "use", root.card.receipt); }
+            activated => {
+                SavesView.ask("use", root.card.key, root.card.receipt);
+            }
             changed asking => {
                 if (!self.asking && root.page-shown && root.card.title != ""
                     && SavesView.question == "") {
@@ -737,249 +524,123 @@ component SetCard inherits Rectangle {
             }
         }
 
-        // Under the name box: why the name was refused.
-        if root.rename-height > 0px: Line {
-            x: root.text-x;
-            y: root.header-height + 4 * Size.px;
-            width: root.width - root.text-x - root.inset;
-            height: rename-measure.preferred-height;
-            text: root.card.rename_problem;
-            color: Theme.error;
-            font-size: Size.at(12, 13);
+        if (root.card.use-right || root.in-use) && !root.naming: Rectangle {
+            width: 6 * Size.px;
         }
 
-        // The second line: its buttons left to right, under the header.
-        second := Rectangle {
-            visible: root.open-height > 0px;
-            clip: true;
-            x: 0;
-            y: root.header-height + root.rename-height;
-            width: parent.width;
-            height: root.open-height;
+        if root.card.copy && !root.naming: IconButton {
+            glyph: Glyphs.copy;
+            name: "Copy " + root.card.title;
+            tip: "Copy";
+            enabled: root.can && root.card.progress;
+            activated => {
+                SavesView.card-action(SavesView.request, "copy", root.card.receipt);
+            }
+        }
 
-            HorizontalLayout {
-                x: root.text-x;
-                y: (root.line-height - self.height) / 2;
-                width: root.width - root.text-x - root.inset;
-                height: Size.at(24, 24);
-                spacing: 14 * Size.px;
+        if root.card.rename && !root.naming: IconButton {
+            glyph: Glyphs.edit;
+            name: "Rename " + root.card.title;
+            tip: "Rename";
+            enabled: root.can;
+            wanted: root.returning && root.can;
+            came => {
+                root.returning = false;
+            }
+            activated => {
+                SavesView.card-action(SavesView.request, "rename", root.card.receipt);
+            }
+        }
 
-                copy := TextButton {
-                    visible: root.card.copy;
-                    // PLACEHOLDER(copy): a set card's second-line actions and their names.
-                    text: "COPY";
-                    name: "Copy " + root.card.title;
-                    enabled: root.can && root.card.progress;
-                    activated => { SavesView.card-action(SavesView.request,"copy", root.card.receipt); }
-                }
-                rename := TextButton {
-                    visible: root.card.rename;
-                    text: "RENAME";
-                    name: "Rename " + root.card.title;
-                    enabled: root.can;
-                    activated => { SavesView.card-action(SavesView.request,"rename", root.card.receipt); }
-                }
-                export := TextButton {
-                    visible: root.card.export;
-                    text: "EXPORT";
-                    name: "Export " + root.card.title;
-                    enabled: root.can && root.card.progress;
-                    activated => { SavesView.card-action(SavesView.request,"export", root.card.receipt); }
-                }
-                delete := TextButton {
-                    visible: root.card.delete;
-                    property <bool> asking: SavesView.question != ""
-                        && SavesView.question-card == root.card.key;
-                    property <bool> wants: false;
-                    text: "DELETE";
-                    name: "Delete " + root.card.title;
-                    enabled: root.can;
-                    activated => { SavesView.card-action(SavesView.request, "delete", root.card.receipt); }
-                    changed asking => {
-                        if (!self.asking && root.page-shown && SavesView.question == "") {
-                            if (self.enabled) {
-                                self.take-focus();
-                            } else {
-                                self.wants = true;
-                            }
-                        }
-                    }
-                    changed enabled => {
-                        if (self.enabled && self.wants) {
-                            self.wants = false;
-                            if (root.page-shown && SavesView.question == "") {
-                                self.take-focus();
-                            }
-                        }
-                    }
-                }
+        if root.card.export && !root.naming: IconButton {
+            glyph: Glyphs.export;
+            name: "Export " + root.card.title;
+            tip: "Export";
+            enabled: root.can && root.card.progress;
+            activated => {
+                SavesView.card-action(SavesView.request, "export", root.card.receipt);
+            }
+        }
+
+        if root.card.delete && !root.naming: Rectangle {
+            width: 12 * Size.px;
+        }
+
+        if root.card.delete && !root.naming: AskingGlyph {
+            asking: SavesView.asks("delete", root.card.key);
+            page-shown: root.page-shown;
+            glyph: Glyphs.remove;
+            name: "Delete " + root.card.title;
+            tip: "Delete";
+            enabled: root.can;
+            activated => {
+                SavesView.ask("delete", root.card.key, root.card.receipt);
             }
         }
     }
+}
 
-    if root.card.problem != "": Line {
-        x: root.text-x;
-        y: root.panel-height + 3 * Size.px;
-        width: root.width - root.text-x - root.inset;
-        height: self.preferred-height;
-        text: root.card.problem;
-        color: Theme.error;
-        font-size: Size.at(12, 13);
-    }
-    if root.card.done != "": Line {
-        x: root.text-x;
-        y: root.panel-height + root.problem-height + 3 * Size.px;
-        width: root.width - root.text-x - root.inset;
-        height: self.preferred-height;
-        text: root.card.done;
-        font-size: Size.at(12, 13);
-    }
+/// A list's place while it holds nothing.
+component NothingYet inherits Rectangle {
+    in property <string> glyph;
+    in property <string> text;
 
-    // The whole name in a box over the cards below, while the card has the keyboard or the
-    // pointer. It takes no pointer itself, so the pointer stays on the card it explains.
-    if root.whole: Rectangle {
-        x: root.text-x - 8 * Size.px;
-        y: root.panel-height + 4 * Size.px;
-        width: root.width - root.text-x - root.inset + 8 * Size.px;
-        height: whole-measure.preferred-height + 16 * Size.px;
-        background: Theme.arrow;
-        border-width: root.keyed ? 2 * Size.px : Size.edge;
-        border-color: root.keyed ? Theme.white : Theme.white.with-alpha(30%);
-        border-radius: 2 * Size.px;
+    height: Size.at(44, 52);
+    background: Theme.card.with-alpha(40%);
+    border-width: Size.edge;
+    border-color: Theme.white.with-alpha(14%);
+    border-radius: 2 * Size.px;
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 10 * Size.px;
+
+        Rectangle {
+            width: 18 * Size.px;
+
+            Glyph {
+                size: 18 * Size.px;
+                path: root.glyph;
+                tint: Theme.body;
+            }
+        }
 
         Text {
-            x: 8 * Size.px;
-            y: 8 * Size.px;
-            width: parent.width - 16 * Size.px;
-            height: self.preferred-height;
-            text: root.card.title;
-            color: Theme.white;
-            font-size: root.title-size;
-            font-weight: 600;
-            line-height-factor: 18 / 15;
-            letter-spacing: Theme.dashes(self.text);
-            wrap: word-wrap;
-            accessible-role: none;
-        }
-    }
-
-    // Measured, never drawn.
-    title-line := Text {
-        visible: false;
-        x: 0;
-        y: 0;
-        text: root.card.title;
-        font-size: root.title-size;
-        font-weight: 600;
-        line-height-factor: 18 / 15;
-        letter-spacing: Theme.dashes(self.text);
-    }
-    title-wrap := Text {
-        visible: false;
-        x: 0;
-        y: 0;
-        width: root.title-width;
-        text: root.card.title;
-        font-size: root.title-size;
-        font-weight: 600;
-        line-height-factor: 18 / 15;
-        letter-spacing: Theme.dashes(self.text);
-        wrap: word-wrap;
-    }
-    second-natural := Text {
-        visible: false;
-        x: 0;
-        y: 0;
-        text: root.card.work != "" ? root.card.work : root.card.second;
-        font-size: root.second-size;
-        line-height-factor: 16 / 13;
-        letter-spacing: Theme.dashes(self.text);
-    }
-    second-measure := Text {
-        visible: false;
-        x: 0;
-        y: 0;
-        width: root.second-width;
-        text: root.card.work != "" ? root.card.work : root.card.second;
-        font-size: root.second-size;
-        line-height-factor: 16 / 13;
-        letter-spacing: Theme.dashes(self.text);
-        wrap: word-wrap;
-    }
-    rename-measure := Text {
-        visible: false;
-        x: 0;
-        y: 0;
-        width: root.width - root.text-x - root.inset;
-        text: root.card.rename_problem;
-        font-size: Size.at(12, 13);
-        line-height-factor: 17 / 15.6;
-        letter-spacing: Theme.dashes(self.text);
-        wrap: word-wrap;
-    }
-    problem-measure := Text {
-        visible: false;
-        x: 0;
-        y: 0;
-        width: root.width - root.text-x - root.inset;
-        text: root.card.problem;
-        font-size: Size.at(12, 13);
-        line-height-factor: 17 / 15.6;
-        letter-spacing: Theme.dashes(self.text);
-        wrap: word-wrap;
-    }
-    done-measure := Text {
-        visible: false;
-        x: 0;
-        y: 0;
-        width: root.width - root.text-x - root.inset;
-        text: root.card.done;
-        font-size: Size.at(12, 13);
-        line-height-factor: 17 / 15.6;
-        letter-spacing: Theme.dashes(self.text);
-        wrap: word-wrap;
-    }
-    whole-measure := Text {
-        visible: false;
-        x: 0;
-        y: 0;
-        width: root.width - root.text-x - root.inset;
-        text: root.card.title;
-        font-size: root.title-size;
-        font-weight: 600;
-        line-height-factor: 18 / 15;
-        letter-spacing: Theme.dashes(self.text);
-        wrap: word-wrap;
-    }
-
-    // Focus falling off a closing card or a finished name box goes to the card itself.
-    changed open => {
-        if (!root.open && root.page-shown
-            && (use-button.has-focus || copy.has-focus || rename.has-focus
-                || export.has-focus || delete.has-focus || save-button.has-focus
-                || cancel-button.has-focus)) {
-            open-control.take-focus();
-        }
-    }
-    changed naming => {
-        if (!root.naming && root.open && root.card.title != ""
-            && root.page-shown && !SavesView.asking && SavesView.question == "") {
-            open-control.take-focus();
+            text: root.text;
+            color: Theme.body;
+            font-size: Size.at(13, 14);
+            vertical-alignment: center;
         }
     }
 }
 
 export component SavesPage inherits Rectangle {
-    property <int> serial: SavesView.open-serial;
-    changed serial => {
-        if (SavesView.card-to-open != "") {
-            SavesView.open-card = SavesView.card-to-open;
-        }
-    }
+    private property <length> gap: Size.at(6, 8);
+    private property <bool> quiet: !SavesView.asking && SavesView.question == "";
+
+    /// The controls the keyboard had come to when the last question closed.
+    private property <int> arrivals-then;
+    private property <bool> asked-gone: SavesView.asked-gone;
+
     changed visible => {
         if (!self.visible) {
             SavesView.asking = false;
-            SavesView.open-card = "";
+            SavesView.asked-card = "";
+        }
+    }
+    changed quiet => {
+        if (self.quiet) {
+            self.arrivals-then = BoxLeaving.arrivals;
+        }
+    }
+    // The card that asked went with its answer, and the keyboard with it: it goes to the title of
+    // its list, unless the person took it elsewhere meanwhile.
+    changed asked-gone => {
+        if (self.asked-gone) {
+            SavesView.asked-card = "";
+            if (self.visible && self.quiet && self.arrivals-then == BoxLeaving.arrivals) {
+                import.take-focus();
+            }
         }
     }
     // An answer to what the person pressed stands over the list, which can be scrolled past it.
@@ -988,218 +649,295 @@ export component SavesPage inherits Rectangle {
         list.reveal(status.absolute-position.y, status.height);
     }
 
-    FocusScope {
+    // In the title's row, where the other pages have their act.
+    if SavesView.busy != "": Spinner {
+        x: parent.width - self.width - 8 * Size.px;
+        y: -27 * Size.px;
+        name: SavesView.busy;
+    }
+
+    list := Scroller {
         x: 0;
         y: 0;
-        width: root.width;
-        height: root.height;
-        enabled: false;
-        key-pressed(event) => {
-            if (event.text == Key.Escape && SavesView.open-card != ""
-                && SavesView.question == "" && !SavesView.asking) {
-                Press.by-pointer = false;
-                SavesView.open-card = "";
-                return accept;
-            }
-            reject
-        }
+        width: parent.width;
+        height: parent.height;
+        visible: root.quiet;
+        active: root.visible && root.quiet;
+        ring-room: 6 * Size.px;
+        content-height: body.preferred-height;
 
-        list := Scroller {
+        body := VerticalLayout {
             x: 0;
             y: 0;
-            width: parent.width;
-            height: parent.height;
-            visible: !SavesView.asking && SavesView.question == "";
-            active: root.visible && !SavesView.asking && SavesView.question == "";
-            ring-room: 6 * Size.px;
-            content-height: body.preferred-height;
-            body := VerticalLayout {
-                x: 0;
-                y: 0;
-                width: root.width;
-                height: self.preferred-height;
-                padding-top: Size.at(8, 14);
-                padding-bottom: 8 * Size.px;
-                spacing: Size.at(6, 8);
-                HorizontalLayout {
-                    spacing: 16 * Size.px;
-                    status := Line {
-                        text: SavesView.status;
-                        horizontal-stretch: 1;
-                        color: SavesView.retry || SavesView.missing ? Theme.error : Theme.body;
-                        accessible-live-region: AccessibleLiveness.polite;
-                    }
-                    TextButton {
-                        property <bool> asking: SavesView.asking;
-                        changed asking => {
-                            if (!self.asking && root.visible && !(SavesView.listed && (SavesView.ready || SavesView.missing))) {
-                                if (self.enabled) {
-                                    self.take-focus();
-                                } else if (automatic.enabled) {
-                                    automatic.take-focus();
-                                }
-                            }
-                        }
-                        // PLACEHOLDER(copy): try again after a read failure, or make a manual backup.
-                        text: SavesView.retry ? "TRY AGAIN" : "BACK UP NOW";
-                        name: SavesView.retry ? "Try again" : "Back up now";
-                        enabled: SavesView.retry || SavesView.ready;
-                        activated => {
-                            if (SavesView.retry) { SavesView.refresh(SavesView.request); }
-                            else { SavesView.backup(SavesView.request); }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 18 * Size.px;
-                    automatic := Toggle {
-                        width: Size.at(230, 254);
-                        // PLACEHOLDER(copy): automatic backup preference.
-                        name: "Back up after each game";
-                        on: SavesView.automatic;
-                        enabled: SavesView.available;
-                        activated => { SavesView.change-automatic(SavesView.request, !self.on); }
-                    }
-                    Line {
-                        horizontal-stretch: 1;
-                        text: SavesView.total;
-                        font-size: Size.at(12, 13);
-                    }
-                }
-                for row[index] in SavesView.rows: BackupCard {
-                    receipt: row;
-                    latest: index == 0;
-                    page-shown: root.visible;
-                }
-                if SavesView.rows.length == 0 && SavesView.ready: Rectangle {
-                    height: Size.at(50, 60);
-                    background: Theme.card.with-alpha(85%);
-                    border-width: Size.edge;
-                    border-color: Theme.white.with-alpha(20%);
-                    Line {
-                        x: 16 * Size.px;
-                        width: parent.width - 2 * self.x;
-                        text: SavesView.no-backups;
-                    }
-                }
-                Line {
-                    // PLACEHOLDER(copy): safety copy.
-                    text: "Restoring a backup keeps a copy of your current saves first.";
-                    font-size: Size.at(12, 13);
-                }
-                // The heading of the save sets, with the ways to import at its right end.
-                HorizontalLayout {
-                    spacing: 14 * Size.px;
-                    Heading {
-                        horizontal-stretch: 1;
-                        // PLACEHOLDER(copy): save sets.
-                        text: "SAVE SETS";
-                    }
-                    TextButton {
-                        // PLACEHOLDER(copy): picks a folder to import a save set from.
-                        text: "FOLDER";
-                        name: "Import a folder";
-                        enabled: SavesView.can-change;
-                        activated => { SavesView.import-folder(SavesView.request); }
-                    }
-                    TextButton {
-                        // PLACEHOLDER(copy): imports a save set archive.
-                        text: "IMPORT";
-                        name: "Import";
-                        enabled: SavesView.can-change;
-                        activated => { SavesView.import-file(SavesView.request); }
-                    }
-                }
-                if SavesView.sets-work != "": Line {
-                    text: SavesView.sets-work;
-                    color: Theme.white;
-                    accessible-live-region: AccessibleLiveness.polite;
-                }
-                if SavesView.sets-problem != "": Line {
-                    text: SavesView.sets-problem;
-                    color: Theme.error;
-                    font-size: Size.at(12, 13);
-                }
-                if SavesView.typing: Rectangle {
-                    height: entry.height + 5 * Size.px + why.preferred-height;
+            width: root.width;
+            height: self.preferred-height;
+            padding-top: Size.at(8, 12);
+            padding-bottom: 8 * Size.px;
+
+            status := Rectangle {
+                height: status-line.height == 0px ? 0px : status-line.height + root.gap;
+
+                status-line := ProblemLine {
+                    x: 0;
+                    y: 0;
                     width: parent.width;
-                    entry := PathEntry {
+                    text: SavesView.status;
+                    calm: SavesView.status-calm || SavesView.status-good;
+                    glyph: SavesView.status-good ? Glyphs.check
+                        : SavesView.status-calm ? Glyphs.clock : Glyphs.alert;
+                }
+            }
+
+            SetCard {
+                card: SavesView.current;
+                in-use: true;
+                page-shown: root.visible;
+
+                back-up := GlyphTextButton {
+                    property <bool> asking: SavesView.asking;
+
+                    // A control that is off takes no pointer, and so has no tip of its own.
+                    if SavesView.ready && !SavesView.can-back-up: TipSpot {
                         x: 0;
                         y: 0;
                         width: parent.width;
-                        height: Size.at(26, 30);
-                        enabled: SavesView.can-change;
-                        // PLACEHOLDER(copy): the box to type a save set path in, and its chooser.
-                        name: SavesView.typing-export ? "Choose export path" : "Choose import path";
-                        box-name: SavesView.typing-export ? "Export path" : "Import path";
-                        empty: true;
-                        typing: SavesView.typing;
-                        typed-from: "";
-                        takes-again: false;
-                        in-front: root.visible;
-                        awaited: true;
-                        choose => {
-                            if (SavesView.typing-export) {
-                                SavesView.export-choose(SavesView.request);
-                            } else {
-                                SavesView.import-choose(SavesView.request);
-                            }
-                        }
-                        typed(text) => {
-                            if (SavesView.typing-export) {
-                                SavesView.export-path(SavesView.request, text);
-                            } else {
-                                SavesView.import-path(SavesView.request, text);
-                            }
-                        }
-                        stop-typing => { SavesView.cancel-typing(SavesView.request); }
+                        height: parent.height;
+                        tip: "Save in the game first.";
                     }
-                    why := Line {
-                        x: 0;
-                        y: entry.height + 5 * Size.px;
-                        width: parent.width;
-                        height: self.preferred-height;
-                        text: SavesView.typing-why;
-                        font-size: Size.at(12, 13);
+
+                    changed asking => {
+                        if (!self.asking && root.visible
+                            && !(SavesView.listed && (SavesView.ready || SavesView.missing))) {
+                            if (self.enabled) {
+                                self.take-focus();
+                            } else if (automatic.enabled) {
+                                automatic.take-focus();
+                            }
+                        }
+                    }
+                    glyph: SavesView.retry ? Glyphs.refresh : Glyphs.save;
+                    text: SavesView.retry ? "TRY AGAIN" : "BACK UP";
+                    name: SavesView.retry ? "Try again" : "Back up now";
+                    enabled: SavesView.retry || SavesView.can-back-up;
+                    activated => {
+                        if (SavesView.retry) {
+                            SavesView.refresh(SavesView.request);
+                        } else {
+                            SavesView.backup(SavesView.request);
+                        }
                     }
                 }
-                Toggle {
-                    // PLACEHOLDER(copy): only the chosen build changes sets.
+            }
+
+            Row {
+                glyph: Glyphs.clock;
+                label: "Back up after each game";
+                controls-width: 56 * Size.px;
+
+                automatic := Switch {
+                    name: "Back up after each game";
+                    on: SavesView.automatic;
+                    enabled: SavesView.available;
+                    opacity: self.usable ? 1 : 0.55;
+                    activated => {
+                        SavesView.change-automatic(SavesView.request, !self.on);
+                    }
+                }
+            }
+
+            Row {
+                glyph: Glyphs.builds;
+                label: "Separate saves for " + SavesView.build;
+                controls-width: 56 * Size.px;
+                last: true;
+
+                Switch {
                     name: "Separate saves for " + SavesView.build;
+                    tip: "This build keeps progress of its own, apart from the shared saves.";
                     on: SavesView.private-set;
                     enabled: SavesView.ready || SavesView.missing;
-                    activated => { SavesView.change-private(SavesView.request, !self.on); }
+                    opacity: self.usable ? 1 : 0.55;
+                    activated => {
+                        SavesView.change-private(SavesView.request, !self.on);
+                    }
                 }
-                for card in SavesView.sets: SetCard {
-                    card: card;
+            }
+
+            SectionTitle {
+                text: "BACKUPS";
+                end-room: 12 * Size.px;
+
+                Line {
+                    text: SavesView.total;
+                    vertical-alignment: center;
+                    wrap: no-wrap;
+                }
+            }
+
+            Rectangle {
+                height: root.gap;
+            }
+
+            for row in SavesView.rows: Rectangle {
+                height: backup.height + root.gap;
+
+                backup := BackupRow {
+                    y: 0;
+                    receipt: row;
                     page-shown: root.visible;
                 }
             }
-        }
-        if SavesView.asking: QuestionBox {
-            // PLACEHOLDER(copy): ask about the receipt that opened this question, even during refresh.
-            text: "Restore " + SavesView.chosen.set + " from " + SavesView.chosen.date + "? Your current saves will be backed up first.";
-            safe-text: "CANCEL";
-            safe-name: "Cancel";
-            risky-text: "RESTORE";
-            risky-name: "Restore";
-            risky-enabled: SavesView.ready || SavesView.missing;
-            answered(restore) => {
-                SavesView.asking = false;
-                if (restore) { SavesView.restore(SavesView.asked, SavesView.chosen.id); }
+
+            if SavesView.rows.length == 0 && SavesView.no-backups != "": NothingYet {
+                glyph: Glyphs.save;
+                text: SavesView.no-backups;
+            }
+
+            SectionTitle {
+                text: "SAVE SETS";
+                end-room: 12 * Size.px;
+
+                import := IconButton {
+                    glyph: Glyphs.import;
+                    name: "Import";
+                    tip: "Import a .zip";
+                    enabled: SavesView.can-change;
+                    activated => {
+                        SavesView.import-file(SavesView.request);
+                    }
+                }
+
+                IconButton {
+                    glyph: Glyphs.open-folder;
+                    name: "Import a folder";
+                    enabled: SavesView.can-change;
+                    activated => {
+                        SavesView.import-folder(SavesView.request);
+                    }
+                }
+            }
+
+            Rectangle {
+                height: root.gap;
+            }
+
+            if SavesView.sets-work != "": Rectangle {
+                height: work.preferred-height + root.gap;
+
+                work := WorkLine {
+                    y: 0;
+                    height: self.preferred-height;
+                    text: SavesView.sets-work;
+                }
+            }
+
+            if SavesView.sets-problem != "": Rectangle {
+                height: problem.height + root.gap;
+
+                problem := ProblemLine {
+                    y: 0;
+                    text: SavesView.sets-problem;
+                }
+            }
+
+            if SavesView.typing: Rectangle {
+                height: entry.height + 5 * Size.px + why.preferred-height + root.gap;
+
+                entry := PathEntry {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: Size.at(26, 30);
+                    enabled: SavesView.can-change;
+                    name: SavesView.typing-export ? "Choose export path" : "Choose import path";
+                    box-name: SavesView.typing-export ? "Export path" : "Import path";
+                    empty: true;
+                    typing: SavesView.typing;
+                    typed-from: "";
+                    takes-again: false;
+                    in-front: root.visible;
+                    awaited: true;
+                    choose => {
+                        if (SavesView.typing-export) {
+                            SavesView.export-choose(SavesView.request);
+                        } else {
+                            SavesView.import-choose(SavesView.request);
+                        }
+                    }
+                    typed(text) => {
+                        if (SavesView.typing-export) {
+                            SavesView.export-path(SavesView.request, text);
+                        } else {
+                            SavesView.import-path(SavesView.request, text);
+                        }
+                    }
+                    stop-typing => {
+                        SavesView.cancel-typing(SavesView.request);
+                    }
+                    // The field goes with its box.
+                    give-back => {
+                        import.take-focus();
+                    }
+                }
+
+                why := Line {
+                    x: 0;
+                    y: entry.height + 5 * Size.px;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    text: SavesView.typing-why;
+                }
+            }
+
+            for card in SavesView.sets: VerticalLayout {
+                // The one in use stands at the top of the page.
+                if !card.in-play: SetCard {
+                    card: card;
+                    page-shown: root.visible;
+                }
+
+                if !card.in-play: Rectangle {
+                    height: root.gap;
+                }
+            }
+
+            if !SavesView.has-others && SavesView.can-change: NothingYet {
+                glyph: Glyphs.saves;
+                text: "No other saves";
             }
         }
-        if !SavesView.asking && SavesView.question != "": QuestionBox {
-            text: SavesView.question;
-            // PLACEHOLDER(copy): the safe answer of a delete or move question.
-            safe-text: "CANCEL";
-            safe-name: "Cancel";
-            risky-text: SavesView.question-risky-text;
-            risky-name: SavesView.question-risky-name;
-            risky-enabled: SavesView.can-change;
-            answered(risky) => {
-                SavesView.answer-question(SavesView.request, risky);
+    }
+
+    if SavesView.asking: QuestionBox {
+        glyph: Glyphs.restore;
+        title: "Restore this backup of " + SavesView.chosen.set + "?";
+        text: SavesView.chosen.ago + (SavesView.chosen.ago == SavesView.chosen.date ? ""
+                : " (" + SavesView.chosen.date + ")")
+            + ". Your current saves are backed up first, then replaced.";
+        safe-text: "KEEP AS IS";
+        safe-name: "Keep as is";
+        risky-text: "RESTORE";
+        risky-name: "Restore";
+        risky-enabled: SavesView.ready || SavesView.missing;
+        answered(restore) => {
+            SavesView.asking = false;
+            if (restore) {
+                SavesView.restore(SavesView.asked, SavesView.chosen.id);
             }
+        }
+    }
+
+    if !SavesView.asking && SavesView.question != "": QuestionBox {
+        glyph: SavesView.asked-act == "delete" ? Glyphs.remove : Glyphs.saves;
+        title: SavesView.question;
+        text: SavesView.question-text;
+        safe-text: "KEEP AS IS";
+        safe-name: "Keep as is";
+        risky-text: SavesView.question-risky-text;
+        risky-name: SavesView.question-risky-name;
+        risky-enabled: SavesView.can-change;
+        answered(risky) => {
+            SavesView.answer-question(SavesView.request, risky);
         }
     }
 }
