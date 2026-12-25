@@ -1,1 +1,1 @@
--E 'test(/^engine::(saves|setup)::/) | test(/^ui::launcher::/) | binary(saves) | binary(setup) | binary(launcher) | binary(storage) | binary(unsafe_code) | (binary(main_screen) & test(/^(mods|saves|logs|stars|paths|real_run)::/))'
+-E 'binary(sixstar) & test(/^(engine::saves|ui::launcher)::/) | binary(saves) | binary(launcher) | binary(unsafe_code)'

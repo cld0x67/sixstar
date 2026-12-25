@@ -517,9 +517,8 @@ struct Source {
 impl Source {
     /// The source an earlier call wrote down beside the download, when it can be read.
     fn read(places: &Places) -> Option<Self> {
-        fs::read(&places.source)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Source>(&bytes).ok())
+        let bytes = fs::read(&places.source).ok()?;
+        serde_json::from_slice(&bytes).ok()
     }
 
     /// Whether the bytes of this source are the file `job` fetches, at `length` bytes on the

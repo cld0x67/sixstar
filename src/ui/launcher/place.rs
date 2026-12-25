@@ -1,13 +1,15 @@
-//! Saving a file at a place the person chose, and the question about another file that lies there.
+//! Saving a file at a place the person chose or typed, and the question about another file that
+//! lies there.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::thread;
 use std::time::SystemTime;
 
 use super::{Message, Worker, deliver};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::saves::{FileSeen, save_file};
+use crate::engine::state::resolve;
 use crate::ui::screen::ReplaceQuestion;
 use crate::ui::words;
 
@@ -58,6 +60,34 @@ pub(super) struct Replacing {
 }
 
 impl Worker {
+    /// A typed path: `~` is this computer's home, and an absolute path with `..` is the path it
+    /// leads to, as the Folders page takes one.
+    pub(super) fn typed_path(&self, text: &str) -> PathBuf {
+        let mut path = PathBuf::from(text);
+        if let Some(home) = &self.parts.home {
+            if let Some(rest) = text.strip_prefix("~/") {
+                path = home.join(rest);
+            } else if text == "~" {
+                path.clone_from(home);
+            }
+        }
+        if path.is_absolute()
+            && path
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
+        {
+            path = resolve(&path);
+        }
+        path
+    }
+
+    /// As [`Self::typed_path`]; `None` for one that is not whole, which would lead to wherever the
+    /// launcher was started.
+    pub(super) fn typed_full_path(&self, text: &str) -> Option<PathBuf> {
+        let path = self.typed_path(text);
+        path.is_absolute().then_some(path)
+    }
+
     /// Writes what `saving` holds to `path` beside the window. Its answer comes as the message of
     /// its page, or as [`Message::Replace`] when another file lies there.
     ///

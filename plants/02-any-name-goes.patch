@@ -1,0 +1,12 @@
+# red: sixstar engine::saves::archive::tests::a_saved_file_loses_the_name_it_was_written_under_and_no_other
+--- a/src/engine/saves/archive.rs
++++ b/src/engine/saves/archive.rs
+@@ -1421,7 +1421,7 @@
+     match disk.stat(path) {
+         Err(Error::Unsafe) => {
+             // The next look tells whether it helped.
+-            drop(disk.drop_other_names(path, is_temporary));
++            drop(disk.drop_other_names(path, |_| true));
+             disk.stat(path)
+         }
+         found => found,

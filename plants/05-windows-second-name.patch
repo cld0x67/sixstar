@@ -1,0 +1,12 @@
+# red: sixstar engine::saves::archive::tests::a_saved_file_has_one_name_while_another_program_holds_what_was_written
+--- a/src/engine/saves/tree/windows.rs
++++ b/src/engine/saves/tree/windows.rs
+@@ -277,7 +277,7 @@
+         }
+         let source = self.path.join(name);
+         let target = self.path.join(to);
+-        match while_in_use(&source, || crate::windows::move_new(&source, &target)) {
++        match while_in_use(&source, || fs::hard_link(&source, &target)) {
+             Ok(()) => Ok(true),
+             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+             // Whatever else is wrong stops the copy as well.

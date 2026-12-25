@@ -293,14 +293,18 @@ impl Worker {
                     &self.more.profile,
                     Profile::Automatic { .. } | Profile::Unknown { .. }
                 );
+            // A look of the same key under way may miss a change made after it began: the recheck
+            // stays for the look after it, and is taken when a look is asked for or none is.
             let refresh = self.changes.recheck;
-            self.changes.recheck = false;
             let pending =
                 self.changes.in_flight.is_some() && self.changes.pending_key.as_ref() == Some(&key);
             let want = self.changes.ask_again || set_changed || (refresh && !pending);
             if settled && !running && want {
+                self.changes.recheck = false;
                 let keep_open = refresh && !self.changes.ask_again && !set_changed;
                 self.dispatch_check(key, settings, keep_open);
+            } else if !pending {
+                self.changes.recheck = false;
             }
         }
         let crash =
@@ -788,5 +792,31 @@ mod tests {
             worker.job.is_none(),
             "Play started the game under the question"
         );
+    }
+
+    /// A recheck asked for while a look of the same key is under way waits for that look, looks
+    /// once more after it, and does not loop.
+    #[test]
+    fn a_recheck_while_a_look_is_under_way_looks_once_more_after_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut worker, _receiver, key) = looking(folder.path(), false);
+        worker.recheck_changes();
+        worker.show();
+        assert_eq!(worker.changes.in_flight, Some(1), "no second look began");
+        assert!(
+            worker.changes.recheck,
+            "the recheck was lost during the look"
+        );
+
+        worker.changes_checked(1, &key, None);
+        worker.show();
+        let again = worker.changes.in_flight;
+        assert!(again.is_some_and(|number| number != 1), "no look followed");
+        assert!(!worker.changes.recheck, "the recheck stayed after its look");
+
+        worker.changes_checked(again.unwrap(), &key, None);
+        worker.show();
+        assert_eq!(worker.changes.in_flight, None, "a look looped after it");
+        worker.finish_changes();
     }
 }

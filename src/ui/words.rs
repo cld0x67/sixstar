@@ -3055,6 +3055,9 @@ pub(crate) fn export_saved(path: &Path, home: Option<&Path>) -> String {
     format!("Saved to {}.", shown_path(folder, home))
 }
 
+/// Why a typed place for a file is not taken.
+pub(crate) const NOT_A_FULL_PATH: &str = "Enter a full path.";
+
 /// Why the exported settings file was not written.
 pub(crate) fn export_failed(error: &io::Error) -> String {
     match error.kind() {
