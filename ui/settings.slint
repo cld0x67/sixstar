@@ -722,7 +722,7 @@ component DataFolderSection inherits VerticalLayout {
 component WritableSwitch inherits Control {
     in property <string> path;
     in property <bool> on;
-    private property <color> ink: self.has-hover || self.pressed ? Theme.error
+    private property <color> ink: self.pressed ? Theme.white : self.has-hover ? Theme.error
         : self.on ? Theme.pink : Theme.body;
 
     width: 27 * Size.px + max(yes.preferred-width, no.preferred-width) + 6 * Size.px;

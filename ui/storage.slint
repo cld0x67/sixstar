@@ -190,7 +190,8 @@ component StorageRow inherits Rectangle {
     if root.entry.clearable: IconButton {
         x: root.width - self.width;
         y: (root.line-height - self.height) / 2;
-        glyph: Glyphs.remove;
+        // The spinner takes its place.
+        glyph: root.entry.clearing ? "" : Glyphs.remove;
         name: "Clear " + root.entry.name;
         tip: root.entry.clear-tip;
         enabled: root.entry.clear-enabled;

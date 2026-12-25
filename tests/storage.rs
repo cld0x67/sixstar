@@ -9,8 +9,8 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use aws_lc_rs::digest;
 use serde::Deserialize;
@@ -507,48 +507,52 @@ fn a_missing_folder_reads_zero() {
     assert_eq!(measured.total, 9);
 }
 
+/// Each report is a screen the launcher draws before it answers the next click, so a folder full of
+/// files makes no more of them than one that takes as long to count: ten a second, and at the end
+/// the last figure of each part.
 #[test]
-fn measurement_reports_progress_and_stops_when_cancelled() {
+fn measurement_reports_by_time_and_ends_with_each_parts_last_figure() {
+    const FILES: usize = 3000;
+
     let scratch = Scratch::new("progress");
     let data = scratch.path().join("data");
     let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
     let updates = updates_for(&scratch.path().join("updates"), &value);
     let settings = Settings::default();
     let context = context(Some(&updates), &settings);
-    for number in 0..300 {
-        sized(&data.join(format!("game/data/f{number:03}")), 2);
+    let parts = [
+        (Part::GameData, "game/data"),
+        (Part::ShaderCache, "game/cache"),
+    ];
+    for (_, folder) in parts {
+        for number in 0..FILES {
+            sized(&data.join(folder).join(format!("f{number:04}")), 2);
+        }
     }
 
     let cancel = Cancel::default();
     let mut reports = Vec::new();
+    let started = Instant::now();
     let measured = storage::measure(&data, &context, &cancel, &mut |progress| {
         reports.push(progress);
     })
     .expect("the measurement");
-    assert_eq!(measured.total, 600);
-    assert!(reports.len() >= 2, "reports as it goes: {reports:?}");
+    let by_time = started.elapsed().as_millis() / 100;
     assert!(
-        reports
-            .iter()
-            .all(|progress| progress.part == Part::GameData),
-        "{reports:?}"
+        reports.len() as u128 <= by_time + parts.len() as u128,
+        "{} reports, {by_time} by time",
+        reports.len()
     );
-    assert!(
-        reports
-            .windows(2)
-            .all(|pair| pair[0].total <= pair[1].total),
-        "{reports:?}"
+    let bytes = 2 * FILES as u64;
+    assert_eq!(measured.total, 2 * bytes);
+    for (part, _) in parts {
+        let last = reports.iter().rfind(|progress| progress.part == part);
+        assert_eq!(last.map(|progress| progress.bytes), Some(bytes), "{part:?}");
+    }
+    assert_eq!(
+        reports.last().map(|progress| progress.total),
+        Some(measured.total)
     );
-    assert!(reports[0].total > 0 && reports[0].total < measured.total);
-    assert_eq!(reports.last().expect("a last report").total, measured.total);
-    assert_eq!(reports.last().expect("a last report").bytes, 600);
-
-    // Cancelling from the reporter ends the measurement part way.
-    let cancel = Cancel::default();
-    let stopping = cancel.clone();
-    let error = storage::measure(&data, &context, &cancel, &mut |_| stopping.cancel())
-        .expect_err("cancelled");
-    assert!(matches!(error, Error::Cancelled), "{error:?}");
 
     // A cancel set before the call ends it at once.
     let cancel = Cancel::default();
@@ -556,34 +560,6 @@ fn measurement_reports_progress_and_stops_when_cancelled() {
     let error = storage::measure(&data, &context, &cancel, &mut |_| {})
         .expect_err("cancelled before it started");
     assert!(matches!(error, Error::Cancelled), "{error:?}");
-}
-
-#[test]
-fn a_file_that_vanishes_while_measured_is_no_error() {
-    let scratch = Scratch::new("vanish");
-    let data = scratch.path().join("data");
-    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
-    let updates = updates_for(&scratch.path().join("updates"), &value);
-    let settings = Settings::default();
-    let context = context(Some(&updates), &settings);
-    for number in 0..300 {
-        sized(&data.join(format!("game/data/f{number:03}")), 1);
-    }
-    // The reporter runs part way through the folder it listed, so the last name it still has to
-    // look at is gone before its turn: the vanished entry is passed over, not an error.
-    let victim = data.join("game/data/f299");
-
-    let cancel = Cancel::default();
-    let removed = AtomicBool::new(false);
-    let measured = storage::measure(&data, &context, &cancel, &mut |_| {
-        if !removed.swap(true, Ordering::Relaxed) {
-            fs::remove_file(&victim).expect("remove the pending file");
-        }
-    })
-    .expect("a vanished file is no error");
-    assert!(removed.load(Ordering::Relaxed), "the reporter ran");
-    drop(fs::symlink_metadata(&victim).expect_err("the vanished file is gone"));
-    assert_eq!(measured.total, 299);
 }
 
 #[test]

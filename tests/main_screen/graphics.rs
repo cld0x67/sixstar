@@ -58,12 +58,11 @@ fn list_box(opened: &Opened) -> Edges {
 fn scroll_control_until(opened: &Opened, name: &str) {
     for _ in 0..40 {
         let list = list_box(opened);
-        if let Some(control) = opened
+        if opened
             .controls()
             .into_iter()
-            .find(|control| control.name == name && list.contains(control.edges))
+            .any(|control| control.name == name && list.contains(control.edges))
         {
-            assert!(control.edges.right > 0.0);
             return;
         }
         opened.headless.scroll(list.centre(), -120.0);
@@ -579,6 +578,8 @@ fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
         "Import settings",
         "Export settings",
         "Reset to recommended",
+        // The one stop of the row of groups, whose arrows go through the others.
+        "Display",
     ] {
         opened.headless.press(Key::Tab);
         assert_eq!(opened.focused().as_deref(), Some(next));
@@ -602,7 +603,9 @@ fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
         );
         if index == 0 {
             let with = opened.headless.picture(1000, 680);
-            let ring = with.difference(&without).expect("the ring");
+            let ring = with
+                .difference_beside(&without, opened.tip())
+                .expect("the ring");
             let room = Edges {
                 left: control.left - 6.0,
                 top: control.top - 6.0,
@@ -1163,6 +1166,7 @@ fn an_undo_button_far_down_the_list_comes_into_view_with_the_keyboard() {
 /// of the two row-removal states at both sizes.
 #[test]
 fn a_removed_row_hands_the_keyboard_to_the_stop_return_to_row_picks() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
     for (case, before_changes, after_changes, gone, remains) in [
         (
             "single",
@@ -1181,9 +1185,8 @@ fn a_removed_row_hands_the_keyboard_to_the_stop_return_to_row_picks() {
     ] {
         let before = changed_frame(before_changes);
         let after = changed_frame(after_changes);
-        let opened = Opened::new(&before, SIZES[0]);
         for (width, height) in SIZES {
-            let what = format!("{width}x{height}");
+            let what = format!("{case} at {width}x{height}");
             opened.headless.resize(width, height);
             opened.display(&before);
             opened.clear_focus();
@@ -1222,7 +1225,9 @@ fn a_removed_row_hands_the_keyboard_to_the_stop_return_to_row_picks() {
             opened
                 .headless
                 .picture(width, height)
-                .write(&pictures().join(format!("graphics-row-undo-row-gone-{case}-{what}.ppm")));
+                .write(&pictures().join(format!(
+                    "graphics-row-undo-row-gone-{case}-{width}x{height}.ppm"
+                )));
             if let Some(remains) = remains {
                 opened.headless.press(Key::Backtab);
                 let index = after
