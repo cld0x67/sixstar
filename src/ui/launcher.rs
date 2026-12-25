@@ -616,13 +616,13 @@ enum Message {
     ),
 }
 
-/// A part the first Play downloads: its size in bytes, and whether the data folder holds it whole.
+/// A part the first Play downloads: its size in bytes, and the bytes of it on the disk.
 #[cfg(any(target_os = "linux", windows))]
 #[derive(Clone, Copy)]
 struct Download {
     part: setup::Part,
     size: u64,
-    complete: bool,
+    have: u64,
 }
 
 /// Every package the first Play downloads on Windows: larp's package and `SDL3.dll`, without larp's
@@ -828,10 +828,6 @@ enum Unopened {
     Other(String),
 }
 
-/// The data folder, the parts of a setup and the share it reached, kept for the next Play.
-#[cfg(any(target_os = "linux", windows))]
-type SetupKept = (PathBuf, Vec<(setup::Part, u64)>, u16);
-
 /// The desktop's window to choose in that was asked for last. The desktop can leave one unanswered
 /// for good, so nothing waits for it, and an answer counts only under its number.
 struct Choosing {
@@ -886,13 +882,6 @@ struct Worker {
     /// names none.
     #[cfg(any(target_os = "linux", windows))]
     downloads: Option<Vec<Download>>,
-    /// The bytes a part holds that a download brought in since the start without finishing it.
-    #[cfg(any(target_os = "linux", windows))]
-    held: Vec<(setup::Part, u64)>,
-    /// The data folder, the parts and the share a cancelled setup of them reached, for the next
-    /// Play to start from.
-    #[cfg(any(target_os = "linux", windows))]
-    setup_kept: Option<SetupKept>,
     /// The list in use where no update thread could start, which else holds it.
     lists: Option<Lists>,
     /// What the Graphics page's own settings ask it to bring into view.
@@ -1297,10 +1286,12 @@ struct Gotten {
     /// The name of the build that starts in larp's place, which its step shows.
     build: String,
     steps: Vec<(setup::Part, Step)>,
-    /// The bytes of the plan still to download, and of them how many each part has.
+    /// The bytes the downloads that are not here yet count up to in all: every part's size, the
+    /// bytes kept from earlier tries included.
     total: u64,
     /// Every part of the plan and the bytes it downloads when none of it is here yet.
     sizes: Vec<(setup::Part, u64)>,
+    /// Every part of the plan and the bytes it still has to download.
     planned: Vec<(setup::Part, u64)>,
     received: Vec<(setup::Part, u64)>,
     /// When the first byte came in, and the bytes that were there then, as from an earlier try.
@@ -1310,8 +1301,6 @@ struct Gotten {
     /// The largest share of the whole work shown so far: a download that starts over takes nothing
     /// back.
     furthest: u16,
-    /// The plan of a cancelled setup and the share it reached, for this Play to start from.
-    resume: Option<(Vec<(setup::Part, u64)>, u16)>,
 }
 
 /// Of a part that is downloaded, in thousandths: what the download is worth, and what checking it
@@ -1334,19 +1323,35 @@ impl Gotten {
         use setup::Event;
         match event {
             Event::Plan(plan) => {
-                self.total = plan.iter().map(|planned| planned.download).sum();
+                self.total = plan
+                    .iter()
+                    .filter(|planned| !part_is_here(planned.part, planned.download))
+                    .map(|planned| planned.size)
+                    .sum();
                 self.sizes = plan
                     .iter()
                     .map(|planned| (planned.part, planned.size))
                     .collect();
-                if let Some((resumed, furthest)) = &self.resume
-                    && *resumed == self.sizes
-                {
-                    self.furthest = (*furthest).min(Getting::ALL_DONE - 1);
-                }
                 self.planned = plan
                     .iter()
                     .map(|planned| (planned.part, planned.download))
+                    .collect();
+                // The bytes that are here already are the share the bar starts at.
+                self.done = plan
+                    .iter()
+                    .filter_map(|planned| {
+                        let have = planned.size.saturating_sub(planned.download);
+                        (have > 0).then(|| {
+                            (
+                                planned.part,
+                                part_done(fetch::Progress {
+                                    step: fetch::Step::Downloading,
+                                    done: have,
+                                    total: planned.size,
+                                }),
+                            )
+                        })
+                    })
                     .collect();
                 self.steps = plan
                     .into_iter()
@@ -1367,11 +1372,12 @@ impl Gotten {
             }
             Event::Fetching { part, progress } => {
                 let shown = progress_shown(progress);
+                let end = self.end_of(part);
                 let received = match progress.step {
                     fetch::Step::Downloading | fetch::Step::Waiting => progress.done,
-                    fetch::Step::Checking | fetch::Step::Unpacking => self.planned_of(part),
+                    fetch::Step::Checking | fetch::Step::Unpacking => end,
                 };
-                let received = received.min(self.planned_of(part));
+                let received = received.min(end);
                 put(&mut self.received, part, received);
                 if received > 0 && self.since.is_none() {
                     self.since = Some((Instant::now(), received));
@@ -1382,15 +1388,15 @@ impl Gotten {
             // What is left of it is a moment's work at the end, beside the parts still to come: the
             // window names the part it works on now.
             Event::Fetched { part } => {
-                let planned = self.planned_of(part);
-                put(&mut self.received, part, planned);
+                let end = self.end_of(part);
+                put(&mut self.received, part, end);
                 put(&mut self.done, part, PART_DONE - 1);
                 self.set(part, Progress::Done);
             }
             Event::Preparing { part } => self.set(part, Progress::Preparing),
             Event::Done { part } => {
-                let planned = self.planned_of(part);
-                put(&mut self.received, part, planned);
+                let end = self.end_of(part);
+                put(&mut self.received, part, end);
                 put(&mut self.done, part, PART_DONE);
                 self.set(part, Progress::Done);
             }
@@ -1441,6 +1447,18 @@ impl Gotten {
             .unwrap_or(0)
     }
 
+    /// The bytes of `part`'s download that its progress counts up to: its size, or nothing for a
+    /// part that was here before.
+    fn end_of(&self, part: setup::Part) -> u64 {
+        if part_is_here(part, self.planned_of(part)) {
+            return 0;
+        }
+        self.sizes
+            .iter()
+            .find_map(|(sized, bytes)| (*sized == part).then_some(*bytes))
+            .unwrap_or(0)
+    }
+
     fn set(&mut self, part: setup::Part, progress: Progress) {
         if let Some((_, step)) = self.steps.iter_mut().find(|(planned, _)| *planned == part) {
             step.progress = progress;
@@ -1474,11 +1492,6 @@ impl Gotten {
             left,
             steps: self.steps.iter().map(|(_, step)| step.clone()).collect(),
         }
-    }
-
-    /// The parts of the plan with what each takes, which two Plays of the same files share.
-    fn plan_kept(&self) -> Option<Vec<(setup::Part, u64)>> {
-        (!self.sizes.is_empty()).then(|| self.sizes.clone())
     }
 }
 
@@ -1634,10 +1647,6 @@ impl Worker {
             settings_part: Page::Settings(Section::Graphics),
             #[cfg(any(target_os = "linux", windows))]
             downloads: None,
-            #[cfg(any(target_os = "linux", windows))]
-            held: Vec::new(),
-            #[cfg(any(target_os = "linux", windows))]
-            setup_kept: None,
             lists: None,
             lists_window: lists::Window::default(),
             rows: Vec::new(),
@@ -2417,7 +2426,7 @@ impl Worker {
                     .map(|(part, package)| Download {
                         part,
                         size: package.size,
-                        complete: fetch::is_complete(&needs.data_folder, package),
+                        have: fetch::have(&needs.data_folder, package),
                     })
                     .collect()
             });
@@ -2830,7 +2839,7 @@ impl Worker {
     }
 
     /// What a setup tells about a part of the first Play: the bytes it holds so far, and that it
-    /// is there once it is done.
+    /// is all there once it is done.
     #[cfg(any(target_os = "linux", windows))]
     fn count(&mut self, event: &setup::Event) {
         let (part, bytes) = match event {
@@ -2839,19 +2848,15 @@ impl Worker {
                 // Every byte is in: only the check and the unpacking are left.
                 fetch::Step::Checking | fetch::Step::Unpacking => (*part, u64::MAX),
             },
-            setup::Event::Done { part } => {
-                let done = self.downloads.iter_mut().flatten();
-                for download in done.filter(|download| download.part == *part) {
-                    download.complete = true;
-                }
-                return;
-            }
+            setup::Event::Done { part } => (*part, u64::MAX),
             setup::Event::Plan(_)
             | setup::Event::Fetched { .. }
             | setup::Event::Preparing { .. } => return,
         };
-        self.held.retain(|(other, _)| *other != part);
-        self.held.push((part, bytes));
+        let downloads = self.downloads.iter_mut().flatten();
+        for download in downloads.filter(|download| download.part == part) {
+            download.have = bytes.min(download.size);
+        }
     }
 
     /// Whether what `job` tells about a part is about the part the stars count. The job fills the
@@ -2895,21 +2900,10 @@ impl Worker {
             .report
             .as_ref()
             .is_some_and(|report| !report.problems.iter().any(Problem::blocks));
-        let held = |part: setup::Part| {
-            self.held
-                .iter()
-                .find_map(|(other, bytes)| (*other == part).then_some(*bytes))
-                .unwrap_or(0)
-        };
         let downloads = self.downloads.iter().flatten();
         let (have, total) = downloads.fold((0_u64, 0_u64), |(have, total), download| {
-            let there = if download.complete {
-                download.size
-            } else {
-                held(download.part).min(download.size)
-            };
             (
-                have.saturating_add(there),
+                have.saturating_add(download.have),
                 total.saturating_add(download.size),
             )
         });
@@ -3061,11 +3055,6 @@ impl Worker {
             build: files.build.as_ref().map_or_else(String::new, |build| {
                 self.larp_build_name(build, data.path())
             }),
-            resume: self
-                .setup_kept
-                .take()
-                .filter(|(path, _, _)| path == data.path())
-                .map(|(_, sizes, furthest)| (sizes, furthest)),
             ..Gotten::default()
         };
         self.jobs = self.jobs.wrapping_add(1);
@@ -3599,13 +3588,6 @@ impl Worker {
         let Some(job) = self.job.take() else {
             return;
         };
-        if job.kind == Kind::Game {
-            if job.started.is_some() {
-                self.setup_kept = None;
-            } else if let Some(sizes) = job.getting.plan_kept() {
-                self.setup_kept = Some((job.data.path().to_owned(), sizes, job.getting.furthest));
-            }
-        }
         if job.kind == Kind::Game
             && let Some(updates) = &self.updates
         {
@@ -4044,10 +4026,9 @@ impl Worker {
                 self.show_history();
                 self.sync_logs();
                 self.cancel_launcher();
-                // Bytes a download held and what the last check counted belong to the old folder.
+                // What the last check counted belongs to the old folder.
                 #[cfg(any(target_os = "linux", windows))]
                 {
-                    self.held.clear();
                     self.downloads = None;
                     self.build_target_changed();
                 }
@@ -6644,9 +6625,9 @@ mod tests {
         let (report, Some(downloads)) = next_check(&receiver, "the check's answer") else {
             panic!("the check reported no downloads")
         };
-        let first_parts: Vec<(setup::Part, u64, bool)> = downloads
+        let first_parts: Vec<(setup::Part, u64, u64)> = downloads
             .iter()
-            .map(|download| (download.part, download.size, download.complete))
+            .map(|download| (download.part, download.size, download.have))
             .collect();
         worker.checked(report, Some(downloads));
         let first = super::probe::take(&data_folder);
@@ -6669,11 +6650,11 @@ mod tests {
             setup::space_needed(&data_folder, space_files)
         );
         assert!(
-            first_parts.contains(&(setup::Part::Larp, larp.size, false)),
+            first_parts.contains(&(setup::Part::Larp, larp.size, 0)),
             "{first_parts:?}"
         );
         assert!(
-            first_parts.contains(&(setup::Part::ControllerSupport, sdl3.size, false)),
+            first_parts.contains(&(setup::Part::ControllerSupport, sdl3.size, 0)),
             "{first_parts:?}"
         );
         assert!(!folders.data.exists() || fs::read_dir(&folders.data).unwrap().next().is_none());
@@ -6691,9 +6672,9 @@ mod tests {
         let (report, Some(downloads)) = next_check(&receiver, "the cleared check's answer") else {
             panic!("the cleared check reported no downloads")
         };
-        let cleared_parts: Vec<(setup::Part, u64, bool)> = downloads
+        let cleared_parts: Vec<(setup::Part, u64, u64)> = downloads
             .iter()
-            .map(|download| (download.part, download.size, download.complete))
+            .map(|download| (download.part, download.size, download.have))
             .collect();
         worker.checked(report, Some(downloads));
         let cleared = super::probe::take(&data_folder);

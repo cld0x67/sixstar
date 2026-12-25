@@ -170,7 +170,8 @@ pub struct Planned {
     pub part: Part,
     /// The version, or the folder's name of an installed Proton; empty for the prefix.
     pub version: String,
-    /// The bytes still to download for it.
+    /// The bytes still to download for it: its size less the bytes of an unfinished download
+    /// already in the data folder, and 0 when the version is here or made already.
     pub download: u64,
     /// The bytes it downloads when none of it is here yet: the package's size, 0 for a part that
     /// is made or installed already.
@@ -628,11 +629,7 @@ fn prepare_parts(
         .map(|&(part, package)| Planned {
             part,
             version: package.version.clone(),
-            download: if fetch::is_complete_in(tools.path(), package) {
-                0
-            } else {
-                package.size
-            },
+            download: still_needed_in(tools.path(), package),
             size: package.size,
         })
         .collect();
@@ -838,7 +835,7 @@ fn prepare_parts(
 /// unpacked: what the system check asks for before a start. Reads, and changes nothing.
 pub fn space_needed(data_folder: &Path, files: &Files) -> u64 {
     missing(data_folder, files)
-        .map(|package| package.size.saturating_add(package.unpacked_size))
+        .map(|package| still_needed(data_folder, package).saturating_add(package.unpacked_size))
         .fold(0, u64::saturating_add)
 }
 
@@ -846,8 +843,21 @@ pub fn space_needed(data_folder: &Path, files: &Files) -> u64 {
 /// Reads, and changes nothing.
 pub fn still_to_download(data_folder: &Path, files: &Files) -> u64 {
     missing(data_folder, files)
-        .map(|package| package.size)
+        .map(|package| still_needed(data_folder, package))
         .fold(0, u64::saturating_add)
+}
+
+/// The bytes of `package` still to download into `data_folder`: its size less the bytes of an
+/// unfinished download that [`fetch`] goes on from, and none for a complete version.
+fn still_needed(data_folder: &Path, package: &Package) -> u64 {
+    package
+        .size
+        .saturating_sub(fetch::have(data_folder, package))
+}
+
+/// As [`still_needed`], in this tools folder.
+fn still_needed_in(tools: &Path, package: &Package) -> u64 {
+    package.size.saturating_sub(fetch::have_in(tools, package))
 }
 
 fn missing<'a>(data_folder: &'a Path, files: &'a Files) -> impl Iterator<Item = &'a Package> {
@@ -935,11 +945,7 @@ struct Fetcher<'a> {
 impl Fetcher<'_> {
     fn fetch(&mut self, part: Part, package: &Package) -> Result<PathBuf, SetupError> {
         self.tools.check()?;
-        let had = if fetch::is_complete_in(self.tools.path(), package) {
-            0
-        } else {
-            package.size
-        };
+        let had = still_needed_in(self.tools.path(), package);
         let report = &mut *self.report;
         let received = &mut self.received;
         let result = fetch::fetch_in(

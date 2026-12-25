@@ -13,6 +13,7 @@ use sixstar::engine::setup::{
 use sixstar::engine::state::{DataFolder, Proton, Settings};
 use sixstar::ui::{Event, Page, Progress, Readiness, Screen, Section, Stage, WindowSettings};
 
+use crate::harness::leave_download;
 use crate::{FakeCheck, Home, Run, Setup as Parts};
 
 const ALREADY_OPEN: &str = "Another SixStar window is already open.";
@@ -74,13 +75,14 @@ fn larp_and_the_windows_folder() -> Setup {
 /// A setup that plans larp and the Windows folder, holds 820 000 bytes of larp, and waits there
 /// until it is cancelled.
 fn waits(
-    _: &DataFolder,
-    _: &Files,
+    data: &DataFolder,
+    files: &Files,
     _: &Host,
     cancel: &Cancel,
     report: &mut dyn FnMut(Setup),
 ) -> Result<Ready, SetupError> {
     report(larp_and_the_windows_folder());
+    leave_download(data, &files.larp, LARP_SO_FAR);
     while !cancel.is_cancelled() {
         report(Setup::Fetching {
             part: Part::Larp,
@@ -106,13 +108,14 @@ fn waiting() -> Parts {
 /// that the list changes with each thing it tells. As the real setup does, it calls an installed
 /// Proton done.
 fn reconnects(
-    _: &DataFolder,
+    data: &DataFolder,
     files: &Files,
     _: &Host,
     cancel: &Cancel,
     report: &mut dyn FnMut(Setup),
 ) -> Result<Ready, SetupError> {
     report(larp_and_the_windows_folder());
+    leave_download(data, &files.larp, LARP_SO_FAR);
     let mut connected = true;
     while !cancel.is_cancelled() {
         report(Setup::Fetching {

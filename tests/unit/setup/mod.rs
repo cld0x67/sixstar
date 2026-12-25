@@ -921,15 +921,114 @@ fn a_cancel_ends_a_download_within_a_second_and_the_next_call_goes_on_from_there
     assert!(matches!(result, Err(SetupError::Cancelled)), "{result:?}");
     assert!(took < Duration::from_secs(1), "{took:?}");
 
-    fixture.stalled.lock().expect("the stalled paths").clear();
-    fixture
-        .prepare(&files, &mut Vec::new())
-        .expect("the next setup");
     let Proton::Download(proton) = &files.proton else {
         unreachable!("the fixture downloads its Proton")
     };
+    let work = fixture.data.join("tools/proton/.GE-Proton1.work");
+    let kept = fs::metadata(work.join("download"))
+        .expect("the kept download")
+        .len();
     let half = usize::try_from(proton.size / 2).expect("a small file");
+    assert_eq!(kept, half as u64, "the stalled download's bytes");
+    assert_eq!(fetch::have(&fixture.data, proton), kept);
+    let rest = files.umu.size + files.sdl3.size + files.shader_compiler.size + files.runtime.size;
+    assert_eq!(
+        still_to_download(&fixture.data, &files),
+        proton.size - kept + rest
+    );
+    assert_eq!(
+        space_needed(&fixture.data, &files),
+        proton.size - kept
+            + rest
+            + proton.unpacked_size
+            + files.umu.unpacked_size
+            + files.sdl3.unpacked_size
+            + files.shader_compiler.unpacked_size
+            + files.runtime.unpacked_size
+    );
+
+    fixture.stalled.lock().expect("the stalled paths").clear();
+    let mut events = Vec::new();
+    fixture
+        .prepare(&files, &mut events)
+        .expect("the next setup");
+    let Some(Event::Plan(plan)) = events.first() else {
+        panic!("no plan: {events:?}")
+    };
+    let planned = plan
+        .iter()
+        .find(|planned| planned.part == Part::Proton)
+        .expect("Proton's part");
+    assert_eq!(planned.size, proton.size);
+    assert_eq!(
+        planned.download,
+        proton.size - kept,
+        "the plan counts the kept bytes"
+    );
+    let larp = plan
+        .iter()
+        .find(|planned| planned.part == Part::Larp)
+        .expect("larp's part");
+    assert_eq!(larp.download, 0, "larp was brought whole");
     assert_eq!(fixture.requests_for(&proton_path), [None, Some(half)]);
+}
+
+/// A kept download whose source is not the file the setup wants counts as nothing: the plan asks
+/// for the whole package, and the fetch starts the file over.
+#[test]
+fn a_kept_download_the_fetch_throws_away_counts_as_nothing() {
+    let fixture = Fixture::new("discarded-download");
+    let files = fixture.files();
+    let proton_path = "/proton-GE-Proton1".to_owned();
+    fixture
+        .stalled
+        .lock()
+        .expect("the stalled paths")
+        .push(proton_path.clone());
+    let (result, _) = cancel_when(
+        &fixture,
+        &files,
+        |event| matches!(event, Event::Fetching { part: Part::Proton, progress } if progress.done > 0),
+    );
+    assert!(matches!(result, Err(SetupError::Cancelled)), "{result:?}");
+    let Proton::Download(proton) = &files.proton else {
+        unreachable!("the fixture downloads its Proton")
+    };
+    let work = fixture.data.join("tools/proton/.GE-Proton1.work");
+    let kept = fs::metadata(work.join("download"))
+        .expect("the kept download")
+        .len();
+    assert!(kept > 0, "nothing was kept");
+    let source = work.join("source.json");
+    let mut other: serde_json::Value =
+        serde_json::from_slice(&fs::read(&source).expect("the source")).expect("a source");
+    other["size"] = serde_json::json!(proton.size + 1);
+    fs::write(&source, serde_json::to_vec(&other).expect("the source")).expect("write the source");
+    assert_eq!(
+        fetch::have(&fixture.data, proton),
+        0,
+        "the fetch throws the kept file away"
+    );
+
+    fixture.stalled.lock().expect("the stalled paths").clear();
+    let mut events = Vec::new();
+    fixture.prepare(&files, &mut events).expect("the setup");
+    let Some(Event::Plan(plan)) = events.first() else {
+        panic!("no plan: {events:?}")
+    };
+    let planned = plan
+        .iter()
+        .find(|planned| planned.part == Part::Proton)
+        .expect("Proton's part");
+    assert_eq!(
+        planned.download, proton.size,
+        "the thrown-away bytes counted in the plan"
+    );
+    assert_eq!(
+        fixture.requests_for(&proton_path),
+        [None, None],
+        "the fetch started the file over"
+    );
 }
 
 #[test]

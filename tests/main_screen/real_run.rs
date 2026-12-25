@@ -254,6 +254,17 @@ fn the_starting_bar_reads_starting_with_a_spinner_and_the_cross() {
     for (width, height) in SIZES {
         save(&opened, "starting", width, height);
         opened.assert_tidy("starting");
+        // The spinner stands over the bar's ground: it is as white as the words and the cross.
+        let spinner = image_node(&opened, "Starting the game").edges;
+        let columns = spinner.left.max(0.0) as usize
+            ..(spinner.right.max(0.0) as usize).min(usize::from(width));
+        let rows = spinner.top.max(0.0) as usize
+            ..(spinner.bottom.max(0.0) as usize).min(usize::from(height));
+        let picture = opened.headless.picture(width, height);
+        assert!(
+            picture.white_box(columns, rows).is_some(),
+            "{width}x{height}: the spinner is dimmed under the bar's ground"
+        );
     }
 
     // Then Stop with the running time.
