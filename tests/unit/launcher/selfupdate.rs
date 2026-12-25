@@ -2325,11 +2325,9 @@ fn the_loser_of_two_updates_is_told_the_new_version_is_here_and_relaunches_it() 
     let notice = notice(&refused).expect("the notice");
     assert_eq!(
         notice.line.as_deref(),
-        Some(
-            "The SixStar file was moved or replaced while updating; the update stopped. This \
-             window still works; close this window and start SixStar again."
-        )
+        Some("The SixStar file was moved or replaced. Close this window and start SixStar again.")
     );
+    assert_eq!(notice.news, words::NOT_REPLACED);
     assert_eq!(notice.action, LauncherAction::None);
     assert!(!fixture.record_path().exists());
     assert_eq!(

@@ -1107,8 +1107,7 @@ export component MainPage inherits Rectangle {
                 width: tiles.tile;
                 height: tiles.height;
                 glyph: switch.access == AccessView.sound ? Glyphs.sound
-                    : switch.access == AccessView.controller ? Glyphs.controller
-                    : switch.access == AccessView.microphone ? Glyphs.microphone : Glyphs.export;
+                    : switch.access == AccessView.controller ? Glyphs.controller : Glyphs.microphone;
                 name: switch.name;
                 tip: switch.tip;
                 on: switch.on;

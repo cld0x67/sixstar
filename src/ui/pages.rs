@@ -90,10 +90,12 @@ fn show_places(view: &SettingsView<'_>, screen: &Screen) {
     // Proton is Linux's alone.
     let tabs = Section::ALL
         .into_iter()
-        .filter(|&section| section.tab() == section && (linux || section != Section::Proton))
-        .map(|section| PartView {
-            name: words::section(section).into(),
-            section: section_view(section),
+        .filter(|&section| linux || section != Section::Proton)
+        .filter_map(|section| {
+            Some(PartView {
+                name: words::tab(section)?.into(),
+                section: section_view(section),
+            })
         })
         .collect();
     replace(&view.get_tabs(), tabs, |model| view.set_tabs(model));
@@ -231,7 +233,6 @@ fn build_card(
         looking: card.work == Some(BuildWork::LookingUp),
         work: card
             .work
-            .filter(|&work| work != BuildWork::LookingUp)
             .map_or_else(SharedString::new, |work| words::build_work(work).into()),
         progress,
         can_cancel: matches!(

@@ -652,7 +652,6 @@ impl fmt::Display for Start {
             writeln!(f, "lists: off, let through: {}", self.let_through)?;
         }
         for left_out in &self.left_out {
-            // PLACEHOLDER(copy)
             writeln!(f, "left out: {left_out}")?;
         }
         write_graphics(f, &self.graphics)?;

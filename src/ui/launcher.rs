@@ -3018,8 +3018,6 @@ impl Worker {
                 // The copied report leaves the link out: a larp from a repository is named by its
                 // version and marked as not the official release there.
                 let report_larp = if engine_builds::is_repository_larp(build) {
-                    // PLACEHOLDER(copy): the larp's name in the copied crash report, for a larp
-                    // from a person's repository.
                     format!("{} (not the official release)", build.version)
                 } else {
                     larp.clone()

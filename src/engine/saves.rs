@@ -105,10 +105,9 @@ pub enum Error {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Interrupted {
-    // PLACEHOLDER(copy): the decision survives a failed cleanup.
+    /// The restored saves count, although what the restore left behind could not be removed.
     #[error("restore verified; cleanup is pending")]
     Cleanup,
-    // PLACEHOLDER(copy): the previous saves are back.
     #[error("restore failed; the previous saves are back")]
     RolledBack,
 }
@@ -221,8 +220,6 @@ impl Build {
     /// and repository of a larp from a person's own repository.
     pub(crate) fn label(&self) -> String {
         let name = match &self.repository {
-            // PLACEHOLDER(copy): the build a backup was made for, when it is the larp of a
-            // person's repository, named with its host, owner and repository.
             Some(repository) => format!("{} ({})", self.name, builds::repository_name(repository)),
             None => self.name.clone(),
         };

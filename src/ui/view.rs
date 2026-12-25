@@ -31,8 +31,7 @@ const PRESET_NAME_END: usize = 12;
 /// Letters of a session's first line that stay readable when the line is cut in its middle.
 pub(super) const TITLE_END: usize = 14;
 
-/// What the window offers a switch for. The game gets no network in this version, so that one has
-/// none.
+/// The tiles, in the order they stand.
 const SWITCHES: [Access; 3] = [Access::Sound, Access::Controller, Access::Microphone];
 /// A star that is full, in the thousandths the stars are counted in.
 const FULL_STAR: u16 = 1000;
@@ -141,8 +140,9 @@ impl AppWindow {
         // The sandbox's switches, which a system without the sandbox leaves out.
         let switches = if sandboxed {
             SWITCHES
-                .map(|access| switch_view(access, &screen.allowed))
-                .to_vec()
+                .into_iter()
+                .filter_map(|access| switch_view(access, &screen.allowed))
+                .collect()
         } else {
             Vec::new()
         };
@@ -942,32 +942,41 @@ fn has_update(screen: &Screen) -> bool {
         || played.is_some_and(|build| build.installed && build.offer.is_some())
 }
 
-fn switch_view(access: Access, allowed: &std::collections::BTreeSet<Access>) -> SwitchView {
+/// The tile of one switch; `None` for what the window offers no switch for.
+fn switch_view(access: Access, allowed: &std::collections::BTreeSet<Access>) -> Option<SwitchView> {
     let on = allowed.contains(&access);
-    let (name, tip) = match (access, on) {
-        (Access::Sound, true) => ("Sound", "The game plays sound."),
-        (Access::Sound, false) => ("Sound", "The game stays silent."),
+    let (view, name, tip) = match (access, on) {
+        // The game gets no network in this version.
+        (Access::Network, _) => return None,
+        (Access::Sound, true) => (AccessView::Sound, "Sound", "The game plays sound."),
+        (Access::Sound, false) => (AccessView::Sound, "Sound", "The game stays silent."),
         (Access::Controller, true) => (
+            AccessView::Controller,
             "Controller",
             "The game sees controllers plugged in before Play, no later ones.",
         ),
-        (Access::Controller, false) => ("Controller", "The game sees no controllers."),
-        (Access::Network, true) => ("Network", "The game can go online."),
-        (Access::Network, false) => ("Network", "The game can't go online."),
-        (Access::Microphone, true) => ("Microphone", "The game can hear your microphone."),
-        (Access::Microphone, false) => ("Microphone", "The game can't hear your microphone."),
+        (Access::Controller, false) => (
+            AccessView::Controller,
+            "Controller",
+            "The game sees no controllers.",
+        ),
+        (Access::Microphone, true) => (
+            AccessView::Microphone,
+            "Microphone",
+            "The game can hear your microphone.",
+        ),
+        (Access::Microphone, false) => (
+            AccessView::Microphone,
+            "Microphone",
+            "The game can't hear your microphone.",
+        ),
     };
-    SwitchView {
-        access: match access {
-            Access::Sound => AccessView::Sound,
-            Access::Controller => AccessView::Controller,
-            Access::Network => AccessView::Network,
-            Access::Microphone => AccessView::Microphone,
-        },
+    Some(SwitchView {
+        access: view,
         name: name.into(),
         tip: tip.into(),
         on,
-    }
+    })
 }
 
 fn step_view(step: &Step) -> StepView {

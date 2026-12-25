@@ -746,9 +746,7 @@ fn play_with_a_damaged_chosen_build_refuses_and_installing_repairs_it() {
     });
     assert_eq!(
         refused.stage,
-        Stage::Failed(
-            "Fast's files are missing or changed. Install it again on the Builds page.".into()
-        )
+        Stage::Failed("Fast's files are missing or changed. Repair it on the Builds page.".into())
     );
     let damaged = run.until("Fast still installed, an install on offer", |screen| {
         screen.builds.cards.get(1)

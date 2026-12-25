@@ -152,7 +152,12 @@ fn larp_row(updates: &UpdateSettings, offer: Option<&Offer>) -> UpdateRowView {
     };
     if updates.larp_damaged {
         row.state = UpdateStateView::None;
-        row.problem = words::LARP_DAMAGED.into();
+        row.problem = if offer.is_some() {
+            words::FILES_DAMAGED
+        } else {
+            words::LARP_DAMAGED
+        }
+        .into();
     }
     if let Some(offer) = offer {
         // A first download has no version to come from, and a changed file comes under its own.
@@ -161,7 +166,12 @@ fn larp_row(updates: &UpdateSettings, offer: Option<&Offer>) -> UpdateRowView {
         } else if updates.larp.as_deref() != Some(offer.version.as_str()) {
             row.to = shown_version(&offer.version);
         }
-        offered(&mut row, offer, act(updates.larp.is_some()));
+        let act = if updates.larp_damaged {
+            BuildAct::Repair
+        } else {
+            act(updates.larp.is_some())
+        };
+        offered(&mut row, offer, act);
     }
     row
 }
@@ -205,7 +215,9 @@ fn offered(row: &mut UpdateRowView, offer: &Offer, act: BuildAct) {
     row.enabled = true;
     row.version = offer.version.as_str().into();
     if let Some(problem) = &offer.problem {
-        row.problem = printable(problem).into();
+        // Behind what is wrong with the installed version, which it does not change.
+        let both = format!("{} {}", row.problem, printable(problem));
+        row.problem = both.trim_start().into();
     }
     if offer.waits {
         row.state = UpdateStateView::Waiting;
@@ -219,7 +231,11 @@ fn offered(row: &mut UpdateRowView, offer: &Offer, act: BuildAct) {
         } else {
             row.act = UpdateActView::Get;
             row.action = words::build_install(act, Some(offer.size)).into();
-            row.action_name = printable(&words::update_name(name, &offer.version)).into();
+            row.action_name = printable(&match act {
+                BuildAct::Repair => words::build_install_name(act, name),
+                BuildAct::Install | BuildAct::Update => words::update_name(name, &offer.version),
+            })
+            .into();
         }
     }
 }
@@ -266,7 +282,11 @@ fn build_row(card: &BuildCard, consent: &str, current: bool, free: bool) -> Upda
         }) = &card.offer
     {
         row.act = UpdateActView::Get;
-        let act = act(!repair);
+        let act = if *repair {
+            BuildAct::Repair
+        } else {
+            BuildAct::Update
+        };
         row.action = words::build_install(act, Some(*size)).into();
         row.action_name = printable(&words::build_install_name(act, &card.name)).into();
         if *repair {

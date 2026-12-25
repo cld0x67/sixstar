@@ -1016,7 +1016,6 @@ fn import_base(plan: &Plan, leaf: &OsStr, is_dir: bool) -> String {
         return format!("{} copy", record.name);
     }
     let Some(text) = leaf.to_str() else {
-        // PLACEHOLDER(copy): the default name of a set imported from a source with no usable name.
         return "Imported saves".to_owned();
     };
     let raw = if is_dir {
@@ -1029,7 +1028,6 @@ fn import_base(plan: &Plan, leaf: &OsStr, is_dir: bool) -> String {
             .to_owned()
     };
     if raw.is_empty() || raw.chars().any(hidden) {
-        // PLACEHOLDER(copy): the default name of a set imported from a source with no usable name.
         return "Imported saves".to_owned();
     }
     format!("{raw} copy")

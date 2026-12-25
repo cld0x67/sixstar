@@ -280,7 +280,11 @@ impl Worker {
                 LauncherAction::Cancel,
             ),
             (None, Some(Ended::Saved(folder))) => (
-                Some(words::launcher_saved(folder, self.parts.home.as_deref())),
+                Some(words::launcher_saved(
+                    &version,
+                    folder,
+                    self.parts.home.as_deref(),
+                )),
                 false,
                 LauncherAction::None,
             ),

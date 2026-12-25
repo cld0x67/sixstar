@@ -377,20 +377,11 @@ fn import_changes_only_the_single_changes_and_counts_what_it_left_out() {
     for (path, sentence) in [
         (
             large.as_path(),
-            "That file is too large to be a settings file. Nothing changed.",
+            "That file is too large to be a settings file.",
         ),
-        (
-            binary.as_path(),
-            "That file isn't a settings file. Nothing changed.",
-        ),
-        (
-            missing.as_path(),
-            "Couldn't read that file. Nothing changed.",
-        ),
-        (
-            other.as_path(),
-            "That file isn't a settings file. Nothing changed.",
-        ),
+        (binary.as_path(), "That file isn't a settings file."),
+        (missing.as_path(), "Couldn't read that file."),
+        (other.as_path(), "That file isn't a settings file."),
     ] {
         run.handle(Event::ImportPath(path.to_string_lossy().into_owned()));
         let shown = run.until(sentence, |screen| {
@@ -557,12 +548,12 @@ fn an_import_of_only_proton_page_names_is_still_a_settings_file() {
     );
     let shown = run.until("the unknown-only refusal", |screen| {
         screen.more.graphics.notice.as_ref().is_some_and(|notice| {
-            notice.failed && notice.text == "That file isn't a settings file. Nothing changed."
+            notice.failed && notice.text == "That file isn't a settings file."
         })
     });
     assert_eq!(
         shown.more.graphics.notice.expect("the notice").text,
-        "That file isn't a settings file. Nothing changed."
+        "That file isn't a settings file."
     );
     assert_eq!(home.settings(), before);
 }

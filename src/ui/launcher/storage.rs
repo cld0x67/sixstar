@@ -286,8 +286,6 @@ impl Worker {
                                     build.name.clone()
                                 };
                                 let name = if let Some(repository) = &build.repository {
-                                    // PLACEHOLDER(copy): a larp from a person's repository on its
-                                    // row in Storage, named with its host, owner and repository.
                                     format!(
                                         "{name} ({})",
                                         crate::engine::builds::repository_name(repository)

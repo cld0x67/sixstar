@@ -12,7 +12,6 @@ use crate::engine::state::{Settings, history};
 /// How much of one log a run's report keeps, as its end.
 pub const LOG_TAIL: u64 = 2 << 20;
 /// The name the save dialog suggests for a run's report.
-// PLACEHOLDER(copy): the file name the save dialog suggests for a report ZIP.
 pub const ZIP_NAME: &str = "sixstar-report.zip";
 
 const BEST_EFFORT: &str = "SixStar's report of a game. The user name, the host name and the home \
@@ -160,7 +159,6 @@ impl RunReport {
 }
 
 /// All play time as a person reads it: "14 h 22 min", "42 min", or "less than a minute".
-// PLACEHOLDER(copy): how a run's length and the play time are written.
 #[must_use]
 pub fn play_time(seconds: u64) -> String {
     if seconds < 60 {
@@ -213,7 +211,6 @@ pub fn utc_time(seconds: u64) -> String {
 }
 
 /// How a run ended, as a report's line says it.
-// PLACEHOLDER(copy): how a run's ending is written in its report.
 fn report_ending(ending: history::Ending) -> &'static str {
     match ending {
         history::Ending::Running => "still running",
@@ -248,10 +245,8 @@ pub fn run_report(source: &RunSource<'_>, person: &Person, sources: &[String]) -
         .collect();
 
     let mut text = String::new();
-    // PLACEHOLDER(copy): the report's first lines and its lines for a run's numbers.
     text.push_str("SixStar's report of a run.\nRead it before you share it.\n");
     put_numbers(&mut text, source.run, &filter);
-    // PLACEHOLDER(copy): the report's log lines: a run's own log, and whether it is still kept.
     match &own_log {
         Some((name, log)) => {
             put(&mut text, "the log of this run", format_args!(" ({name}):"));
@@ -259,8 +254,6 @@ pub fn run_report(source: &RunSource<'_>, person: &Person, sources: &[String]) -
         }
         None => text.push_str("the log of this run is no longer kept.\n"),
     }
-    // PLACEHOLDER(copy): the report's heading over the last three runs' logs, its line when none
-    // of them is kept, and its line for this run's own log among them.
     if recent.is_empty() {
         text.push_str("none of the last three runs' logs are kept.\n");
     } else {
@@ -282,7 +275,6 @@ pub fn run_report(source: &RunSource<'_>, person: &Person, sources: &[String]) -
     text.push_str("SixStar's settings now:\n");
     text.push_str(&launcher_settings);
     if build_settings.is_empty() {
-        // PLACEHOLDER(copy): the report's line when larp's settings files were not found.
         text.push_str("larp's settings files were not found.\n");
     }
     for (name, contents) in &build_settings {
@@ -347,7 +339,6 @@ fn put_numbers(text: &mut String, run: &history::Run, filter: &Filter) {
 
 /// Puts the computer's facts into `text`.
 fn put_computer(text: &mut String, pc: &PcFacts, filter: &Filter) {
-    // PLACEHOLDER(copy): the report's lines of the computer's facts.
     let unknown = || "unknown".to_owned();
     // A computer keeps the name its system gave it, as "fedora": only a kernel's own name, in the
     // brackets, can hold one the person chose.

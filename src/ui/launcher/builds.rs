@@ -992,7 +992,6 @@ impl Worker {
         };
         let (build, consent) = (work.build.clone(), work.consent.clone());
         let target = consent.target.clone();
-        let work_data = work.data.clone();
         let (id, source) = (card_key(&build), Source::of(&build));
         let linked = builds::is_repository_larp_build(&build);
         let current = self.work_current(&build, &consent);
@@ -1045,26 +1044,12 @@ impl Worker {
                             self.source_install_ended(&build.repository, target.as_deref());
                         }
                         if current && linked {
-                            let previous = builds::installed(work_data.path(), &build).map_or(
-                                words::PreviousLarp::Absent,
-                                |installed| {
-                                    if installed.damaged {
-                                        words::PreviousLarp::Damaged
-                                    } else {
-                                        words::PreviousLarp::Whole
-                                    }
-                                },
-                            );
-                            let sentence = words::larp_download_cancelled(
-                                &words::larp_build_label(&build.repository),
-                                previous,
-                            );
                             self.shelf.problems.insert(
                                 id,
                                 Problem {
                                     source,
                                     target: self.data_folder(),
-                                    sentence,
+                                    sentence: words::LARP_DOWNLOAD_CANCELLED.to_owned(),
                                 },
                             );
                         }

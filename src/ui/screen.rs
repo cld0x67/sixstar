@@ -444,7 +444,7 @@ pub struct BuildCard {
     pub version: Option<String>,
     /// That version is on the computer.
     pub installed: bool,
-    /// What INSTALL, UPDATE or GET IT downloads: the newest release its maker's repository or the
+    /// What INSTALL, UPDATE or REPAIR downloads: the newest release its maker's repository or the
     /// person's link offers, where it differs from the installed one or has not been installed yet.
     pub offer: Option<BuildOffer>,
     /// Installing or updating it asks first whether to take a build SixStar does not check.
@@ -913,7 +913,8 @@ pub struct Offer {
 pub struct NewLauncher {
     /// `None` once the list names no newer one and only the last failure is left to say.
     pub version: Option<String>,
-    /// What the list says is new in it, or why this system cannot have it; empty for neither.
+    /// What the list says is new in it, why this system cannot have it, or whether it was
+    /// installed; empty for none of them.
     pub news: String,
     /// How far its download is, or how it ended.
     pub line: Option<String>,

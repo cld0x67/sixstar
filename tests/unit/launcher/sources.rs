@@ -573,10 +573,9 @@ fn a_chosen_build_leaves_the_link_out_of_the_mark_and_the_offers() {
     );
 }
 
-/// A cancelled first download says nothing is installed; a cancelled update says the larp
-/// installed before keeps working.
+/// A cancelled download is said on its row and on its offer, and leaves what was installed before.
 #[test]
-fn a_cancelled_download_says_whether_a_larp_was_installed_before() {
+fn a_cancelled_download_leaves_what_was_installed_before() {
     let forge = Forge::start();
     let zip = ascii_zip();
     let body = String::from_utf8(zip.clone()).expect("the zip is ASCII");
@@ -604,8 +603,7 @@ fn a_cancelled_download_says_whether_a_larp_was_installed_before() {
                          the Builds page.";
     let data = direct.data();
     let build = builds::larp_build(LINK).expect("the link's build");
-    let never = "The download of larp (forge.example/maker/larp) was cancelled. Nothing is \
-                 installed yet.";
+    let said = "Download cancelled.";
     direct
         .worker
         .event(Event::TakeOffer(Offered::Larp, "v1.3.1".to_owned()));
@@ -618,7 +616,7 @@ fn a_cancelled_download_says_whether_a_larp_was_installed_before() {
     assert!(direct.worker.larp_source.look_wanted);
     direct.worker.cancel_build();
     let cancelled = direct.pump("the first cancel", |screen| {
-        screen.more.sources.problem.as_deref() == Some(never)
+        screen.more.sources.problem.as_deref() == Some(said)
     });
     assert!(builds::installed(&data, &build).is_none());
     // The line beside Play says what the next start does after the cancel too.
@@ -633,7 +631,7 @@ fn a_cancelled_download_says_whether_a_larp_was_installed_before() {
             .offers
             .first()
             .and_then(|offer| offer.problem.as_deref()),
-        Some(never)
+        Some(said)
     );
     // The cancelled install asks the repository anew: the row says so while that look runs, and
     // ends at what is installed once it has answered.
@@ -694,14 +692,12 @@ fn a_cancelled_download_says_whether_a_larp_was_installed_before() {
             .first()
             .is_some_and(|offer| offer.version == "v1.3.2")
     });
-    let keeps = "The download of larp (forge.example/maker/larp) was cancelled. The larp you have \
-                 keeps working.";
     direct
         .worker
         .event(Event::TakeOffer(Offered::Larp, "v1.3.2".to_owned()));
     direct.worker.cancel_build();
     let cancelled = direct.pump("the update cancel", |screen| {
-        screen.more.sources.problem.as_deref() == Some(keeps)
+        screen.more.sources.problem.as_deref() == Some(said)
     });
     assert_eq!(
         cancelled
@@ -710,7 +706,7 @@ fn a_cancelled_download_says_whether_a_larp_was_installed_before() {
             .offers
             .first()
             .and_then(|offer| offer.problem.as_deref()),
-        Some(keeps)
+        Some(said)
     );
     assert_eq!(
         builds::larp_in_use(&direct.worker.more, &data).map(|(_, installed)| installed.version),
@@ -720,9 +716,9 @@ fn a_cancelled_download_says_whether_a_larp_was_installed_before() {
 
 /// F4: a damaged larp is neither installed nor absent: the Sources row and the Updates row say
 /// its files are missing or changed, the card offers a fresh install to repair it, and a cancelled
-/// repair says the larp still has to be installed again.
+/// repair leaves all of that said.
 #[test]
-fn a_damaged_larp_says_so_and_a_cancelled_repair_says_it_still_must_be_installed() {
+fn a_damaged_larp_says_so_and_still_does_after_a_cancelled_repair() {
     let forge = Forge::start();
     let zip = ascii_zip();
     let body = String::from_utf8(zip.clone()).expect("the zip is ASCII");
@@ -806,7 +802,7 @@ fn a_damaged_larp_says_so_and_a_cancelled_repair_says_it_still_must_be_installed
         })
     );
 
-    // A repair that is cancelled says the larp still has to be installed again.
+    // A repair that is cancelled is still wanted, and the page still says so.
     forge.put(
         "/files/larp-v1.3.1-linux-linux-FULL.zip",
         Answer::Late(Duration::from_millis(800), body),
@@ -818,15 +814,17 @@ fn a_damaged_larp_says_so_and_a_cancelled_repair_says_it_still_must_be_installed
     let cancelled = direct.pump("the cancelled repair", |screen| {
         screen.more.sources.problem.is_some()
     });
-    let problem = cancelled
-        .more
-        .sources
-        .problem
-        .as_deref()
-        .expect("a sentence");
-    assert!(problem.contains("cancelled"), "{problem}");
-    assert!(problem.contains("installed again"), "{problem}");
-    assert!(!problem.contains("keeps working"), "{problem}");
+    assert_eq!(
+        cancelled.more.sources.problem.as_deref(),
+        Some("Download cancelled.")
+    );
+    assert!(cancelled.more.updates.larp_damaged);
+    assert!(
+        cancelled.builds.cards[0]
+            .offer
+            .as_ref()
+            .is_some_and(|offer| offer.repair)
+    );
     assert!(
         builds::installed(&data, &build).is_some_and(|installed| installed.damaged),
         "the damaged larp stays as it was"
