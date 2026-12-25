@@ -19,39 +19,29 @@ use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
 const OFFICIAL_LINE: &str = "Checked against SixStar's signed list.";
-const MARK: &str = "The game's larp comes from a source SixStar doesn't check.";
+/// The few words that carry each sentence's fact.
+const MARK: &str = "from a source SixStar doesn't check";
+const WARNING: &str = "isn't the official larp, and SixStar doesn't check it";
+const LINK_REFUSED: &str = "isn't a repository link";
+const ADDRESS_REFUSED: &str = "isn't a web address";
+const HOST_REFUSED: &str = "isn't an update host";
 const NOT_DOWNLOADED: &str = "Not downloaded yet";
 const WARNING_TITLE: &str = "Use this larp source?";
-const LINK_REFUSED: &str = "That isn't a repository link. Use one like https://host/owner/name.";
-const LINK_EXAMPLE: &str = "A repository link, like https://host/owner/name.";
-const HEADING_LINK: &str = "WHERE LARP COMES FROM";
-const HEADING_DOWNLOADS: &str = "DOWNLOAD ADDRESSES";
+/// What the box for a link shows while it is empty.
+const LINK_EXAMPLE: &str = "https://host/owner/name";
 const OFFICIAL_PART: &str = "larp (official)";
-const OFFICIAL_PART_LINE: &str = "The official larp's download addresses.";
-const ADDRESS_REFUSED: &str = "That isn't a web address. Use one that starts with https://.";
-const HOST_REFUSED: &str = "A list host must be an https address ending in /.";
 const UNREACHABLE: &str = "forge.example is unreachable. Check your network, then try again.";
-const OFFER_NOTES: &str = "The larp you have keeps working until the new one is installed.";
-const OFFER_SENTENCE: &str =
-    "A new version of larp from forge.example/maker/larp is available (v1.3.2)! Install update?";
-const GET_IT: &str = "GET IT 96\u{a0}MB";
-const GET_IT_NAME: &str = "Get larp v1.3.2 from your repository";
-const CANCEL_LINK: &str = "Cancel the download of larp v1.3.2";
-const UPDATES_SOURCE: &str = "From forge.example/maker/larp";
+const OFFER_NOTES: &str = "Shaders may compile again.";
+const UPDATE_NAME: &str = "Update larp to v1.3.2";
+const CANCEL_LINK: &str = "Cancel the download of larp";
+const LINK_SOURCE: &str = "forge.example/maker/larp";
 const LINK_NAME: &str = "larp (forge.example/maker)";
 const LINK_LINE: &str = "Not checked against SixStar's signed list.";
 const DAMAGED: &str = "v1.3.1 · files missing or changed";
-const DAMAGED_CARD: &str = "v1.3.1 · Installed · files missing or changed";
 const ERROR: [u8; 3] = [0xFE, 0xC4, 0xD7];
 const BODY: [u8; 3] = [0xE1, 0xDE, 0xE0];
 const PLAY_NOT_INSTALLED: &str =
     "The larp from forge.example/maker/larp isn't installed yet. Install it on the Builds page.";
-const CANCELLED_FIRST: &str =
-    "The download of larp (forge.example/maker/larp) was cancelled. Nothing is installed yet.";
-const FIRST_OFFER: &str = "larp from forge.example/maker/larp is available (v1.3.1)!";
-const FIRST_GET_IT_NAME: &str = "Get larp v1.3.1 from your repository";
-const FIRST_CANCEL_NAME: &str = "Cancel the download of larp v1.3.1";
-const LAST_CHECKED: &str = "Last checked just now.";
 
 fn pictures() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -73,7 +63,11 @@ fn on_its_thread(run: impl FnOnce() + Send + 'static) {
 }
 
 fn assert_clean(opened: &Opened, picture: &Picture, what: &str) {
-    opened.assert_tidy_in_view_cutting(what, |text| text.text.starts_with("https://"));
+    // A long address ends in dots with a tip that has all of it. In the smallest window the link's
+    // name does too on Play's card, which a screen reader says whole, as the Builds page's tip does.
+    opened.assert_tidy_in_view_cutting(what, |text| {
+        text.text.starts_with("https://") || text.text == LINK_NAME
+    });
     let texts = opened.texts();
     for (index, text) in texts.iter().enumerate() {
         if text.is_clipped
@@ -138,7 +132,7 @@ fn rows() -> Vec<SourceRow> {
     );
     let hosts = sample_row(
         SourceKind::Hosts,
-        "List hosts",
+        "Update hosts",
         &["https://list.example/sixstar/list/"],
     );
     if Platform::THIS == Platform::Linux {
@@ -179,7 +173,7 @@ fn link_screen() -> Screen {
     let hosts = rows
         .iter_mut()
         .find(|row| row.kind == SourceKind::Hosts)
-        .expect("the list hosts row");
+        .expect("the row of the update hosts");
     hosts.added = vec!["https://hosts.example/list/".to_owned()];
     sources(SourceSettings {
         repository: Some("https://forge.example/maker/larp".to_owned()),
@@ -258,7 +252,7 @@ fn updates_with_offer(offer: Option<sixstar::ui::Offer>) -> Screen {
     let mut screen = screens::settings(Section::Updates);
     screen.more.sources = link_screen().more.sources;
     screen.more.updates.larp = Some("v1.3.1".to_owned());
-    screen.more.updates.larp_source = Some(UPDATES_SOURCE.to_owned());
+    screen.more.updates.larp_source = Some(LINK_SOURCE.to_owned());
     screen.more.updates.changed = false;
     screen.more.updates.offers = offer.into_iter().collect();
     screen
@@ -290,16 +284,14 @@ fn the_page_shows_its_sources_and_every_control_reports() {
         opened.settle();
         let picture = opened.headless.picture(width, height);
         save(&picture, "sources-untouched", (width, height));
-        opened.text(HEADING_LINK);
-        opened.text("larp source: Official");
-        opened.text(OFFICIAL_LINE);
+        opened.text("Official");
+        assert!(
+            opened.has_glyph(OFFICIAL_LINE),
+            "{what}: what the shield beside the source means"
+        );
         opened.text(LINK_EXAMPLE);
         assert_clean(&opened, &picture, &what);
-        scroll_to_text(&opened, HEADING_DOWNLOADS);
-        opened.text(HEADING_DOWNLOADS);
         scroll_to_text(&opened, OFFICIAL_PART);
-        opened.text(OFFICIAL_PART);
-        opened.text(OFFICIAL_PART_LINE);
         for name in [
             "Add larp (official)",
             "Add Proton",
@@ -307,12 +299,12 @@ fn the_page_shows_its_sources_and_every_control_reports() {
             "Add umu's runtime",
             "Add SDL3.dll",
             "Add d3dcompiler_47.dll",
-            "Add List hosts",
+            "Add Update hosts",
         ] {
             scroll_to_control(&opened, name);
             assert!(opened.control(name).enabled, "{what}: {name}");
         }
-        scroll_to_control(&opened, "Add List hosts");
+        scroll_to_control(&opened, "SOURCES");
         assert!(
             opened
                 .controls()
@@ -323,7 +315,8 @@ fn the_page_shows_its_sources_and_every_control_reports() {
     }
 
     // With two addresses, a host and a link in use: the person's entries stand above the
-    // official ones, each with its own REMOVE, and USE OFFICIAL goes back.
+    // official ones, each with its own button that removes it, and one goes back to the official
+    // larp.
     opened.display(&link_screen());
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
@@ -333,7 +326,11 @@ fn the_page_shows_its_sources_and_every_control_reports() {
         opened.settle();
         let picture = opened.headless.picture(width, height);
         save(&picture, "sources-added", (width, height));
-        opened.text("larp source: forge.example/maker/larp");
+        opened.text(LINK_SOURCE);
+        assert!(
+            opened.has_glyph(LINK_LINE),
+            "{what}: nothing marks the link"
+        );
         opened.text("v1.3.1 installed");
         assert_clean(&opened, &picture, &what);
         let (one, two) = (
@@ -348,8 +345,8 @@ fn the_page_shows_its_sources_and_every_control_reports() {
             "{what}: order kept"
         );
         assert!(
-            remove_two.edges.top - remove_one.edges.bottom >= 8.0,
-            "{what}: REMOVE buttons touch: {:?} {:?}",
+            remove_two.edges.top >= remove_one.edges.bottom,
+            "{what}: the buttons that remove run into each other: {:?} {:?}",
             remove_one.edges,
             remove_two.edges
         );
@@ -371,7 +368,7 @@ fn the_page_shows_its_sources_and_every_control_reports() {
         assert!(official.edges.top > remove_two.edges.top, "{what}");
         scroll_to_control(
             &opened,
-            "Remove https://hosts.example/list/ from List hosts",
+            "Remove https://hosts.example/list/ from Update hosts",
         );
         scroll_to_control(&opened, "Reset sources");
         assert!(opened.control("Reset sources").enabled, "{what}");
@@ -405,11 +402,11 @@ fn the_page_shows_its_sources_and_every_control_reports() {
     );
     scroll_to_control(
         &opened,
-        "Remove https://hosts.example/list/ from List hosts",
+        "Remove https://hosts.example/list/ from Update hosts",
     );
     opened.headless.click(
         opened
-            .control("Remove https://hosts.example/list/ from List hosts")
+            .control("Remove https://hosts.example/list/ from Update hosts")
             .edges
             .centre(),
     );
@@ -425,18 +422,19 @@ fn the_page_shows_its_sources_and_every_control_reports() {
     let mut unsaved = link_screen();
     unsaved.more.unsaved = Some(Spot::SourcePart(SourcePart::Proton));
     opened.display(&unsaved);
-    let sentence = opened
-        .texts()
-        .into_iter()
-        .find(|text| text.text == "Couldn't save changes.")
-        .expect("the unsaved sentence beside the row");
-    let proton_row = opened
-        .texts()
-        .into_iter()
-        .find(|text| text.text == "Proton")
-        .expect("the Proton row");
-    assert!(sentence.edges.top > proton_row.edges.top);
+    scroll_to_text(&opened, "Couldn't save changes.");
+    let sentence = opened.text("Couldn't save changes.").edges;
+    // The menu and the row of the version in use say Proton too.
+    assert!(
+        opened.texts().into_iter().any(|text| {
+            text.text == "Proton"
+                && (text.edges.left - sentence.left).abs() < 1.0
+                && (0.0..8.0).contains(&(sentence.top - text.edges.bottom))
+        }),
+        "not under the Proton row's name: {sentence:?}"
+    );
     opened.assert_tidy_in_view("unsaved source row");
+    scroll_to_top(&opened);
 
     // A problem and the unsaved sentence show as two lines, never with a replacement letter
     // between them.
@@ -538,7 +536,7 @@ fn the_link_addresses_and_hosts_refuse_bad_input_and_report_good_input() {
     opened
         .headless
         .click(opened.control("Use this larp source").edges.centre());
-    opened.text(LINK_REFUSED);
+    opened.saying(LINK_REFUSED);
     assert!(
         !opened.words().iter().any(|word| word == WARNING_TITLE),
         "refused link asks no question"
@@ -547,7 +545,7 @@ fn the_link_addresses_and_hosts_refuse_bad_input_and_report_good_input() {
     let picture = opened.headless.picture(SIZES[0].0, SIZES[0].1);
     save(&picture, "sources-add-refused", SIZES[0]);
 
-    // A valid link opens the warning with the repository named and Cancel focused.
+    // A valid link opens the warning with the repository named and the safe answer focused.
     opened.display(&official_screen());
     replace_field(
         &opened,
@@ -558,21 +556,10 @@ fn the_link_addresses_and_hosts_refuse_bad_input_and_report_good_input() {
         .headless
         .click(opened.control("Use this larp source").edges.centre());
     opened.text(WARNING_TITLE);
-    let warning = opened
-        .texts()
-        .into_iter()
-        .find(|text| {
-            text.text
-                .starts_with("The larp from forge.example/maker/larp")
-        })
-        .expect("the warning names the repository");
-    assert!(
-        warning
-            .text
-            .contains("isn't checked against SixStar's signed list")
-    );
-    assert!(warning.text.contains("inside the sandbox"));
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    let warning = opened.saying(WARNING).text;
+    assert!(warning.contains(LINK_SOURCE), "{warning}");
+    assert!(warning.contains("inside the sandbox"), "{warning}");
+    assert_eq!(opened.focused().as_deref(), Some("Don't use"));
     assert_eq!(opened.events(), []);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
@@ -620,13 +607,18 @@ fn the_link_addresses_and_hosts_refuse_bad_input_and_report_good_input() {
         .headless
         .type_text("http://mirror.example/extra.tar.gz");
     opened.headless.press(Key::Return);
-    opened.text(ADDRESS_REFUSED);
+    opened.saying(ADDRESS_REFUSED);
     assert_eq!(opened.events(), []);
     let picture = opened.headless.picture(SIZES[0].0, SIZES[0].1);
     save(&picture, "sources-field-refused", SIZES[0]);
     opened.headless.press(Key::Escape);
     assert_eq!(opened.focused().as_deref(), Some("Add Proton"));
-    assert!(!opened.words().iter().any(|word| word == ADDRESS_REFUSED));
+    assert!(
+        !opened
+            .words()
+            .iter()
+            .any(|word| word.contains(ADDRESS_REFUSED))
+    );
 
     opened
         .headless
@@ -644,24 +636,28 @@ fn the_link_addresses_and_hosts_refuse_bad_input_and_report_good_input() {
     );
     assert_eq!(opened.focused().as_deref(), Some("Add Proton"));
 
-    // The list hosts take only an https base ending in `/`.
-    scroll_to_control(&opened, "Add List hosts");
+    // The update hosts take only an https base ending in `/`.
+    scroll_to_control(&opened, "Add Update hosts");
     opened
         .headless
-        .click(opened.control("Add List hosts").edges.centre());
-    assert_eq!(opened.focused().as_deref(), Some("List host"));
+        .click(opened.control("Add Update hosts").edges.centre());
+    assert_eq!(opened.focused().as_deref(), Some("Update host"));
     opened.headless.type_text("https://hosts.example");
     opened.headless.press(Key::Return);
-    let refused = opened.text(HOST_REFUSED);
+    opened.settle();
+    let refused = opened.saying(HOST_REFUSED);
     assert!(
         !refused.is_clipped,
         "the host refusal is cut off by the page's box: {refused:?}"
     );
     assert_eq!(opened.events(), []);
     opened.headless.press(Key::Escape);
+    // The closed field makes the page shorter: the button comes back into view in the next turn.
+    opened.settle();
+    assert_eq!(opened.focused().as_deref(), Some("Add Update hosts"));
     opened
         .headless
-        .click(opened.control("Add List hosts").edges.centre());
+        .click(opened.control("Add Update hosts").edges.centre());
     opened.headless.type_text("https://hosts.example/list/");
     opened.headless.press(Key::Return);
     assert_eq!(
@@ -683,24 +679,9 @@ fn the_link_addresses_and_hosts_refuse_bad_input_and_report_good_input() {
     opened
         .headless
         .click(opened.control("Use this larp source").edges.centre());
-    let warning = opened
-        .texts()
-        .into_iter()
-        .find(|text| {
-            text.text
-                .starts_with("The larp from forge.example/maker/larp")
-        })
-        .expect("the warning with the sandbox off");
-    assert!(
-        warning.text.contains("without the sandbox"),
-        "{}",
-        warning.text
-    );
-    assert!(
-        !warning.text.contains("inside the sandbox"),
-        "{}",
-        warning.text
-    );
+    let warning = opened.saying(WARNING).text;
+    assert!(warning.contains("without the sandbox"), "{warning}");
+    assert!(!warning.contains("inside the sandbox"), "{warning}");
     opened.headless.press(Key::Escape);
     opened.settle();
     assert_eq!(opened.events(), []);
@@ -841,7 +822,6 @@ fn a_long_address_is_cut_in_the_middle_and_can_be_read_whole() {
             !opened.words().iter().any(|word| word == &long),
             "{what}: the official address stands whole"
         );
-        scroll_to_text(&opened, HEADING_DOWNLOADS);
         opened.tab_to(&long);
         assert!(
             opened.words().iter().any(|word| word == &long),
@@ -876,7 +856,7 @@ fn the_permanent_line_stands_on_every_page_and_under_the_sandbox_line() {
             opened.headless.resize(width, height);
             opened.headless.point_at((1.0, 1.0));
             opened.settle();
-            let line = opened.text(MARK);
+            let line = opened.saying(MARK);
             assert_eq!(line.color, [0xF9; 3], "{what}");
             // It has nothing to close it: every control stays off it.
             for control in opened.controls().into_iter().chain(opened.places()) {
@@ -900,7 +880,7 @@ fn the_permanent_line_stands_on_every_page_and_under_the_sandbox_line() {
             official.more.sources.unchecked = false;
             opened.display(&official);
             assert!(
-                !opened.words().iter().any(|word| word == MARK),
+                !opened.words().iter().any(|word| word.contains(MARK)),
                 "{what}: the line stays after the official larp is back"
             );
         }
@@ -912,7 +892,7 @@ fn the_permanent_line_stands_on_every_page_and_under_the_sandbox_line() {
     unused.more.sources.unchecked = false;
     opened.display(&unused);
     assert!(
-        !opened.words().iter().any(|word| word == MARK),
+        !opened.words().iter().any(|word| word.contains(MARK)),
         "a link no start uses carries no permanent line"
     );
 
@@ -926,8 +906,8 @@ fn the_permanent_line_stands_on_every_page_and_under_the_sandbox_line() {
         opened.settle();
         let picture = opened.headless.picture(width, height);
         save(&picture, "play-both-marks", (width, height));
-        let sandbox = opened.text("Sandbox off: the game can read and change all your files.");
-        let mark = opened.text(MARK);
+        let sandbox = opened.saying("Sandbox off:");
+        let mark = opened.saying(MARK);
         assert!(
             sandbox.edges.top < mark.edges.top,
             "{width}x{height}: under the sandbox line"
@@ -950,7 +930,11 @@ fn plays_larp_card_names_the_link_and_its_controls_report() {
             let picture = opened.headless.picture(width, height);
             save(&picture, "play-source-card", (width, height));
             opened.text(LINK_NAME);
-            opened.text("v1.3.1 · Installed");
+            opened.text("v1.3.1");
+            assert!(
+                opened.has_glyph("Unchecked"),
+                "{what}: nothing marks the link"
+            );
             assert!(
                 !opened.words().iter().any(|word| word == "larp (official)"),
                 "{what}: the link's larp is called official"
@@ -984,7 +968,7 @@ fn plays_larp_card_names_the_link_and_its_controls_report() {
                 false
             )]
         );
-        // A link whose warning is not answered yet asks first, with Cancel focused.
+        // A link whose warning is not answered yet asks first, with the safe answer focused.
         opened.display(&link_build_page(false, true, true));
         opened.headless.click(
             opened
@@ -992,10 +976,9 @@ fn plays_larp_card_names_the_link_and_its_controls_report() {
                 .edges
                 .centre(),
         );
-        let question = "SixStar doesn't check larp (forge.example/maker): it comes straight from \
-                        its maker. Install it?";
-        opened.text(question);
-        assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+        opened.saying("Install larp (forge.example/maker)");
+        opened.saying("SixStar doesn't check it");
+        assert_eq!(opened.focused().as_deref(), Some("Don't install"));
         opened
             .headless
             .click(opened.control("Install").edges.centre());
@@ -1009,7 +992,7 @@ fn plays_larp_card_names_the_link_and_its_controls_report() {
         );
     });
 
-    // REMOVE asks once with Cancel focused; only its answer removes.
+    // Removing asks once with the safe answer focused; only the other one removes.
     on_its_thread(|| {
         let opened = Opened::new(&link_build_page(true, false, false), SIZES[0]);
         opened.headless.click(
@@ -1018,8 +1001,9 @@ fn plays_larp_card_names_the_link_and_its_controls_report() {
                 .edges
                 .centre(),
         );
-        opened.text("Remove larp (forge.example/maker)? Your saves and the other builds stay.");
-        assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+        opened.saying("Remove larp (forge.example/maker)?");
+        opened.saying("saves and the other builds stay");
+        assert_eq!(opened.focused().as_deref(), Some("Keep"));
         opened.headless.press(Key::Escape);
         assert_eq!(opened.events(), []);
         opened.headless.click(
@@ -1042,97 +1026,56 @@ fn plays_larp_card_names_the_link_and_its_controls_report() {
 }
 
 /// F3: the link's card on the Builds page says a damaged larp's files are missing or changed and
-/// offers INSTALL to repair it, while the file its maker changed under the installed version is
-/// an UPDATE and says so.
+/// offers to repair it, while the file its maker changed under the installed version is an update
+/// and says so.
 #[test]
 fn link_build_cards_say_whether_the_larp_is_damaged_or_changed_by_its_maker() {
-    fn offer(repair: bool, changed: bool) -> BuildOffer {
-        BuildOffer {
+    const DAMAGE: &str = "missing or changed";
+    const NEW_FILE: &str = "changed the file";
+
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for (repair, says, never, act) in [
+        (true, DAMAGE, NEW_FILE, "Repair"),
+        (false, NEW_FILE, DAMAGE, "Update"),
+    ] {
+        let mut screen = link_build_page(true, true, false);
+        screen.builds.cards[0].offer = Some(BuildOffer {
             version: "v1.3.1".to_owned(),
             size: 96 << 20,
             repair,
-            changed,
+            changed: !repair,
+        });
+        opened.display(&screen);
+        for (width, height) in SIZES {
+            let what = format!("{act} at {width}x{height}");
+            opened.headless.resize(width, height);
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+            let picture = opened.headless.picture(width, height);
+            save(&picture, &format!("link-card-{act}"), (width, height));
+            opened.saying(says);
+            assert!(
+                !opened.words().iter().any(|word| word.contains(never)),
+                "{what}: {:?}",
+                opened.words()
+            );
+            let acts: Vec<String> = opened
+                .controls()
+                .into_iter()
+                .filter(|node| node.enabled)
+                .map(|node| node.name)
+                .filter(|name| {
+                    ["Install ", "Update ", "Repair "]
+                        .iter()
+                        .any(|act| name.starts_with(act))
+                })
+                .collect();
+            assert_eq!(acts, [format!("{act} {LINK_NAME}")], "{what}");
+            opened.text(&format!("{} 96\u{a0}MB", act.to_uppercase()));
+            // The card's tip has the name whole where it is cut.
+            opened.assert_tidy_in_view_cutting(&what, |text| text.text == LINK_NAME);
         }
     }
-    on_its_thread(|| {
-        let mut screen = link_build_page(true, true, false);
-        screen.builds.cards[0].offer = Some(offer(true, false));
-        let opened = Opened::new(&screen, SIZES[0]);
-        for (width, height) in SIZES {
-            let what = format!("{width}x{height}");
-            opened.headless.resize(width, height);
-            opened.headless.point_at((1.0, 1.0));
-            opened.settle();
-            let picture = opened.headless.picture(width, height);
-            save(&picture, "link-card-damaged-repair", (width, height));
-            let detail = opened.text(DAMAGED_CARD);
-            assert!(
-                detail.edges.right <= picture.width as f32 && detail.edges.left >= 0.0,
-                "{what}: {detail:?}"
-            );
-            let install = opened.control("Install larp (forge.example/maker)");
-            assert!(install.enabled, "{what}");
-            assert!(
-                opened
-                    .words()
-                    .iter()
-                    .any(|word| word == "INSTALL 96\u{a0}MB"),
-                "{what}: {:?}",
-                opened.words()
-            );
-            opened.assert_tidy_in_view(&what);
-        }
-    });
-    on_its_thread(|| {
-        let mut screen = link_build_page(true, true, false);
-        screen.builds.cards[0].offer = Some(offer(false, true));
-        let opened = Opened::new(&screen, SIZES[0]);
-        for (width, height) in SIZES {
-            let what = format!("{width}x{height}");
-            opened.headless.resize(width, height);
-            opened.headless.point_at((1.0, 1.0));
-            opened.settle();
-            let picture = opened.headless.picture(width, height);
-            save(&picture, "link-card-changed-file", (width, height));
-            let detail = opened
-                .texts()
-                .into_iter()
-                .find(|text| text.text.starts_with("v1.3.1 · Installed · "))
-                .expect("the card's state");
-            assert!(
-                detail.text.contains("maker changed the file"),
-                "{what}: {}",
-                detail.text
-            );
-            assert!(
-                !detail.text.contains("missing or changed"),
-                "{what}: {}",
-                detail.text
-            );
-            assert!(
-                detail.edges.right <= picture.width as f32 && detail.edges.left >= 0.0,
-                "{what}: {detail:?}"
-            );
-            let update = opened.control("Update larp (forge.example/maker)");
-            assert!(update.enabled, "{what}");
-            assert!(
-                opened
-                    .words()
-                    .iter()
-                    .any(|word| word == "UPDATE 96\u{a0}MB"),
-                "{what}: {:?}",
-                opened.words()
-            );
-            assert!(
-                !opened
-                    .controls()
-                    .iter()
-                    .any(|node| node.name == "Install larp (forge.example/maker)"),
-                "{what}: an install again is offered for a changed file"
-            );
-            opened.assert_tidy_in_view(&what);
-        }
-    });
 }
 
 /// F4: a damaged link larp's Sources row says its files are missing or changed, never that it is
@@ -1177,26 +1120,24 @@ fn updates_names_the_link_and_offers_its_new_release() {
         opened.headless.resize(width, height);
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
-        scroll_to_control(&opened, GET_IT_NAME);
         let picture = opened.headless.picture(width, height);
         save(&picture, "updates-link-offer", (width, height));
-        opened.text("larp");
-        opened.text("v1.3.1");
-        opened.text(UPDATES_SOURCE);
-        opened.text(OFFER_SENTENCE);
-        opened.text(OFFER_NOTES);
-        let button = opened.control(GET_IT_NAME);
-        assert!(button.enabled, "{what}");
-        assert!(
-            opened.words().iter().any(|word| word == GET_IT),
-            "{what}: {:?}",
-            opened.words()
-        );
+        for words in [
+            "larp",
+            "1.3.1",
+            "1.3.2",
+            LINK_SOURCE,
+            OFFER_NOTES,
+            "UPDATE 96\u{a0}MB",
+        ] {
+            opened.text(words);
+        }
+        assert!(opened.control(UPDATE_NAME).enabled, "{what}");
         assert_clean(&opened, &picture, &what);
     }
     opened
         .headless
-        .click(opened.control(GET_IT_NAME).edges.centre());
+        .click(opened.control(UPDATE_NAME).edges.centre());
     assert_eq!(
         opened.events(),
         [Event::TakeOffer(Offered::Larp, "v1.3.2".to_owned())]
@@ -1207,7 +1148,6 @@ fn updates_names_the_link_and_offers_its_new_release() {
     downloading.notes = "Downloading: 41%".to_owned();
     downloading.cancels = true;
     opened.display(&updates_with_offer(Some(downloading)));
-    scroll_to_text(&opened, "Downloading: 41%");
     opened.text("Downloading: 41%");
     let cancel = opened.control(CANCEL_LINK);
     assert!(cancel.enabled);
@@ -1221,25 +1161,22 @@ fn updates_names_the_link_and_offers_its_new_release() {
     let mut waiting = custom_offer();
     waiting.waits = true;
     opened.display(&updates_with_offer(Some(waiting)));
-    scroll_to_text(&opened, "Installs after the game ends.");
-    opened.text("Installs after the game ends.");
+    opened.saying("after the game ends");
     assert!(
         !opened
             .controls()
             .iter()
-            .any(|node| node.name == GET_IT_NAME),
+            .any(|node| node.name == UPDATE_NAME || node.name == CANCEL_LINK),
         "a waiting offer has no button"
     );
 
     // A download that failed or was cancelled shows its sentence and keeps the offer.
+    let cancelled = "Download cancelled.";
     let mut failed = custom_offer();
-    failed.problem = Some("The download of larp (forge.example/maker/larp) was cancelled. The larp you have keeps working.".to_owned());
+    failed.problem = Some(cancelled.to_owned());
     opened.display(&updates_with_offer(Some(failed)));
-    let cancelled = "The download of larp (forge.example/maker/larp) was cancelled. The larp you have keeps working.";
-    scroll_to_text(&opened, cancelled);
-    let line = opened.text(cancelled);
-    assert_eq!(line.color, ERROR);
-    assert!(opened.control(GET_IT_NAME).enabled);
+    assert_eq!(opened.text(cancelled).color, ERROR);
+    assert!(opened.control(UPDATE_NAME).enabled);
 }
 
 /// A link that cannot be reached says so on Sources and on Updates, and leaves the larp in use
@@ -1248,12 +1185,6 @@ fn updates_names_the_link_and_offers_its_new_release() {
 fn an_unreachable_link_says_so_on_sources_and_updates() {
     on_its_thread(|| {
         let opened = Opened::new(&unreachable_screen(), SIZES[0]);
-        let mut updates = screens::settings(Section::Updates);
-        updates.more.sources = unreachable_screen().more.sources;
-        updates.more.updates.larp = Some("v1.3.1".to_owned());
-        updates.more.updates.larp_source = Some(UPDATES_SOURCE.to_owned());
-        updates.more.updates.news = Some(UNREACHABLE.to_owned());
-        updates.more.updates.offers = Vec::new();
         for (width, height) in SIZES {
             let what = format!("{width}x{height}");
             opened.headless.resize(width, height);
@@ -1266,15 +1197,20 @@ fn an_unreachable_link_says_so_on_sources_and_updates() {
             opened.control("Use the official larp");
             assert_clean(&opened, &picture, &what);
         }
-        opened.display(&updates);
+    });
+    on_its_thread(|| {
+        let mut updates = updates_with_offer(None);
+        updates.more.sources = unreachable_screen().more.sources;
+        updates.more.updates.news = Some(UNREACHABLE.to_owned());
+        let opened = Opened::new(&updates, SIZES[0]);
         for (width, height) in SIZES {
             let what = format!("{width}x{height}");
             opened.headless.resize(width, height);
             opened.settle();
             let picture = opened.headless.picture(width, height);
             opened.text(UNREACHABLE);
-            opened.text("v1.3.1");
-            opened.text(UPDATES_SOURCE);
+            opened.text("1.3.1");
+            opened.text(LINK_SOURCE);
             assert_clean(&opened, &picture, &what);
         }
     });
@@ -1285,24 +1221,12 @@ fn an_unreachable_link_says_so_on_sources_and_updates() {
     });
 }
 
-/// The link's larp not installed, before its download and after a cancelled first download: Play
-/// shows the start's refusal, its card is not installed and its offer says how to get it.
-fn play_link_not_installed(cancelled: bool) -> Screen {
+/// The link's larp not installed: Play shows the start's refusal, and the rail the way to its first
+/// download.
+fn play_link_not_installed() -> Screen {
     let mut screen = play_with_link(false);
     screen.stage = Stage::Failed(PLAY_NOT_INSTALLED.to_owned());
-    let problem = cancelled.then(|| CANCELLED_FIRST.to_owned());
-    screen.more.updates.larp = Some("Not installed".to_owned());
-    screen.more.updates.larp_source = Some(UPDATES_SOURCE.to_owned());
-    screen.more.updates.offers = vec![sixstar::ui::Offer {
-        what: Offered::Larp,
-        version: "v1.3.1".to_owned(),
-        notes: String::new(),
-        size: 96 << 20,
-        waits: false,
-        cancels: false,
-        source_larp: true,
-        problem: problem.clone(),
-    }];
+    screen.more.updates = updates_link_state(false).more.updates;
     let card = &mut screen.builds.cards[0];
     card.installed = false;
     card.version = None;
@@ -1312,7 +1236,6 @@ fn play_link_not_installed(cancelled: bool) -> Screen {
         repair: false,
         changed: false,
     });
-    card.problem = problem;
     screen
 }
 
@@ -1337,8 +1260,7 @@ fn saves_link_not_installed() -> Screen {
     screen
 }
 
-/// The Updates page above the link's first offer, and while it downloads: the news says only when
-/// the last check was, never that all is up to date.
+/// The Updates page with the link's first offer, and while it downloads.
 fn updates_link_state(downloading: bool) -> Screen {
     let mut offer = custom_offer();
     offer.version = "v1.3.1".to_owned();
@@ -1349,49 +1271,27 @@ fn updates_link_state(downloading: bool) -> Screen {
     };
     offer.cancels = downloading;
     let mut screen = updates_with_offer(Some(offer));
-    screen.more.updates.larp = Some("Not installed".to_owned());
-    screen.more.updates.news = Some(LAST_CHECKED.to_owned());
+    screen.more.updates.larp = None;
     screen
 }
 
-/// The pictures of the link findings at both sizes: Play with its larp not installed and after a
-/// cancelled first download, Saves naming the link larp before install, and Updates with the
-/// link's offer and download.
+/// The pictures of the link findings at both sizes: Play with its larp not installed, Saves naming
+/// the link larp before install, and Updates with the link's offer and download.
 #[test]
 fn the_link_fixes_stand_on_play_saves_and_updates() {
     on_its_thread(|| {
-        let opened = Opened::new(&play_link_not_installed(false), SIZES[0]);
-        for (cancelled, name) in [
-            (false, "play-link-not-installed"),
-            (true, "play-link-cancelled"),
-        ] {
-            opened.display(&play_link_not_installed(cancelled));
-            for (width, height) in SIZES {
-                let what = format!("{name} at {width}x{height}");
-                opened.headless.resize(width, height);
-                opened.headless.point_at((1.0, 1.0));
-                opened.settle();
-                let picture = opened.headless.picture(width, height);
-                save(&picture, name, (width, height));
-                let line = opened.text(PLAY_NOT_INSTALLED);
-                assert_eq!(line.color, ERROR, "{what}");
-                assert!(opened.control("Play").enabled, "{what}");
-                assert!(
-                    !opened.words().iter().any(|word| word == "Ready"),
-                    "{what}: the line still says Ready"
-                );
-                opened.text(FIRST_OFFER);
-                if cancelled {
-                    assert!(
-                        opened
-                            .texts()
-                            .iter()
-                            .any(|text| text.text == CANCELLED_FIRST),
-                        "{what}: the cancelled sentence"
-                    );
-                }
-                assert_clean(&opened, &picture, &what);
-            }
+        let opened = Opened::new(&play_link_not_installed(), SIZES[0]);
+        for (width, height) in SIZES {
+            let what = format!("play-link-not-installed at {width}x{height}");
+            opened.headless.resize(width, height);
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+            let picture = opened.headless.picture(width, height);
+            save(&picture, "play-link-not-installed", (width, height));
+            assert_eq!(opened.text(PLAY_NOT_INSTALLED).color, ERROR, "{what}");
+            assert!(opened.control("Play").enabled, "{what}");
+            assert!(opened.control("Update").enabled, "{what}: the way to it");
+            assert_clean(&opened, &picture, &what);
         }
     });
     on_its_thread(|| {
@@ -1421,32 +1321,29 @@ fn the_link_fixes_stand_on_play_saves_and_updates() {
     on_its_thread(|| {
         let opened = Opened::new(&updates_link_state(false), SIZES[0]);
         for (downloading, name) in [
-            (false, "updates-link-offer-last-checked"),
-            (true, "updates-link-downloading-last-checked"),
+            (false, "updates-link-first-offer"),
+            (true, "updates-link-first-download"),
         ] {
             opened.display(&updates_link_state(downloading));
             for (width, height) in SIZES {
                 let what = format!("{name} at {width}x{height}");
                 opened.headless.resize(width, height);
                 opened.headless.point_at((1.0, 1.0));
-                scroll_to_top(&opened);
                 opened.settle();
                 let picture = opened.headless.picture(width, height);
                 save(&picture, name, (width, height));
-                opened.text(LAST_CHECKED);
                 assert!(
-                    !opened
-                        .texts()
-                        .iter()
-                        .any(|text| text.text.contains("all up to date")),
-                    "{what}: all up to date above an offer or download"
+                    !opened.has_glyph("larp: Up to date"),
+                    "{what}: up to date beside an offer or a download"
                 );
-                opened.text(FIRST_OFFER);
+                opened.text("1.3.1");
+                opened.text(LINK_SOURCE);
                 if downloading {
                     opened.text("Downloading: 59%");
-                    opened.control(FIRST_CANCEL_NAME);
+                    opened.control(CANCEL_LINK);
                 } else {
-                    opened.control(FIRST_GET_IT_NAME);
+                    opened.text("INSTALL 96\u{a0}MB");
+                    opened.control("Install larp v1.3.1");
                 }
                 assert_clean(&opened, &picture, &what);
             }

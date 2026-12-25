@@ -231,9 +231,13 @@ fn offered(row: &mut UpdateRowView, offer: &Offer, act: BuildAct) {
         } else {
             row.act = UpdateActView::Get;
             row.action = words::build_install(act, Some(offer.size)).into();
+            // A screen reader hears the word the button shows.
             row.action_name = printable(&match act {
                 BuildAct::Repair => words::build_install_name(act, name),
-                BuildAct::Install | BuildAct::Update => words::update_name(name, &offer.version),
+                BuildAct::Update => words::update_name(name, &offer.version),
+                BuildAct::Install => {
+                    words::build_install_name(act, &format!("{name} {}", offer.version))
+                }
             })
             .into();
         }
