@@ -783,7 +783,7 @@ pub(crate) fn refused_proton(error: &SetupError, name: &str) -> Option<String> {
             "GE-Proton {} needs an unsupported older runtime. Pick GE-Proton 11 or newer.",
             name.strip_prefix("GE-Proton").unwrap_or(name)
         )),
-        SetupError::ProtonGone { .. } => Some(format!("{name} not found.")),
+        SetupError::ProtonGone { .. } => Some(format!("{name} not found. Pick another version.")),
         SetupError::Mods(_)
         | SetupError::Cancelled
         | SetupError::NoPython { .. }
@@ -3381,7 +3381,7 @@ pub(crate) const LEFT_OUT: &str = "Left out: ";
 #[cfg(target_os = "linux")]
 pub(crate) fn variable_left_out(fault: &Fault) -> String {
     match fault {
-        Fault::UnknownSetting(name) => refused_variable(&printable(name)),
+        Fault::UnknownSetting(_) => "not an allowed variable.".to_owned(),
         other => left_out_fault(other),
     }
 }
@@ -3947,7 +3947,7 @@ pub(crate) fn group_spread(other: &str) -> String {
 
 /// The same where one of the two has fewer than three sessions.
 pub(crate) fn group_too_few(other: &str) -> String {
-    format!("Too few games to compare with {other}")
+    format!("Too few sessions to compare with {other}")
 }
 
 /// Where a saved report lies, with the home part of its path shown as `~`.
@@ -4131,7 +4131,7 @@ mod tests {
                         "/home/person/.steam/root/compatibilitytools.d/GE-Proton11-3",
                     ),
                 },
-                "GE-Proton11-3 not found.",
+                "GE-Proton11-3 not found. Pick another version.",
             ),
             (
                 SetupError::Sandbox(sandbox::Error::Setup {

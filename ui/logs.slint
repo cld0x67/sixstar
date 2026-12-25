@@ -438,7 +438,7 @@ component GroupRow inherits Rectangle {
         && title-measure.preferred-width > root.words-width + 0.5px;
 
     height: root.row-height + (root.item.lines.length > 0
-        ? root.pad + sentences.preferred-height + root.pad : 0px);
+        ? sentences.preferred-height + root.pad : 0px);
 
     title-measure := Text {
         visible: false;
@@ -545,7 +545,7 @@ component GroupRow inherits Rectangle {
 
     sentences := VerticalLayout {
         x: root.inset;
-        y: root.row-height + root.pad;
+        y: root.row-height;
         width: root.width - 2 * root.inset;
         height: self.preferred-height;
         spacing: Size.at(3, 4);

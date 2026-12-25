@@ -401,13 +401,13 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
             .unwrap_or_else(|| panic!("no variable row {name}"))
     };
     for (name, reason) in [
-        ("MANGOHUD", "Left out: MANGOHUD isn't an allowed variable."),
-        ("HOME", "Left out: HOME isn't an allowed variable."),
+        ("MANGOHUD", "Left out: not an allowed variable."),
+        ("HOME", "Left out: not an allowed variable."),
         (
             "LARP_RESOLUTION",
             "Left out: The setting LARP_RESOLUTION doesn't take that value.",
         ),
-        ("gamma", "Left out: gamma isn't an allowed variable."),
+        ("gamma", "Left out: not an allowed variable."),
     ] {
         assert_eq!(
             (var(name).line.as_str(), var(name).dimmed),

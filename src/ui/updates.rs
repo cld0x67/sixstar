@@ -179,8 +179,8 @@ fn proton_row(version: &str, tested: bool, current: bool, offer: Option<&Offer>)
         ..UpdateRowView::default()
     };
     if let Some(offer) = offer {
-        offered(&mut row, offer, true);
         // A Proton of the person's own is not replaced by this one.
+        offered(&mut row, offer, tested);
         if tested {
             row.to = shown_version(&offer.version);
         } else if !offer.waits {
@@ -335,4 +335,90 @@ pub(super) fn on_event(window: &super::AppWindow, report: &Rc<dyn Fn(Event)>) {
             report(Event::Relaunch);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::screen::ProtonBuild;
+
+    fn screen() -> Screen {
+        let mut screen = Screen::default();
+        screen.more.proton.builds = ["GE-Proton11-19", "my-own"]
+            .map(|name| ProtonBuild {
+                name: name.to_owned(),
+                refused: None,
+                untested: false,
+            })
+            .into();
+        let updates = &mut screen.more.updates;
+        updates.larp = Some("v1.3.0".to_owned());
+        updates.proton = Some("GE-Proton11-19".to_owned());
+        updates.current = true;
+        updates.larp_current = true;
+        screen
+    }
+
+    fn row(screen: &Screen, kind: UpdateKindView) -> UpdateRowView {
+        let mut rows = rows(screen);
+        rows.retain(|row| row.kind == kind);
+        rows.pop().expect("its row")
+    }
+
+    /// Only an answer calls a version the newest, and never for a Proton nobody asks about.
+    #[test]
+    fn a_version_is_up_to_date_only_where_somebody_said_so() {
+        let answered = screen();
+        for kind in [
+            UpdateKindView::Launcher,
+            UpdateKindView::Larp,
+            UpdateKindView::Proton,
+        ] {
+            assert_eq!(row(&answered, kind).state, UpdateStateView::Current);
+        }
+        let mut own = screen();
+        own.more.updates.proton = Some("my-own".to_owned());
+        assert_eq!(
+            row(&own, UpdateKindView::Proton).state,
+            UpdateStateView::Own
+        );
+        let mut unanswered = screen();
+        unanswered.more.updates.current = false;
+        unanswered.more.updates.larp_current = false;
+        for kind in [
+            UpdateKindView::Launcher,
+            UpdateKindView::Larp,
+            UpdateKindView::Proton,
+        ] {
+            assert_eq!(row(&unanswered, kind).state, UpdateStateView::Unknown);
+        }
+        // Taken, and not here yet.
+        let mut taken = screen();
+        taken.more.updates.taken = vec![Offered::Larp];
+        assert_eq!(
+            row(&taken, UpdateKindView::Larp).state,
+            UpdateStateView::Waiting
+        );
+    }
+
+    /// The row writes 1.4.0, and its button still takes the version as the list names it: the
+    /// launcher knows no other.
+    #[test]
+    fn an_offer_is_taken_under_its_own_name() {
+        let mut screen = screen();
+        screen.more.updates.offers = vec![Offer {
+            what: Offered::Larp,
+            version: "v1.4.0".to_owned(),
+            notes: String::new(),
+            size: 1,
+            waits: false,
+            cancels: false,
+            source_larp: false,
+            problem: None,
+        }];
+        let row = row(&screen, UpdateKindView::Larp);
+        assert_eq!((row.from.as_str(), row.to.as_str()), ("1.3.0", "1.4.0"));
+        assert_eq!(row.version, "v1.4.0");
+        assert_eq!(row.act, UpdateActView::Get);
+    }
 }

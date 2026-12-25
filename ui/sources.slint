@@ -4,7 +4,7 @@
 
 import { Size, Theme } from "theme.slint";
 import { Asking, FocusSpot, Hairline, Motion, Question, TextBox, TextButton } from "controls.slint";
-import { Glyphs } from "glyphs.slint";
+import { Glyph, Glyphs } from "glyphs.slint";
 import { IconButton, StateGlyph } from "pieces.slint";
 import { TipAsk } from "tips.slint";
 import { PathView } from "main-view.slint";
@@ -356,15 +356,28 @@ component SourceGroup inherits VerticalLayout {
 
 /// larp's repository and the field for another one, then every part's addresses and the hosts.
 export component SourcesSection inherits VerticalLayout {
-    if SourcesView.locked-note != "": Line {
-        text: SourcesView.locked-note;
-        color: Theme.error;
+    if SourcesView.locked-note != "": Rectangle {
+        height: note.preferred-height + 12 * Size.px;
+
+        Glyph {
+            x: 1 * Size.px;
+            y: note.y + 1 * Size.px;
+            path: Glyphs.lock;
+            tint: Theme.error;
+        }
+
+        note := Line {
+            x: 28 * Size.px;
+            y: 9 * Size.px;
+            width: parent.width - self.x;
+            height: self.preferred-height;
+            text: SourcesView.locked-note;
+            color: Theme.error;
+        }
     }
 
     Row {
         label: "larp repository";
-        line: SourcesView.source-line;
-        problem: SourcesView.source-problem;
         controls-width: min(source.preferred-width, 0.6 * self.width) + 40 * Size.px
             + (back.visible ? 40 * Size.px : 0px);
         last: true;
@@ -394,6 +407,23 @@ export component SourcesSection inherits VerticalLayout {
             activated => {
                 SourcesView.clear-link();
             }
+        }
+    }
+
+    // Under the row, not in it: a long repository leaves its words no room there.
+    if SourcesView.source-line != "" || SourcesView.source-problem != "": VerticalLayout {
+        padding-bottom: 8 * Size.px;
+        spacing: 2 * Size.px;
+
+        if SourcesView.source-line != "": Line {
+            text: SourcesView.source-line;
+            accessible-live-region: AccessibleLiveness.polite;
+        }
+
+        if SourcesView.source-problem != "": Line {
+            text: SourcesView.source-problem;
+            color: Theme.error;
+            accessible-live-region: AccessibleLiveness.polite;
         }
     }
 

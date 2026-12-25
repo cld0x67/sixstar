@@ -782,7 +782,7 @@ fn the_cancel_button_is_gone_once_the_swap_begins() {
         swapping
             .line
             .as_deref()
-            .is_some_and(|line| line.ends_with("100%."))
+            .is_some_and(|line| line.ends_with("100%"))
     );
 }
 

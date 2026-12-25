@@ -36,8 +36,13 @@ jobs:
           done > "$RUNNER_TEMP/ubuntu.list"
           sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- update
           sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- install -y \
-            mold bubblewrap dbus-daemon fonts-dejavu-core fonts-noto-cjk libgl1-mesa-dri libvulkan1 procps util-linux
+            mold bubblewrap dbus-daemon fonts-dejavu-core fonts-noto-cjk libgl1-mesa-dri libvulkan1 procps util-linux \
+            pipewire pipewire-pulse wireplumber pulseaudio-utils libpipewire-0.3-modules
           echo "RUSTFLAGS=${RUSTFLAGS} -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+          sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo ln -sfn bash /usr/bin/sh
       - uses: Swatinem/rust-cache@v2
@@ -54,11 +59,15 @@ jobs:
         shell: bash
         env:
           TMPDIR: ${{ runner.temp }}
-        run: cargo nextest run --locked --release --all-features --no-fail-fast --test tour
+        run: cargo nextest run --locked --release --all-features --no-fail-fast --lib --test tour --test launcher -E 'binary(tour) | binary(launcher) | (kind(lib) & test(ui))'
+      # A launcher test leaves a folder nobody may read, which would stop the upload: pictures only.
+      - name: gather the pictures
+        if: ${{ always() && runner.os == 'Linux' }}
+        run: mkdir -p gathered && cd target/tmp && { find . -name '*.ppm' -print0 2>/dev/null || true; } | xargs -0 -r cp --parents -t ../../gathered
       - uses: actions/upload-artifact@v7
         if: ${{ always() && runner.os == 'Linux' }}
         with:
           name: w13-pictures
-          path: target/tmp/
+          path: gathered/
           if-no-files-found: ignore
           retention-days: 2

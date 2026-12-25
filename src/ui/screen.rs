@@ -843,6 +843,10 @@ pub struct SourceSettings {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each says one thing of its own about the page"
+)]
 pub struct UpdateSettings {
     /// This launcher's version.
     pub launcher: String,

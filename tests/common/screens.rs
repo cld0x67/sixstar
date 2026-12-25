@@ -954,7 +954,7 @@ pub(crate) fn compare_screen(now: SystemTime, low: usize, high: usize, spread: b
     let mut screen = logs(now);
     let line = |other: &str| match (low, high, spread) {
         (low, high, _) if low < 3 || high < 3 => {
-            format!("Too few games to compare with {other}")
+            format!("Too few sessions to compare with {other}")
         }
         (_, _, true) => format!("No clear difference from {other}"),
         _ => format!("12 FPS faster than {other} (60 against 48)"),

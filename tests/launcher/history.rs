@@ -517,8 +517,8 @@ fn sessions_and_the_comparison_come_from_the_record() {
     assert_eq!(
         groups[0].lines,
         [
-            "Too few games to compare with larp v1.3.0 - High",
-            "Too few games to compare with maker v2.0 - High",
+            "Too few sessions to compare with larp v1.3.0 - High",
+            "Too few sessions to compare with maker v2.0 - High",
         ]
     );
     assert_eq!(
