@@ -684,17 +684,31 @@ fn questions_stand_first_on_their_safe_answer_and_answer_with_the_button_pressed
 #[test]
 fn a_closed_question_gives_the_keyboard_back_to_the_act_that_asked() {
     let opened = Opened::new(&sets_page(), SIZES[0]);
-    let mut asked = sets_page();
-    asked.saves.question = Some(Box::new(SaveQuestion {
-        text: "Do it? It costs something.".into(),
-        risky_text: "GO ON".into(),
-        risky_name: "Go on".into(),
-        card: "named:1".into(),
-    }));
-    for act in ["Use My Run", "Delete My Run"] {
+    let asked = |risky: &str| {
+        let mut asked = sets_page();
+        asked.saves.question = Some(Box::new(SaveQuestion {
+            text: "Do it? It costs something.".into(),
+            risky_text: risky.to_uppercase(),
+            risky_name: risky.into(),
+            card: "named:1".into(),
+        }));
+        asked
+    };
+    for (act, risky) in [
+        ("Use My Run", "Use"),
+        ("Delete My Run", "Delete"),
+        // Its question comes after the window of the desktop, not with the press.
+        ("Export My Run", "Replace"),
+        ("Delete My Run", "Delete"),
+    ] {
         opened.tab_to(act);
         opened.headless.press(Key::Return);
-        opened.display(&asked);
+        if risky == "Replace" {
+            let mut working = sets_page();
+            working.saves.state = SaveState::Working;
+            opened.display(&working);
+        }
+        opened.display(&asked(risky));
         assert_eq!(opened.focused().as_deref(), Some(SAFE), "{act}");
         opened.headless.press(Key::Escape);
         opened.display(&sets_page());
@@ -703,7 +717,7 @@ fn a_closed_question_gives_the_keyboard_back_to_the_act_that_asked() {
 
     // The set goes with its answer.
     opened.headless.press(Key::Return);
-    opened.display(&asked);
+    opened.display(&asked("Delete"));
     let mut working = sets_page();
     working.saves.state = SaveState::Working;
     opened.display(&working);
@@ -853,6 +867,67 @@ fn working_and_playing_dim_every_button_and_name_the_game() {
     }
 }
 
+/// Empty lists look like lost saves. While nobody can look at the disk the page says so, and once
+/// somebody has, it goes on showing what was there.
+#[test]
+fn lists_nobody_could_read_are_not_shown_as_empty() {
+    let unread = |state: SaveState| {
+        let mut unread = sets_page();
+        unread.saves = SavesPage {
+            state,
+            ..SavesPage::default()
+        };
+        unread
+    };
+    let opened = Opened::new(&sets_page(), SIZES[0]);
+    let said = |line: &str| opened.words().iter().filter(|word| *word == line).count();
+    for (name, state, line) in [
+        (
+            "unread-playing",
+            SaveState::Playing,
+            "Can't be read while playing",
+        ),
+        ("unread-failed", SaveState::Failed, "Can't be read now"),
+        ("unread-no-game", SaveState::ChooseGame, "No game chosen"),
+    ] {
+        opened.display(&unread(state));
+        assert_eq!(said(line), 2, "{name}: {:?}", opened.words());
+        for (width, height) in SIZES {
+            picture(&opened, width, height, name);
+            opened.assert_tidy_in_view(name);
+        }
+    }
+    let mut playing = sets_page();
+    playing.saves.state = SaveState::Playing;
+    playing.saves.seen = true;
+    opened.display(&playing);
+    opened.saying("After playing Alpine v5");
+    playing.saves.rows.clear();
+    playing.saves.sets.truncate(1);
+    opened.display(&playing);
+    assert_eq!((said("No backups yet"), said("No other saves")), (1, 1));
+}
+
+/// A window of the desktop that never answers can be given up on, by pointer and by keyboard.
+#[test]
+fn the_wait_for_a_file_window_can_be_cancelled() {
+    let mut waiting = sets_page();
+    waiting.saves.choosing = true;
+    waiting.saves.notice = Some("The file window hasn't answered yet.".into());
+    let opened = Opened::new(&waiting, SIZES[0]);
+    for (width, height) in SIZES {
+        picture(&opened, width, height, "choosing");
+        opened.assert_tidy_in_view("choosing");
+    }
+    let cancelled = [Event::Saves(37, SaveAction::CancelChoosing)];
+    let cancel = opened.control("Stop waiting for the file window");
+    opened.headless.click(cancel.edges.centre());
+    assert_eq!(opened.events(), cancelled);
+    opened.tab_to(&cancel.name);
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.events(), cancelled);
+}
+
 /// Whoever backs up or replaces saves has to know which ones the game uses: that set alone says
 /// so to a screen reader, and stands once, over the others.
 #[test]
@@ -973,10 +1048,19 @@ fn what_the_acts_on_a_save_set_bring_up_is_tidy_at_both_sizes() {
     let mut using = sets_page();
     using.saves.question = Some(Box::new(SaveQuestion {
         text: format!(
-            "Use {LONG} for Shared saves? Shared saves are backed up first, then replaced."
+            "Use {LONG} for Shared saves? Shared saves are backed up first, then replaced. This \
+             set takes their place and leaves the list."
         ),
         risky_text: "USE".into(),
         risky_name: "Use".into(),
+        card: "named:1".into(),
+    }));
+    let mut replacing = sets_page();
+    replacing.saves.question = Some(Box::new(SaveQuestion {
+        text: "Replace ~/Downloads/out.zip? This overwrites the file there and can't be undone."
+            .into(),
+        risky_text: "REPLACE".into(),
+        risky_name: "Replace".into(),
         card: "named:1".into(),
     }));
     let mut import_refused = sets_page();
@@ -998,6 +1082,7 @@ fn what_the_acts_on_a_save_set_bring_up_is_tidy_at_both_sizes() {
             ("exported", &exported),
             ("card-refusal", &refused),
             ("use-question", &using),
+            ("replace-question", &replacing),
             ("import-refusal", &import_refused),
             ("export-path", &exporting_path),
             ("importing", &importing),

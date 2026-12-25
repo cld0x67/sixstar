@@ -76,6 +76,8 @@ pub enum SaveAction {
     ImportChoose,
     /// Closes the box to type a path in, keeping what it held.
     CancelTyping,
+    /// Waits no longer for the desktop's window that was asked for a path.
+    CancelChoosing,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -191,6 +193,10 @@ pub struct SavesPage {
     pub open: String,
     /// Counts the cards asked to open, so the same card opens twice.
     pub open_serial: u32,
+    /// `rows` and `sets` are what a look at the disk found. They stay so while the page cannot look.
+    pub seen: bool,
+    /// A window of the desktop was asked for a path and has not answered.
+    pub choosing: bool,
     pub notice: Option<String>,
     /// Counts the answers to what the person pressed, each of which the page brings into view.
     pub answers: i32,
@@ -215,6 +221,8 @@ impl Default for SavesPage {
             question: None,
             open: String::new(),
             open_serial: 0,
+            seen: false,
+            choosing: false,
             notice: None,
             answers: 0,
         }
@@ -266,10 +274,7 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
     };
     let notice = page.notice.as_deref();
     view.set_status(notice.unwrap_or(line).into());
-    view.set_status_good(matches!(
-        notice,
-        Some(words::SAVES_BACKED_UP | words::SAVES_RESTORED)
-    ));
+    view.set_status_good(notice.is_some_and(words::is_saves_done));
     view.set_status_calm(notice.is_none() && calm);
     // A row that says what it does needs no second sign of it over the page.
     let row_works = !page.set_work.is_empty()
@@ -282,14 +287,25 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
     };
     view.set_busy(busy.into());
     let known = matches!(page.state, SaveState::Ready | SaveState::Missing);
-    view.set_no_backups(
-        match (known, page.progress) {
-            (false, _) => "",
-            (true, false) => "Nothing to back up yet",
-            (true, true) => "No backups yet",
+    let (no_backups, no_sets) = match &page.state {
+        SaveState::Ready | SaveState::Missing if !page.progress => {
+            ("Nothing to back up yet", "No other saves")
         }
-        .into(),
-    );
+        // Nobody has looked at the disk, and nobody can now.
+        SaveState::Playing if !page.seen => {
+            ("Can't be read while playing", "Can't be read while playing")
+        }
+        SaveState::Busy | SaveState::Failed | SaveState::Unavailable(_) if !page.seen => {
+            ("Can't be read now", "Can't be read now")
+        }
+        SaveState::ChooseGame => ("No game chosen", "No game chosen"),
+        SaveState::Reading | SaveState::Working if !page.seen => ("", ""),
+        _ => ("No backups yet", "No other saves"),
+    };
+    view.set_no_backups(no_backups.into());
+    view.set_no_sets(no_sets.into());
+    view.set_unread(!known && !page.seen && page.state != SaveState::ChooseGame);
+    view.set_choosing(page.choosing);
     let total = if page.rows.is_empty() {
         String::new()
     } else {
@@ -399,6 +415,14 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
             view.set_question_risky_text(question.risky_text.as_str().into());
             view.set_question_risky_name(question.risky_name.as_str().into());
             view.set_question_card(question.card.as_str().into());
+            // The act of the card whose press led to it, as the page names its acts.
+            let act = match question.risky_name.as_str() {
+                "Delete" => "delete",
+                "Use" => "use",
+                "Replace" => "export",
+                _ => "",
+            };
+            view.set_question_act(act.into());
         }
         None => {
             view.set_question("".into());
@@ -406,6 +430,7 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
             view.set_question_risky_text("".into());
             view.set_question_risky_name("".into());
             view.set_question_card("".into());
+            view.set_question_act("".into());
         }
     }
     view.set_answers(page.answers);
@@ -617,6 +642,8 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_export_choose(move |request| export_choose(request, SaveAction::ExportDialog));
     let cancel_typing = send();
     view.on_cancel_typing(move |request| cancel_typing(request, SaveAction::CancelTyping));
+    let cancel_choosing = send();
+    view.on_cancel_choosing(move |request| cancel_choosing(request, SaveAction::CancelChoosing));
 }
 
 #[cfg(test)]

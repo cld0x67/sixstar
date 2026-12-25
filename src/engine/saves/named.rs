@@ -198,6 +198,13 @@ pub(super) enum Op {
         #[serde(with = "crate::engine::state::path_bytes")]
         temporary: PathBuf,
     },
+    /// An export whose finished temporary is copied to the chosen name, where no file was.
+    ExportCopy {
+        #[serde(with = "crate::engine::state::path_bytes")]
+        temporary: PathBuf,
+        #[serde(with = "crate::engine::state::path_bytes")]
+        copy: PathBuf,
+    },
 }
 
 /// The work folder of a new named set, after its job record and number are on the disk.
@@ -232,8 +239,45 @@ fn hidden(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
+/// Whether `ch` is a character no reader can see: whitespace, a control, or a zero-width or
+/// formatting character with no glyph of its own.
+fn invisible(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
+}
+
+/// Whether a set name has at least one character a person can see.
+pub(crate) fn has_visible_name(name: &str) -> bool {
+    name.chars().any(|ch| !invisible(ch))
+}
+
 pub(super) fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.chars().count() <= MAX_NAME_CHARS && !name.chars().any(hidden)
+    !name.is_empty()
+        && name.chars().count() <= MAX_NAME_CHARS
+        && !name.chars().any(hidden)
+        && has_visible_name(name)
 }
 
 fn parse_number(name: &str) -> Option<u32> {
@@ -415,7 +459,7 @@ impl Saves {
             let room = MAX_NAME_CHARS.saturating_sub(suffix.chars().count());
             let mut prefix: String = base.chars().take(room).collect();
             prefix.truncate(prefix.trim_end().len());
-            if prefix.is_empty() {
+            if !has_visible_name(&prefix) {
                 "Saves".clone_into(&mut prefix);
             }
             format!("{prefix}{suffix}")
@@ -486,12 +530,13 @@ impl Saves {
         Ok(work)
     }
 
-    /// Records the number an import's staged set takes once its files are verified.
-    pub(super) fn set_import_number(&self, work: &Path, number: u32) -> super::Result<()> {
+    /// Records in the job under way what it does from here on: the number an import's staged set
+    /// takes once its files are verified, or the place an export copies its archive to.
+    pub(super) fn set_op(&self, work: &Path, op: Op) -> super::Result<()> {
         let job = Job {
             format: JOB_FORMAT,
             title: self.id(),
-            op: Op::Import { number },
+            op,
         };
         let next = work.join("job.next");
         self.disk.record(&next, &job)?;
@@ -689,7 +734,8 @@ impl Saves {
             | Op::Copy { .. }
             | Op::Import { .. }
             | Op::Rename
-            | Op::Export { .. } => return Err(Error::Recovery),
+            | Op::Export { .. }
+            | Op::ExportCopy { .. } => return Err(Error::Recovery),
         };
         Ok(Doomed {
             place,
@@ -877,7 +923,16 @@ impl Saves {
                     return Ok(());
                 }
             }
-            Op::Export { temporary } => super::archive::clean_temporary(temporary),
+            Op::Export { temporary } => {
+                if !super::archive::clean_temporary(temporary) {
+                    return Ok(());
+                }
+            }
+            Op::ExportCopy { temporary, copy } => {
+                if !super::archive::clean_cut_copy(temporary, copy) {
+                    return Ok(());
+                }
+            }
             // The set holds its old record or its new one, whole.
             Op::Rename => {}
             op @ (Op::DeleteNamed { .. } | Op::DeleteOwn { .. } | Op::DeleteBackup { .. }) => {
@@ -891,8 +946,12 @@ impl Saves {
     ///
     /// Refuses an empty, damaged or linked source, a taken name or a folder another operation uses.
     pub fn copy(&self, from: Source<'_>, name: Option<&str>) -> SetResult<NamedSet> {
-        let _held = self.enter()?;
-        self.recover()?;
+        let base = self.base();
+        let _held = self
+            .enter()
+            .map_err(|error| super::at_store(&base, error))?;
+        self.recover()
+            .map_err(|error| super::at_store(&base, error))?;
         let source = self.source_data(&from)?;
         let chosen = match name {
             Some(name) => {
@@ -901,20 +960,29 @@ impl Saves {
             }
             None => self.auto_name(&format!("{} copy", source.label), None)?,
         };
-        let new = self.begin_numbered_job()?;
+        let new = self.begin_numbered_job().map_err(|error| match error {
+            SetError::Saves(error) => super::at_store(&base, error),
+            other => other,
+        })?;
         let copied = Tree::copy(&self.disk, &source.path, &new.files)?;
         if copied != source.tree {
             return Err(Error::Integrity.into());
         }
-        let published = self.publish_named(
-            &new.staged,
-            new.number,
-            chosen,
-            NamedSource::Copy,
-            Some(source.label),
-            copied,
-        )?;
-        self.clear_work(&new.work)?;
+        let published = self
+            .publish_named(
+                &new.staged,
+                new.number,
+                chosen,
+                NamedSource::Copy,
+                Some(source.label),
+                copied,
+            )
+            .map_err(|error| match error {
+                SetError::Saves(error) => super::at_store(&base, error),
+                other => other,
+            })?;
+        self.clear_work(&new.work)
+            .map_err(|error| super::at_store(&base, error))?;
         Ok(published)
     }
 
@@ -922,8 +990,12 @@ impl Saves {
     ///
     /// Refuses an invalid or taken name and a set that changed or cannot be read.
     pub fn rename(&self, named: &NamedSet, name: &str) -> SetResult<NamedSet> {
-        let _held = self.enter()?;
-        self.recover()?;
+        let base = self.base();
+        let _held = self
+            .enter()
+            .map_err(|error| super::at_store(&base, error))?;
+        self.recover()
+            .map_err(|error| super::at_store(&base, error))?;
         let fresh = self.lookup_named(named)?;
         self.check_name(name, Some(fresh.number))?;
         let path = fresh.directory.join(RECORD);
@@ -936,7 +1008,9 @@ impl Saves {
         }
         let mut record = saved;
         name.clone_into(&mut record.name);
-        let work = self.begin_job(Op::Rename)?;
+        let work = self
+            .begin_job(Op::Rename)
+            .map_err(|error| super::at_store(&base, error))?;
         let temp = work.join(RECORD);
         let new_digest = self.disk.record(&temp, &record)?;
         self.disk.replace_file(&temp, &path)?;
@@ -944,7 +1018,8 @@ impl Saves {
         if final_digest != new_digest || final_record.name != name {
             return Err(Error::Integrity.into());
         }
-        self.clear_work(&work)?;
+        self.clear_work(&work)
+            .map_err(|error| super::at_store(&base, error))?;
         let mut updated = fresh;
         name.clone_into(&mut updated.name);
         updated.digest = final_digest;
@@ -973,8 +1048,12 @@ impl Saves {
         build: &Build,
         overwrite: bool,
     ) -> SetResult<bool> {
-        let _held = self.enter()?;
-        self.recover()?;
+        let base = self.base();
+        let _held = self
+            .enter()
+            .map_err(|error| super::at_store(&base, error))?;
+        self.recover()
+            .map_err(|error| super::at_store(&base, error))?;
         let build = &self.with_repository(build);
         build.validate()?;
         let fresh = self.lookup_named(named)?;
@@ -989,10 +1068,18 @@ impl Saves {
         target.set.private = matches!(to, Destination::Own);
         target.set.build.clone_from(&build.id);
         target.validate(build)?;
-        if !overwrite && target.active()?.is_some_and(|existing| existing.progress()) {
+        let folder = target.title();
+        let existing = match target.active() {
+            Ok(tree) => tree,
+            Err(error) if destination_block(&error) => {
+                return Err(SetError::InSet { folder, error });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if !overwrite && existing.as_ref().is_some_and(Tree::progress) {
             return Ok(false);
         }
-        target.replace(
+        match target.replace(
             &fresh.contents(),
             &tree,
             Origin::Named {
@@ -1000,8 +1087,11 @@ impl Saves {
                 digest: fresh.digest,
                 build,
             },
-        )?;
-        Ok(true)
+        ) {
+            Ok(()) => Ok(true),
+            Err(error) if destination_block(&error) => Err(SetError::InSet { folder, error }),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Whether the destination a move goes to holds progress now.
@@ -1010,8 +1100,12 @@ impl Saves {
     ///
     /// Refuses while a game runs or the destination cannot be read.
     pub fn destination_has_progress(&self, to: Destination, build: &Build) -> SetResult<bool> {
-        let _held = self.enter()?;
-        self.recover()?;
+        let base = self.base();
+        let _held = self
+            .enter()
+            .map_err(|error| super::at_store(&base, error))?;
+        self.recover()
+            .map_err(|error| super::at_store(&base, error))?;
         build.validate()?;
         let mut target = self.clone();
         target.set.private = matches!(to, Destination::Own);
@@ -1028,8 +1122,12 @@ impl Saves {
     /// Refuses a set the list no longer holds, a folder that cannot be read without links, or
     /// one whose files cannot be removed now.
     pub fn delete_named(&self, named: &NamedSet) -> SetResult<()> {
-        let _held = self.enter()?;
-        self.recover()?;
+        let base = self.base();
+        let _held = self
+            .enter()
+            .map_err(|error| super::at_store(&base, error))?;
+        self.recover()
+            .map_err(|error| super::at_store(&base, error))?;
         let fresh = self.lookup_named(named)?;
         let recorded = fresh.folder_tree(&self.disk)?;
         let Some(tree) = recorded.left_at(&self.disk, &fresh.directory)? else {
@@ -1075,8 +1173,12 @@ impl Saves {
         identity: Option<&str>,
         settings: &mut Settings,
     ) -> SetResult<()> {
-        let _held = self.enter()?;
-        self.recover()?;
+        let base = self.base();
+        let _held = self
+            .enter()
+            .map_err(|error| super::at_store(&base, error))?;
+        self.recover()
+            .map_err(|error| super::at_store(&base, error))?;
         if !known_build(build.id.as_deref()) {
             return Err(Error::Unsafe.into());
         }
@@ -1115,13 +1217,29 @@ impl Saves {
         if !has_progress {
             return Err(Error::Changed.into());
         }
-        self.delete(&Op::DeleteOwn {
+        let deleted = self.delete(&Op::DeleteOwn {
             build: build.id.clone(),
             tree,
-        })?;
+        });
+        if let Err(error) = deleted {
+            // A refusal after the set left its place ends the choice too, so the build plays the
+            // shared saves again; one that put the set back leaves the choice as it was.
+            if !matches!(self.disk.missing(&root), Ok(Some(_))) {
+                return Err(error.into());
+            }
+            settings.end_private_saves(self.data.path(), self.id(), build.id.as_deref());
+            return Err(error.into());
+        }
         settings.end_private_saves(self.data.path(), self.id(), build.id.as_deref());
         Ok(())
     }
+}
+
+/// Whether `error` is the destination set refusing a move into it rather than the named set it
+/// comes from. A failed rollback or cleanup keeps its own sentence.
+fn destination_block(error: &Error) -> bool {
+    error.interrupted().is_none()
+        && matches!(error, Error::Unsafe | Error::Removal(_) | Error::File(_))
 }
 
 /// A refusal to remove: says which file could not be removed and why.

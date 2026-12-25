@@ -18,7 +18,7 @@ use crate::engine::state::{DataFolder, Settings};
 use crate::engine::update::Updates;
 use crate::engine::{builds, find};
 use crate::ui::{BackupRow, Page, SaveAction, SaveState, SavesPage, SetTarget, Stage};
-use sets::{JobExtra, Outcome};
+use sets::{Agreed, JobExtra, Outcome};
 
 pub(super) const BACKED_UP: &str = words::SAVES_BACKED_UP;
 const BUSY: &str = "A game or save operation is still running.";
@@ -105,6 +105,9 @@ pub(super) struct Work {
     refresh: bool,
     blocked: Option<String>,
     pub(super) notice: Option<String>,
+    /// What the last act did, while no look at the disk has worked since: the next one that fails
+    /// says so before its own reason.
+    unlooked: Option<String>,
     backups: Vec<Backup>,
     pending: Vec<(u64, DataFolder, Option<thread::JoinHandle<()>>)>,
     game: Option<(Context, u32)>,
@@ -118,7 +121,9 @@ pub(super) struct Work {
     work: Option<sets::Running>,
     question: Option<sets::Ask>,
     typing: Option<sets::Typing>,
-    choice: Option<sets::Pending>,
+    choice: Option<sets::Choosing>,
+    /// Counts the windows of the desktop that were asked for a path, a reset's included.
+    choices: u32,
     problems: BTreeMap<String, String>,
     done: BTreeMap<String, String>,
     set_problem: Option<String>,
@@ -144,7 +149,9 @@ pub(super) enum GameEnd {
 }
 
 pub(super) struct Answer {
-    result: Result<(Saves, Inventory), SetError>,
+    /// The act itself, and what the look after it found: that one can fail although the act is
+    /// done. For a refresh the look is the act.
+    result: Result<Result<(Saves, Inventory), Error>, SetError>,
     title: Option<u32>,
     /// The save set a switch settled on the disk, private or shared, and its title: it counts
     /// although the look after it failed.
@@ -182,6 +189,7 @@ struct Job {
     identity: Option<String>,
     path: Option<PathBuf>,
     confirmed: bool,
+    agreed: Agreed,
     target: Option<SetTarget>,
     card_key: Option<String>,
 }
@@ -195,13 +203,27 @@ impl Job {
         let opened = Saves::open(self.data.clone(), &self.settings);
         let title = opened.as_ref().ok().map(Saves::id);
         let result = opened.map_err(SetError::from).and_then(|saves| {
-            self.execute(
+            let saves = self.execute(
                 saves,
                 &mut notice,
                 &mut switched,
                 &mut outcome,
                 &mut ended_own,
-            )
+            )?;
+            // The delete of a build's own set ended its choice, so the build plays another one now.
+            let now = if matches!(self.action, SaveAction::Delete(SetTarget::Own { .. })) {
+                Saves::open(self.data.clone(), &self.settings)
+            } else {
+                Ok(saves)
+            };
+            let look = now.and_then(|saves| {
+                let inventory = saves.inspect()?;
+                Ok((saves, inventory))
+            });
+            match look {
+                Err(error) if matches!(self.action, SaveAction::Refresh) => Err(error.into()),
+                look => Ok(look),
+            }
         });
         let moved_files = matches!(
             self.action,
@@ -307,7 +329,7 @@ impl Job {
         switched: &mut Option<(bool, u32)>,
         outcome: &mut Outcome,
         ended_own: &mut Option<(Option<String>, u32)>,
-    ) -> Result<(Saves, Inventory), SetError> {
+    ) -> Result<Saves, SetError> {
         // Even a refresh can consume a recovery decision. Leave it for the right inventory.
         if self.title != Some(saves.id())
             && (self.title.is_some() || !matches!(self.action, SaveAction::Refresh))
@@ -343,8 +365,16 @@ impl Job {
             SaveAction::Export(target) => {
                 let source = self.source(target)?;
                 let path = self.path.as_ref().ok_or(Error::Changed)?;
-                saves.export(source, path)?;
-                *outcome = Outcome::Exported(path.clone());
+                let agreed = self.agreed.file(path);
+                *outcome = match saves.export(source, path, agreed.as_ref()) {
+                    Ok(()) => Outcome::Exported(path.clone()),
+                    Err(SetError::DestinationExists { file, .. }) => Outcome::AskExport {
+                        target: target.clone(),
+                        path: path.clone(),
+                        file,
+                    },
+                    Err(error) => return Err(error),
+                };
             }
             SaveAction::Rename(target, name) => {
                 let named = self.named.as_ref().ok_or(Error::Changed)?;
@@ -367,9 +397,12 @@ impl Job {
                     let identity = self.identity.as_deref().unwrap_or_default();
                     let title = saves.id();
                     let mut next = self.settings.clone();
-                    saves.delete_own_set_at(build, identity, &mut next)?;
-                    *ended_own = Some((build.id.clone(), title));
-                    saves = Saves::open(self.data.clone(), &next).map_err(SetError::from)?;
+                    let deleted = saves.delete_own_set_at(build, identity, &mut next);
+                    if deleted.is_ok() || next != self.settings {
+                        *ended_own = Some((build.id.clone(), title));
+                    }
+                    deleted?;
+                    self.settings = next;
                     *outcome = Outcome::Deleted;
                 }
                 SetTarget::Shared => return Err(Error::Changed.into()),
@@ -386,6 +419,7 @@ impl Job {
                 };
                 let build = self.manual_build();
                 if saves.move_named_when(named, to, &build, self.confirmed)? {
+                    *notice = Some(words::SAVES_USED.into());
                     *outcome = Outcome::Moved;
                 } else {
                     *outcome = Outcome::AskUse {
@@ -408,10 +442,10 @@ impl Job {
             | SaveAction::ImportPath(_)
             | SaveAction::ImportChoose
             | SaveAction::CancelTyping
+            | SaveAction::CancelChoosing
             | SaveAction::Automatic(_) => return Err(Error::Changed.into()),
         }
-        let inventory = saves.inspect()?;
-        Ok((saves, inventory))
+        Ok(saves)
     }
 }
 
@@ -520,6 +554,7 @@ impl Worker {
             refresh: true,
             pending: std::mem::take(&mut self.saves.pending),
             game: self.saves.game.take(),
+            choices: self.saves.choices,
             ..Work::default()
         };
         self.screen.saves = SavesPage {
@@ -641,9 +676,9 @@ impl Worker {
                 self.screen.saves.state = SaveState::Working;
                 return;
             }
-            // An open question or typed path box holds the list until it closes; a card's name box
-            // follows its card's key and record, so a refresh keeps it on a card that still stands.
-            if self.saves.question.is_some() || self.saves.typing.is_some() {
+            // A window of the desktop or a question still waits for its answer, so the list holds
+            // until then; a typed path box and a card's name box keep their place across a refresh.
+            if self.unanswered().is_some() {
                 return;
             }
             // On the Mods page the read waits until the person leaves it: their click must not find
@@ -694,6 +729,10 @@ impl Worker {
         if self.screen.page != Page::Saves {
             return;
         }
+        if action == SaveAction::CancelChoosing {
+            self.saves.choice = None;
+            return;
+        }
         if request != self.saves.request {
             // A click from a list that changed after a reset belongs to the old title, build or
             // folder and stays silent; one from the same window gets its sentence.
@@ -735,6 +774,10 @@ impl Worker {
                 | SaveAction::Restore(_)
         ) {
             self.set_action(action);
+            return;
+        }
+        if let Some(why) = self.unanswered() {
+            self.refuse_saves(why.to_owned());
             return;
         }
         let enabled = match action {
@@ -813,6 +856,11 @@ impl Worker {
     }
 
     fn launch_save(&mut self, action: SaveAction, extra: JobExtra) {
+        let working = self.saves.reading || self.saves.writing;
+        if let Some(why) = working.then_some(BUSY).or_else(|| self.unanswered()) {
+            self.refuse_saves(why.to_owned());
+            return;
+        }
         let context = self.saves.context.clone();
         let Some(state) = self.state.as_mut() else {
             return;
@@ -839,6 +887,7 @@ impl Worker {
             identity: extra.identity,
             path: extra.path,
             confirmed: extra.confirmed,
+            agreed: extra.agreed,
             target: extra.target,
             card_key: extra.card_key,
         };
@@ -873,7 +922,10 @@ impl Worker {
         self.saves.notice = None;
         self.saves.blocked = Some(reason.clone());
         self.screen.saves.state = SaveState::Failed;
-        self.screen.saves.notice = Some(reason);
+        self.screen.saves.notice = Some(match self.saves.unlooked.take() {
+            Some(done) => format!("{done} {reason}"),
+            None => reason,
+        });
     }
 
     pub(super) fn saves_answered(&mut self, number: u64, answer: Answer) {
@@ -905,14 +957,21 @@ impl Worker {
             set_op,
         } = answer;
         let current = number == self.saves.request && self.saves.context == self.save_context();
+        // A restore can have changed the files although it failed, and a later look can finish it.
+        let recovered = matches!(&result, Ok(Ok((_, inventory))) if inventory.recovery.is_some());
+        let moved_files = moved_files || recovered;
         // What a switch settled on the disk is the choice for the game, build and data folder it
         // ran for, whatever the look after it says and the window shows by now.
         let is_recorded = switched.is_none_or(|(private, title)| {
             self.remember_saves_choice(private, title, data, answer_context.as_ref())
         });
+        // A deleted build's own set ended its choice on the disk whatever the window shows now or
+        // whether the look after it failed; the settings record it before anything is shown.
+        let ended = ended_own
+            .as_ref()
+            .map(|(build, title)| self.remember_ended_choice(build.as_deref(), *title, data));
         if !current {
-            if moved_files || matches!(&result, Ok((_, inventory)) if inventory.recovery.is_some())
-            {
+            if moved_files {
                 self.files_moved();
             }
             return;
@@ -931,7 +990,11 @@ impl Worker {
         let current = find::title_id(&context.folder).ok();
         if title.is_some_and(|id| current != Some(id))
             || self.saves.title.is_some_and(|id| current != Some(id))
-            || current.is_some() && matches!(&result, Err(SetError::Saves(Error::Config(_))))
+            || current.is_some()
+                && matches!(
+                    &result,
+                    Err(SetError::Saves(Error::Config(_))) | Ok(Err(Error::Config(_)))
+                )
         {
             self.reset_saves(self.save_context());
             return;
@@ -939,27 +1002,31 @@ impl Worker {
         self.saves.title = current;
         self.forget_other_ending();
         let writing = self.saves.writing;
-        // A restore can have changed the files although it failed, and a later look can finish it.
-        if moved_files || matches!(&result, Ok((_, inventory)) if inventory.recovery.is_some()) {
+        if moved_files {
             // Restored or moved files can hold other settings than the record.
             self.files_moved();
         }
         self.saves.reading = false;
         self.saves.writing = false;
         let title_id = title.or(self.saves.title);
-        let (saves, inventory) = match result {
-            Ok(value) => value,
+        let look = match result {
+            Ok(look) => look,
             Err(error) => {
                 self.log("the saves", &error);
                 if set_op {
+                    let recovery = matches!(&error, SetError::Saves(Error::Recovery));
                     let folder = sets::target_folder(
                         &self.saves,
-                        target.as_ref(),
+                        if recovery { None } else { target.as_ref() },
                         title_id,
                         self.data_folder().as_deref(),
                     );
-                    let reason =
-                        sets::refusal(&error, folder.as_deref(), self.parts.home.as_deref());
+                    let reason = sets::refusal(
+                        &error,
+                        folder.as_deref(),
+                        target.as_ref(),
+                        self.parts.home.as_deref(),
+                    );
                     self.settle_set_failure(card_key.as_deref(), reason, &error);
                     return;
                 }
@@ -969,7 +1036,7 @@ impl Worker {
                 };
                 let reason = match error_ref {
                     Some(error) => problem(error).to_owned(),
-                    None => sets::refusal(&error, None, self.parts.home.as_deref()),
+                    None => sets::refusal(&error, None, None, self.parts.home.as_deref()),
                 };
                 let interrupted = error_ref.and_then(Error::interrupted);
                 let recovery = matches!(error_ref, Some(Error::Recovery));
@@ -987,11 +1054,37 @@ impl Worker {
                 return;
             }
         };
-        if !is_recorded {
+        if !is_recorded || ended == Some(false) {
+            self.saves.work = None;
+            if ended == Some(false) {
+                self.saves.notice = Some(NOT_SAVED.into());
+                self.screen.saves.notice = Some(NOT_SAVED.into());
+            }
             // The page goes on showing the set the settings name, and why.
             self.refresh_saves();
             return;
         }
+        let (saves, inventory) = match look {
+            Ok(found) => found,
+            Err(error) => {
+                self.log("the look at the saves after a change of them", &error);
+                self.keep_outcome(&outcome, target.as_ref());
+                if let (Some(data), Some(title)) = (self.data_folder(), title_id) {
+                    let build = builds::saves_build_id(&self.more, &data);
+                    self.screen.saves.private =
+                        self.more
+                            .uses_private_saves_for(&data, title, build.as_deref());
+                }
+                self.screen.saves.state = SaveState::Ready;
+                self.saves.unlooked.clone_from(&answer_notice);
+                self.saves.notice = answer_notice;
+                self.screen.saves.notice.clone_from(&self.saves.notice);
+                self.settle_outcome(outcome, card_key.as_deref());
+                self.refresh_saves();
+                return;
+            }
+        };
+        self.saves.unlooked = None;
         self.apply_inventory(&inventory);
         self.saves.blocked = inventory.missing.then(|| MISSING.to_owned());
         self.screen.saves.progress = inventory.progress;
@@ -1032,12 +1125,6 @@ impl Worker {
             self.saves.notice = answer_notice;
         }
         self.screen.saves.notice.clone_from(&self.saves.notice);
-        if let Some((build, title)) = ended_own
-            && !self.remember_ended_choice(build.as_deref(), title, data)
-        {
-            self.saves.notice = Some(NOT_SAVED.into());
-            self.screen.saves.notice = Some(NOT_SAVED.into());
-        }
         self.settle_outcome(outcome, card_key.as_deref());
     }
 

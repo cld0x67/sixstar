@@ -27,12 +27,14 @@ use super::update::Updates;
 pub use archive::ArchiveError;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use named::end_deleted_private_saves;
+pub(crate) use named::has_visible_name;
 pub use named::{NamedSet, NamedSource};
 pub use store::{Backup, Kind};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use switch::tests::safety::fail_at;
 #[cfg(test)]
 pub(crate) use switch::tests::safety::{Step, during};
+pub use tree::FileSeen;
 use tree::{Disk, Tree};
 pub(crate) use tree::{
     file_or_missing, lock_file, lock_matches, prepare_folder, require_folder, root_id,
@@ -59,6 +61,16 @@ pub enum Destination {
     Own,
 }
 
+/// Why a chosen import source could not be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceProblem {
+    Missing,
+    Unreadable,
+    Changed,
+    Link,
+    OtherDrive,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SetError {
     #[error(transparent)]
@@ -71,6 +83,51 @@ pub enum SetError {
     BadName,
     #[error("the path must be a full path")]
     Path,
+    #[error("the export destination is a folder: {}", path.display())]
+    DestinationFolder { path: PathBuf },
+    #[error("the export destination is a link or special file: {}", path.display())]
+    DestinationLink { path: PathBuf },
+    #[error("the folder to export into was not found: {}", path.display())]
+    DestinationMissing { path: PathBuf },
+    #[error("the folder to export into cannot be written: {}", path.display())]
+    DestinationUnwritable { path: PathBuf },
+    /// `file` is what lies there: an export that is told of it may replace it.
+    #[error("a file already exists at {}", path.display())]
+    DestinationExists { path: PathBuf, file: FileSeen },
+    #[error("the import source cannot be read: {}", path.display())]
+    Source {
+        path: PathBuf,
+        problem: SourceProblem,
+    },
+    /// A refusal at a save-store folder the page names, such as the set a move goes into or the
+    /// store itself.
+    #[error("{error}")]
+    InSet { folder: PathBuf, error: Error },
+}
+
+impl SetError {
+    /// The save error this refusal is about, when it has one.
+    #[must_use]
+    pub fn save_error(&self) -> Option<&Error> {
+        match self {
+            Self::Saves(error) | Self::InSet { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Tags an error at the save store `base` so a page names that folder instead of a set's.
+pub(super) fn at_store(base: &Path, error: Error) -> SetError {
+    if error.interrupted().is_none()
+        && matches!(error, Error::File(_) | Error::Unsafe | Error::Recovery)
+    {
+        SetError::InSet {
+            folder: base.to_owned(),
+            error,
+        }
+    } else {
+        SetError::Saves(error)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -195,6 +252,11 @@ impl Error {
             return None;
         };
         Some(&error.get_ref()?.downcast_ref::<BackupFailed>()?.folder)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn interrupted_after(source: Self, decision: Interrupted) -> Self {
+        source.after(decision)
     }
 }
 

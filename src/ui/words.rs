@@ -1756,6 +1756,13 @@ pub(crate) const SHARED_SAVES: &str = "Shared saves";
 pub(crate) const SAVES_BACKED_UP: &str = "Saves backed up.";
 /// A restore worked.
 pub(crate) const SAVES_RESTORED: &str = "Saves restored.";
+/// A save set took the place of the saves in use.
+pub(crate) const SAVES_USED: &str = "Save set in use.";
+
+/// Whether the sentence on Saves says that an act worked.
+pub(crate) fn is_saves_done(sentence: &str) -> bool {
+    matches!(sentence, SAVES_BACKED_UP | SAVES_RESTORED | SAVES_USED)
+}
 
 /// Where a mod comes from, on its badge: a mod SixStar's list names.
 pub(crate) const MOD_CURATED: &str = "Curated";

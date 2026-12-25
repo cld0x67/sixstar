@@ -100,12 +100,18 @@ fn without_verbatim(path: PathBuf) -> PathBuf {
     path
 }
 
+/// `folder` as the launcher names it to the person.
+fn resolved(folder: &Path) -> PathBuf {
+    let resolved = fs::canonicalize(folder).expect("resolve the folder");
+    #[cfg(windows)]
+    let resolved = without_verbatim(resolved);
+    resolved
+}
+
 impl Drive {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("drive");
-        let resolved = fs::canonicalize(root.path()).expect("resolve drive");
-        #[cfg(windows)]
-        let resolved = without_verbatim(resolved);
+        let resolved = resolved(root.path());
         let game = resolved.join("outer/inner");
         let folders = Folders {
             data: resolved.join("data"),
@@ -1310,4 +1316,47 @@ fn working_links_and_replaced_claims_never_authorize_cleanup() {
     let before = tree(&drive.folders.data);
     store.backup(&build(), Kind::AfterGame).unwrap_err();
     assert_eq!(tree(&drive.folders.data), before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "started by sets::a_mount_roots_chosen_folder_imports_and_a_mount_inside_it_is_refused"]
+fn mount_root_child() {
+    use sixstar::engine::saves::{SetError, SourceProblem};
+
+    let Some(mounted) = std::env::var_os("SIXSTAR_TEST_MOUNTED") else {
+        return;
+    };
+    if std::env::var_os("SIXSTAR_TEST_MOUNT_CHILD").is_none() {
+        return;
+    }
+    let mounted = PathBuf::from(mounted);
+    let drive = Drive::new();
+    let mut state = drive.open();
+    let store = saves(&mut state);
+    let set = store
+        .import(&mounted, Some("Mounted"))
+        .expect("a mount root imports as a folder");
+    assert_eq!(
+        tree(&set.contents()).get(Path::new("saves/slot")),
+        Some(&Some(b"mounted".to_vec()))
+    );
+    let inner = mounted.join(TITLE);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new("mount")
+        .args([
+            "--bind",
+            elsewhere.path().to_str().expect("a mount source path"),
+            inner.to_str().expect("a mount point path"),
+        ])
+        .status()
+        .expect("mount inside the chosen folder");
+    assert!(status.success());
+    match store.import(&mounted, Some("Nested")) {
+        Err(SetError::Source {
+            problem: SourceProblem::OtherDrive,
+            ..
+        }) => {}
+        other => panic!("expected a mount inside the chosen folder refused, got {other:?}"),
+    }
 }

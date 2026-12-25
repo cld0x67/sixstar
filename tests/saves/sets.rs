@@ -5,12 +5,13 @@ use std::io::{Cursor, Write};
 use std::path::Path;
 
 use sixstar::engine::saves::{
-    ArchiveError, Destination, Error, Kind, NamedSet, NamedSource, SetError, Source,
+    ArchiveError, Destination, Error, FileSeen, Kind, NamedSet, NamedSource, SetError, Source,
+    SourceProblem,
 };
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use super::{Drive, SLOT, TITLE, build, saves, seed, tree, write};
+use super::{Drive, SLOT, TITLE, build, resolved, saves, seed, tree, write};
 
 fn sha_hex(bytes: &[u8]) -> String {
     let sum = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes);
@@ -181,7 +182,12 @@ fn export_and_import_round_trip_sets_and_backups_in_a_title_shaped_archive() {
     let shared = tree(&drive.shared());
     let first = scratch.join("one.zip");
     write(&first, b"older");
-    store.export(Source::Shared, &first).unwrap();
+    let Err(SetError::DestinationExists { file: older, .. }) =
+        store.export(Source::Shared, &first, None)
+    else {
+        panic!("an export replaced a file nobody was asked about");
+    };
+    store.export(Source::Shared, &first, Some(&older)).unwrap();
     assert_ne!(fs::read(&first).unwrap(), b"older");
 
     let mut archive = ZipArchive::new(Cursor::new(fs::read(&first).unwrap())).unwrap();
@@ -214,20 +220,24 @@ fn export_and_import_round_trip_sets_and_backups_in_a_title_shaped_archive() {
     wanted.remove(Path::new("settings.ini"));
     assert_eq!(tree(&imported.contents()), wanted);
     let second = scratch.join("two.zip");
-    store.export(Source::Shared, &second).unwrap();
+    store.export(Source::Shared, &second, None).unwrap();
     let again = store.import(&second, Some("Twice")).unwrap();
     assert_eq!(tree(&again.contents()), tree(&imported.contents()));
 
     let backup = store.backup(&build(), Kind::Manual).unwrap().unwrap();
     let backup_zip = scratch.join("backup.zip");
-    store.export(Source::Backup(&backup), &backup_zip).unwrap();
+    store
+        .export(Source::Backup(&backup), &backup_zip, None)
+        .unwrap();
     let backup_set = store.import(&backup_zip, Some("Backup copy")).unwrap();
     let mut backup_wanted = tree(&backup.contents());
     backup_wanted.remove(Path::new("settings.ini"));
     assert_eq!(tree(&backup_set.contents()), backup_wanted);
 
     let named_zip = scratch.join("named.zip");
-    store.export(Source::Named(&imported), &named_zip).unwrap();
+    store
+        .export(Source::Named(&imported), &named_zip, None)
+        .unwrap();
     let named_set = store.import(&named_zip, None).unwrap();
     assert_eq!(named_set.name, "Shared saves copy copy");
     assert_eq!(tree(&named_set.contents()), wanted);
@@ -637,7 +647,7 @@ fn export_leaves_out_mac_metadata_at_any_depth_and_imports_byte_for_byte() {
     let dest = fs::canonicalize(scratch.path()).unwrap().join("clean.zip");
     let mut state = drive.open();
     let store = saves(&mut state);
-    store.export(Source::Shared, &dest).unwrap();
+    store.export(Source::Shared, &dest, None).unwrap();
     let mut archive = ZipArchive::new(Cursor::new(fs::read(&dest).unwrap())).unwrap();
     let mut names = Vec::new();
     for index in 0..archive.len() {
@@ -684,7 +694,7 @@ fn export_refuses_two_names_that_differ_only_by_case_before_writing() {
     let before = tree(&drive.shared());
     let mut state = drive.open();
     let store = saves(&mut state);
-    match store.export(Source::Shared, &dest) {
+    match store.export(Source::Shared, &dest, None) {
         Err(SetError::Archive(ArchiveError::Duplicate { first, second })) => {
             assert!(
                 (first == "saves/Case" && second == "saves/case")
@@ -790,4 +800,260 @@ fn a_look_reports_sizes_origins_own_receipts_and_the_move_check() {
         .map(|set| set.name)
         .collect();
     assert_eq!(left, ["outer copy", "Mine"]);
+}
+
+#[test]
+fn export_refuses_a_destination_by_its_place_and_replaces_only_when_told() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let mut state = drive.open();
+    let store = saves(&mut state);
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = resolved(scratch.path());
+
+    let folder = dir.join("folder");
+    fs::create_dir_all(&folder).unwrap();
+    match store.export(Source::Shared, &folder, None) {
+        Err(SetError::DestinationFolder { path }) => assert_eq!(path, folder),
+        other => panic!("expected a folder refusal, got {other:?}"),
+    }
+    let absent = dir.join("absent/out.zip");
+    match store.export(Source::Shared, &absent, None) {
+        Err(SetError::DestinationMissing { path }) => assert_eq!(path, dir.join("absent")),
+        other => panic!("expected a missing folder refusal, got {other:?}"),
+    }
+    let existing = dir.join("existing.zip");
+    write(&existing, b"older");
+    let taken = |agreed: Option<&FileSeen>| {
+        let kept = fs::read(&existing).unwrap();
+        let file = match store.export(Source::Shared, &existing, agreed) {
+            Err(SetError::DestinationExists { path, file }) => {
+                assert_eq!(path, existing);
+                file
+            }
+            other => panic!("expected an existing-file refusal, got {other:?}"),
+        };
+        assert_eq!(fs::read(&existing).unwrap(), kept);
+        file
+    };
+    let agreed = taken(None);
+    // What another program put there since is not the file the person agreed to lose.
+    write(&existing, b"another program's");
+    let agreed = taken(Some(&agreed));
+    let leftovers: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with(".sixstar-export-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    store
+        .export(Source::Shared, &existing, Some(&agreed))
+        .unwrap();
+    ZipArchive::new(Cursor::new(fs::read(&existing).unwrap())).expect("a complete zip");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let linked = dir.join("linked.zip");
+        std::os::unix::fs::symlink(dir.join("target.zip"), &linked).unwrap();
+        match store.export(Source::Shared, &linked, Some(&agreed)) {
+            Err(SetError::DestinationLink { path }) => assert_eq!(path, linked),
+            other => panic!("expected a link refusal, got {other:?}"),
+        }
+        let locked = dir.join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = store.export(Source::Shared, &locked.join("out.zip"), None);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        match refused {
+            Err(SetError::DestinationUnwritable { path }) => assert_eq!(path, locked),
+            other => panic!("expected an unwritable-folder refusal, got {other:?}"),
+        }
+    }
+}
+
+/// The root of a drive, or a folder of downloads: the title's folder is found by its name among
+/// whatever lies beside it, and nothing beside it is judged, followed or copied.
+#[test]
+fn an_import_takes_the_title_folder_from_among_other_things() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let mut state = drive.open();
+    let store = saves(&mut state);
+    let scratch = tempfile::tempdir().unwrap();
+    let holder = resolved(scratch.path()).join("holder");
+    let title = holder.join(TITLE);
+    write(&title.join("saves/slot"), b"one");
+    let expected = tree(&title);
+    write(&holder.join("notes.txt"), b"mine");
+    write(&holder.join("System Volume Information/id"), b"drive");
+    write(&holder.join("saves/other-program"), b"theirs");
+    write(&holder.join("0000BEEF/saves/slot"), b"another title's");
+    let recorded = holder.join("sixstar-saves.json");
+    let imports = |beside: &str| {
+        let set = store
+            .import(&holder, None)
+            .unwrap_or_else(|error| panic!("beside {beside}: {error:?}"));
+        assert_eq!(tree(&set.contents()), expected, "beside {beside}");
+    };
+    imports("other files and folders");
+    write(&recorded, &record("0000BEEF", "Theirs", &[]));
+    imports("the record of another title");
+    write(&recorded, &record(TITLE, "Mine", &[("saves/slot", b"one")]));
+    imports("its own record");
+    write(&recorded, &record(TITLE, "Mine", &[("saves/slot", b"two")]));
+    assert!(matches!(
+        store.import(&holder, None),
+        Err(SetError::Archive(ArchiveError::HashMismatch))
+    ));
+    fs::remove_file(&recorded).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        write(&holder.join("a:b/file"), b"no name Windows allows");
+        symlink(&holder, holder.join("around")).unwrap();
+        symlink("/nowhere", &recorded).unwrap();
+        imports("links and names of other systems");
+        fs::remove_file(&recorded).unwrap();
+
+        // The title's own folder and what it holds stay judged.
+        symlink("/nowhere", title.join("saves/link")).unwrap();
+        assert!(matches!(
+            store.import(&holder, None),
+            Err(SetError::Archive(ArchiveError::Link))
+        ));
+        let real = holder.join("elsewhere");
+        fs::remove_file(title.join("saves/link")).unwrap();
+        fs::rename(&title, &real).unwrap();
+        symlink(&real, &title).unwrap();
+        assert!(matches!(
+            store.import(&holder, None),
+            Err(SetError::Archive(ArchiveError::Link))
+        ));
+    }
+}
+
+#[test]
+fn import_names_the_source_that_cannot_be_read() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let mut state = drive.open();
+    let store = saves(&mut state);
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = resolved(scratch.path());
+
+    let missing = dir.join("no.zip");
+    match store.import(&missing, None) {
+        Err(SetError::Source { path, problem }) => {
+            assert_eq!(path, missing);
+            assert_eq!(problem, SourceProblem::Missing);
+        }
+        other => panic!("expected a missing source, got {other:?}"),
+    }
+    let missing_parent = dir.join("absent/out.zip");
+    match store.import(&missing_parent, None) {
+        Err(SetError::Source { path, problem }) => {
+            assert_eq!(path, missing_parent);
+            assert_eq!(problem, SourceProblem::Missing);
+        }
+        other => panic!("expected a missing parent, got {other:?}"),
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let linked = dir.join("linked");
+        symlink(drive.shared(), &linked).unwrap();
+        match store.import(&linked, None) {
+            Err(SetError::Source { path, problem }) => {
+                assert_eq!(path, linked);
+                assert_eq!(problem, SourceProblem::Link);
+            }
+            other => panic!("expected a link source, got {other:?}"),
+        }
+        let folder = dir.join("outer");
+        let title = folder.join(TITLE);
+        write(&title.join("saves/slot"), b"one");
+        let locked = title.join("saves/locked");
+        write(&locked, b"locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = store.import(&folder, None);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+        match refused {
+            Err(SetError::Source { path, problem }) => {
+                assert_eq!(path, locked);
+                assert_eq!(problem, SourceProblem::Unreadable);
+            }
+            other => panic!("expected an unreadable source file, got {other:?}"),
+        }
+        let unreadable = dir.join("unreadable");
+        write(&unreadable.join("saves/slot"), b"one");
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = store.import(&unreadable, None);
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o700)).unwrap();
+        match refused {
+            Err(SetError::Source { path, problem }) => {
+                assert_eq!(path, unreadable);
+                assert_eq!(problem, SourceProblem::Unreadable);
+            }
+            other => panic!("expected an unreadable source folder, got {other:?}"),
+        }
+    }
+    assert_eq!(store.inspect().unwrap().named.len(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_destination_set_is_named_by_a_use_not_the_named_set() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let mut state = drive.open();
+    let store = saves(&mut state);
+    let named = store.copy(Source::Shared, Some("To play")).unwrap();
+    std::os::unix::fs::symlink(drive.shared().join(SLOT), drive.shared().join("saves/link"))
+        .unwrap();
+    match store.move_named(&named, Destination::Shared, &build()) {
+        Err(SetError::InSet { folder, error }) => {
+            assert_eq!(folder, drive.shared());
+            assert!(matches!(error, Error::Unsafe));
+        }
+        other => panic!("expected the destination set's refusal, got {other:?}"),
+    }
+    assert!(named.contents().join(SLOT).exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mount_roots_chosen_folder_imports_and_a_mount_inside_it_is_refused() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(scratch.path()).unwrap();
+    let holder = base.join("holder");
+    write(&holder.join(TITLE).join("saves/slot"), b"mounted");
+    let mounted = base.join("mounted");
+    fs::create_dir_all(&mounted).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let output = std::process::Command::new("unshare")
+        .args([
+            "--user",
+            "--map-root-user",
+            "--mount",
+            "--",
+            "sh",
+            "-c",
+            r#"mount --bind "$SIXSTAR_TEST_HOLDER" "$SIXSTAR_TEST_MOUNTED" && exec "$SIXSTAR_TEST_EXE" --exact mount_root_child --ignored --nocapture"#,
+        ])
+        .env("SIXSTAR_TEST_HOLDER", &holder)
+        .env("SIXSTAR_TEST_MOUNTED", &mounted)
+        .env("SIXSTAR_TEST_EXE", &exe)
+        .env("SIXSTAR_TEST_MOUNT_CHILD", "1")
+        .output()
+        .expect("run the child in a mount namespace");
+    assert!(
+        output.status.success(),
+        "child failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

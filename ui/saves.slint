@@ -70,8 +70,13 @@ export global SavesView {
     /// Counts the answers to what the person pressed, which `status` says.
     in property <int> answers;
     in property <string> total;
-    /// Stands in the list's place while it is empty.
+    /// Each stands in its list's place while that one is empty.
     in property <string> no-backups;
+    in property <string> no-sets;
+    /// The lists are empty because nobody can look at the disk now.
+    in property <bool> unread;
+    /// A window of the desktop was asked for a path and has not answered.
+    in property <bool> choosing;
     in property <[BackupView]> rows;
     in property <string> rows-signature;
     in property <[SetCardView]> sets;
@@ -89,10 +94,10 @@ export global SavesView {
     in property <string> question-text;
     in property <string> question-risky-text;
     in property <string> question-risky-name;
+    /// The card it is about and that card's act that asked it: only this one takes the keyboard back.
     in property <string> question-card;
-    /// The act that was pressed last among those that ask, and its card: a card has two of them, and
-    /// only the one that asked takes the keyboard back.
-    in-out property <string> asked-act;
+    in property <string> question-act;
+    /// The card whose act was pressed last among those that can take it off the list.
     in-out property <string> asked-card;
     /// That card is not listed any more.
     in property <bool> asked-gone;
@@ -124,17 +129,17 @@ export global SavesView {
     callback export-path(string, string);
     callback export-choose(string);
     callback cancel-typing(string);
+    callback cancel-choosing(string);
 
-    /// Presses an act that asks first, on the card `card` with the receipt `receipt`.
+    /// Presses an act that takes the card `card` with the receipt `receipt` off the list.
     public function ask(act: string, card: string, receipt: string) {
-        self.asked-act = act;
         self.asked-card = card;
         self.card-action(self.request, act, receipt);
     }
 
     /// The question that stands is the one `act` of the card `card` asked.
     public pure function asks(act: string, card: string) -> bool {
-        self.question != "" && self.question-card == card && self.asked-act == act
+        self.question != "" && self.question-card == card && self.question-act == act
     }
 }
 
@@ -342,7 +347,9 @@ component BackupRow inherits Rectangle {
             }
         }
 
-        IconButton {
+        AskingGlyph {
+            asking: SavesView.asks("export", root.key);
+            page-shown: root.page-shown;
             glyph: Glyphs.export;
             name: "Export " + root.what;
             tip: "Export";
@@ -560,7 +567,9 @@ component SetCard inherits Rectangle {
             }
         }
 
-        if root.card.export && !root.naming: IconButton {
+        if root.card.export && !root.naming: AskingGlyph {
+            asking: SavesView.asks("export", root.card.key);
+            page-shown: root.page-shown;
             glyph: Glyphs.export;
             name: "Export " + root.card.title;
             tip: "Export";
@@ -588,10 +597,12 @@ component SetCard inherits Rectangle {
     }
 }
 
-/// A list's place while it holds nothing.
+/// A list's place while it holds nothing, or nothing of it can be read.
 component NothingYet inherits Rectangle {
-    in property <string> glyph;
+    in property <string> kind;
     in property <string> text;
+    private property <string> glyph: !SavesView.unread ? self.kind
+        : SavesView.status-calm ? Glyphs.clock : Glyphs.alert;
 
     height: Size.at(44, 52);
     background: Theme.card.with-alpha(40%);
@@ -693,6 +704,30 @@ export component SavesPage inherits Rectangle {
                     calm: SavesView.status-calm || SavesView.status-good;
                     glyph: SavesView.status-good ? Glyphs.check
                         : SavesView.status-calm ? Glyphs.clock : Glyphs.alert;
+                }
+            }
+
+            // The desktop can leave its window unanswered, or never show one.
+            if SavesView.choosing: Rectangle {
+                height: 32 * Size.px + root.gap;
+
+                WorkLine {
+                    x: 0;
+                    y: (32 * Size.px - self.height) / 2;
+                    width: parent.width - 56 * Size.px;
+                    height: self.preferred-height;
+                    text: "Waiting for the file window…";
+                }
+
+                IconButton {
+                    x: parent.width - self.width - 12 * Size.px;
+                    y: 0;
+                    glyph: Glyphs.close;
+                    name: "Stop waiting for the file window";
+                    tip: "Cancel";
+                    activated => {
+                        SavesView.cancel-choosing(SavesView.request);
+                    }
                 }
             }
 
@@ -798,7 +833,7 @@ export component SavesPage inherits Rectangle {
             }
 
             if SavesView.rows.length == 0 && SavesView.no-backups != "": NothingYet {
-                glyph: Glyphs.save;
+                kind: Glyphs.save;
                 text: SavesView.no-backups;
             }
 
@@ -911,9 +946,9 @@ export component SavesPage inherits Rectangle {
                 }
             }
 
-            if !SavesView.has-others && SavesView.can-change: NothingYet {
-                glyph: Glyphs.saves;
-                text: "No other saves";
+            if !SavesView.has-others && SavesView.no-sets != "": NothingYet {
+                kind: Glyphs.saves;
+                text: SavesView.no-sets;
             }
         }
     }
@@ -938,7 +973,8 @@ export component SavesPage inherits Rectangle {
     }
 
     if !SavesView.asking && SavesView.question != "": QuestionBox {
-        glyph: SavesView.asked-act == "delete" ? Glyphs.remove : Glyphs.saves;
+        glyph: SavesView.question-act == "delete" ? Glyphs.remove
+            : SavesView.question-act == "export" ? Glyphs.export : Glyphs.saves;
         title: SavesView.question;
         text: SavesView.question-text;
         safe-text: "KEEP AS IS";

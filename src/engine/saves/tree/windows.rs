@@ -265,6 +265,22 @@ impl Folder {
         fs::rename(self.path.join(name), target)
     }
 
+    /// Gives the file `name` the free name `to` in this folder, in one step that refuses a name
+    /// another program took: by a second name, which stays beside the first one. `false` says that
+    /// the drive has none, as FAT and exFAT have not; std's own rename always replaces.
+    pub(super) fn publish(&self, name: &OsStr, to: &OsStr) -> io::Result<bool> {
+        #[cfg(test)]
+        if at(Step::LinkNew, Path::new(to)).is_err() {
+            return Ok(false);
+        }
+        match fs::hard_link(self.path.join(name), self.path.join(to)) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+            // Whatever else is wrong stops the copy as well.
+            Err(_) => Ok(false),
+        }
+    }
+
     pub(super) fn unlink(&self, name: &OsStr, directory: bool) -> io::Result<()> {
         let path = self.path.join(name);
         if directory {

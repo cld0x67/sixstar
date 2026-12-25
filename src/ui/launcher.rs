@@ -584,6 +584,9 @@ enum Message {
     ),
     #[cfg(any(target_os = "linux", windows))]
     Saves(u64, Box<saves::Answer>),
+    /// What the desktop's window answered Saves, by the number of the choice.
+    #[cfg(any(target_os = "linux", windows))]
+    SaveChosen(u32, Result<Option<PathBuf>, PortalError>),
     #[cfg(any(target_os = "linux", windows))]
     StorageProgress(u64, crate::engine::storage::Progress),
     #[cfg(any(target_os = "linux", windows))]
@@ -1731,6 +1734,8 @@ impl Worker {
                 Message::Job(number, told) => self.told(number, told),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Saves(number, answer) => self.saves_answered(number, *answer),
+                #[cfg(any(target_os = "linux", windows))]
+                Message::SaveChosen(number, answer) => self.save_chosen(number, answer),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::StorageProgress(number, progress) => {
                     self.storage_progress(number, &progress);
@@ -4568,15 +4573,15 @@ impl Worker {
 
     fn chosen(&mut self, choice: Choice, answer: Result<Option<PathBuf>, PortalError>) {
         self.choosing = false;
-        #[cfg(any(target_os = "linux", windows))]
-        if matches!(
-            &choice,
-            Choice::SaveSet { .. } | Choice::SaveArchive | Choice::SaveFolder
-        ) {
-            return self.save_set_chosen(choice, answer);
-        }
         match (choice, answer) {
-            (Choice::ModFile | Choice::ModFolder, _) => unreachable!("mod choices carry a request"),
+            (
+                Choice::ModFile
+                | Choice::ModFolder
+                | Choice::SaveSet { .. }
+                | Choice::SaveArchive
+                | Choice::SaveFolder,
+                _,
+            ) => unreachable!("mod and save choices carry a request"),
             (Choice::ReportSave, answer) => self.report_place_chosen(answer),
             (_, Ok(None)) => {}
             (Choice::Slot(which), Ok(Some(path))) => self.pick(which, path),
@@ -4611,7 +4616,6 @@ impl Worker {
                     why: self.unopened_chooser(&error),
                 });
             }
-            (Choice::SaveSet { .. } | Choice::SaveArchive | Choice::SaveFolder, _) => {}
             #[cfg(not(any(target_os = "linux", windows)))]
             (Choice::ExportSave | Choice::SettingsFile, Ok(Some(_)) | Err(_)) => {}
         }
