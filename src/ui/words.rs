@@ -33,6 +33,7 @@ use crate::engine::launch;
 use crate::engine::list::{CardMaker, System};
 use crate::engine::list::{Date, Destination, Fault, Recompile, Refused, Setting};
 use crate::engine::preset::{self, Short};
+use crate::engine::request::Site;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::OtherCards;
 #[cfg(any(target_os = "linux", windows))]
@@ -1023,6 +1024,11 @@ pub(crate) fn build_install_name(act: BuildAct, name: &str) -> String {
         BuildAct::Update => format!("Update {name}"),
         BuildAct::Repair => format!("Repair {name}"),
     }
+}
+
+/// Why no browser opened for the build request, and the site where a person opens one by hand.
+pub(crate) fn request_failed(site: Site) -> String {
+    format!("Couldn't open the browser. Go to {}.", site.page())
 }
 
 /// The name of a Sources page row: a download part or the list hosts.

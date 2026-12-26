@@ -14,6 +14,7 @@ pub mod list;
 #[cfg(target_os = "linux")]
 pub mod mods;
 pub mod preset;
+pub mod request;
 #[cfg(target_os = "linux")]
 pub mod sandbox;
 #[cfg(any(target_os = "linux", windows))]

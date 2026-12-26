@@ -301,6 +301,8 @@ fn parts(
         person: crate::ui::launcher::test_person(),
         look_up,
         install_build,
+        ask_site: Arc::new(|| Some(200)),
+        open_browser: Arc::new(|_| Ok(())),
     }
 }
 
@@ -477,8 +479,11 @@ impl Direct {
                     self.worker.changes_checked(number, &key, opened);
                 }
                 Message::Event(event) => self.worker.event(event),
+                Message::RequestOpened(site, opened) => self.worker.request_opened(site, opened),
                 _ => panic!("{what}: a message this test does not feed"),
             }
+            // The launcher's loop runs a click kept over a wait once its message is in.
+            self.worker.go_on_with_play();
         }
     }
 
@@ -490,6 +495,7 @@ impl Direct {
                 Message::BuildsSeen(look, seen) => return (look, seen),
                 Message::ChangesChecked(number, key, opened) => {
                     self.worker.changes_checked(number, &key, opened);
+                    self.worker.go_on_with_play();
                 }
                 _ => panic!("expected a look at the data folder"),
             }
@@ -498,6 +504,7 @@ impl Direct {
 
     fn handle(&mut self, event: Event) {
         self.worker.event(event);
+        self.worker.go_on_with_play();
     }
 
     /// Changes the signed list in use, as a check that accepted a newer one would.
@@ -3306,6 +3313,11 @@ fn a_narrowed_chosen_build_turns_gray_and_a_try_yes_lets_it_play() {
     );
     assert!(screen.builds.cards[1].can_start());
     assert_eq!(
+        screen.stage,
+        Stage::Ready,
+        "the refusal beside Play goes once the build can start"
+    );
+    assert_eq!(
         fixture.settings().tried_sources.get("fast"),
         fixture.settings().warned_sources.get("fast")
     );
@@ -3499,6 +3511,62 @@ fn a_cancelled_try_install_keeps_the_yes_and_its_button_starts_it_again() {
     assert!(!screen.builds.cards[1].ask_first);
     assert_eq!(asked.load(Ordering::SeqCst), 1);
     assert!(fixture.data().join(folder("fast")).exists());
+}
+
+/// A check that found no card leaves the card out of a request, though an earlier check named
+/// one: the last card ever found is not kept for the request.
+#[test]
+fn a_request_after_a_check_that_found_no_card_leaves_the_card_out() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        finding(&v1.release, &Arc::default()),
+        installing(&[&v1]),
+    );
+    let addresses: Arc<Mutex<Vec<String>>> = Arc::default();
+    let opened = Arc::clone(&addresses);
+    direct.worker.parts.ask_site = Arc::new(|| Some(200));
+    direct.worker.parts.open_browser = Arc::new(move |address: &str| {
+        opened
+            .lock()
+            .expect("the addresses")
+            .push(address.to_owned());
+        Ok(())
+    });
+    direct.handle(Event::RequestBuild);
+    direct.wait("the request with the card", |worker| {
+        !worker.screen.request.asking && addresses.lock().expect("the addresses").len() == 1
+    });
+    let first = addresses.lock().expect("the addresses")[0].clone();
+    assert!(first.contains("&card=A%20graphics%20card"), "{first}");
+
+    // The next check finds no card: the window still remembers the last one for Play.
+    direct.worker.checked_maker = Some(crate::engine::list::CardMaker::Nvidia);
+    direct.worker.checked(
+        Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: None,
+            threads: None,
+            display: None,
+            problems: Vec::new(),
+        },
+        None,
+    );
+    assert_eq!(direct.worker.known_card, Some(card(Maker::Nvidia)));
+    direct.handle(Event::RequestBuild);
+    direct.wait("the request without a card", |worker| {
+        !worker.screen.request.asking && addresses.lock().expect("the addresses").len() == 2
+    });
+    let second = addresses.lock().expect("the addresses")[1].clone();
+    assert!(
+        !second.contains("card="),
+        "a card the last check found none of is named: {second}"
+    );
 }
 
 /// A "Soon" entry shows at the end as a gray card nothing can be asked, downloaded, chosen or

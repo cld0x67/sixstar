@@ -209,6 +209,8 @@ impl Direct {
                     Err(builds::InstallError::Cancelled)
                 },
             ),
+            ask_site: Arc::new(|| Some(200)),
+            open_browser: Arc::new(|_| Ok(())),
         };
         let mut worker = Worker::new(parts, Box::new(|_| {}), sender);
         worker.open_state();

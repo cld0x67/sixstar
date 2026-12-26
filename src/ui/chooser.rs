@@ -23,6 +23,8 @@ pub enum PortalError {
     Unopened(String),
     #[error("no file manager opened {0}")]
     NotOpened(String),
+    #[error("no browser opened {0}")]
+    NoBrowser(String),
 }
 
 impl Portal {
@@ -76,6 +78,34 @@ impl Portal {
                 }
             });
         opened.map_err(|error| PortalError::NotOpened(error.to_string()))
+    }
+
+    /// Opens `address` in the person's browser: Windows' shell `open`, which takes the address as
+    /// one value, or macOS's `open`.
+    ///
+    /// # Errors
+    ///
+    /// A [`PortalError`] when no browser opened.
+    pub fn open_address(&self, address: &str) -> Result<(), PortalError> {
+        #[cfg(windows)]
+        {
+            crate::windows::open_address(address)
+                .map_err(|error| PortalError::NoBrowser(error.to_string()))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let opened = std::process::Command::new("open")
+                .arg(address)
+                .status()
+                .and_then(|status| {
+                    if status.success() {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::other(format!("open exited with {status}")))
+                    }
+                });
+            opened.map_err(|error| PortalError::NoBrowser(error.to_string()))
+        }
     }
 }
 
