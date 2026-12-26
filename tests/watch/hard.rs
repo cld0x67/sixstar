@@ -105,6 +105,7 @@ fn a_log_replaced_by_another_file_is_read_again_from_its_start() {
     append(&replacement, &queued(50, 50).raw);
     append(&replacement, &presenting().raw);
     append(&replacement, &being_made(7).raw);
+    // The count rose from 7 to 8: the title queued one more, so the total grows with it.
     append(&replacement, &being_made(8).raw);
     let before = fs::metadata(&log).unwrap().len();
     let after = fs::metadata(&replacement).unwrap().len();
@@ -118,7 +119,7 @@ fn a_log_replaced_by_another_file_is_read_again_from_its_start() {
         Status {
             shaders: Some(Shaders {
                 left: 8,
-                all: Some(50)
+                all: Some(51)
             }),
             pictures: true,
             ..Status::default()

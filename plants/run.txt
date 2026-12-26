@@ -1,0 +1,1 @@
+-E '(binary(watch)) | (binary(launch) & test(/^plan::/)) | (binary(launcher) & (test(/^real_run::the_shader_percentage_holds_until_the_real_share_passes_it$/) | test(/^play::play_starts_the_game_and_stop_ends_it$/)))'

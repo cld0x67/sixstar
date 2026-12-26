@@ -109,7 +109,7 @@ const EXIT: (&str, &str) = ("[larp exited with code ", "]");
 #[derive(Debug, Default)]
 pub(super) struct Said {
     pictures: bool,
-    /// Shaders queued or being made, and the batch's size when larp named it.
+    /// Shaders queued or being made, and how many in all when a total is named.
     left: u64,
     all: Option<u64>,
     /// The title got its input: larp held it at its menu until then.
@@ -142,8 +142,7 @@ impl Said {
                 self.batch(waiting, all);
             }
         } else if let Some(left) = being_made(line) {
-            let all = self.all;
-            self.batch(left, all);
+            self.note_being_made(left);
         } else if line.contains(PRESENTING) {
             self.pictures = true;
         }
@@ -157,6 +156,19 @@ impl Said {
         } else if self.fatal.is_none() {
             self.fatal = Fatal::of(line);
         }
+    }
+
+    /// One `(<count> being made)` reading: a named total grows by what the title queued since
+    /// the last reading, so what was made stays; with no total named, the first rise of a shown
+    /// wait names one, the new count, with nothing made yet.
+    fn note_being_made(&mut self, left: u64) {
+        let showing = !self.played || self.shown;
+        let all = match self.all {
+            Some(all) => Some(all.saturating_add(left.saturating_sub(self.left))),
+            None if showing && self.left > 0 && left > self.left => Some(left),
+            None => None,
+        };
+        self.batch(left, all);
     }
 
     fn batch(&mut self, left: u64, all: Option<u64>) {

@@ -1,0 +1,17 @@
+# red: growing::a_rising_count_with_no_total_names_a_total_and_the_count_made_stays
+--- a/src/engine/watch/larp.rs
++++ b/src/engine/watch/larp.rs
+@@ -161,12 +161,7 @@ impl Said {
+     /// One `(<count> being made)` reading: a named total grows by what the title queued since
+     /// the last reading, so what was made stays; with no total named, the first rise of a shown
+     /// wait names one, the new count, with nothing made yet.
+     fn note_being_made(&mut self, left: u64) {
+-        let showing = !self.played || self.shown;
+-        let all = match self.all {
+-            Some(all) => Some(all.saturating_add(left.saturating_sub(self.left))),
+-            None if showing && self.left > 0 && left > self.left => Some(left),
+-            None => None,
+-        };
++        let all = self.all.map(|all| all.saturating_add(left.saturating_sub(self.left)));
+         self.batch(left, all);
+     }

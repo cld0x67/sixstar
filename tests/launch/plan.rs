@@ -373,7 +373,7 @@ fn switches_the_sandbox_cannot_give_yet_are_named_and_never_given() {
 
 /// A pad's raw node lets its reader write to the pad, so only the builds that read one get it.
 #[test]
-fn only_the_two_vodka_builds_get_the_pads_raw_nodes() {
+fn only_the_named_vodka_builds_get_the_pads_raw_nodes() {
     let fixture = Fixture::new();
     let of = |settings: &Settings| match fixture
         .plan(settings, None, &[])
@@ -387,6 +387,8 @@ fn only_the_two_vodka_builds_get_the_pads_raw_nodes() {
         (None, RawNodes::Withheld),
         (Some("vodka"), RawNodes::Passed),
         (Some("vodka-rdna"), RawNodes::Passed),
+        (Some("vodka-continued"), RawNodes::Passed),
+        (Some("vodka-continued-2"), RawNodes::Withheld),
         (Some("gimzzy"), RawNodes::Withheld),
         (Some("vodka-other"), RawNodes::Withheld),
     ] {
