@@ -11,13 +11,12 @@ use crate::engine::request::Site;
 use crate::ui::screen::Platform;
 
 impl Worker {
-    /// The card's model name a request names: the card the system check last found, without its
-    /// driver's tag; `None` where no card is known, as on macOS.
+    /// The card's model name a request names: the card the last system check named, without its
+    /// driver's tag; `None` where that check named none, or none has answered yet, as on macOS.
     fn request_card(&self) -> Option<String> {
         #[cfg(any(target_os = "linux", windows))]
         {
-            self.known_card
-                .as_ref()
+            self.current_build_card()
                 .map(|card| model_name(&card.name).to_owned())
         }
         #[cfg(not(any(target_os = "linux", windows)))]

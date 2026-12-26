@@ -1,0 +1,1 @@
+-E '(binary(=sixstar) & test(/^(engine::request|engine::setup|ui::portal|ui::words|ui::screen|ui::pages|ui::updates|ui::launcher|play)::/)) | binary(=launcher) | binary(=main_screen) | binary(=list) | binary(=state) | binary(=launch) | binary(/sixstar-list/)'

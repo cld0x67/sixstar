@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use zbus::blocking::connection::Builder;
 use zbus::blocking::{Connection, MessageIterator};
@@ -31,6 +32,9 @@ const FILE_MANAGER_OBJECT: &str = "/org/freedesktop/FileManager1";
 const OPEN_URI: &str = "org.freedesktop.portal.OpenURI";
 /// How long the portal gets to open its window; the person then takes as long as they like.
 const OPEN_PATIENCE: Duration = Duration::from_secs(25);
+/// How long an opener may stay in the foreground without an error before the browser counts as
+/// opened: some `xdg-open` wrappers wait for the browser to end.
+const OPENER_PATIENCE: Duration = Duration::from_secs(3);
 
 static TOKENS: AtomicU32 = AtomicU32::new(0);
 
@@ -261,7 +265,7 @@ impl Portal {
         if handle.as_str() != expected {
             rules.push(listen(&connection, handle.as_str())?);
         }
-        await_opened(&handle, all, rules)
+        await_opened(&handle, all, rules, folder_opened)
     }
 
     /// Opens `address` in the person's browser: the desktop's portal where it opened it, else
@@ -306,7 +310,7 @@ impl Portal {
         if handle.as_str() != expected {
             rules.push(listen(&connection, handle.as_str())?);
         }
-        await_opened(&handle, all, rules)
+        await_opened(&handle, all, rules, browser_opened)
     }
 }
 
@@ -333,36 +337,75 @@ fn xdg_open(address: &str) -> Result<(), PortalError> {
     )
 }
 
-/// Runs `program` with `address` as its one argument, in `environment` alone.
+/// Runs `program` with `address` as its one argument, in `environment` alone. A program that
+/// exits with an error is a browser that did not open; one that stays in the foreground past
+/// [`OPENER_PATIENCE`] without an error counts as opened, and is left running and waited on so
+/// that it ends no browser and leaves no zombie.
 fn run_opener(
     program: &OsStr,
     address: &str,
     environment: &BTreeMap<OsString, OsString>,
 ) -> Result<(), PortalError> {
-    let status = Command::new(program)
+    let failed = |error: std::io::Error| {
+        PortalError::NoBrowser(format!("{}: {error}", Path::new(program).display()))
+    };
+    let mut child = Command::new(program)
         .arg(address)
         .env_clear()
         .envs(environment)
-        .status()
-        .map_err(|error| {
-            PortalError::NoBrowser(format!("{}: {error}", Path::new(program).display()))
-        })?;
-    if status.success() {
+        .spawn()
+        .map_err(failed)?;
+    let deadline = Instant::now() + OPENER_PATIENCE;
+    loop {
+        if let Some(status) = child.try_wait().map_err(failed)? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(PortalError::NoBrowser(format!(
+                    "{} exited with {status}",
+                    Path::new(program).display()
+                )))
+            };
+        }
+        if Instant::now() >= deadline {
+            // The browser runs on: wait for it on a thread of its own, for the program's lifetime
+            // or until it ends, so that it is never killed and never stays a zombie.
+            thread::spawn(move || {
+                drop(child.wait());
+            });
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// The portal's answer to `OpenDirectory`: code 0 opened the folder, and any other code or the
+/// portal's end is an error.
+fn folder_opened(code: u32) -> Result<(), PortalError> {
+    if code == 0 {
         Ok(())
     } else {
-        Err(PortalError::NoBrowser(format!(
-            "{} exited with {status}",
-            Path::new(program).display()
-        )))
+        Err(PortalError::Ended(code))
+    }
+}
+
+/// The portal's answer to `OpenURI`: code 0 opened the address and code 1 is the person closing
+/// its chooser, which is an answer too: nothing opens, nothing failed, and `xdg-open` is not
+/// asked. Any other code is the portal ending in error.
+fn browser_opened(code: u32) -> Result<(), PortalError> {
+    match code {
+        0 | 1 => Ok(()),
+        code => Err(PortalError::Ended(code)),
     }
 }
 
 /// Waits for the portal's answer to the request at `handle`, keeping `rules` alive meanwhile:
-/// code 0 means it opened what it was asked, and any other code or the portal's end is an error.
+/// `answered` turns its response code into the answer, and the portal's end is an error.
 fn await_opened(
     handle: &OwnedObjectPath,
     all: MessageIterator,
     rules: Vec<MessageIterator>,
+    answered: fn(u32) -> Result<(), PortalError>,
 ) -> Result<(), PortalError> {
     for message in all {
         let message = message?;
@@ -378,10 +421,7 @@ fn await_opened(
             {
                 let (code, _results): (u32, HashMap<String, OwnedValue>) =
                     message.body().deserialize()?;
-                return match code {
-                    0 => Ok(()),
-                    code => Err(PortalError::Ended(code)),
-                };
+                return answered(code);
             }
             (Some(BUS), Some("NameOwnerChanged")) => {
                 let (name, _old, new): (String, String, String) = message.body().deserialize()?;
@@ -594,6 +634,33 @@ mod tests {
         assert!(matches!(error, PortalError::NoBrowser(_)));
     }
 
+    /// A browser chooser the person closed (portal answer 1) is an answer: nothing opens, no
+    /// error shows and `xdg-open` is not asked; a portal that ended in error falls back as before,
+    /// and the directory opener still treats a closed dialog as an error.
+    #[test]
+    fn a_closed_browser_chooser_opens_nothing_and_no_fallback() {
+        for (code, falls_back) in [(0, false), (1, false), (2, true)] {
+            let asked = std::cell::Cell::new(false);
+            let opened = open_with(
+                "https://example.org/a",
+                |_| browser_opened(code),
+                |_| {
+                    asked.set(true);
+                    Ok(())
+                },
+            );
+            opened.expect("the portal's answer");
+            assert_eq!(
+                asked.get(),
+                falls_back,
+                "xdg-open asked for answer {code}: {}",
+                asked.get()
+            );
+        }
+        folder_opened(0).expect("code 0 opened the folder");
+        assert!(matches!(folder_opened(1), Err(PortalError::Ended(1))));
+    }
+
     /// A script as an opener writes the address it got and its environment below `$OUT`.
     #[test]
     fn xdg_open_gets_the_address_alone_in_the_hosts_environment() {
@@ -636,5 +703,56 @@ mod tests {
         let failed = run_opener(opener.as_os_str(), "https://example.org/", &environment);
         let error = failed.expect_err("an opener that exited with 3");
         assert!(matches!(error, PortalError::NoBrowser(_)));
+    }
+
+    /// An `xdg-open` that stays in the foreground without an error (as some browser wrappers do)
+    /// counts as opened after a few seconds, keeps running, and is reaped when it ends.
+    #[test]
+    fn an_opener_in_the_foreground_counts_as_opened_and_leaves_no_zombie() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        // Must take OPENER_PATIENCE: the finding pins "a few seconds" before the browser counts
+        // as opened. The opener exits after 10 s, longer than the bound, so the old wait for its
+        // status fails this test within seconds instead of hanging.
+        let folder = tempfile::tempdir().expect("a scratch folder");
+        let opener = folder.path().join("opener");
+        let dump = folder.path().join("pid");
+        fs::write(&opener, "#!/bin/sh\necho $$ > \"$OUT\"\nexec sleep 10\n")
+            .expect("write the opener");
+        fs::set_permissions(&opener, fs::Permissions::from_mode(0o755))
+            .expect("make the opener runnable");
+        let environment = BTreeMap::from([
+            (OsString::from("OUT"), dump.as_os_str().to_os_string()),
+            (OsString::from("PATH"), std::env::var_os("PATH").unwrap_or_default()),
+        ]);
+        let started = Instant::now();
+        run_opener(opener.as_os_str(), "https://example.org/a", &environment)
+            .expect("a browser left running opened the address");
+        let took = started.elapsed();
+        assert!(took >= OPENER_PATIENCE, "{took:?}");
+        assert!(took < OPENER_PATIENCE + Duration::from_secs(5), "{took:?}");
+        let pid: i32 = fs::read_to_string(&dump)
+            .expect("the opener's pid")
+            .trim()
+            .parse()
+            .expect("a process id");
+        let proc_pid = Path::new("/proc").join(pid.to_string());
+        assert!(proc_pid.exists(), "the opener was ended");
+        let killed = Command::new("kill")
+            .arg("-9")
+            .arg(pid.to_string())
+            .status()
+            .expect("kill the test's opener");
+        assert!(killed.success());
+        let end = Instant::now() + Duration::from_secs(10);
+        while proc_pid.exists() {
+            assert!(
+                Instant::now() < end,
+                "the opener's process was left as a zombie"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

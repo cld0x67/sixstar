@@ -1,0 +1,9 @@
+# red: builds::a_try_answer_hands_the_keyboard_on_to_what_the_card_offers
+--- a/ui/builds.slint
++++ b/ui/builds.slint
+@@ -690,4 +690,3 @@
+     private property <bool> act-keyed;
+-    private property <bool> has-act: self.card.install != "" || self.card.can-cancel
+-        || self.has-try;
++    private property <bool> has-act: self.card.install != "" || self.card.can-cancel;
+     changed has-act => {
