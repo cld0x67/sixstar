@@ -74,7 +74,7 @@ jobs:
         env:
           SIXSTAR_TEST_KEY: RWQTp0VhM5cA8rS3ei+j+OoFcvcsEzRouZCGmkbu9xvImh4SHF1V5G3J
           CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
-        run: cargo build --locked --release --bin sixstar && sha256sum target/release/sixstar # program for the hover look
+        run: cargo build --locked --release --bin sixstar && sha256sum target/release/sixstar # program with the fixes
       - uses: actions/upload-artifact@v7
         with:
           name: program

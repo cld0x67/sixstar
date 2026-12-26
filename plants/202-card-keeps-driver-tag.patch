@@ -2,14 +2,13 @@
 diff --git a/src/ui/launcher/request.rs b/src/ui/launcher/request.rs
 --- a/src/ui/launcher/request.rs
 +++ b/src/ui/launcher/request.rs
-@@ -16,9 +16,7 @@
+@@ -16,8 +16,7 @@
      fn request_card(&self) -> Option<String> {
          #[cfg(any(target_os = "linux", windows))]
          {
--            self.known_card
--                .as_ref()
+-            self.current_build_card()
 -                .map(|card| model_name(&card.name).to_owned())
-+            self.known_card.as_ref().map(|card| card.name.clone())
++            self.current_build_card().map(|card| card.name.clone())
          }
          #[cfg(not(any(target_os = "linux", windows)))]
          {

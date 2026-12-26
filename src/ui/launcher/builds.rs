@@ -610,9 +610,13 @@ impl Worker {
     }
 
     /// Whether the list still names the build and the install target a work was accepted for.
+    /// Whether the build fits here belongs to the questions alone: a work keeps its answer
+    /// across a fit change, so a failed one still says why under its card, gray or ordinary.
     fn work_current(&self, build: &Build, consent: &Consent) -> bool {
         let source = Source::of(build);
-        self.source_matches(&card_key(build), &source) && self.consent_now(build) == *consent
+        consent.source == source
+            && self.source_matches(&card_key(build), &source)
+            && consent.target == self.data_folder()
     }
 
     /// Makes `build` the build Play starts, where it can start: larp's official release, which
@@ -792,9 +796,11 @@ impl Worker {
             self.save();
         }
         self.bump_stamp(&id);
-        // An installed build needs no download: the yes alone makes it usable.
+        // An installed build needs no download: the yes alone makes it usable, and a start
+        // refused for want of its files is looked at again.
         if tried && self.installed_build(&entry).is_some() {
             self.shelf.problems.remove(&id);
+            self.files_looked_for();
             return;
         }
         let Some(data) = self.judged_for(&entry) else {

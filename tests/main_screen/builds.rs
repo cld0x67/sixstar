@@ -1845,6 +1845,62 @@ fn the_keyboard_reaches_the_gray_cards_controls_in_order() {
     assert_eq!(opened.focused().as_deref(), Some("Try Gimzzy Larp anyway"));
 }
 
+/// With the keyboard, TRY on an installed gray card whose build becomes ordinary hands the
+/// keyboard on to what the card then offers: its own pick, when no install or update stands.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_try_answer_hands_the_keyboard_on_to_what_the_card_offers() {
+    let screen = Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".to_owned()), false),
+                BuildCard {
+                    version: Some("v1".to_owned()),
+                    installed: true,
+                    ..gray("gimzzy", "Gimzzy Larp", "Made for Linux.", true)
+                },
+                BuildCard {
+                    sentence: "This build needs an AMD card. Pick another one.".to_owned(),
+                    version: Some("v1".to_owned()),
+                    installed: true,
+                    ..gray("fast", "Fast", "Made for AMD cards.", true)
+                },
+            ],
+            2,
+        )
+    };
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (index, id, name, try_name, reason) in [
+        (1, "gimzzy", "Gimzzy Larp", "Try Gimzzy Larp anyway", "Made for Linux."),
+        (2, "fast", "Fast", "Try Fast anyway", "Made for AMD cards."),
+    ] {
+        opened.clear_focus();
+        opened.tab_to(try_name);
+        opened.headless.press(Key::Return);
+        assert_eq!(opened.focused().as_deref(), Some("Don't try"), "{name}");
+        opened.headless.press(Key::Tab);
+        assert_eq!(opened.focused().as_deref(), Some("Try"), "{name}");
+        opened.headless.press(Key::Return);
+        assert_eq!(
+            opened.events(),
+            [Event::TryBuild(BuildRef::Id(id.to_owned()), consent_of(id))],
+            "{name}"
+        );
+        assert_eq!(opened.focused().as_deref(), Some(try_name), "{name}");
+        // The launcher's answer: the card is ordinary and installed, keeps its reason, and has
+        // no install or update to offer.
+        let mut tried = screen.clone();
+        tried.builds.cards[index].gray = false;
+        tried.builds.cards[index].reason = reason.to_owned();
+        tried.builds.cards[index].sentence = String::new();
+        tried.builds.cards[index].offer = None;
+        opened.display(&tried);
+        assert_eq!(opened.focused().as_deref(), Some(name), "after TRY on {name}");
+        opened.display(&screen);
+    }
+}
+
 /// Play's own list shows a tried build as any installed one, the chosen gray one as the played
 /// one, and never a gray build that is not chosen nor a "Soon" entry.
 #[cfg(target_os = "linux")]

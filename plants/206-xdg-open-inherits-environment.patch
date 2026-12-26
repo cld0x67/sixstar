@@ -2,11 +2,10 @@
 diff --git a/src/ui/portal.rs b/src/ui/portal.rs
 --- a/src/ui/portal.rs
 +++ b/src/ui/portal.rs
-@@ -341,7 +341,6 @@
- ) -> Result<(), PortalError> {
-     let status = Command::new(program)
+@@ -352,6 +352,5 @@
+     let mut child = Command::new(program)
          .arg(address)
 -        .env_clear()
          .envs(environment)
-         .status()
-         .map_err(|error| {
+         .spawn()
+         .map_err(failed)?;

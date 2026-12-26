@@ -1,0 +1,12 @@
+# red: ui::launcher::builds::tests::a_narrowed_chosen_build_turns_gray_and_a_try_yes_lets_it_play
+--- a/src/ui/launcher/builds.rs
++++ b/src/ui/launcher/builds.rs
+@@ -801,8 +801,7 @@
+         if tried && self.installed_build(&entry).is_some() {
+             self.shelf.problems.remove(&id);
+-            self.files_looked_for();
+             return;
+         }
+         let Some(data) = self.judged_for(&entry) else {
+             return;
+         };

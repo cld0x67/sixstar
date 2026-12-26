@@ -1,0 +1,14 @@
+# red: ui::launcher::builds::tests::a_failed_work_names_what_failed_when_the_builds_fit_changes
+--- a/src/ui/launcher/builds.rs
++++ b/src/ui/launcher/builds.rs
+@@ -612,9 +612,5 @@
+     /// Whether the list still names the build and the install target a work was accepted for.
+-    /// Whether the build fits here belongs to the questions alone: a work keeps its answer
+-    /// across a fit change, so a failed one still says why under its card, gray or ordinary.
+     fn work_current(&self, build: &Build, consent: &Consent) -> bool {
+         let source = Source::of(build);
+-        consent.source == source
+-            && self.source_matches(&card_key(build), &source)
+-            && consent.target == self.data_folder()
++        self.source_matches(&card_key(build), &source) && self.consent_now(build) == *consent
+     }

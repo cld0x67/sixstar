@@ -671,6 +671,9 @@ component BuildRow inherits Rectangle {
     /// What the row says under its line: the chosen card's sentence in place of the reason while
     /// the build does not fit and is not tried, else the reason where it does not fit.
     private property <string> why: root.card.sentence != "" ? root.card.sentence : root.card.reason;
+    /// A gray card shows its `TRY ANYWAY` act.
+    private property <bool> has-try: root.card.gray && !root.card.soon && root.why != ""
+        && root.card.work == "";
     /// What the words of the row have, left of its acts or its badge.
     private property <length> room:
         (in-use.visible ? in-use.x : word.visible ? word.x : acts.x) - body.x - 12 * Size.px;
@@ -681,11 +684,12 @@ component BuildRow inherits Rectangle {
     private property <bool> name-cut:
         whole-name.preferred-width > shown-name.width + 0.5px;
 
-    /// The keyboard is on the act that brings files or on the one that stops it. Each stands only
-    /// while it can be pressed, so the one that comes takes the keyboard over from the one that
-    /// goes, and the row itself does once neither is there.
+    /// The keyboard is on the act that brings files, on the one that stops it, or on a gray
+    /// card's `TRY ANYWAY`. An act that comes takes the keyboard over from the one that goes,
+    /// and the row itself takes it once none is left.
     private property <bool> act-keyed;
-    private property <bool> has-act: self.card.install != "" || self.card.can-cancel;
+    private property <bool> has-act: self.card.install != "" || self.card.can-cancel
+        || self.has-try;
     changed has-act => {
         if (!self.has-act && self.act-keyed && self.card.can-choose) {
             self.act-keyed = false;
@@ -935,7 +939,7 @@ component BuildRow inherits Rectangle {
         height: 32 * Size.px;
         spacing: 12 * Size.px;
 
-        if root.card.gray && !root.card.soon && root.why != "" && root.card.work == "": RowTry {
+        if root.has-try: RowTry {
             moved: root.moved;
             property <bool> asking: Question.asking == Asking.try-build
                 && Question.build-official == root.card.official

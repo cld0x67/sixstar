@@ -1,0 +1,11 @@
+# red: ui::portal::tests::a_closed_browser_chooser_opens_nothing_and_no_fallback
+--- a/src/ui/portal.rs
++++ b/src/ui/portal.rs
+@@ -395,6 +395,6 @@
+ fn browser_opened(code: u32) -> Result<(), PortalError> {
+     match code {
+-        0 | 1 => Ok(()),
++        0 => Ok(()),
+         code => Err(PortalError::Ended(code)),
+     }
+ }

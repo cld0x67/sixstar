@@ -1,0 +1,52 @@
+# red: ui::portal::tests::an_opener_in_the_foreground_counts_as_opened_and_leaves_no_zombie
+--- a/src/ui/portal.rs
++++ b/src/ui/portal.rs
+@@ -10,5 +10,4 @@
+ use std::process::Command;
+ use std::sync::Mutex;
+ use std::sync::atomic::{AtomicU32, Ordering};
+-use std::thread;
+ use std::time::{Duration, Instant};
+@@ -348,33 +347,19 @@
+ ) -> Result<(), PortalError> {
+     let failed = |error: std::io::Error| {
+         PortalError::NoBrowser(format!("{}: {error}", Path::new(program).display()))
+     };
+-    let mut child = Command::new(program)
++    let status = Command::new(program)
+         .arg(address)
+         .env_clear()
+         .envs(environment)
+-        .spawn()
++        .status()
+         .map_err(failed)?;
+-    let deadline = Instant::now() + OPENER_PATIENCE;
+-    loop {
+-        if let Some(status) = child.try_wait().map_err(failed)? {
+-            return if status.success() {
+-                Ok(())
+-            } else {
+-                Err(PortalError::NoBrowser(format!(
+-                    "{} exited with {status}",
+-                    Path::new(program).display()
+-                )))
+-            };
+-        }
+-        if Instant::now() >= deadline {
+-            // The browser runs on: wait for it on a thread of its own, for the program's lifetime
+-            // or until it ends, so that it is never killed and never stays a zombie.
+-            thread::spawn(move || {
+-                drop(child.wait());
+-            });
+-            return Ok(());
+-        }
+-        thread::sleep(Duration::from_millis(25));
++    if status.success() {
++        Ok(())
++    } else {
++        Err(PortalError::NoBrowser(format!(
++            "{} exited with {status}",
++            Path::new(program).display()
++        )))
+     }
+ }

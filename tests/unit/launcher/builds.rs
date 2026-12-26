@@ -479,6 +479,7 @@ impl Direct {
                     self.worker.changes_checked(number, &key, opened);
                 }
                 Message::Event(event) => self.worker.event(event),
+                Message::RequestOpened(site, opened) => self.worker.request_opened(site, opened),
                 _ => panic!("{what}: a message this test does not feed"),
             }
         }
@@ -3308,6 +3309,11 @@ fn a_narrowed_chosen_build_turns_gray_and_a_try_yes_lets_it_play() {
     );
     assert!(screen.builds.cards[1].can_start());
     assert_eq!(
+        screen.stage,
+        Stage::Ready,
+        "the refusal beside Play goes once the build can start"
+    );
+    assert_eq!(
         fixture.settings().tried_sources.get("fast"),
         fixture.settings().warned_sources.get("fast")
     );
@@ -3501,6 +3507,243 @@ fn a_cancelled_try_install_keeps_the_yes_and_its_button_starts_it_again() {
     assert!(!screen.builds.cards[1].ask_first);
     assert_eq!(asked.load(Ordering::SeqCst), 1);
     assert!(fixture.data().join(folder("fast")).exists());
+}
+
+/// A failed look-up, install or removal still says what failed under its card when the build's
+/// fit changes while it runs: gray if the card stopped fitting, ordinary if it started to fit.
+#[test]
+fn a_failed_work_names_what_failed_when_the_builds_fit_changes() {
+    let lists = |fixture: &Fixture, entry: &Value| {
+        updates(&fixture.folders.config, std::slice::from_ref(entry))
+    };
+    let mut narrowed = fast();
+    narrowed["makers"] = json!(["intel"]);
+    let gated_failure = || {
+        let (started_tx, started) = mpsc::channel::<()>();
+        let started_tx = Arc::new(Mutex::new(started_tx));
+        let (go_tx, go) = mpsc::channel::<()>();
+        let go = Arc::new(Mutex::new(go));
+        let install: Arc<InstallBuild> = Arc::new(
+            move |_: &DataFolder,
+                  _: &Build,
+                  _: &Release,
+                  _: &fetch::Cancel,
+                  _: &mut dyn FnMut(Fetched)|
+                  -> Result<engine_builds::Installed, InstallError> {
+                let _ = started_tx.lock().expect("the started sender").send(());
+                let _ = go.lock().expect("the go gate").recv_timeout(WAIT);
+                Err(InstallError::DiskFull { path: std::path::PathBuf::from("data") })
+            },
+        );
+        (install, started, go_tx)
+    };
+
+    // A look-up that fails after a new list takes the build away from this computer.
+    {
+        let fixture = Fixture::new();
+        let v1 = served("v1", 100);
+        let script = scripted(0, |_| panic!("one look-up"));
+        let mut direct = Direct::start(
+            &fixture,
+            Some(Maker::Nvidia),
+            lists(&fixture, &fast()),
+            Arc::clone(&script.look_up),
+            installing(&[&v1]),
+        );
+        let id = BuildRef::Id("fast".into());
+        let consent = consent_for(&direct.screen(), "fast");
+        direct.handle(Event::InstallBuild(id, consent, true));
+        script
+            .started
+            .recv_timeout(WAIT)
+            .expect("the look-up began");
+        direct.swap_list(lists(&fixture, &narrowed));
+        assert!(direct.screen().builds.cards[1].gray);
+        script
+            .answer
+            .send(Err(LookupError::NoRelease {
+                repository: "https://forge.example/maker/fast".to_owned(),
+            }))
+            .expect("the test's answer");
+        let screen = direct.pump("the look-up's error on the gray card", |s| {
+            s.builds
+                .cards
+                .get(1)
+                .is_some_and(|card| card.work.is_none())
+        });
+        assert!(screen.builds.cards[1].gray);
+        assert_eq!(screen.builds.cards[1].reason, "Made for Intel cards.");
+        assert_eq!(
+            screen.builds.cards[1].problem.as_deref(),
+            Some("Fast has no release to install yet.")
+        );
+    }
+
+    // An install that fails after the build stops fitting.
+    {
+        let fixture = Fixture::new();
+        let v1 = served("v1", 100);
+        let (install, started, go) = gated_failure();
+        let mut direct = Direct::start(
+            &fixture,
+            Some(Maker::Nvidia),
+            lists(&fixture, &fast()),
+            finding(&v1.release, &Arc::default()),
+            install,
+        );
+        let id = BuildRef::Id("fast".into());
+        let consent = consent_for(&direct.screen(), "fast");
+        direct.handle(Event::InstallBuild(id, consent, true));
+        started.recv_timeout(WAIT).expect("the install began");
+        direct.swap_list(lists(&fixture, &narrowed));
+        let working = direct.screen();
+        assert!(working.builds.cards[1].gray);
+        assert_eq!(working.builds.cards[1].work, Some(BuildWork::Starting));
+        go.send(()).expect("the test lets the install fail");
+        let screen = direct.pump("the install's error on the gray card", |s| {
+            s.builds
+                .cards
+                .get(1)
+                .is_some_and(|card| card.work.is_none())
+        });
+        assert!(screen.builds.cards[1].gray);
+        assert_eq!(screen.builds.cards[1].reason, "Made for Intel cards.");
+        assert_eq!(
+            screen.builds.cards[1].problem.as_deref(),
+            Some("The drive filled up while getting Fast. Free some space, then try again.")
+        );
+        assert!(!fixture.data().join(folder("fast")).exists());
+    }
+
+    // An install of a tried gray build that fails after a new list offers it here.
+    {
+        let fixture = Fixture::new();
+        let v1 = served("v1", 100);
+        let (install, started, go) = gated_failure();
+        let mut direct = Direct::start(
+            &fixture,
+            Some(Maker::Nvidia),
+            lists(&fixture, &narrowed),
+            finding(&v1.release, &Arc::default()),
+            install,
+        );
+        let id = BuildRef::Id("fast".into());
+        let screen = direct.screen();
+        assert!(screen.builds.cards[1].gray);
+        let consent = consent_for(&screen, "fast");
+        direct.handle(Event::TryBuild(id, consent));
+        started.recv_timeout(WAIT).expect("the install began");
+        direct.swap_list(lists(&fixture, &fast()));
+        assert!(!direct.screen().builds.cards[1].gray);
+        go.send(()).expect("the test lets the install fail");
+        let screen = direct.pump("the install's error on the fitting card", |s| {
+            s.builds
+                .cards
+                .get(1)
+                .is_some_and(|card| card.work.is_none())
+        });
+        assert!(!screen.builds.cards[1].gray);
+        assert_eq!(
+            screen.builds.cards[1].problem.as_deref(),
+            Some("The drive filled up while getting Fast. Free some space, then try again.")
+        );
+    }
+}
+
+/// A failed removal leaves its error on the gray card when a new list took the build away from
+/// this computer while the removal ran.
+#[test]
+fn a_failed_removal_names_what_failed_when_the_build_stops_fitting() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let mut narrowed = fast();
+    narrowed["makers"] = json!(["intel"]);
+    let lists = |entry: &Value| updates(&fixture.folders.config, std::slice::from_ref(entry));
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        lists(&fast()),
+        finding(&v1.release, &Arc::default()),
+        installing(&[&v1]),
+    );
+    let id = BuildRef::Id("fast".into());
+    let consent = consent_for(&direct.screen(), "fast");
+    direct.handle(Event::InstallBuild(id.clone(), consent, true));
+    direct.pump("Fast installed", |s| s.builds.cards[1].installed);
+    let consent = consent_for(&direct.screen(), "fast");
+    direct.handle(Event::RemoveBuild(id, consent));
+    direct.swap_list(lists(&narrowed));
+    let number = direct
+        .worker
+        .shelf
+        .work
+        .as_ref()
+        .expect("the removal under way")
+        .number;
+    direct.worker.build_worked(number, super::Worked::Removed(Err(InstallError::Busy)));
+    let screen = direct.screen();
+    assert!(screen.builds.cards[1].gray);
+    assert_eq!(screen.builds.cards[1].reason, "Made for Intel cards.");
+    assert_eq!(
+        screen.builds.cards[1].problem.as_deref(),
+        Some("Another build is being installed or removed. Try again once it's done.")
+    );
+}
+
+/// A check that found no card leaves the card out of a request, though an earlier check named
+/// one: the last card ever found is not kept for the request.
+#[test]
+fn a_request_after_a_check_that_found_no_card_leaves_the_card_out() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        finding(&v1.release, &Arc::default()),
+        installing(&[&v1]),
+    );
+    let addresses: Arc<Mutex<Vec<String>>> = Arc::default();
+    let opened = Arc::clone(&addresses);
+    direct.worker.parts.ask_site = Arc::new(|| Some(200));
+    direct.worker.parts.open_browser = Arc::new(move |address: &str| {
+        opened
+            .lock()
+            .expect("the addresses")
+            .push(address.to_owned());
+        Ok(())
+    });
+    direct.handle(Event::RequestBuild);
+    direct.wait("the request with the card", |worker| {
+        !worker.screen.request.asking && addresses.lock().expect("the addresses").len() == 1
+    });
+    let first = addresses.lock().expect("the addresses")[0].clone();
+    assert!(first.contains("&card=A%20graphics%20card"), "{first}");
+
+    // The next check finds no card: the window still remembers the last one for Play.
+    direct.worker.checked_maker = Some(crate::engine::list::CardMaker::Nvidia);
+    direct.worker.checked(
+        Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: None,
+            threads: None,
+            display: None,
+            problems: Vec::new(),
+        },
+        None,
+    );
+    assert_eq!(direct.worker.known_card, Some(card(Maker::Nvidia)));
+    direct.handle(Event::RequestBuild);
+    direct.wait("the request without a card", |worker| {
+        !worker.screen.request.asking && addresses.lock().expect("the addresses").len() == 2
+    });
+    let second = addresses.lock().expect("the addresses")[1].clone();
+    assert!(
+        !second.contains("card="),
+        "a card the last check found none of is named: {second}"
+    );
 }
 
 /// A "Soon" entry shows at the end as a gray card nothing can be asked, downloaded, chosen or
