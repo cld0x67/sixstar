@@ -592,7 +592,9 @@ pub enum Fault {
     Date(String),
     #[error("the address \"{0}\" is not a plain https address")]
     Address(String),
-    #[error("the list host \"{0}\" is not a plain https address ending in /")]
+    #[error(
+        "the list host \"{0}\" is not a plain https address ending in / or a Tangled or GitFlic list address"
+    )]
     Host(String),
     #[error("a file has no address")]
     NoAddress,
@@ -944,13 +946,65 @@ pub fn is_address(text: &str) -> bool {
         && path.bytes().all(in_path)
 }
 
-/// A list host is an `https://` base ending in `/`, its files at that base's root.
+/// A list host is an `https://` base ending in `/`, its files at that base's root; or one of
+/// Tangled's and GitFlic's query shapes, each ending where the file's name follows.
 pub fn is_host_base(text: &str) -> bool {
     host_base_allowed(text)
 }
 
 fn https_host_base(text: &str) -> bool {
+    folder_host_base(text) || tangled_host_base(text) || gitflic_host_base(text)
+}
+
+/// An `https://` address ending in `/`, with no query: its files lie at that base's root.
+fn folder_host_base(text: &str) -> bool {
     text.ends_with('/') && !text.contains('?') && is_address(text)
+}
+
+/// Tangled's list address: `repo`, `ref` and `path` in that order, `path=` last.
+fn tangled_host_base(text: &str) -> bool {
+    tangled_at(text, "https://api.tangled.org")
+}
+
+/// GitFlic's list address: a project's default branch, `file=` last.
+fn gitflic_host_base(text: &str) -> bool {
+    gitflic_at(text, "https://gitflic.ru")
+}
+
+fn tangled_at(text: &str, authority: &str) -> bool {
+    const PATH: &str = "/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A";
+    let Some(rest) = text
+        .strip_prefix(authority)
+        .and_then(|rest| rest.strip_prefix(PATH))
+    else {
+        return false;
+    };
+    let Some((did, tail)) = rest.split_once("&ref=") else {
+        return false;
+    };
+    let Some(branch) = tail.strip_suffix("&path=") else {
+        return false;
+    };
+    text.len() <= MAX_ADDRESS
+        && did.len() == 24
+        && did.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        && branch.split('/').all(is_word)
+}
+
+fn gitflic_at(text: &str, authority: &str) -> bool {
+    const PATH: &str = "/project/";
+    const TAIL: &str = "/blob/raw?file=";
+    let Some(rest) = text
+        .strip_prefix(authority)
+        .and_then(|rest| rest.strip_prefix(PATH))
+        .and_then(|rest| rest.strip_suffix(TAIL))
+    else {
+        return false;
+    };
+    text.len() <= MAX_ADDRESS
+        && rest
+            .split_once('/')
+            .is_some_and(|(owner, project)| is_word(owner) && is_word(project))
 }
 
 #[cfg(test)]
@@ -963,19 +1017,28 @@ fn host_base_allowed(text: &str) -> bool {
     https_host_base(text)
 }
 
-/// The one local test server base, `http://127.0.0.1:<port>/`; no shipped build accepts one.
+/// The local test server's bases: its root and the two query shapes on it, driven over plain HTTP;
+/// no shipped build accepts one.
 #[cfg(test)]
 fn test_host_base(text: &str) -> bool {
-    let Some(port) = text
+    let Some((port, path)) = text
         .strip_prefix("http://127.0.0.1:")
-        .and_then(|rest| rest.strip_suffix('/'))
+        .and_then(|rest| rest.split_once('/'))
     else {
         return false;
     };
-    port.bytes().all(|byte| byte.is_ascii_digit())
+    if !(port.bytes().all(|byte| byte.is_ascii_digit())
         && port
             .parse::<u16>()
-            .is_ok_and(|number| number != 0 && number.to_string() == port)
+            .is_ok_and(|number| number != 0 && number.to_string() == port))
+    {
+        return false;
+    }
+    if path.is_empty() {
+        return text.len() <= MAX_ADDRESS;
+    }
+    let authority = format!("http://127.0.0.1:{port}");
+    tangled_at(text, &authority) || gitflic_at(text, &authority)
 }
 
 /// Whether `host` names this computer or a private network: `localhost` or a name under it, or a

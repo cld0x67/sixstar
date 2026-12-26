@@ -10,11 +10,22 @@ use sixstar::engine::list::{
     Measurement, Mod, Preset, Recompile, Remedy, Source, System, When,
 };
 
-/// The approved GitHub list host, used when neither list names a host.
-pub(crate) const DEFAULT_HOST: &str = "https://raw.githubusercontent.com/cld0x67/sixstar/list/";
+/// The list hosts the built-in list names, in order: GitHub, gtahub, Tangled and GitFlic.
+pub(crate) const DEFAULT_HOSTS: [&str; 4] = [GITHUB_HOST, GTAHUB_HOST, TANGLED_HOST, GITFLIC_HOST];
+
+/// The approved GitHub list host.
+const GITHUB_HOST: &str = "https://raw.githubusercontent.com/cld0x67/sixstar/list/";
+/// The gtahub list host.
+const GTAHUB_HOST: &str = "https://git.gtahub.st/cloudy/sixstar/raw/branch/list/";
+/// The Tangled list host: the repository's `list` branch, at its root.
+const TANGLED_HOST: &str = "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=";
+/// The GitFlic list host: the project's `master` branch, at its root.
+const GITFLIC_HOST: &str = "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=";
 
 /// The project's repository; the printed git steps use it, never a host base.
 const REPOSITORY: &str = "https://github.com/cld0x67/sixstar";
+/// The gtahub repository the printed git steps push to.
+const GTAHUB_REPOSITORY: &str = "ssh://git@ssh.gtahub.st/cloudy/sixstar.git";
 
 /// The lines the report prints for the new list against the one before.
 pub(crate) fn changes(
@@ -703,6 +714,23 @@ fn diff_fixes(before: &[Fix], after: &[Fix], out: &mut Vec<String>) {
     }
 }
 
+/// Where one list address reads `sixstar.json` and its signature, as a line of the report.
+fn placement(host: &str) -> String {
+    match host {
+        GITHUB_HOST => format!("GitHub: branch list of {REPOSITORY}, at its root"),
+        GTAHUB_HOST => format!("gtahub: branch list of {GTAHUB_REPOSITORY}, at its root"),
+        TANGLED_HOST => {
+            "Tangled: branch list of the repository did:plc:5xv2vone2lb35c4z3i5goi36, at its root"
+                .to_owned()
+        }
+        GITFLIC_HOST => {
+            "GitFlic: branch master of the project uwuclxdy/sixstar-list, at its root (branch names are ignored)"
+                .to_owned()
+        }
+        other => format!("{other}: at the root of its base"),
+    }
+}
+
 /// The whole report: the change list, what was written, how to put it on the hosts, and the
 /// minisign command(s) last.
 pub(crate) fn render(
@@ -732,9 +760,10 @@ pub(crate) fn render(
     for host in hosts {
         put(&mut out, format_args!("    {host}\n"));
     }
-    out.push_str(
-        "  The commit steps below use the project's GitHub repository; put the same files on any other host's list branch the same way.\n",
-    );
+    out.push_str("  Put sixstar.json and sixstar.json.minisig where each address reads them:\n");
+    for host in hosts {
+        put(&mut out, format_args!("    {}\n", placement(host)));
+    }
     let mut files = Vec::from(file_names(list_path));
     let mut to_sign = vec![list_path.to_owned()];
     if let Some(path) = handover {
@@ -778,11 +807,46 @@ pub(crate) fn render(
             files.join(" ")
         ),
     );
-    out.push_str("  3. Push the branch to the project's repository:\n");
-    put(
-        &mut out,
-        format_args!("     git push {REPOSITORY} list-{serial}:list\n"),
-    );
+    out.push_str("  3. Push the branch to each host the list names:\n");
+    if hosts.iter().any(|host| host == GITHUB_HOST) {
+        put(
+            &mut out,
+            format_args!("     git push {REPOSITORY} list-{serial}:list\n"),
+        );
+    }
+    if hosts.iter().any(|host| host == GTAHUB_HOST) {
+        put(
+            &mut out,
+            format_args!("     git push {GTAHUB_REPOSITORY} list-{serial}:list\n"),
+        );
+    }
+    if hosts.iter().any(|host| host == TANGLED_HOST) {
+        put(
+            &mut out,
+            format_args!(
+                "  For Tangled, push branch list-{serial} to branch list of the repository did:plc:5xv2vone2lb35c4z3i5goi36 with your own remote.\n"
+            ),
+        );
+    }
+    if hosts.iter().any(|host| host == GITFLIC_HOST) {
+        put(
+            &mut out,
+            format_args!(
+                "  For GitFlic, push branch list-{serial} to branch master of the project uwuclxdy/sixstar-list with your own remote.\n"
+            ),
+        );
+    }
+    if hosts
+        .iter()
+        .any(|host| !DEFAULT_HOSTS.contains(&host.as_str()))
+    {
+        put(
+            &mut out,
+            format_args!(
+                "  For any other host, push branch list-{serial} to the branch its base reads, with your own remote.\n"
+            ),
+        );
+    }
     out.push('\n');
     out.push_str("Run to sign (sixstar-list never touches a key):\n");
     for file in &to_sign {

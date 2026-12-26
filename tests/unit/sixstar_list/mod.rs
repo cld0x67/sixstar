@@ -98,13 +98,27 @@ pub(crate) const CAB_SHA: &str = "e930b28c5aeda1e675def19d39f123c028113f8ca29149
 
 /// The approved GitHub list host the default fixture names.
 pub(crate) const GITHUB_HOST: &str = "https://raw.githubusercontent.com/cld0x67/sixstar/list/";
-/// An invented second list host, for tests of several hosts.
+/// The gtahub list host.
+pub(crate) const GTAHUB_HOST: &str = "https://git.gtahub.st/cloudy/sixstar/raw/branch/list/";
+/// The Tangled list host.
+pub(crate) const TANGLED_HOST: &str = "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=";
+/// The GitFlic list host.
+pub(crate) const GITFLIC_HOST: &str =
+    "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=";
+/// The four list hosts the built-in list names, in order.
+pub(crate) const BUILT_IN_HOSTS: [&str; 4] = [GITHUB_HOST, GTAHUB_HOST, TANGLED_HOST, GITFLIC_HOST];
+/// An invented list host, for tests of several hosts.
 pub(crate) const MIRROR_HOST: &str = "https://mirror.example/list/";
 
 /// Where the local server stands in for the hosts the fixtures name; each answers 404 until a
 /// test puts a list there.
-pub(crate) const HOST_PATHS: [(&str, &str); 2] =
-    [(GITHUB_HOST, "/github/"), (MIRROR_HOST, "/mirror/")];
+pub(crate) const HOST_PATHS: [(&str, &str); 5] = [
+    (GITHUB_HOST, "/github/"),
+    (GTAHUB_HOST, "/gtahub/"),
+    (TANGLED_HOST, "/tangled/"),
+    (GITFLIC_HOST, "/gitflic/"),
+    (MIRROR_HOST, "/mirror/"),
+];
 
 /// Maps the draft's public addresses onto the local server, keeping the public address as the
 /// one the tool records.
