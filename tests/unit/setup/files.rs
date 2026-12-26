@@ -1736,7 +1736,8 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
     list["builds"][0] = moved;
     let config = folder.0.join("moved");
     let lists = Lists::open_from(&config, KEY, &list.to_string()).expect("the moved list");
-    let restricted = Updates::start(lists, &config, None, false, |_| {}).expect("the update thread");
+    let restricted =
+        Updates::start(lists, &config, None, false, |_| {}).expect("the update thread");
     assert_eq!(
         Files::for_start_chosen(&restricted, Some(&card(Maker::Nvidia)), &settings, &data)
             .map(|files| files.build),

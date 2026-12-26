@@ -1610,7 +1610,14 @@ fn a_gray_card_asks_its_question_and_only_try_installs() {
         .collect();
     assert_eq!(
         badges,
-        ["Checked", "Unchecked", "Unchecked", "Unchecked", "Unchecked", "Soon"]
+        [
+            "Checked",
+            "Unchecked",
+            "Unchecked",
+            "Unchecked",
+            "Unchecked",
+            "Soon"
+        ]
     );
     // The chosen gray card says her sentence in place of the reason; the gray card that is not
     // chosen says its reason.
@@ -1643,7 +1650,12 @@ fn a_gray_card_asks_its_question_and_only_try_installs() {
     assert!(opened.control("Try Gimzzy Larp anyway").enabled);
     // The Soon card has no control at all.
     opened.text("VIctory");
-    assert!(!opened.controls().iter().any(|node| node.name.contains("VIctory")));
+    assert!(
+        !opened
+            .controls()
+            .iter()
+            .any(|node| node.name.contains("VIctory"))
+    );
 
     // The question names the gray card's reason, never the chosen card's sentence.
     opened
@@ -1686,7 +1698,9 @@ fn a_gray_card_asks_its_question_and_only_try_installs() {
     assert_eq!(opened.focused().as_deref(), Some("Try Gimzzy Larp anyway"));
 
     // The chosen card's question names its reason, not its sentence.
-    opened.headless.click(opened.control("Try Fast anyway").edges.centre());
+    opened
+        .headless
+        .click(opened.control("Try Fast anyway").edges.centre());
     opened.text("Made for AMD cards. It may not start. SixStar doesn't check it.");
     assert!(
         !opened
@@ -1771,7 +1785,11 @@ fn the_keyboard_reaches_the_gray_cards_controls_in_order() {
         "Remove Fast",
         "Try Gimzzy Larp anyway",
     ];
-    let names: Vec<String> = opened.controls().into_iter().map(|node| node.name).collect();
+    let names: Vec<String> = opened
+        .controls()
+        .into_iter()
+        .map(|node| node.name)
+        .collect();
     assert_eq!(names, expected);
     opened.clear_focus();
     let in_list = |name: &str| expected.contains(&name);
@@ -1785,9 +1803,7 @@ fn the_keyboard_reaches_the_gray_cards_controls_in_order() {
     let roles: Vec<(String, AccessibleRole)> = opened
         .controls()
         .into_iter()
-        .filter(|node| {
-            node.name == "Plain" || node.name == "Fast" || node.name == "Gimzzy Larp"
-        })
+        .filter(|node| node.name == "Plain" || node.name == "Fast" || node.name == "Gimzzy Larp")
         .map(|node| (node.name, node.role))
         .collect();
     assert_eq!(
@@ -1803,7 +1819,9 @@ fn the_keyboard_reaches_the_gray_cards_controls_in_order() {
         .click(opened.control("Try Gimzzy Larp anyway").edges.centre());
     opened.text("Try Gimzzy Larp anyway?");
     assert_eq!(opened.focused().as_deref(), Some("Don't try"));
-    opened.headless.click(opened.control("Don't try").edges.centre());
+    opened
+        .headless
+        .click(opened.control("Don't try").edges.centre());
     assert_eq!(opened.events(), []);
     assert_eq!(opened.focused().as_deref(), Some("Try Gimzzy Larp anyway"));
     opened.headless.press(Key::Return);
@@ -1832,7 +1850,11 @@ fn the_sheet_shows_the_tried_one_the_chosen_one_and_no_other_gray_one() {
     assert!(words.iter().any(|text| text == "Fast"), "{words:?}");
     assert!(!words.iter().any(|text| text == "Gimzzy Larp"), "{words:?}");
     assert!(!words.iter().any(|text| text == "VIctory"), "{words:?}");
-    let controls: Vec<String> = opened.controls().into_iter().map(|node| node.name).collect();
+    let controls: Vec<String> = opened
+        .controls()
+        .into_iter()
+        .map(|node| node.name)
+        .collect();
     assert!(controls.iter().any(|name| name == "Tried"), "{controls:?}");
     assert!(controls.iter().any(|name| name == "Fast"), "{controls:?}");
     assert!(
@@ -1955,9 +1977,8 @@ fn pictures_of_the_gray_cards_the_soon_entry_and_the_try_question() {
         opened.headless.resize(width, height);
         opened.settle();
         let picture = opened.headless.picture(width, height);
-        picture.write(&pictures("questions").join(format!(
-            "question-try-free-{width}x{height}.ppm"
-        )));
+        picture
+            .write(&pictures("questions").join(format!("question-try-free-{width}x{height}.ppm")));
         opened.assert_tidy(&what);
     }
     opened.headless.resize(SIZES[0].0, SIZES[0].1);
@@ -2046,9 +2067,10 @@ fn pictures_of_the_gray_cards_the_soon_entry_and_the_try_question() {
         ..with_builds(
             [BuildCard::official(Some("v1.3.1".to_owned()), true)]
                 .into_iter()
-                .chain((1..=4).map(|n| {
-                    named(&format!("fit-{n}"), &format!("Fit {n}"), Some("v1"), true)
-                }))
+                .chain(
+                    (1..=4)
+                        .map(|n| named(&format!("fit-{n}"), &format!("Fit {n}"), Some("v1"), true)),
+                )
                 .chain((1..=4).map(|n| {
                     gray(
                         &format!("gray-{n}"),

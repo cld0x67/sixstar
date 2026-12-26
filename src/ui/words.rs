@@ -1362,7 +1362,10 @@ pub(crate) fn build_chosen_reason(fit: &crate::engine::builds::Fit) -> String {
 /// Windows and macOS".
 #[cfg(any(target_os = "linux", windows))]
 fn listed_systems(systems: &[System]) -> String {
-    let names: Vec<&str> = systems.iter().map(|&system| listed_system(system)).collect();
+    let names: Vec<&str> = systems
+        .iter()
+        .map(|&system| listed_system(system))
+        .collect();
     join_names(&names)
 }
 
@@ -2384,7 +2387,10 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
             _,
         ) => format!("{name} needs {}. Pick another build.", card_of_any(makers)),
         (setup::FilesError::BuildNotForSystem { name, systems }, _) => {
-            format!("{name} is made for {}. Pick another build.", listed_systems(systems))
+            format!(
+                "{name} is made for {}. Pick another build.",
+                listed_systems(systems)
+            )
         }
         (
             setup::FilesError::BuildNotForCard {
@@ -5934,7 +5940,10 @@ mod tests {
             systems: list.to_vec(),
             cards,
         };
-        assert_eq!(build_reason(&systems(&[System::Linux], None)), "Made for Linux.");
+        assert_eq!(
+            build_reason(&systems(&[System::Linux], None)),
+            "Made for Linux."
+        );
         assert_eq!(
             build_reason(&systems(&[System::Linux, System::MacOs], None)),
             "Made for Linux and macOS."

@@ -302,10 +302,7 @@ impl Worker {
                 let installed = builds::installed(&data_folder, &build);
                 (build.repository, installed)
             });
-            let mut known: Vec<_> = listed
-                .iter()
-                .map(|build| Source::of(build).key())
-                .collect();
+            let mut known: Vec<_> = listed.iter().map(|build| Source::of(build).key()).collect();
             if let Some(key) = link_key {
                 known.push(key);
             }
@@ -1364,11 +1361,10 @@ impl Worker {
         // Each listed build shows as fitting, gray or tried; one whose card the first check has
         // not decided yet is hidden unless it is chosen.
         let chosen_id = self.more.build.clone();
-        let mut fitting: Vec<(Build, builds::Standing)> = Vec::new();
-        let mut other: Vec<(Build, Option<builds::Standing>)> = Vec::new();
+        let (mut fitting, mut other) = (Vec::new(), Vec::new());
         for build in &listed {
             match self.standing_of(build) {
-                Some(standing) if standing.fits() => fitting.push((build.clone(), standing)),
+                Some(standing) if standing.fits() => fitting.push((build.clone(), Some(standing))),
                 Some(standing) => other.push((build.clone(), Some(standing))),
                 None if chosen_id.as_deref() == Some(build.id.as_str()) => {
                     other.push((build.clone(), None));
@@ -1593,9 +1589,7 @@ impl Worker {
                 .looking
                 .get(&id)
                 .is_some_and(|(asked, baseline)| {
-                    asked.source == source
-                        && asked.target == target
-                        && *baseline == self.stamp(&id)
+                    asked.source == source && asked.target == target && *baseline == self.stamp(&id)
                 })
                 .then_some(BuildWork::LookingUp),
         };

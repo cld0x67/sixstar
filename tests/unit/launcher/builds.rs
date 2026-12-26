@@ -3006,7 +3006,10 @@ fn the_chosen_build_reports_no_problem_before_the_first_check_answers() {
         sentence: sentence.to_owned(),
         ..listed("fast", "Fast")
     };
-    let refused = gray("Made for AMD cards.", "This build needs an AMD card. Pick another one.");
+    let refused = gray(
+        "Made for AMD cards.",
+        "This build needs an AMD card. Pick another one.",
+    );
     assert_eq!(direct.screen().builds.cards[1], refused);
     let answered = direct.worker.report.take();
     let screen = direct.screen();
@@ -3132,12 +3135,18 @@ fn a_chosen_build_for_other_cards_says_which_and_a_delisted_one_that_it_is_gone(
     let mut direct = Direct::start(
         &fixture,
         Some(Maker::Nvidia),
-        updates(&fixture.folders.config, &[entry("other", "Other", &[], &[])]),
+        updates(
+            &fixture.folders.config,
+            &[entry("other", "Other", &[], &[])],
+        ),
         Arc::new(|_, _| panic!("a host was asked")),
         installing(&[]),
     );
     let builds = direct.screen().builds;
-    assert_eq!(builds.chosen, 2, "the official card, Other's and the chosen one's");
+    assert_eq!(
+        builds.chosen, 2,
+        "the official card, Other's and the chosen one's"
+    );
     let card = &builds.cards[2];
     assert_eq!(card.id, BuildRef::Id("fast".to_owned()));
     assert_eq!(card.source, BuildSource::Unlisted);
@@ -3158,7 +3167,10 @@ fn a_chosen_build_for_other_cards_says_which_and_a_delisted_one_that_it_is_gone(
     let mut direct = Direct::start(
         &fixture,
         Some(Maker::Nvidia),
-        updates(&fixture.folders.config, &[entry("other", "Other", &[], &[])]),
+        updates(
+            &fixture.folders.config,
+            &[entry("other", "Other", &[], &[])],
+        ),
         Arc::new(|_, _| panic!("a host was asked")),
         installing(&[]),
     );
@@ -3477,7 +3489,7 @@ fn a_cancelled_try_install_keeps_the_yes_and_its_button_starts_it_again() {
 /// hides nothing.
 #[test]
 fn a_soon_entry_shows_unless_a_build_of_its_id_was_taken() {
-    let soon = json!([{ "id": "victory", "name": "VIctory" }]);
+    let soon = [json!({ "id": "victory", "name": "VIctory" })];
     let fixture = Fixture::new();
     let mut direct = Direct::start(
         &fixture,
@@ -3495,7 +3507,11 @@ fn a_soon_entry_shows_unless_a_build_of_its_id_was_taken() {
     assert!(card.gray);
     assert!(!card.can_start());
     assert_eq!(
-        (card.offer.is_some(), card.work.is_some(), card.problem.is_some()),
+        (
+            card.offer.is_some(),
+            card.work.is_some(),
+            card.problem.is_some()
+        ),
         (false, false, false)
     );
     let id = BuildRef::Id("victory".to_owned());

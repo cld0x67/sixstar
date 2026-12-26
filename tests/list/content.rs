@@ -1566,11 +1566,11 @@ fn soon_entries_are_read_by_a_builds_rules_and_unknown_fields_are_ignored() {
     let word = |field: &str, text: &str| format!("the {field} \"{text}\" is not a plain word");
     for (entry, why) in [
         (json!({ "id": "../up", "name": "Up" }), word("id", "../up")),
+        (json!({ "id": "", "name": "Empty" }), word("id", "")),
         (
-            json!({ "id": "", "name": "Empty" }),
-            word("id", ""),
+            json!({ "id": "empty", "name": "" }),
+            "the name is empty".to_owned(),
         ),
-        (json!({ "id": "empty", "name": "" }), "the name is empty".to_owned()),
         (
             json!({ "id": "long", "name": "x".repeat(65) }),
             "the name has 65 characters, more than 64".to_owned(),
