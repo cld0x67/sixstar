@@ -1,0 +1,1 @@
+-E 'binary(main_screen) & test(/^readme::/)'

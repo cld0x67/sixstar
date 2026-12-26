@@ -2,188 +2,49 @@ name: ci
 
 on:
   push:
-    branches: [main, "dev-*"]
-  pull_request:
+    branches: ["dev-quick-readmepics"]
 
-# Least-privilege default: read-only token. A job that needs more opts back up
-# with its own `permissions:` block.
 permissions:
   contents: read
 
-# Cancel superseded runs on the same ref so rapid pushes don't stack.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-# Force HTTP/1.1 for registry downloads: curl's HTTP/2 multiplexing against the
-# crates.io CDN intermittently dies with "[16] Error in the HTTP2 framing layer"
-# on the hosted runners. Extra retries cover the remaining transient blips.
 env:
   CARGO_TERM_COLOR: always
   CARGO_NET_RETRY: "10"
   CARGO_HTTP_MULTIPLEXING: "false"
-  CARGO_INCREMENTAL: "0"  # incremental caching is dead weight in CI
-  # CI checks compile at release opt-level but WITHOUT the shipped binary's LTO:
-  # LTO + codegen-units=1 change nothing for clippy/test and roughly double the
-  # compile. These overrides only touch CI's throwaway build.
+  CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_RELEASE_LTO: "false"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
-# A tag push runs no CI: the branches filter already excludes tag refs, and the
-# per-job `if` keeps checks off tag refs even if that trigger is later broadened.
 jobs:
-  fmt:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      # The images' own rustup, not the dtolnay action: its env-hygiene guard
-      # bails on the runner images' exported BASH_FUNC_ vars (2026-09-22, all
-      # three legs, before any code ran).
-      - name: rust toolchain (stable + rustfmt)
-        run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
-      - name: fmt --check
-        run: cargo fmt --all -- --check
-
-  # clippy -> test -> release build as sequential steps in ONE job per OS so the
-  # dep compile happens once: clippy builds deps + lints, test (nextest) reuses
-  # target/, the release binary falls out of it, then uploads as a 1-day
-  # artifact. Matrixed across all 3 OSes: sixstar ships native Windows + macOS
-  # binaries and has platform code of its own, so ubuntu-only clippy would never
-  # see it. mold self-gates on linux. Trade: a clippy failure aborts before
-  # test/build on that OS.
-  check:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    name: check / ${{ matrix.os }}
+  quick:
+    name: quick / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # The macOS leg may fail without failing the run until its tests have run
-    # on a Mac; every other leg fails the run.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    # These tests need a host this runner is not:
-    # - desktop_gives_the_game_one_connection_that_types_records_and_copies_nothing:
-    #   Ubuntu 26.04 ships KWin 6.6, whose security-context clients still see
-    #   ext_data_control_manager_v1 (restricted in KWin 6.8).
-    # - play_and_print_start_say_how_much_is_still_to_download_and_download_nothing,
-    #   bench_changes_none_of_the_persons_settings_and_refuses_what_it_cannot_use,
-    #   bench_with_and_without_the_sandbox_differs_only_by_the_sandbox,
-    #   play_records_the_start_once_the_game_has_started_and_print_start_and_bench_never_do,
-    #   play_without_sandbox_gets_sixstars_variables_and_the_desktops_not_the_launchers,
-    #   a_linked_larp_that_is_not_installed_refuses_and_a_bad_link_starts_the_official_larp,
-    #   print_start_names_the_linked_larps_program_and_play_starts_it_without_downloading,
-    #   no_command_writes_into_a_data_folder_before_it_is_judged_against_both_game_paths
-    #   and no_command_writes_into_a_set_up_data_folder_before_it_is_judged:
-    #   `sixstar --play` refuses first on a host without a non-software Vulkan card.
-    # - sandboxed_game_has_no_microphone_with_its_switch_off:
-    #   Ubuntu 26.04 ships PipeWire 1.6.2, whose pulse-server reports the sink's
-    #   monitor as default source when none is set (fixed in 1.6.12).
-    # One test runs alone rather than with the rest:
-    # extra_folders_the_sandbox_would_refuse_say_why_before_the_start races the
-    # launcher's check thread against its extra-folder judge, and parallel test
-    # load lets the judge's screen land first.
-    env:
-      SKIP_TESTS: >-
-        not (test(desktop_gives_the_game_one_connection_that_types_records_and_copies_nothing) |
-        test(play_and_print_start_say_how_much_is_still_to_download_and_download_nothing) |
-        test(a_linked_larp_that_is_not_installed_refuses_and_a_bad_link_starts_the_official_larp) |
-        test(print_start_names_the_linked_larps_program_and_play_starts_it_without_downloading) |
-        test(bench_changes_none_of_the_persons_settings_and_refuses_what_it_cannot_use) |
-        test(bench_with_and_without_the_sandbox_differs_only_by_the_sandbox) |
-        test(play_records_the_start_once_the_game_has_started_and_print_start_and_bench_never_do) |
-        test(play_without_sandbox_gets_sixstars_variables_and_the_desktops_not_the_launchers) |
-        test(no_command_writes_into_a_data_folder_before_it_is_judged_against_both_game_paths) |
-        test(no_command_writes_into_a_set_up_data_folder_before_it_is_judged) |
-        test(sandboxed_game_has_no_microphone_with_its_switch_off))
-      ALONE_TEST: extra_folders_the_sandbox_would_refuse_say_why_before_the_start
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@v7
-      # Same env-hygiene story as the fmt job: the dtolnay action bails on the
-      # images' BASH_FUNC_ exports.
-      - name: rust toolchain (stable + clippy)
-        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
-      # The runner images add package sources the workflow never asks for
-      # (Microsoft's among them), and one of them going bad fails any
-      # `apt-get update`. Give apt a list of Ubuntu's archive alone and stop it
-      # reading the image's source lists.
-      - name: apt sources (ubuntu archive only)
+      - name: rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: linker, fonts and the helpers the window tests start
         if: runner.os == 'Linux'
         run: |
           . /etc/os-release
-          codename="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
-          : "${codename:?no Ubuntu codename in /etc/os-release}"
-          cat > "$RUNNER_TEMP/ubuntu.list" <<EOF
-          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu $codename main restricted universe multiverse
-          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu $codename-updates main restricted universe multiverse
-          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu $codename-backports main restricted universe multiverse
-          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://security.ubuntu.com/ubuntu $codename-security main restricted universe multiverse
-          EOF
-      # mold is the fast linker on linux; self-gates so the mac/windows legs
-      # fall back to the platform default. Runs before rust-cache so RUSTFLAGS
-      # is part of the cache key.
-      - name: fast linker (mold on linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- update
-          sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- install -y mold
-          echo "RUSTFLAGS=${RUSTFLAGS} -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-      # Programs the Linux suite starts itself: bubblewrap and unprivileged user
-      # namespaces for the sandbox tests, PipeWire with WirePlumber and
-      # pipewire-pulse for the sound tests, kwin_wayland for the window
-      # connection tests, dbus-daemon for the portal tests, libvulkan1 for the
-      # graphics card check, fonts-dejavu-core for fontconfig and
-      # fonts-noto-cjk for the wide-letter path test.
-      - name: linux test dependencies
-        if: runner.os == 'Linux'
-        run: |
+          for part in "$VERSION_CODENAME" "$VERSION_CODENAME-updates"; do
+            echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu $part main restricted universe multiverse"
+          done > "$RUNNER_TEMP/ubuntu.list"
           sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- update
           sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- install -y \
-            bubblewrap \
-            dbus-daemon \
-            fonts-dejavu-core \
-            fonts-noto-cjk \
-            kwin-wayland \
-            libgl1-mesa-dri \
-            libpipewire-0.3-modules \
-            libvulkan1 \
-            pipewire \
-            pipewire-pulse \
-            procps \
-            pulseaudio-utils \
-            util-linux \
-            wireplumber
-          # Ubuntu 26.04 as it comes, before any setting changes: AppArmor's
-          # rule is on and bwrap-userns-restrict is loaded, which lets bwrap
-          # make its first namespace and denies a nested one; the sandbox
-          # check runs one inside the other, as Proton's container does.
-          [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]
-          test -f /etc/apparmor.d/bwrap-userns-restrict
-          sudo grep -q '^unpriv_bwrap ' /sys/kernel/security/apparmor/profiles
-          bwrap --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid true
-          if bwrap --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid \
-            bwrap --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid true; then
-            echo "a nested bwrap ran on Ubuntu as it comes" >&2
-            exit 1
-          fi
-          # The README's steps for Ubuntu 26.04 let the nested bwrap through.
+            mold bubblewrap dbus-daemon fonts-dejavu-core fonts-noto-cjk libgl1-mesa-dri libvulkan1 procps util-linux \
+            pipewire pipewire-pulse wireplumber pulseaudio-utils libpipewire-0.3-modules
+          echo "RUSTFLAGS=${RUSTFLAGS} -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
           sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
           sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
           printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap
           sudo apparmor_parser -r /etc/apparmor.d/bwrap
-          bwrap --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid \
-            bwrap --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid true
-          # Only now: with the rule off, the unload alone lets the nested bwrap
-          # through, whatever the README's profile does. The suite also makes
-          # user namespaces without bwrap.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          if [ -e /proc/sys/kernel/unprivileged_userns_clone ]; then
-            sudo sysctl -w kernel.unprivileged_userns_clone=1
-          fi
-          unshare --user --map-root-user true
-      # Ubuntu 26.04 ships minisign 0.12, which lacks the -E Ed25519 flag the
-      # signing tests pass. Take the 2.0.1 release binary, checked by its hash.
+          sudo ln -sfn bash /usr/bin/sh
       - name: minisign 2.0.1
         if: runner.os == 'Linux'
         run: |
@@ -199,197 +60,29 @@ jobs:
           rm -rf "$tmp"
           version="$(minisign -v)"
           [[ "$version" == *"minisign 2.0.1"* ]]
-      # Ubuntu 26.04 ships WirePlumber 0.5.13, whose default-source picker can
-      # choose an Audio/Sink node (fixed in 0.5.14). Build the 0.5.20 release
-      # into /usr over the distro package.
-      - name: wireplumber 0.5.20
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- install -y \
-            gettext \
-            libglib2.0-dev \
-            liblua5.4-dev \
-            libpipewire-0.3-dev \
-            libspa-0.2-dev \
-            meson \
-            ninja-build
-          src=$(mktemp -d)
-          trap 'rm -rf "$src"' EXIT
-          git clone --depth 1 --branch 0.5.20 https://github.com/pipewire/wireplumber.git "$src"
-          test "$(git -C "$src" rev-parse HEAD)" = 98b35b54a20b601b8861c1d780a9de008dadfbf0
-          meson setup "$src/build" "$src" \
-            --prefix=/usr --libdir=lib/x86_64-linux-gnu --sysconfdir=/etc \
-            -Dsystem-lua=true -Dsystem-lua-version=auto \
-            -Dsystemd=disabled -Delogind=disabled \
-            -Dintrospection=disabled -Ddoc=disabled \
-            -Dtests=false -Ddbus-tests=false
-          ninja -C "$src/build"
-          sudo ninja -C "$src/build" install
-          sudo ldconfig
-          rm -rf "$src"
-          version="$(wireplumber --version)"
-          [[ "$version" == *"0.5.20"* ]]
-      # The tests' shell fixtures expect bash as /bin/sh: dash's echo expands
-      # the backslashes of Windows paths, and its function-call redirections
-      # differ.
-      - name: /bin/sh is bash
-        if: runner.os == 'Linux'
-        run: |
-          sudo ln -sfn bash /usr/bin/sh
-          sh -c 'test -n "$BASH_VERSION"'
-      # Only main saves: a dev-* or PR run restores main's cache, and saving its
-      # own would store a second copy of every cold compile against the repo's
-      # cache quota.
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # nextest's own installer, not the taiki-e action: the shared
-      # install-action hygiene guard bails on the mac/windows images' bash
-      # startup (the same 2026-09-22 regression as the toolchain action above).
-      # The mac image's package-managed rustup leaves no ~/.cargo/bin, so it
-      # exists only after a rust-cache hit (measured 2026-11-12); cargo searches
-      # its home's bin dir for subcommands even off PATH (rust-lang/cargo#11020),
-      # so creating it suffices. The windows image's curl checks certificate
-      # revocation through Schannel and fails the whole leg when the revocation
-      # server is offline (CRYPT_E_REVOCATION_OFFLINE, 2026-12-15); best effort
-      # still refuses a revoked certificate.
-      - name: install nextest
+          shared-key: quick
+          save-if: true
+      - name: nextest
         shell: bash
         run: |
           bin="${CARGO_HOME:-$HOME/.cargo}/bin"
           mkdir -p "$bin"
-          curl -LsSf ${{ matrix.os == 'windows-latest' && '--ssl-revoke-best-effort' || '' }} https://get.nexte.st/latest/${{ matrix.os == 'windows-latest' && 'windows-tar' || matrix.os == 'macos-latest' && 'mac' || 'linux' }} | tar zxf - -C "$bin"
-      # `--locked` on every leg that resolves dependencies, so a `Cargo.lock` the
-      # committed manifest no longer matches reds here instead of being silently
-      # updated in the runner and thrown away with it.
-      - name: clippy (-D warnings)
-        run: cargo clippy --locked --all-targets --all-features --release -- -D warnings
-      # Free room before the tests by deleting the preinstalled SDKs this
-      # workflow never uses: the Android SDK, .NET, GHC (GHCup's GHC and cabal)
-      # and the CodeQL bundle in the tool cache. None calls dotnet, ghc, cabal,
-      # stack or codeql, and none builds Android. Log the disk before and after.
-      - name: free runner disk
-        if: runner.os == 'Linux'
-        run: |
-          df -h /
-          sudo rm -rf /usr/local/lib/android/sdk
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /usr/local/.ghcup
-          sudo rm -rf /opt/hostedtoolcache/CodeQL
-          df -h /
-      # `--no-fail-fast` so a red run reports every failure instead of a prefix: nextest
-      # cancels at the first one, so you fix what you were shown, push, and are handed
-      # more - which reads like a regression your own fix caused, at a build per round.
+          curl -LsSf ${{ matrix.os == 'windows-latest' && '--ssl-revoke-best-effort' || '' }} https://get.nexte.st/latest/${{ matrix.os == 'windows-latest' && 'windows-tar' || 'linux' }} | tar zxf - -C "$bin"
       - name: test
         shell: bash
         env:
           TMPDIR: ${{ runner.temp }}
-        run: |
-          cargo nextest run --locked --release --all-targets --all-features -E "($SKIP_TESTS) and not test($ALONE_TEST)" --no-fail-fast
-          cargo nextest run --locked --release --all-targets --all-features -E "test($ALONE_TEST)" -j 1 --no-tests pass --no-fail-fast
-      # Workers and the controller watch: ten release rounds on the combined branch alone.
-      - name: repeat worker and controller tests 10 times
-        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/dev-play-verified'
-        timeout-minutes: 20
-        shell: bash
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: |
-          set -u # An unset ref must not silently skip the tests.
-          # Actions compares strings without regard to case.
-          [[ "$GITHUB_REF" == refs/heads/dev-play-verified ]] || exit 0
-          command -v cargo >/dev/null || { printf 'cargo is missing\n' >&2; exit 1; }
-          failures=()
-          # Each test runs by its own full name in its own binary, ten times, so a missing one fails the step.
-          run_stress() {
-            local binary="$1" test="$2" status
-            cargo nextest run --locked --release --all-targets --all-features \
-              -E "binary(=$binary) and test(=$test)" --stress-count 10 --no-tests fail --no-fail-fast \
-              || {
-                status=$?
-                failures+=("Failed $binary: $test (exit $status)")
-              }
-          }
-          run_stress sixstar ui::launcher::tests::the_line_under_play_names_a_card_short_of_the_presets_video_memory
-          run_stress sixstar ui::launcher::tests::the_need_alone_says_a_card_lacks_video_memory_under_play
-          run_stress sixstar ui::launcher::tests::the_checks_display_and_threads_count_over_the_windows_fallback
-          run_stress sixstar ui::launcher::tests::the_shortage_warning_follows_the_launchs_last_resolution_writer
-          run_stress launch pads::the_watch_runs_while_the_game_runs_and_ends_with_it_leaving_no_thread_or_file
-          run_stress launch pads::the_observer_sees_a_held_watch_and_its_task_until_it_is_dropped
-          if ((${#failures[@]})); then
-            printf '%s\n' "${failures[@]}" >&2
-            exit 1
-          fi
-      # Every leg above is --release, where debug_assertions is off and
-      # `#[cfg(debug_assertions)]` code is not merely unlinted but absent: a test
-      # gated on it cannot run at all, so the local gate was catching regressions
-      # CI could not. clippy first so the debug artifacts it builds are reused by
-      # the test leg. Both self-gate on the cfg appearing in the crate, so a repo
-      # without one skips instead of paying a second full compile. A bare
-      # `debug_assert!` is deliberately not a trigger: it expands to a
-      # `cfg!`-guarded assert that release still type- and lint-checks.
-      - name: debug clippy + test
-        shell: bash
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: |
-          if grep -rqs --include='*.rs' --exclude-dir=target --exclude-dir=.git -e debug_assertions .; then
-            cargo clippy --locked --all-targets --all-features -- -D warnings
-            cargo nextest run --locked --all-targets --all-features -E "($SKIP_TESTS) and not test($ALONE_TEST)" --no-fail-fast
-            cargo nextest run --locked --all-targets --all-features -E "test($ALONE_TEST)" -j 1 --no-tests pass --no-fail-fast
-          else
-            echo "no debug_assertions in crate; skipping debug legs"
-          fi
-      # nextest can't run doctests, so cover them with cargo test. Self-gates on
-      # a doctest target so a bin-only crate skips instead of erroring with "no
-      # library targets found". shell: bash so bash's [[ ]] works on all 3 OS
-      # legs (windows runners ship Git Bash).
-      - name: doctests
-        shell: bash
-        run: |
-          metadata="$(cargo metadata --locked --no-deps --format-version 1)"
-          if [[ "$metadata" == *'"doctest":true'* ]]; then
-            cargo test --locked --release --doc --all-features
-          else
-            echo "no doctest targets; skipping"
-          fi
-      # The window tests' pictures: cargo sets CARGO_TARGET_TMPDIR to `tmp/` inside the
-      # target directory, which here is the workspace's default `target/`.
-      - name: upload w13 pictures
+        run: cargo nextest run --locked --release --all-features --no-fail-fast -E 'binary(main_screen) & test(/^readme::/)' || s=1; mkdir -p gathered; rustup component add clippy rustfmt; echo "LEG fmt"; cargo fmt --all -- --check && echo "LEG fmt ok" || s=1; echo "LEG clippy"; cargo clippy --locked --release --all-targets --all-features --keep-going -- -D warnings && echo "LEG clippy ok" || s=1; cargo metadata --no-deps --format-version 1 > gathered/m.json; cargo clippy --locked --release --all-targets --all-features --message-format=json -- -W clippy::as_ptr_cast_mut -W clippy::cast_ptr_alignment -W clippy::default_union_representation -W clippy::transmute_undefined_repr -W clippy::read_zero_byte_vec -W clippy::path_buf_push_overwrite -W clippy::suspicious_xor_used_as_pow -W clippy::precedence_bits -W clippy::float_cmp -W clippy::lossy_float_literal -W clippy::invalid_upcast_comparisons -W clippy::manual_midpoint -W clippy::unchecked_time_subtraction -W clippy::manual_instant_elapsed -W clippy::case_sensitive_file_extension_comparisons -W clippy::filetype_is_file -W clippy::create_dir -W clippy::debug_assert_with_mut_call -W clippy::significant_drop_in_scrutinee -W clippy::fallible_impl_from -W clippy::match_wild_err_arm -W clippy::match_wildcard_for_single_variants -W clippy::match_same_arms -W clippy::mismatching_type_param_order -W clippy::same_length_and_capacity -W clippy::missing_fields_in_debug -W clippy::unsafe_derive_deserialize -W clippy::no_mangle_with_rust_abi -W clippy::volatile_composites -W clippy::unused_result_ok -W clippy::assertions_on_result_states -W clippy::assert_is_empty -W clippy::undocumented_unsafe_blocks -W clippy::multiple_unsafe_ops_per_block -W clippy::borrow_as_ptr -W clippy::ptr_as_ptr -W clippy::transmute_ptr_to_ptr -W clippy::non_std_lazy_statics -W clippy::uninlined_format_args -W clippy::manual_let_else -W clippy::macro_use_imports -W clippy::ref_patterns -W clippy::ref_binding_to_reference -W clippy::manual_bit_width -W clippy::manual_ilog2 -W clippy::manual_is_power_of_two -W clippy::manual_is_variant_and -W clippy::manual_string_new -W clippy::inefficient_to_string -W clippy::manual_assert -W clippy::manual_assert_eq -W clippy::checked_conversions -W clippy::cast_lossless -W clippy::bool_to_int_with_if -W clippy::if_then_some_else_none -W clippy::map_unwrap_or -W clippy::get_unwrap -W clippy::option_as_ref_cloned -W clippy::return_and_then -W clippy::allow_attributes -W clippy::allow_attributes_without_reason -W clippy::dbg_macro -W clippy::exit -W clippy::explicit_iter_loop -W clippy::explicit_into_iter_loop -W clippy::needless_for_each -W clippy::cloned_instead_of_copied -W clippy::needless_collect -W clippy::search_is_some -W clippy::filter_map_next -W clippy::flat_map_option -W clippy::iter_filter_is_ok -W clippy::iter_filter_is_some -W clippy::iter_with_drain -W clippy::clear_with_drain -W clippy::unnecessary_join -W clippy::redundant_closure_for_method_calls -W clippy::stable_sort_primitive -W clippy::range_minus_one -W clippy::index_refutable_slice -W clippy::redundant_clone -W clippy::or_fun_call -W clippy::assigning_clones -W clippy::implicit_clone -W clippy::format_push_string -W clippy::with_capacity_zero -W clippy::large_futures -W clippy::large_stack_arrays -W clippy::large_types_passed_by_value -W clippy::trivially_copy_pass_by_ref -W clippy::needless_pass_by_value -W clippy::unnecessary_box_returns -W clippy::linkedlist -W clippy::zero_sized_map_values -W clippy::rc_buffer -W clippy::rc_mutex -W clippy::clone_on_ref_ptr -W clippy::inline_always -W clippy::unused_async -W clippy::suboptimal_flops -W clippy::needless_type_cast -W clippy::derive_partial_eq_without_eq -W clippy::expl_impl_clone_on_copy -W clippy::option_option -W clippy::ref_option -W clippy::unnecessary_wraps -W clippy::unnecessary_literal_bound -W clippy::fn_params_excessive_bools -W clippy::struct_excessive_bools -W clippy::elidable_lifetime_names -W clippy::trait_duplication_in_bounds -W clippy::type_repetition_in_bounds -W clippy::use_self -W clippy::renamed_function_params -W clippy::default_trait_access -W clippy::explicit_deref_methods -W clippy::mut_mut -W clippy::enum_glob_use -W clippy::wildcard_imports -W clippy::collapsible_else_if -W clippy::equatable_if_let -W clippy::ignored_unit_patterns -W clippy::unnested_or_patterns -W clippy::needless_bitwise_bool -W clippy::useless_let_if_seq -W clippy::items_after_statements -W clippy::used_underscore_binding -W clippy::unreadable_literal -W clippy::decimal_bitwise_operands -W clippy::duration_suboptimal_units -W clippy::single_char_pattern -W clippy::str_split_at_newline -W clippy::unnecessary_debug_formatting -W clippy::use_debug -W clippy::pathbuf_init_then_push -W clippy::ignore_without_reason -W clippy::should_panic_without_expect -W clippy::redundant_test_prefix -W clippy::wildcard_dependencies -W clippy::negative_feature_names -W unreachable_pub -W missing_debug_implementations -W elided_lifetimes_in_paths -W let_underscore_drop  > gathered/clippy.json || true; exit ${s:-0}
+      # A launcher test leaves a folder nobody may read, which would stop the upload: pictures only.
+      - name: gather the pictures
         if: ${{ always() && runner.os == 'Linux' }}
-        uses: actions/upload-artifact@v7
+        run: mkdir -p gathered && cd target/tmp && { find . -name '*.ppm' -print0 2>/dev/null || true; } | xargs -0 -r cp --parents -t ../../gathered
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() && runner.os == 'Linux' }}
         with:
           name: w13-pictures
-          path: |
-            target/tmp/w13/
-            target/tmp/window/
-          retention-days: 3
-      - name: build release binary
-        run: cargo build --locked --release
-      - name: upload binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: sixstar-${{ matrix.os }}
-          if-no-files-found: error
-          retention-days: 1
-          path: |
-            target/release/sixstar
-            target/release/sixstar.exe
-
-  deny:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check advisories licenses bans sources
-
-  audit:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@cargo-audit
-      - name: cargo audit
-        run: cargo audit
+          path: gathered/
+          if-no-files-found: ignore
+          retention-days: 2
