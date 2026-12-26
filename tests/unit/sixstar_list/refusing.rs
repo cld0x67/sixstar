@@ -324,6 +324,30 @@ build 1 (fast) is left out: the repository \"http://github.com/maker/fast\" is n
 }
 
 #[test]
+fn a_draft_with_a_wrong_soon_entry_is_refused_with_its_reason() {
+    let home = Scratch::new("soon-left-out");
+    let server = Server::new();
+    serve(&server);
+    let mut draft_value = draft();
+    draft_value["soon"] = json!([
+        { "id": "victory", "name": "VIctory" },
+        { "id": "bad id", "name": "Bad" },
+    ]);
+    let draft_path = write_json(home.path(), "draft.json", &draft_value);
+    let out = home.path().join("out");
+    let local = Local::new(&server);
+    let failure = run_with(&options(&draft_path, &out), &local)
+        .expect_err("a soon entry left out")
+        .to_string();
+    assert_eq!(
+        failure,
+        "the launcher of today would leave entries out:\n\
+soon 2 is left out: the id \"bad id\" is not a plain word"
+    );
+    assert!(!out.join("sixstar.json").exists());
+}
+
+#[test]
 fn a_list_before_that_cannot_be_read_is_refused_before_any_download() {
     let home = Scratch::new("before");
     let server = Server::new();

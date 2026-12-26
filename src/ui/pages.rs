@@ -133,7 +133,8 @@ fn show_builds(view: &BuildsView<'_>, screen: &Screen) {
     view.set_unavailable_is_fault(screen.faults.builds);
     view.set_checking(builds.checking);
     view.set_checkable(builds.cards.iter().any(|card| {
-        card.source == BuildSource::Maker || (card.source == BuildSource::Link && !card.ask_first)
+        (card.source == BuildSource::Maker && !card.gray)
+            || (card.source == BuildSource::Link && !card.ask_first)
     }));
     view.set_busy(busy);
     view.set_can_cancel_hidden(matches!(
@@ -150,13 +151,13 @@ fn build_card(
 ) -> BuildCardView {
     let (name, line) = match card.source {
         BuildSource::Official => (words::OFFICIAL_BUILD, ""),
-        BuildSource::Link | BuildSource::Maker | BuildSource::Unlisted => {
+        BuildSource::Link | BuildSource::Maker | BuildSource::Soon | BuildSource::Unlisted => {
             (card.name.as_str(), card.line.as_str())
         }
     };
-    // larp's official release says nothing until its version is known.
+    // larp's official release says nothing until its version is known; a "Soon" entry has none.
     let state = match (card.source, &card.version) {
-        (BuildSource::Official, None) => String::new(),
+        (BuildSource::Official | BuildSource::Soon, None) => String::new(),
         _ => words::build_state(card.version.as_deref(), card.installed),
     };
     let newer = card
@@ -174,23 +175,27 @@ fn build_card(
         Some(BuildWork::Starting | BuildWork::Installing(_) | BuildWork::Removing)
     );
     // A damaged installation offers a fresh install to repair it, never a build whose maker
-    // changed the file under its version.
+    // changed the file under its version. A gray card's only act is TRY ANYWAY.
     let repair = card.installed && card.offer.as_ref().is_some_and(|offer| offer.repair);
-    let install = match (card.source, &card.offer, card.installed) {
-        (BuildSource::Maker | BuildSource::Link, _, _) if installing => None,
-        (BuildSource::Maker | BuildSource::Link, Some(offer), _) if repair => {
-            Some((BuildAct::Repair, Some(offer.size)))
+    let install = if card.gray {
+        None
+    } else {
+        match (card.source, &card.offer, card.installed) {
+            (BuildSource::Maker | BuildSource::Link, _, _) if installing => None,
+            (BuildSource::Maker | BuildSource::Link, Some(offer), _) if repair => {
+                Some((BuildAct::Repair, Some(offer.size)))
+            }
+            (BuildSource::Maker | BuildSource::Link, Some(offer), true) => {
+                Some((BuildAct::Update, Some(offer.size)))
+            }
+            (BuildSource::Maker | BuildSource::Link, Some(offer), false) => {
+                Some((BuildAct::Install, Some(offer.size)))
+            }
+            (BuildSource::Maker, None, false) => Some((BuildAct::Install, None)),
+            (BuildSource::Maker, None, true)
+            | (BuildSource::Link, None, _)
+            | (BuildSource::Official | BuildSource::Soon | BuildSource::Unlisted, ..) => None,
         }
-        (BuildSource::Maker | BuildSource::Link, Some(offer), true) => {
-            Some((BuildAct::Update, Some(offer.size)))
-        }
-        (BuildSource::Maker | BuildSource::Link, Some(offer), false) => {
-            Some((BuildAct::Install, Some(offer.size)))
-        }
-        (BuildSource::Maker, None, false) => Some((BuildAct::Install, None)),
-        (BuildSource::Maker, None, true)
-        | (BuildSource::Link, None, _)
-        | (BuildSource::Official | BuildSource::Unlisted, ..) => None,
     };
     let progress = match card.work {
         Some(BuildWork::Installing(Progress::Active { done, total })) if total > 0 => {
@@ -238,6 +243,10 @@ fn build_card(
             Some(BuildWork::Starting | BuildWork::Installing(_))
         ),
         problem: text(card.problem.as_deref()),
+        gray: card.gray,
+        soon: card.source == BuildSource::Soon,
+        reason: printable(&card.reason).into(),
+        sentence: printable(&card.sentence).into(),
     }
 }
 
@@ -640,6 +649,15 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
                 build_ref(official, &id),
                 consent.to_string(),
                 warned,
+            ));
+        }
+    });
+    builds.on_try_anyway({
+        let report = Rc::clone(report);
+        move |official, id, consent| {
+            report(Event::TryBuild(
+                build_ref(official, &id),
+                consent.to_string(),
             ));
         }
     });

@@ -25,7 +25,7 @@ pub(in crate::engine) use content::excerpt;
 pub use content::{
     Build, CardMaker, Choice, Component, Crash, Date, Fault, File, Fix, Kind, Larp, Launcher,
     LauncherFile, LeftOut, List, Measurement, Mod, ModFile, Need, Preset, Recompile, Remedy, Size,
-    Source, System, When, is_address, is_host_base, is_local_host, is_repository_link,
+    Soon, Source, System, When, is_address, is_host_base, is_local_host, is_repository_link,
 };
 use minisign_verify::{Error as SignatureError, PublicKey, Signature};
 use serde::{Deserialize, Serialize};

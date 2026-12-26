@@ -171,6 +171,7 @@ fn begins_work(event: &Event) -> bool {
             | Event::ResetWindowsFolder
             | Event::OpenWinecfg
             | Event::InstallBuild(..)
+            | Event::TryBuild(..)
             | Event::RemoveBuild(..)
             | Event::TakeOffer(..)
             | Event::Mod(_)

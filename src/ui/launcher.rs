@@ -2711,6 +2711,8 @@ impl Worker {
                 self.install_build(&build, &consent, warned);
             }
             #[cfg(any(target_os = "linux", windows))]
+            Event::TryBuild(build, consent) => self.try_build(&build, &consent),
+            #[cfg(any(target_os = "linux", windows))]
             Event::RemoveBuild(build, consent) => self.remove_build(&build, &consent),
             #[cfg(any(target_os = "linux", windows))]
             Event::CheckBuilds => {
@@ -2753,6 +2755,7 @@ impl Worker {
             | Event::Elevate
             | Event::ChooseBuild(_)
             | Event::InstallBuild(..)
+            | Event::TryBuild(..)
             | Event::RemoveBuild(..)
             | Event::CheckBuilds
             | Event::CancelBuild

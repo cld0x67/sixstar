@@ -2369,7 +2369,10 @@ mod tests {
             settings.warned_sources = proof.warned_sources;
             fixture.write_settings(&settings);
             refused(Lists::open, "fast");
-            refused(|p| with_source(p, "fast", "windows", &[]), "fast");
+            refused_as(
+                |p| with_source(p, "fast", "windows", &[]),
+                "the build Fast chosen to start is made for another system",
+            );
             refused_as(
                 |p| with_source(p, "fast", "linux", &["intel"]),
                 "the build Fast chosen to start is not for this computer's graphics card",

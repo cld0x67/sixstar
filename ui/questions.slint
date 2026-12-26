@@ -129,6 +129,25 @@ export component Questions inherits Rectangle {
         }
     }
 
+    if Question.asking == Asking.try-build: QuestionBox {
+        glyph: Glyphs.alert;
+        title: "Try " + Question.build-name + " anyway?";
+        text: Question.build-reason + " It may not start. SixStar doesn't check it."
+            + (MainView.sandboxed && !SettingsView.sandbox-off
+                ? ""
+                : " No sandbox holds it: it can read and change all your files.");
+        safe-text: "DON'T TRY";
+        safe-name: "Don't try";
+        risky-text: "TRY";
+        risky-name: "Try";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                BuildsView.try-anyway(Question.build-official, Question.build-id, Question.build-consent);
+            }
+        }
+    }
+
     if Question.asking == Asking.remove-build: QuestionBox {
         glyph: Glyphs.remove;
         title: "Remove " + Question.build-name + "?";

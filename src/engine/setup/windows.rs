@@ -206,6 +206,9 @@ pub enum FilesError {
     /// size, so the start needs a fresh install.
     #[error("the build {name} has files missing or changed; install it again")]
     BuildIncomplete { name: String },
+    /// `systems` are the ones the list names for the build, in its order.
+    #[error("the build {name} chosen to start is made for another system")]
+    BuildNotForSystem { name: String, systems: Vec<System> },
     #[error("the build {name} chosen to start is not for this computer's graphics card")]
     BuildNotForCard { name: String, cards: OtherCards },
     #[error("the signed list names no larp for Windows")]
@@ -295,6 +298,7 @@ impl Files {
     ///
     /// # Errors
     ///
+    /// [`FilesError::BuildNotForSystem`] if the list keeps the choice for other systems,
     /// [`FilesError::BuildNotForCard`] if the list keeps the choice for other cards,
     /// [`FilesError::BuildNotInstalled`] if it is unavailable or unconfirmed,
     /// [`FilesError::BuildIncomplete`] if files of it are missing or changed,
@@ -316,6 +320,9 @@ impl Files {
             }
             Err(builds::ChoiceError::Incomplete { name }) => {
                 Err(FilesError::BuildIncomplete { name })
+            }
+            Err(builds::ChoiceError::NotForSystem { name, systems }) => {
+                Err(FilesError::BuildNotForSystem { name, systems })
             }
             Err(builds::ChoiceError::NotForCard { name, cards }) => {
                 Err(FilesError::BuildNotForCard { name, cards })

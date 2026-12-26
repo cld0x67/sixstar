@@ -65,7 +65,7 @@ fn rows(screen: &Screen) -> Vec<UpdateRowView> {
             .cards
             .iter()
             .enumerate()
-            .filter(|(_, card)| card.source == BuildSource::Maker && card.installed)
+            .filter(|(_, card)| card.source == BuildSource::Maker && card.installed && !card.gray)
             .map(|(index, card)| {
                 let consent = builds.consents.get(index).map_or("", String::as_str);
                 let current = updates.current_builds.contains(&card.id);
@@ -463,5 +463,42 @@ mod tests {
         assert_eq!((row.from.as_str(), row.to.as_str()), ("1.3.0", "1.4.0"));
         assert_eq!(row.version, "v1.4.0");
         assert_eq!(row.act, UpdateActView::Get);
+    }
+
+    /// A gray build has no row in Updates, installed or not; a tried and installed one has its
+    /// row as any installed build does.
+    #[test]
+    fn a_gray_build_has_no_updates_row_and_a_tried_one_has() {
+        let maker = |id: &str, name: &str, gray: bool| BuildCard {
+            id: BuildRef::Id(id.to_owned()),
+            name: name.to_owned(),
+            line: String::new(),
+            source: BuildSource::Maker,
+            version: Some("v1".to_owned()),
+            installed: true,
+            offer: None,
+            ask_first: false,
+            work: None,
+            problem: None,
+            gray,
+            reason: String::new(),
+            sentence: String::new(),
+        };
+        let mut screen = screen();
+        screen.builds = crate::ui::screen::Builds {
+            cards: vec![
+                BuildCard::official(Some("v1.3.1".to_owned()), true),
+                maker("fast", "Fast", true),
+                maker("wide", "Wide", false),
+            ],
+            consents: vec![String::new(); 3],
+            ..crate::ui::screen::Builds::default()
+        };
+        let builds: Vec<String> = rows(&screen)
+            .into_iter()
+            .filter(|row| row.kind == UpdateKindView::Build)
+            .map(|row| row.name.to_string())
+            .collect();
+        assert_eq!(builds, ["Wide"]);
     }
 }

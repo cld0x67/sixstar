@@ -1648,10 +1648,12 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
         })
     };
     let two = || OtherCards::Of(vec![CardMaker::Amd, CardMaker::Intel]);
-    let delisted = Err(FilesError::BuildNotInstalled {
-        id: "fast".to_owned(),
-        name: None,
-    });
+    let elsewhere = || {
+        Err(FilesError::BuildNotForSystem {
+            name: "Fast".to_owned(),
+            systems: vec![System::Windows],
+        })
+    };
     for (case, systems, makers, not_makers, outcomes) in [
         (
             "only",
@@ -1674,7 +1676,7 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
                 Ok(chosen.build.clone()),
                 refused(OtherCards::NotOf(CardMaker::Nvidia)),
                 Ok(chosen.build.clone()),
-                Ok(chosen.build),
+                Ok(chosen.build.clone()),
             ],
         ),
         (
@@ -1682,12 +1684,7 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
             "windows",
             json!(["amd"]),
             json!([]),
-            [
-                delisted.clone(),
-                delisted.clone(),
-                delisted.clone(),
-                delisted,
-            ],
+            [elsewhere(), elsewhere(), elsewhere(), elsewhere()],
         ),
     ] {
         list["builds"][0]["systems"] = json!([systems]);
@@ -1709,6 +1706,46 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
             assert_eq!(files.map(|files| files.build), outcome, "{case}: {maker:?}");
         }
     }
+    // The try yes makes a build the list keeps for another system or card start, for exactly
+    // this source.
+    settings
+        .tried_sources
+        .insert("fast".into(), builds::Source::of(&build));
+    for (case, systems, makers) in [
+        ("elsewhere-tried", "windows", json!(["amd"])),
+        ("only-tried", "linux", json!(["amd", "intel"])),
+    ] {
+        list["builds"][0]["systems"] = json!([systems]);
+        list["builds"][0]["makers"] = makers;
+        list["builds"][0]["not_makers"] = json!([]);
+        let config = folder.0.join(case);
+        let lists = Lists::open_from(&config, KEY, &list.to_string()).expect("the restricted list");
+        let restricted =
+            Updates::start(lists, &config, None, false, |_| {}).expect("the update thread");
+        let nvidia = card(Maker::Nvidia);
+        assert_eq!(
+            Files::for_start_chosen(&restricted, Some(&nvidia), &settings, &data)
+                .map(|files| files.build),
+            Ok(chosen.build.clone()),
+            "{case}"
+        );
+    }
+    let mut moved = list["builds"][0].clone();
+    moved["repository"] = json!("https://forge.example/maker/fast-moved");
+    moved["systems"] = json!(["linux"]);
+    list["builds"][0] = moved;
+    let config = folder.0.join("moved");
+    let lists = Lists::open_from(&config, KEY, &list.to_string()).expect("the moved list");
+    let restricted =
+        Updates::start(lists, &config, None, false, |_| {}).expect("the update thread");
+    assert_eq!(
+        Files::for_start_chosen(&restricted, Some(&card(Maker::Nvidia)), &settings, &data)
+            .map(|files| files.build),
+        Err(FilesError::BuildNotForCard {
+            name: "Fast".to_owned(),
+            cards: OtherCards::Of(vec![CardMaker::Amd, CardMaker::Intel]),
+        })
+    );
     settings.build = Some("gone".into());
     assert_eq!(
         Files::for_start_chosen(&updates, None, &settings, &data),

@@ -88,15 +88,17 @@ export component Heading inherits Text {
 }
 
 /// The question that stands in place of the page, when one does.
-export enum Asking { nothing, sandbox-off, lists-off, reset, close, install-build, remove-build, import-mod, remove-mod, delete-preset, larp-source, replace-file }
+export enum Asking { nothing, sandbox-off, lists-off, reset, close, install-build, remove-build, try-build, import-mod, remove-mod, delete-preset, larp-source, replace-file }
 
 export global Question {
     in-out property <Asking> asking;
-    /// The build a question is about: its identity, its name, and the consent its card showed.
+    /// The build a question is about: its identity, its name, the consent its card showed and, for
+    /// a try question, why the build is not for this computer.
     in-out property <bool> build-official;
     in-out property <string> build-id;
     in-out property <string> build-name;
     in-out property <string> build-consent;
+    in-out property <string> build-reason;
     in-out property <int> mod-request;
     /// The own preset that a delete question names.
     in-out property <string> preset-name;

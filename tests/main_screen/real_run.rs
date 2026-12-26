@@ -131,6 +131,9 @@ fn build(
         ask_first: false,
         work: None,
         problem: None,
+        gray: false,
+        reason: String::new(),
+        sentence: String::new(),
     }
 }
 
