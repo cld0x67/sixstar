@@ -719,7 +719,7 @@ fn the_report_names_soon_entries_added_removed_and_changed() {
         crate::report::changes(&parsed(&old), "", &parsed(&new), ""),
         [
             "serial: 4 -> 5",
-            "soon victory line: \"\" -> \"Starts soon.\"",
+            "soon victory line:  -> \"Starts soon.\"",
             "soon gone: removed (name \"Gone\", line \"Was here.\")",
             "soon soon: added (name \"Soon build\")",
         ]

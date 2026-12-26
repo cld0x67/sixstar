@@ -1,12 +1,15 @@
 # red: ui::launcher::builds::tests::a_chosen_build_for_other_cards_says_which_and_a_delisted_one_that_it_is_gone
 --- a/src/ui/words.rs
 +++ b/src/ui/words.rs
-@@ -2383,9 +2383,7 @@
+@@ -2386,12 +2386,7 @@
              },
              _,
          ) => format!("{name} needs {}. Pick another build.", card_of_any(makers)),
 -        (setup::FilesError::BuildNotForSystem { name, systems }, _) => {
--            format!("{name} is made for {}. Pick another build.", listed_systems(systems))
+-            format!(
+-                "{name} is made for {}. Pick another build.",
+-                listed_systems(systems)
+-            )
 -        }
 +        (setup::FilesError::BuildNotForSystem { name, .. }, _) => build_not_installed(name),
          (

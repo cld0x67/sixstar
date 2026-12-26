@@ -3303,7 +3303,7 @@ fn a_narrowed_chosen_build_turns_gray_and_a_try_yes_lets_it_play() {
 
     // A removal keeps the yes: the card is gray again, keeps her sentence and asks no question.
     let consent = consent_for(&direct.screen(), "fast");
-    direct.handle(Event::RemoveBuild(id.clone(), consent));
+    direct.handle(Event::RemoveBuild(id, consent));
     let screen = direct.pump("Fast removed", |s| {
         s.builds.cards.get(1).is_some_and(|card| !card.installed)
     });
@@ -3350,7 +3350,7 @@ fn the_try_yes_belongs_to_the_source() {
     assert_eq!(installed.builds.cards[1].reason, "Made for Intel cards.");
     assert_eq!(fixture.settings().tried_sources.get("fast"), Some(&old));
     assert_eq!(fixture.settings().warned_sources.get("fast"), Some(&old));
-    direct.handle(Event::ChooseBuild(id.clone()));
+    direct.handle(Event::ChooseBuild(id));
     assert_eq!(fixture.settings().build.as_deref(), Some("fast"));
 
     direct.swap_list(lists(&moved));
@@ -3474,7 +3474,7 @@ fn a_cancelled_try_install_keeps_the_yes_and_its_button_starts_it_again() {
     assert!(!fixture.data().join(folder("fast")).exists());
     // The button starts the install without asking: the yes is kept, the host is not asked again.
     let consent = consent_for(&screen, "fast");
-    direct.handle(Event::InstallBuild(id.clone(), consent, false));
+    direct.handle(Event::InstallBuild(id, consent, false));
     let screen = direct.pump("installed by the kept yes", |s| {
         s.builds.cards[1].installed && !s.builds.cards[1].gray
     });

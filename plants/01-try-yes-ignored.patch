@@ -1,13 +1,12 @@
 # red: engine::setup::tests::files::the_shared_start_seam_chooses_the_saved_build_without_a_card
 --- a/src/engine/builds.rs
 +++ b/src/engine/builds.rs
-@@ -428,8 +428,7 @@
-         }
+@@ -352,7 +352,7 @@
+     if fit.fits() {
+         return Standing::Fits;
      }
-     let source = Source::of(&build);
--    let confirmed = settings.warned_sources.get(id) == Some(&source)
--        && (standing.fits() || settings.tried_sources.get(id) == Some(&source));
-+    let confirmed = settings.warned_sources.get(id) == Some(&source);
-     if !confirmed {
-         return Err(ChoiceError::NotInstalled {
-             id: id.to_owned(),
+-    if settings.tried_sources.get(&build.id) == Some(&Source::of(build)) {
++    if settings.warned_sources.get(&build.id) == Some(&Source::of(build)) {
+         Standing::Tried(fit)
+     } else {
+         Standing::MayTry(fit)

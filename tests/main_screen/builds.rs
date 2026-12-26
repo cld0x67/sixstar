@@ -2039,7 +2039,7 @@ fn pictures_of_the_gray_cards_the_soon_entry_and_the_try_question() {
                 BuildCard {
                     source: BuildSource::Soon,
                     gray: true,
-                    line: Some("A line of the signed list under its name.".to_owned()),
+                    line: "A line of the signed list under its name.".to_owned(),
                     ..named("later", "Later Build", None, false)
                 },
             ],

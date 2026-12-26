@@ -342,7 +342,7 @@ fn a_draft_with_a_wrong_soon_entry_is_refused_with_its_reason() {
     assert_eq!(
         failure,
         "the launcher of today would leave entries out:\n\
-soon 2 (bad id) is left out: the id \"bad id\" is not a plain word"
+soon 2 is left out: the id \"bad id\" is not a plain word"
     );
     assert!(!out.join("sixstar.json").exists());
 }

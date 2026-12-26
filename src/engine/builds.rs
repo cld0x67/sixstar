@@ -405,50 +405,40 @@ pub(crate) fn chosen(
             name: None,
         });
     };
-    let standing = standing(&build, card, settings);
-    match &standing {
-        Standing::Fits | Standing::Tried(_) => {}
+    match standing(&build, card, settings) {
         Standing::MayTry(Fit::OtherSystems { systems, .. }) => {
             return Err(ChoiceError::NotForSystem {
-                name: build.name.clone(),
-                systems: systems.clone(),
+                name: build.name,
+                systems,
             });
         }
         Standing::MayTry(Fit::OtherCards(cards)) => {
             return Err(ChoiceError::NotForCard {
-                name: build.name.clone(),
-                cards: cards.clone(),
+                name: build.name,
+                cards,
             });
         }
-        Standing::MayTry(Fit::Fits) => {
-            return Err(ChoiceError::NotInstalled {
-                id: id.to_owned(),
-                name: Some(build.name.clone()),
-            });
-        }
+        Standing::Fits | Standing::Tried(_) | Standing::MayTry(Fit::Fits) => {}
     }
-    let source = Source::of(&build);
-    let confirmed = settings.warned_sources.get(id) == Some(&source)
-        && (standing.fits() || settings.tried_sources.get(id) == Some(&source));
-    if !confirmed {
+    if settings.warned_sources.get(id) != Some(&Source::of(&build)) {
         return Err(ChoiceError::NotInstalled {
             id: id.to_owned(),
-            name: Some(build.name.clone()),
+            name: Some(build.name),
         });
     }
     match installed_state(data_folder, &build) {
-        Ok(Some(installed)) if installed.damaged => Err(ChoiceError::Incomplete {
-            name: build.name.clone(),
-        }),
+        Ok(Some(installed)) if installed.damaged => {
+            Err(ChoiceError::Incomplete { name: build.name })
+        }
         Ok(Some(installed)) => Ok(Some(installed)),
         Ok(None) | Err(UnreadableInstalled::Unreadable) => Err(ChoiceError::NotInstalled {
             id: id.to_owned(),
-            name: Some(build.name.clone()),
+            name: Some(build.name),
         }),
         #[cfg(windows)]
         Err(UnreadableInstalled::InUse { .. }) => Err(ChoiceError::InUse {
             id: id.to_owned(),
-            name: Some(build.name.clone()),
+            name: Some(build.name),
         }),
     }
 }
