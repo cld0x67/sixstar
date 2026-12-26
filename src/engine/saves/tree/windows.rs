@@ -229,7 +229,10 @@ impl Folder {
         options.custom_flags(OPEN_REPARSE_POINT);
         match access {
             Access::Read => options.read(true).share_mode(SHARE_READ),
-            Access::New => options.write(true).create_new(true).share_mode(SHARE_READ),
+            // A new file gets its rights from its folder either way.
+            Access::New | Access::NewShared => {
+                options.write(true).create_new(true).share_mode(SHARE_READ)
+            }
             Access::Lock | Access::Probe => options
                 .read(true)
                 .write(matches!(access, Access::Lock))
@@ -238,7 +241,7 @@ impl Folder {
         };
         let path = self.path.join(name);
         match access {
-            Access::Read | Access::New => options.open(path),
+            Access::Read | Access::New | Access::NewShared => options.open(path),
             Access::Lock | Access::Probe => while_in_use(&path, || options.open(&path)),
         }
     }

@@ -835,12 +835,14 @@ mod windows {
                     .expect("the official larp's package")
                     .version
                     .clone(),
+                is_here: false,
                 download: 100 * MIB,
                 size: 100 * MIB,
             },
             Planned {
                 part: Part::ControllerSupport,
                 version: files.sdl3.version.clone(),
+                is_here: false,
                 download: 10 * MIB,
                 size: 10 * MIB,
             },

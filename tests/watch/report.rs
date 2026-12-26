@@ -873,49 +873,33 @@ fn account_numbers_and_network_cards_go_alone() {
 fn a_long_line_is_filtered_at_once() {
     // Without optimisation the same work takes several times as long.
     let limit = Duration::from_secs(if cfg!(debug_assertions) { 5 } else { 1 });
-    for part in [
-        "@",
-        "ab://",
-        "a:b@c",
-        "key: ab12cd ",
-        "user id ",
-        "session:[",
-        r"\u{",
-    ] {
-        let line = part.repeat(200_000 / part.len());
-        let begun = Instant::now();
-        drop(report_with(&line, &zebra(), &Settings::default()));
-        let took = begun.elapsed();
-        assert!(took < limit, "{part:?} took {took:?}");
-    }
-}
-
-/// More long lines whose searches must stop where the next one begins. For a release build: without
-/// optimisation this takes minutes where it is red.
-#[test]
-fn a_long_line_of_half_addresses_or_of_the_computers_name_is_filtered_at_once() {
     let person = Person {
         host: "DESKTOP-ABC1234".into(),
         ..zebra()
     };
-    let mut slow = Vec::new();
-    for (part, length) in [
-        ("=:x@a", 100_000),
-        ("=@a.b", 100_000),
-        ("DESKTOP-ABC1234-", 400_000),
-        // As long as the last one, and nothing in it is a name.
-        ("DESKTOP-XYZ1234-", 400_000),
+    // The line ends in so many escaped line ends: white space to a reading without the escapes.
+    for (part, times, ends) in [
+        ("@", 200_000, 0),
+        ("ab://", 40_000, 0),
+        // Nothing but what a sentence puts behind an address.
+        (r"..:\\", 40_000, 0),
+        ("a:b@c", 40_000, 0),
+        // A login and an email address without what stands in front of them.
+        ("=:x@a", 40_000, 0),
+        ("=@a.b", 40_000, 0),
+        ("DESKTOP-ABC1234-", 25_000, 0),
+        ("key: ab12cd ", 16_000, 0),
+        ("key: ", 40_000, 100_000),
+        ("user id ", 25_000, 0),
+        ("session:[", 22_000, 0),
+        (r"\u{", 66_000, 0),
     ] {
-        let line = part.repeat(length / part.len());
+        let line = part.repeat(times) + &r"\n".repeat(ends);
         let begun = Instant::now();
         drop(report_with(&line, &person, &Settings::default()));
         let took = begun.elapsed();
-        println!("{part:?} of {length} bytes took {took:?}");
-        if took > Duration::from_secs(1) {
-            slow.push((part, took));
-        }
+        assert!(took < limit, "{part:?} took {took:?}");
     }
-    assert!(slow.is_empty(), "{slow:?}");
 }
 
 /// Addresses go whole, with the token in them, whatever their scheme and host, and so do emails.

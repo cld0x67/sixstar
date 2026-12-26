@@ -1,6 +1,8 @@
 use std::cell::Cell;
 use std::fs;
 use std::io::{self, Cursor, Write};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -393,32 +395,32 @@ fn a_saved_file_has_one_name_while_another_program_holds_what_was_written() {
     assert!(scanner.take().is_some(), "nothing held the file");
 }
 
-/// A person's own folder on a server lies below one they may pass and not list. A report goes into
-/// it as any program's file does.
-#[cfg(windows)]
+/// A report in a folder that people share can be read by them, as any program's file there, and an
+/// export of saves by its person alone. Both go for the copy too that a drive without another way
+/// takes.
+#[cfg(target_os = "linux")]
 #[test]
-fn a_file_is_saved_below_a_folder_that_cannot_be_listed() {
-    let scratch = tempfile::tempdir().unwrap();
-    let outer = scratch.path().join("everybody");
-    let own = outer.join("own");
-    fs::create_dir_all(&own).unwrap();
-    let rights = |change: &[&str]| {
-        let done = std::process::Command::new("icacls")
-            .arg(&outer)
-            .args(change)
-            .output()
-            .unwrap();
-        assert!(done.status.success(), "{done:?}");
-    };
-    rights(&["/deny", "*S-1-1-0:(RD)"]);
-    let listed = fs::read_dir(&outer).is_ok();
-    let by_std = fs::write(own.join("by std.txt"), b"theirs");
-    let saved = save_file(&own.join("report.zip"), b"the report", None);
-    rights(&["/remove:d", "*S-1-1-0"]);
-    assert!(!listed, "the folder can still be listed: this shows nothing");
-    by_std.expect("another program writes there");
-    assert_eq!(saved.expect("the report"), None);
-    assert_eq!(fs::read(own.join("report.zip")).unwrap(), b"the report");
+fn a_saved_file_has_the_rights_of_any_new_one_and_an_export_is_the_persons_alone() {
+    let rights = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for &lacking in LACKING {
+        let drive = Drive::new();
+        seed(&drive.shared(), b"one");
+        let folder = dest_parent(&drive);
+        let [others, report, export] =
+            ["others.txt", "report.zip", "export.zip"].map(|name| folder.join(name));
+        write(&others, b"any program's");
+        let mut state = drive.open();
+        let store = drive.saves(&mut state);
+        during(
+            move |step, _| offered(lacking, step),
+            || {
+                assert_eq!(save_file(&report, b"the report", None).unwrap(), None);
+                store.export(Source::Shared, &export, None).unwrap();
+            },
+        );
+        assert_eq!(rights(&report), rights(&others), "without {lacking:?}");
+        assert_eq!(rights(&export), 0o600, "without {lacking:?}");
+    }
 }
 
 /// A copy to the chosen name that fails, as on a full drive, takes away what it began there, and

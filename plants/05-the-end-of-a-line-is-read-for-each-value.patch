@@ -1,0 +1,21 @@
+# red: watch report::a_long_line_is_filtered_at_once
+--- a/src/engine/watch/credentials.rs
++++ b/src/engine/watch/credentials.rs
+@@ -224,8 +224,6 @@
+ /// Where the secret ends that `line` looks like it carries; `None` where it looks like it carries
+ /// none.
+ fn credential(line: &str) -> Option<Until> {
+-    // Once for all its values: each runs to the end of the line.
+-    let line = line.trim_end();
+     if line.contains("-----BEGIN") {
+         return Some(goes_on(Until::BlockEnd, line));
+     }
+@@ -270,7 +268,7 @@
+ fn value(behind: &str) -> Option<&str> {
+     let behind = behind.trim_start_matches(|c: char| c.is_whitespace() || "\"'`])>\\".contains(c));
+     let value = behind.strip_prefix([':', '='])?;
+-    Some(value.trim_start_matches(['=', '>', ':']).trim_start())
++    Some(value.trim_start_matches(['=', '>', ':']).trim())
+ }
+
+ /// Where the last number of `line` ends that an account can have.

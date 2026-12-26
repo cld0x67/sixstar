@@ -1,0 +1,14 @@
+# red: sixstar::bin/sixstar play::tests::a_command_start_goes_back_to_the_started_version_when_the_newer_archive_is_only_downloaded
+--- a/src/play.rs
++++ b/src/play.rs
+@@ -630,9 +630,7 @@
+ fn bytes_to_download(event: &setup::Event) -> u64 {
+     match event {
+         setup::Event::Plan(planned) => planned.iter().map(|part| part.download).sum(),
+-        setup::Event::Fetching { progress, .. } if progress.step == Step::Downloading => {
+-            progress.total.saturating_sub(progress.done)
+-        }
++        setup::Event::Fetching { progress, .. } if progress.step == Step::Downloading => 0,
+         setup::Event::Fetching { .. }
+         | setup::Event::Fetched { .. }
+         | setup::Event::Preparing { .. }

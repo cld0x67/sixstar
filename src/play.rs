@@ -37,6 +37,8 @@ use sixstar::engine::audio::{Reach, Way};
 use sixstar::engine::builds;
 #[cfg(target_os = "linux")]
 use sixstar::engine::fetch::Cancel;
+#[cfg(any(target_os = "linux", windows))]
+use sixstar::engine::fetch::Step;
 #[cfg(target_os = "linux")]
 use sixstar::engine::find::join::{self, Originals};
 #[cfg(target_os = "linux")]
@@ -62,7 +64,7 @@ use sixstar::engine::sandbox::{self, Breach};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::setup::{self, Files};
 #[cfg(target_os = "linux")]
-use sixstar::engine::setup::{Event, Host, Ready};
+use sixstar::engine::setup::{Host, Ready};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::state::Settings;
 #[cfg(any(target_os = "linux", windows))]
@@ -403,12 +405,11 @@ fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Pl
         mut files,
         mut missing,
     } = chosen;
-    let older = if play && bench.is_none() && missing > 0 {
-        builds::start_files_before(&updates, card.as_ref(), &settings, state.data_folder())
-    } else {
-        None
-    };
-    let fell_back = fall_back_to_older(state.data_folder(), &mut files, &mut missing, older);
+    let fell_back = play
+        && bench.is_none()
+        && fall_back_to_older(state.data_folder(), &mut files, &mut missing, || {
+            builds::start_files_before(&updates, card.as_ref(), &settings, state.data_folder())
+        });
     if missing > 0 {
         return Err(not_set_up(missing));
     }
@@ -570,28 +571,30 @@ pub(crate) fn start(planned: &Planned) -> Result<(Game, Signals), String> {
     }
 }
 
-/// When the files of the version the person said yes to are not all here yet and the version
-/// started last is whole, the command starts that one instead; the yes is taken back once the
-/// start goes ahead.
+/// When a part of the version the person said yes to is not unpacked yet and the version started
+/// last is whole, the command starts that one instead, also where the newer one's archives lie
+/// here: they can be damaged, or find no space. The yes is taken back once the start goes ahead.
 #[cfg(any(target_os = "linux", windows))]
 fn fall_back_to_older(
     data_folder: &Path,
     files: &mut Files,
     missing: &mut u64,
-    older: Option<Result<Files, builds::StartError>>,
+    older: impl FnOnce() -> Option<Result<Files, builds::StartError>>,
 ) -> bool {
-    if *missing == 0 {
+    if setup::is_set_up(data_folder, files) {
         return false;
     }
-    let Some(Ok(older)) = older else {
+    let Some(Ok(older)) = older() else {
         return false;
     };
-    if setup::still_to_download(data_folder, &older) > 0 {
-        return false;
+    // Archives alone make the older one better only than a version that needs a download.
+    let is_better = setup::is_set_up(data_folder, &older)
+        || (*missing > 0 && setup::still_to_download(data_folder, &older) == 0);
+    if is_better {
+        *files = older;
+        *missing = 0;
     }
-    *files = older;
-    *missing = 0;
-    true
+    is_better
 }
 
 /// Forgets a yes whose version was not started; a save that fails is logged and still counts
@@ -609,16 +612,31 @@ fn ready_without_downloads(data: &DataFolder, files: &Files, host: &Host) -> Res
     let cancel = Cancel::default();
     let mut missing = 0;
     let ready = setup::prepare(data, files, host, &cancel, &mut |event| {
-        if let Event::Plan(planned) = event {
-            missing = planned.iter().map(|part| part.download).sum();
-            if missing > 0 {
-                cancel.cancel();
-            }
+        let bytes = bytes_to_download(&event);
+        if bytes > 0 {
+            missing = bytes;
+            cancel.cancel();
         }
     });
     match ready {
         Err(_) if missing > 0 => Err(not_set_up(missing)),
         ready => ready.map_err(|error| error.to_string()),
+    }
+}
+
+/// The bytes a setup that tells `event` is about to download: those of its plan, or those of an
+/// archive that lay here whole and turned out damaged.
+#[cfg(any(target_os = "linux", windows))]
+fn bytes_to_download(event: &setup::Event) -> u64 {
+    match event {
+        setup::Event::Plan(planned) => planned.iter().map(|part| part.download).sum(),
+        setup::Event::Fetching { progress, .. } if progress.step == Step::Downloading => {
+            progress.total.saturating_sub(progress.done)
+        }
+        setup::Event::Fetching { .. }
+        | setup::Event::Fetched { .. }
+        | setup::Event::Preparing { .. }
+        | setup::Event::Done { .. } => 0,
     }
 }
 
@@ -1313,16 +1331,13 @@ mod tests {
     }
 
     /// The window was closed while a newer version was checked or unpacked: its archive lies whole
-    /// in the work folder and is no version yet, and this one cannot be unpacked. The version
-    /// started last is whole, so `--play` starts it. Takes seconds on a build that tries the
-    /// network: it waits between its tries.
+    /// in the work folder and is no version yet, and this one is damaged. `--play` starts the
+    /// version started last where that one is whole, and else says what is missing: it never
+    /// downloads the archive anew.
     #[test]
     fn a_command_start_goes_back_to_the_started_version_when_the_newer_archive_is_only_downloaded()
     {
         const SIZE: usize = 4096;
-        let fixture = Fixture::new();
-        fixture.set_up("exit 0");
-        fixture.write_settings(&sandbox_off_settings(&fixture));
         let old_text = fixture::BUILT_IN;
         let mut new_list: serde_json::Value =
             serde_json::from_str(old_text).expect("the built-in list");
@@ -1348,37 +1363,44 @@ mod tests {
                 "trying": null,
             },
         });
-        let versions_path = fixture.path("home/.config/sixstar/updates.json");
-        fs::write(&versions_path, versions.to_string()).expect("write the versions");
-        let work = fixture.data().join("tools/larp/.v9.9.9.work");
-        fs::create_dir_all(&work).expect("the work folder");
-        fs::write(work.join("download"), vec![0_u8; SIZE]).expect("the whole archive");
         let source = serde_json::json!({
             "sha256": "09".repeat(32),
             "size": SIZE,
             "address": "https://example.invalid/larp.zip",
             "version": null,
         });
-        fs::write(work.join("source.json"), source.to_string()).expect("its source");
+        let older = sixstar::engine::saves::Build::official("v1.3.1");
+        for (older_is_whole, wanted) in [(true, Ok(older)), (false, Err(not_set_up(4096)))] {
+            let fixture = Fixture::new();
+            fixture.set_up("exit 0");
+            fixture.write_settings(&sandbox_off_settings(&fixture));
+            fs::write(
+                fixture.path("home/.config/sixstar/updates.json"),
+                versions.to_string(),
+            )
+            .expect("write the versions");
+            let larps = fixture.data().join("tools/larp");
+            if !older_is_whole {
+                fs::remove_dir_all(larps.join("v1.3.1")).expect("remove the older larp");
+            }
+            let work = larps.join(".v9.9.9.work");
+            fs::create_dir_all(&work).expect("the work folder");
+            fs::write(work.join("download"), vec![0_u8; SIZE]).expect("the whole archive");
+            fs::write(work.join("source.json"), source.to_string()).expect("its source");
 
-        let chosen = choose(
-            &fixture.folders(),
-            None,
-            Some(fixture.path("home")),
-            |config| Lists::open_from(config, &public, old_text).expect("the test list"),
-            try_sandbox,
-            |_| found_report(Some((3840, 2160)), true),
-            Updates::start_with_hosts,
-        )
-        .expect("the start");
-        let planned = match finish_plan(true, None, chosen) {
-            Ok(planned) => planned,
-            Err(error) => panic!("the version started last does not start: {error}"),
-        };
-        assert_eq!(
-            planned.release,
-            sixstar::engine::saves::Build::official("v1.3.1")
-        );
+            let chosen = choose(
+                &fixture.folders(),
+                None,
+                Some(fixture.path("home")),
+                |config| Lists::open_from(config, &public, old_text).expect("the test list"),
+                try_sandbox,
+                |_| found_report(Some((3840, 2160)), true),
+                Updates::start_with_hosts,
+            )
+            .expect("the start");
+            let started = finish_plan(true, None, chosen).map(|planned| planned.release);
+            assert_eq!(started, wanted, "older whole: {older_is_whole}");
+        }
     }
 
     /// The version before a yes keeps the chosen build: a newer Proton waiting for its download
