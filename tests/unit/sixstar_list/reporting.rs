@@ -827,7 +827,11 @@ fn report_lays_out_the_list_branch_for_every_host_and_pushes_nothing() {
     let out = home.path().join("out");
     let server = Server::new();
     serve(&server);
-    let draft_path = write_json(home.path(), "draft.json", &draft());
+    let draft_path = write_json(home.path(), "draft.json", &{
+        let mut value = draft();
+        value["hosts"] = json!(BUILT_IN_HOSTS);
+        value
+    });
     let local = Local::new(&server);
 
     let report = run_with(&options(&draft_path, &out), &local).expect("host steps");
@@ -835,6 +839,10 @@ fn report_lays_out_the_list_branch_for_every_host_and_pushes_nothing() {
     for host in &hosts {
         assert!(report.contains(host), "{host} is missing from:\n{report}");
     }
+    assert_eq!(
+        listed_hosts(&report),
+        hosts.iter().map(String::as_str).collect::<Vec<_>>()
+    );
     assert!(report.contains("nothing was pushed"), "{report}");
     assert!(
         report.contains("The launcher reads them at these list addresses:"),
@@ -869,6 +877,103 @@ fn report_lays_out_the_list_branch_for_every_host_and_pushes_nothing() {
 }
 
 #[test]
+fn report_puts_each_of_the_four_hosts_files_where_its_address_reads_them() {
+    let home = Scratch::new("report-four-hosts");
+    let out = home.path().join("out");
+    let server = Server::new();
+    serve(&server);
+    let draft_path = write_json(home.path(), "draft.json", &{
+        let mut value = draft();
+        value["hosts"] = json!(BUILT_IN_HOSTS);
+        value
+    });
+    let local = Local::new(&server);
+
+    let report = run_with(&options(&draft_path, &out), &local).expect("four hosts");
+    assert_eq!(listed_hosts(&report), BUILT_IN_HOSTS.to_vec());
+    for line in [
+        "GitHub: branch list of https://github.com/cld0x67/sixstar, at its root",
+        "gtahub: branch list of ssh://git@ssh.gtahub.st/cloudy/sixstar.git, at its root",
+        "Tangled: branch list of the repository did:plc:5xv2vone2lb35c4z3i5goi36, at its root",
+        "GitFlic: branch master of the project uwuclxdy/sixstar-list, at its root (branch names are ignored)",
+    ] {
+        assert!(report.contains(line), "{line} is missing from:\n{report}");
+    }
+    assert!(
+        report.contains("git push https://github.com/cld0x67/sixstar list-1:list"),
+        "{report}"
+    );
+    assert!(
+        report.contains("git push ssh://git@ssh.gtahub.st/cloudy/sixstar.git list-1:list"),
+        "{report}"
+    );
+    assert!(
+        report.contains(
+            "  For Tangled, push branch list-1 to branch list of the repository did:plc:5xv2vone2lb35c4z3i5goi36 with your own remote.\n"
+        ),
+        "{report}"
+    );
+    assert!(
+        report.contains(
+            "  For GitFlic, push branch list-1 to branch master of the project uwuclxdy/sixstar-list with your own remote.\n"
+        ),
+        "{report}"
+    );
+    assert!(!report.contains("For any other host"), "{report}");
+    let commands: Vec<&str> = report
+        .lines()
+        .filter(|line| line.starts_with("     "))
+        .collect();
+    assert!(!commands.is_empty(), "{report}");
+    for host in BUILT_IN_HOSTS {
+        assert!(
+            !commands.iter().any(|line| line.contains(host)),
+            "{host} in a command: {commands:?}"
+        );
+    }
+}
+
+/// A host outside the four built in is told how to push the list to it, and a step names only the
+/// hosts the list itself names.
+#[test]
+fn step_three_covers_a_host_outside_the_four_and_names_only_the_hosts_listed() {
+    let home = Scratch::new("report-other-host");
+    let out = home.path().join("out");
+    let server = Server::new();
+    serve(&server);
+    let draft_path = write_json(home.path(), "draft.json", &{
+        let mut value = draft();
+        value["hosts"] = json!([MIRROR_HOST, TANGLED_HOST]);
+        value
+    });
+    let local = Local::new(&server);
+
+    let report = run_with(&options(&draft_path, &out), &local).expect("other hosts");
+    let heading = "  3. Push the branch to each host the list names:\n";
+    let at = report.find(heading).expect("the push step");
+    let step = &report[at..];
+    assert!(
+        step.contains(
+            "  For any other host, push branch list-1 to the branch its base reads, with your own remote.\n"
+        ),
+        "{report}"
+    );
+    assert!(
+        step.contains(
+            "  For Tangled, push branch list-1 to branch list of the repository did:plc:5xv2vone2lb35c4z3i5goi36 with your own remote.\n"
+        ),
+        "{report}"
+    );
+    assert!(!step.contains("GitFlic"), "{report}");
+    assert!(!step.contains("git push https://github.com"), "{report}");
+    assert!(
+        !step.contains("git push ssh://git@ssh.gtahub.st"),
+        "{report}"
+    );
+    assert!(!out.join("sixstar.json.minisig").exists());
+}
+
+#[test]
 fn the_report_names_every_host_and_lists_its_change_without_putting_a_host_in_a_command() {
     let home = Scratch::new("report-two-hosts");
     let out = home.path().join("out");
@@ -888,7 +993,8 @@ fn the_report_names_every_host_and_lists_its_change_without_putting_a_host_in_a_
     let changes = changes_of(&report);
     assert!(
         changes.contains(&format!(
-            "hosts: [{GITHUB_HOST}] -> [{GITHUB_HOST}, {MIRROR_HOST}]"
+            "hosts: [{}] -> [{GITHUB_HOST}, {MIRROR_HOST}]",
+            BUILT_IN_HOSTS.join(", ")
         )),
         "{changes:?}"
     );
@@ -919,11 +1025,8 @@ fn the_report_names_every_host_and_lists_its_change_without_putting_a_host_in_a_
 }
 
 #[test]
-fn a_draft_without_hosts_takes_the_list_befores_hosts_or_the_approved_default() {
-    assert_eq!(
-        crate::report::DEFAULT_HOST,
-        "https://raw.githubusercontent.com/cld0x67/sixstar/list/"
-    );
+fn a_draft_without_hosts_takes_the_list_befores_hosts_or_the_four_built_in_hosts() {
+    assert_eq!(crate::report::DEFAULT_HOSTS, BUILT_IN_HOSTS);
 
     let home = Scratch::new("report-before-host");
     let out = home.path().join("out");
@@ -951,10 +1054,7 @@ fn a_draft_without_hosts_takes_the_list_befores_hosts_or_the_approved_default() 
     let draft_path = write_json(home.path(), "draft.json", &draft_value);
     let report = run_with(&options(&draft_path, &out), &Local::new(&server))
         .expect("a hostless draft with no list naming a host");
-    assert_eq!(
-        listed_hosts(&report),
-        ["https://raw.githubusercontent.com/cld0x67/sixstar/list/"]
-    );
+    assert_eq!(listed_hosts(&report), BUILT_IN_HOSTS.to_vec());
 }
 
 /// The hosts the report says the launcher reads the list at, in order.

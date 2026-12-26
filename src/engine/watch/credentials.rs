@@ -224,6 +224,8 @@ fn end_of_brackets(open: usize, text: &str) -> Until {
 /// Where the secret ends that `line` looks like it carries; `None` where it looks like it carries
 /// none.
 fn credential(line: &str) -> Option<Until> {
+    // Once for all its values: each runs to the end of the line.
+    let line = line.trim_end();
     if line.contains("-----BEGIN") {
         return Some(goes_on(Until::BlockEnd, line));
     }
@@ -263,11 +265,12 @@ fn credential(line: &str) -> Option<Until> {
     found.map(|value| value.map_or(Until::Here, end_of))
 }
 
-/// The value behind a key, when a `:` or `=` follows the key and what quotes it.
+/// The value behind a key, when a `:` or `=` follows the key and what quotes it. `behind` ends
+/// without white space.
 fn value(behind: &str) -> Option<&str> {
     let behind = behind.trim_start_matches(|c: char| c.is_whitespace() || "\"'`])>\\".contains(c));
     let value = behind.strip_prefix([':', '='])?;
-    Some(value.trim_start_matches(['=', '>', ':']).trim())
+    Some(value.trim_start_matches(['=', '>', ':']).trim_start())
 }
 
 /// Where the last number of `line` ends that an account can have.

@@ -77,11 +77,8 @@ fn the_tracked_tree_has_no_old_github_address() {
 }
 
 #[test]
-fn the_hosts_are_the_approved_github_list_host_and_the_app_id_stays() {
-    assert_eq!(
-        host_bases(),
-        ["https://raw.githubusercontent.com/cld0x67/sixstar/list/"]
-    );
+fn the_hosts_are_the_four_built_in_list_hosts_and_the_app_id_stays() {
+    assert_eq!(host_bases(), super::BUILT_IN_HOSTS.map(str::to_owned));
     for (path, line) in [
         (
             "src/ui.rs",

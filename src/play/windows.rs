@@ -12,13 +12,13 @@ use sixstar::engine::find::join::{self, Originals};
 use sixstar::engine::hardware::{self, Computer, Needs, Report, Sandbox};
 use sixstar::engine::launch::{self, Holder, Inputs, Start};
 use sixstar::engine::list::{CardMaker, Lists};
-use sixstar::engine::setup::{self, Event, Files, Ready};
+use sixstar::engine::setup::{self, Files, Ready};
 use sixstar::engine::state::{DataFolder, Folders, RunLog, Settings, StartError, State, history};
 use sixstar::engine::update::{Event as UpdateEvent, Updates};
 
 use super::{
-    ending, exit_code, fall_back_to_older, not_set_up, preset, say, take_back_for_start,
-    watch_to_end,
+    bytes_to_download, ending, exit_code, fall_back_to_older, not_set_up, preset, say,
+    take_back_for_start, watch_to_end,
 };
 
 const CHOOSE: &str = "choose the game's folder and exe in SixStar's window first";
@@ -205,17 +205,15 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
         mut files,
         mut missing,
     } = chosen;
-    let older = if play && missing > 0 {
-        builds::start_files_before(
-            &updates,
-            report.card.as_ref(),
-            &settings,
-            state.data_folder(),
-        )
-    } else {
-        None
-    };
-    let fell_back = fall_back_to_older(state.data_folder(), &mut files, &mut missing, older);
+    let fell_back = play
+        && fall_back_to_older(state.data_folder(), &mut files, &mut missing, || {
+            builds::start_files_before(
+                &updates,
+                report.card.as_ref(),
+                &settings,
+                state.data_folder(),
+            )
+        });
     if missing > 0 {
         return Err(not_set_up(missing));
     }
@@ -270,11 +268,10 @@ fn ready_without_downloads(data: &DataFolder, files: &Files) -> Result<Ready, St
     let cancel = Cancel::default();
     let mut missing = 0;
     let ready = setup::prepare(data, files, &cancel, &mut |event| {
-        if let Event::Plan(planned) = event {
-            missing = planned.iter().map(|part| part.download).sum();
-            if missing > 0 {
-                cancel.cancel();
-            }
+        let bytes = bytes_to_download(&event);
+        if bytes > 0 {
+            missing = bytes;
+            cancel.cancel();
         }
     });
     match ready {

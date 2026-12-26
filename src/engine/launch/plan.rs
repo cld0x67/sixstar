@@ -33,10 +33,10 @@ const ROUTE: &str = "sixstar-route.txt";
 /// larp presses the gamepad's buttons as the file it names says. No setting of the table can name
 /// it: only [`Start::follow`] sets it.
 const INPUT_SCRIPT: &str = "LARP_INPUT_SCRIPT";
-/// The builds that read a pad's own raw HID node, by their id in the signed list. larp's official
-/// release does not beside `SDL3.dll`, which every install has. Neither it nor the larp of a
-/// person's repository is a build of the list, so no id here can name one.
-const READS_RAW_NODES: [&str; 2] = ["vodka", "vodka-rdna"];
+/// The builds that read a pad's own raw HID node, by their whole id in the signed list. larp's
+/// official release does not beside `SDL3.dll`, which every install has. Neither it nor the larp
+/// of a person's repository is a build of the list, so no id here can name one.
+const READS_RAW_NODES: [&str; 3] = ["vodka", "vodka-rdna", "vodka-continued"];
 /// What the release's `bin/` holds besides `larp.exe`.
 const SHADER_REPLACE: &str = "shader-replace";
 const FSR: &str = "fsr";

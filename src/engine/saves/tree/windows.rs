@@ -229,7 +229,10 @@ impl Folder {
         options.custom_flags(OPEN_REPARSE_POINT);
         match access {
             Access::Read => options.read(true).share_mode(SHARE_READ),
-            Access::New => options.write(true).create_new(true).share_mode(SHARE_READ),
+            // A new file gets its rights from its folder either way.
+            Access::New | Access::NewShared => {
+                options.write(true).create_new(true).share_mode(SHARE_READ)
+            }
             Access::Lock | Access::Probe => options
                 .read(true)
                 .write(matches!(access, Access::Lock))
@@ -238,7 +241,7 @@ impl Folder {
         };
         let path = self.path.join(name);
         match access {
-            Access::Read | Access::New => options.open(path),
+            Access::Read | Access::New | Access::NewShared => options.open(path),
             Access::Lock | Access::Probe => while_in_use(&path, || options.open(&path)),
         }
     }
@@ -267,15 +270,17 @@ impl Folder {
         }
     }
 
-    /// Gives the file `name` the free name `to` in this folder, in one step that refuses a name
-    /// another program took: by a second name, which stays beside the first one. `false` says that
-    /// the drive has none, as FAT and exFAT have not; std's own rename always replaces.
+    /// Gives the file `name` the free name `to` in this folder, in one move that refuses a name
+    /// another program took, as std's own rename does not. `false` says that Windows moved nothing,
+    /// as while a virus scanner holds the file for longer than [`PATIENCE`].
     pub(super) fn publish(&self, name: &OsStr, to: &OsStr) -> io::Result<bool> {
         #[cfg(test)]
-        if at(Step::LinkNew, Path::new(to)).is_err() {
+        if at(Step::RenameNew, Path::new(to)).is_err() {
             return Ok(false);
         }
-        match fs::hard_link(self.path.join(name), self.path.join(to)) {
+        let source = self.path.join(name);
+        let target = self.path.join(to);
+        match while_in_use(&source, || crate::windows::move_new(&source, &target)) {
             Ok(()) => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
             // Whatever else is wrong stops the copy as well.

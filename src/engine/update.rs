@@ -14,6 +14,7 @@ mod launcher;
 mod replace;
 mod versions;
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -35,12 +36,20 @@ pub use versions::{Before, NotSaved, Offer, Part, Use};
 use ask::{Cancelled, Network, Pair};
 use versions::Versions;
 
-/// Where the list lies when neither the list in use nor an earlier one named a host. Each host
-/// holds `sixstar.json` with its signature, and every list that handed over to a new key under
-/// the name [`ask::handover_file`] gives it.
-const DEFAULT_HOSTS: [&str; 1] = ["https://raw.githubusercontent.com/cld0x67/sixstar/list/"];
+/// Where the list lies when neither the list in use nor an earlier one named a host: GitHub,
+/// gtahub, Tangled and GitFlic, in that order. The file's name follows each base, and every list
+/// that handed over to a new key under the name [`ask::handover_file`] gives it.
+const DEFAULT_HOSTS: [&str; 4] = [
+    "https://raw.githubusercontent.com/cld0x67/sixstar/list/",
+    "https://git.gtahub.st/cloudy/sixstar/raw/branch/list/",
+    "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=",
+    "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=",
+];
 /// More key changes than this between two checks are not followed.
 const MOST_HANDOVERS: usize = 8;
+/// A check that took no newer list stops once this many hosts gave a valid list: the list in
+/// use, an older one or another with the same serial. Every host asked sees the person's address.
+const ENOUGH_ANSWERS: usize = 2;
 
 /// How patient the asking is.
 #[derive(Debug, Clone)]
@@ -153,14 +162,22 @@ struct State {
 }
 
 impl State {
-    /// The hosts a check asks, in order: the person's before the list's own.
+    /// The hosts a check asks, in order: the person's before the list's own, each address once.
     fn ask_hosts(&self) -> Vec<String> {
-        let mut hosts = self.personal_hosts.clone();
-        let official = self.lists.hosts();
-        if official.is_empty() {
-            hosts.extend(DEFAULT_HOSTS.map(str::to_owned));
+        let signed = self.lists.hosts();
+        let fallback;
+        let official: &[String] = if signed.is_empty() {
+            fallback = DEFAULT_HOSTS.map(str::to_owned);
+            &fallback
         } else {
-            hosts.extend(official.iter().cloned());
+            signed
+        };
+        let mut seen = HashSet::new();
+        let mut hosts = Vec::new();
+        for host in self.personal_hosts.iter().chain(official) {
+            if seen.insert(host_key(host.as_str())) {
+                hosts.push(host.clone());
+            }
         }
         hosts
     }
@@ -359,7 +376,7 @@ impl Updates {
         self.order(Order::Look);
     }
 
-    /// The list hosts the person added, in the order tried; a value that is not an https base is
+    /// The list hosts the person added, in the order tried; a value that is not a list address is
     /// skipped. The next check asks them before the list's own hosts.
     pub fn set_hosts(&self, hosts: Vec<String>) {
         self.shared.lock().personal_hosts = valid_hosts(hosts);
@@ -588,12 +605,20 @@ impl Shared {
             }
         };
         let mut answers = Vec::new();
+        let mut counted = 0;
         for host in hosts {
             let answer = self.ask_host(&network, host, cancel)?;
-            let enough = matches!(answer, Answer::Took(Ok(Accepted::New)));
+            let took_new = matches!(answer, Answer::Took(Ok(Accepted::New)));
+            let valid = answer.counts();
             answers.push((host.clone(), answer));
-            if enough {
+            if took_new {
                 break;
+            }
+            if valid {
+                counted += 1;
+                if counted == ENOUGH_ANSWERS {
+                    break;
+                }
             }
         }
         Ok(answers)
@@ -733,11 +758,39 @@ fn valid_hosts(hosts: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
+/// The key an update host is asked once under: its host name in lower case, since a server treats
+/// the name in another letter case alike, and the rest as written. `https_host_base` takes a query
+/// shape only with its fixed lower-case host and a folder base only ending in `/`, so the host
+/// name is the only part whose case can tell two spellings of one address apart.
+fn host_key(host: &str) -> String {
+    let Some((scheme, rest)) = host.split_once("://") else {
+        return host.to_owned();
+    };
+    let Some((authority, path)) = rest.split_once('/') else {
+        return format!("{scheme}://{}", rest.to_ascii_lowercase());
+    };
+    let authority = authority.to_ascii_lowercase();
+    format!("{scheme}://{authority}/{path}")
+}
+
 /// What one host gave.
 #[derive(Debug)]
 enum Answer {
     Took(Result<Accepted, Refused>),
     Unanswered(String),
+}
+
+impl Answer {
+    /// Whether the host showed a signed list the launcher reads: the list in use, an older one or
+    /// another with the same serial. A host that sent no answer, a bad signature, an unreadable or
+    /// a newer-format list does not count.
+    fn counts(&self) -> bool {
+        matches!(self, Self::Took(Ok(Accepted::Unchanged)))
+            || matches!(
+                self,
+                Self::Took(Err(Refused::Older { .. } | Refused::SameSerial { .. }))
+            )
+    }
 }
 
 #[cfg(test)]

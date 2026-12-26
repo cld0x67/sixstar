@@ -1,6 +1,10 @@
 use std::cell::Cell;
 use std::fs;
 use std::io::{self, Cursor, Write};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -136,8 +140,8 @@ fn export_stops_at_every_step_and_the_next_opening_removes_its_temporary() {
     }
 }
 
-/// What a file system has to give a file a name nobody took: Linux' rename that refuses a taken
-/// one, a second name, or neither.
+/// What a file system has to give a file a name nobody took: a rename that refuses a taken one, on
+/// Linux a second name, or neither.
 const LACKING: &[&[Step]] = &[
     #[cfg(target_os = "linux")]
     &[],
@@ -148,7 +152,7 @@ const LACKING: &[&[Step]] = &[
     #[cfg(windows)]
     &[],
     #[cfg(windows)]
-    &[Step::LinkNew],
+    &[Step::RenameNew],
 ];
 
 /// Answers `step` as a file system that lacks `lacking`.
@@ -316,6 +320,106 @@ fn a_saved_file_replaces_the_one_agreed_to_and_no_other() {
         assert_eq!(fs::read(&dest).unwrap(), kept, "{at}");
         assert_eq!(other, if is_saved { None } else { seen(&dest) }, "{at}");
         assert_eq!(temporaries(&folder), Vec::<PathBuf>::new(), "{at}");
+    }
+}
+
+/// On a file system without a rename that refuses a taken name, a saved file whose first name could
+/// not be taken away is still one that can be saved over: the next look takes that name away. The
+/// name somebody else gave a file stays, and so does another file that is still being written.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_saved_file_loses_the_name_it_was_written_under_and_no_other() {
+    let scratch = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(scratch.path()).unwrap();
+    let [dest, theirs, copy, unfinished] = [
+        "report.zip",
+        "theirs.zip",
+        "their copy.zip",
+        ".sixstar-export-1-1-0.tmp",
+    ]
+    .map(|name| folder.join(name));
+    write(&unfinished, b"another report");
+    let first = during(
+        |step, _| offered(&[Step::RenameNew, Step::Unlink], step),
+        || save_file(&dest, b"the report", None),
+    );
+    assert_eq!(first.unwrap(), None);
+    assert_eq!(temporaries(&folder).len(), 2, "the first name went");
+
+    let asked = save_file(&dest, b"the next report", None).unwrap();
+    assert_eq!(temporaries(&folder), [unfinished]);
+    assert_eq!(fs::read(&dest).unwrap(), b"the report");
+    let next = save_file(&dest, b"the next report", asked.as_ref()).unwrap();
+    assert_eq!(next, None);
+    assert_eq!(fs::read(&dest).unwrap(), b"the next report");
+
+    write(&theirs, b"theirs");
+    fs::hard_link(&theirs, &copy).unwrap();
+    let refused = save_file(&theirs, b"the report", None).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+    assert_eq!(fs::read(&copy).unwrap(), b"theirs");
+    // The picked name itself stays, even one of the kind SixStar writes under.
+    let picked = folder.join(".sixstar-export-2-2-0.tmp");
+    fs::rename(&copy, &picked).unwrap();
+    save_file(&picked, b"the report", None).unwrap_err();
+    assert_eq!(fs::read(&picked).unwrap(), b"theirs");
+}
+
+/// A virus scanner that holds the new file for longer than the save waits leaves the saved one a
+/// single name, so that it can be saved over. Takes a second: the save waits that long for it.
+#[cfg(windows)]
+#[test]
+fn a_saved_file_has_one_name_while_another_program_holds_what_was_written() {
+    let scratch = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(scratch.path()).unwrap();
+    let dest = folder.join("report.zip");
+    let scanner = Rc::new(Cell::new(None));
+    let (opens, written) = (Rc::clone(&scanner), folder);
+    let first = during(
+        move |step, _| {
+            if step == Step::BeforeRename {
+                let [path] = <[PathBuf; 1]>::try_from(temporaries(&written)).expect("its file");
+                // It lets others read, and neither write, move nor delete.
+                let file = fs::File::options().read(true).share_mode(1).open(path)?;
+                opens.set(Some(file));
+            }
+            Ok(())
+        },
+        || save_file(&dest, b"the report", None),
+    );
+    assert_eq!(first.unwrap(), None);
+    let next = save_file(&dest, b"the next report", seen(&dest).as_ref()).unwrap();
+    assert_eq!(next, None);
+    assert_eq!(fs::read(&dest).unwrap(), b"the next report");
+    assert!(scanner.take().is_some(), "nothing held the file");
+}
+
+/// A report in a folder that people share can be read by them, as any program's file there, and an
+/// export of saves by its person alone. Both go for the copy too that a drive without another way
+/// takes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_saved_file_has_the_rights_of_any_new_one_and_an_export_is_the_persons_alone() {
+    let rights = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for &lacking in LACKING {
+        let drive = Drive::new();
+        seed(&drive.shared(), b"one");
+        let folder = dest_parent(&drive);
+        let [others, report, export] =
+            ["others.txt", "report.zip", "export.zip"].map(|name| folder.join(name));
+        write(&others, b"any program's");
+        let mut state = drive.open();
+        let store = drive.saves(&mut state);
+        during(
+            move |step, _| offered(lacking, step),
+            || {
+                assert_eq!(save_file(&report, b"the report", None).unwrap(), None);
+                store.export(Source::Shared, &export, None).unwrap();
+            },
+        );
+        assert_eq!(rights(&report), rights(&others), "without {lacking:?}");
+        assert_eq!(rights(&export), 0o600, "without {lacking:?}");
     }
 }
 

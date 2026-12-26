@@ -627,6 +627,22 @@ struct Download {
     have: u64,
 }
 
+/// The part a setup tells of and the bytes of it that are here, more than it has once all are.
+#[cfg(any(target_os = "linux", windows))]
+fn bytes_here(event: &setup::Event) -> Option<(setup::Part, u64)> {
+    match event {
+        setup::Event::Fetching { part, progress } => match progress.step {
+            fetch::Step::Downloading | fetch::Step::Waiting => Some((*part, progress.done)),
+            // Every byte is in: only the check and the unpacking are left.
+            fetch::Step::Checking | fetch::Step::Unpacking => Some((*part, u64::MAX)),
+        },
+        setup::Event::Done { part } => Some((*part, u64::MAX)),
+        setup::Event::Plan(_) | setup::Event::Fetched { .. } | setup::Event::Preparing { .. } => {
+            None
+        }
+    }
+}
+
 /// A download's progress as a step of the window shows it.
 #[cfg(any(target_os = "linux", windows))]
 fn progress_shown(progress: fetch::Progress) -> Progress {
@@ -1254,10 +1270,11 @@ struct Gotten {
     total: u64,
     /// Every part of the plan and the bytes it downloads when none of it is here yet.
     sizes: Vec<(setup::Part, u64)>,
-    /// Every part of the plan and the bytes it still has to download.
-    planned: Vec<(setup::Part, u64)>,
+    /// The parts of the plan that were here before, unpacked.
+    here: Vec<setup::Part>,
+    /// The bytes of each other part that are here, those of an earlier try included.
     received: Vec<(setup::Part, u64)>,
-    /// When the first byte came in, and the bytes that were there then, as from an earlier try.
+    /// When the first new byte came in, and the bytes of all parts that were here then.
     since: Option<(Instant, u64)>,
     /// How much of its own work each part has done, in thousandths.
     done: Vec<(setup::Part, u64)>,
@@ -1286,40 +1303,39 @@ impl Gotten {
         use setup::Event;
         match event {
             Event::Plan(plan) => {
-                self.total = plan
+                let still_to_come = || plan.iter().filter(|planned| !planned.is_here);
+                self.here = plan
                     .iter()
-                    .filter(|planned| !part_is_here(planned.part, planned.download))
-                    .map(|planned| planned.size)
-                    .sum();
+                    .filter(|planned| planned.is_here)
+                    .map(|planned| planned.part)
+                    .collect();
+                self.total = still_to_come().map(|planned| planned.size).sum();
                 self.sizes = plan
                     .iter()
                     .map(|planned| (planned.part, planned.size))
                     .collect();
-                self.planned = plan
-                    .iter()
-                    .map(|planned| (planned.part, planned.download))
-                    .collect();
-                // The bytes that are here already are the share the bar starts at.
-                self.done = plan
-                    .iter()
-                    .filter_map(|planned| {
+                // The bytes that are here already are the share the bar starts at, and take none of
+                // the time left.
+                self.received = still_to_come()
+                    .map(|planned| {
                         let have = planned.size.saturating_sub(planned.download);
-                        (have > 0).then(|| {
-                            (
-                                planned.part,
-                                part_done(fetch::Progress {
-                                    step: fetch::Step::Downloading,
-                                    done: have,
-                                    total: planned.size,
-                                }),
-                            )
-                        })
+                        (planned.part, have)
+                    })
+                    .collect();
+                self.done = still_to_come()
+                    .map(|planned| {
+                        let have = fetch::Progress {
+                            step: fetch::Step::Downloading,
+                            done: planned.size.saturating_sub(planned.download),
+                            total: planned.size,
+                        };
+                        (planned.part, part_done(have))
                     })
                     .collect();
                 self.steps = plan
                     .into_iter()
                     .map(|planned| {
-                        let progress = if part_is_here(planned.part, planned.download) {
+                        let progress = if planned.is_here {
                             Progress::Done
                         } else {
                             Progress::Waiting
@@ -1340,10 +1356,14 @@ impl Gotten {
                     fetch::Step::Downloading | fetch::Step::Waiting => progress.done,
                     fetch::Step::Checking | fetch::Step::Unpacking => end,
                 };
-                let received = received.min(end);
-                put(&mut self.received, part, received);
-                if received > 0 && self.since.is_none() {
-                    self.since = Some((Instant::now(), received));
+                let before = self.received_in_all();
+                put(&mut self.received, part, received.min(end));
+                let now = self.received_in_all();
+                if now < before {
+                    // A download that starts over brings its bytes anew, and the rate with them.
+                    self.since = None;
+                } else if now > before && self.since.is_none() {
+                    self.since = Some((Instant::now(), now));
                 }
                 put(&mut self.done, part, part_done(progress));
                 self.set(part, shown);
@@ -1382,7 +1402,7 @@ impl Gotten {
                 .find_map(|(other, done)| (*other == part).then_some(*done))
                 .unwrap_or(0);
             over &= from_events >= PART_DONE;
-            let part_done = if part_is_here(part, self.planned_of(part)) {
+            let part_done = if self.here.contains(&part) {
                 PART_DONE
             } else {
                 from_events
@@ -1403,17 +1423,15 @@ impl Gotten {
         })
     }
 
-    fn planned_of(&self, part: setup::Part) -> u64 {
-        self.planned
-            .iter()
-            .find_map(|(planned, bytes)| (*planned == part).then_some(*bytes))
-            .unwrap_or(0)
+    /// The bytes that are here of every part still to come.
+    fn received_in_all(&self) -> u64 {
+        self.received.iter().map(|(_, bytes)| bytes).sum()
     }
 
     /// The bytes of `part`'s download that its progress counts up to: its size, or nothing for a
     /// part that was here before.
     fn end_of(&self, part: setup::Part) -> u64 {
-        if part_is_here(part, self.planned_of(part)) {
+        if self.here.contains(&part) {
             return 0;
         }
         self.sizes
@@ -1431,7 +1449,7 @@ impl Gotten {
     /// What the window shows of it: the share of the whole work, and the time until the game shows,
     /// the downloads' own minutes in it once the rate says them.
     fn shown(&self) -> Getting {
-        let received: u64 = self.received.iter().map(|(_, bytes)| bytes).sum();
+        let received = self.received_in_all();
         let left = if self.sizes.is_empty() {
             None
         } else if self.total.saturating_sub(received) == 0 {
@@ -1482,13 +1500,6 @@ fn part_done(progress: fetch::Progress) -> u64 {
             DOWNLOADED + CHECKED + of(PART_DONE - DOWNLOADED - CHECKED).saturating_sub(1)
         }
     }
-}
-
-/// Whether a part with `download` bytes still to come is here from an earlier start, such as one
-/// that was cancelled later on.
-#[cfg(any(target_os = "linux", windows))]
-fn part_is_here(part: setup::Part, download: u64) -> bool {
-    download == 0 && !part_is_made(part)
 }
 
 /// Whether the part is made on this computer instead of downloaded.
@@ -2803,50 +2814,29 @@ impl Worker {
         }
     }
 
-    /// What a setup tells about a part of the first Play: the bytes it holds so far, and that it
-    /// is all there once it is done.
+    /// Counts `bytes` of a part of the first Play as here, or all of it where they are more.
     #[cfg(any(target_os = "linux", windows))]
-    fn count(&mut self, event: &setup::Event) {
-        let (part, bytes) = match event {
-            setup::Event::Fetching { part, progress } => match progress.step {
-                fetch::Step::Downloading | fetch::Step::Waiting => (*part, progress.done),
-                // Every byte is in: only the check and the unpacking are left.
-                fetch::Step::Checking | fetch::Step::Unpacking => (*part, u64::MAX),
-            },
-            setup::Event::Done { part } => (*part, u64::MAX),
-            setup::Event::Plan(_)
-            | setup::Event::Fetched { .. }
-            | setup::Event::Preparing { .. } => return,
-        };
+    fn count(&mut self, part: setup::Part, bytes: u64) {
         let downloads = self.downloads.iter_mut().flatten();
         for download in downloads.filter(|download| download.part == part) {
             download.have = bytes.min(download.size);
         }
     }
 
-    /// Whether what `job` tells about a part is about the part the stars count. The job fills the
+    /// Whether what `job` tells about `part` is about the part the stars count. The job fills the
     /// data folder it began in and runs the Proton it began with: its parts are another folder's
     /// once the person changed the data folder, and its Proton is another one's once they picked
     /// another.
     #[cfg(target_os = "linux")]
-    fn counts(&self, job: &Underway, event: &setup::Event) -> bool {
-        let about_proton = matches!(
-            event,
-            setup::Event::Fetching {
-                part: setup::Part::Proton,
-                ..
-            } | setup::Event::Done {
-                part: setup::Part::Proton
-            }
-        );
+    fn counts(&self, job: &Underway, part: setup::Part) -> bool {
         self.data_folder().as_deref() == Some(job.data.path())
-            && (!about_proton || same_build(&job.proton, &self.more.proton))
+            && (part != setup::Part::Proton || same_build(&job.proton, &self.more.proton))
     }
 
     /// Whether what `job` tells about a part is about the part the stars count: its parts are
     /// another folder's once the person changed the data folder.
     #[cfg(windows)]
-    fn counts(&self, job: &Underway, _event: &setup::Event) -> bool {
+    fn counts(&self, job: &Underway, _part: setup::Part) -> bool {
         self.data_folder().as_deref() == Some(job.data.path())
     }
 
@@ -3394,10 +3384,14 @@ impl Worker {
             return;
         };
         let job_is_game = job.kind.is_game();
-        if let Told::Setup(event) = &told
-            && self.counts(job, event)
-        {
-            self.count(event);
+        let mut here: Vec<(setup::Part, u64)> = match &told {
+            Told::Setup(event) => bytes_here(event).into_iter().collect(),
+            Told::OnDisk(parts) => parts.clone(),
+            _ => Vec::new(),
+        };
+        here.retain(|(part, _)| self.counts(job, *part));
+        for (part, bytes) in here {
+            self.count(part, bytes);
         }
         if matches!(
             told,
@@ -3442,7 +3436,7 @@ impl Worker {
                 self.screen.left_out = None;
             }
             // Its sentence follows.
-            Told::Unready => {}
+            Told::Unready | Told::OnDisk(_) => {}
             #[cfg(target_os = "linux")]
             Told::Reach(Reach { way, reached }) => {
                 let lost = match way {
@@ -5804,6 +5798,7 @@ mod tests {
         gotten.take(setup::Event::Plan(vec![setup::Planned {
             part: setup::Part::Larp,
             version: "v1.3.1".to_owned(),
+            is_here: false,
             download: 1_000_000,
             size: 1_000_000,
         }]));
@@ -5830,9 +5825,10 @@ mod tests {
         const LARP: setup::Part = setup::Part::Larp;
         const SDL: setup::Part = setup::Part::ControllerSupport;
         const COMPILER: setup::Part = setup::Part::ShaderCompiler;
-        let planned = |part, download| setup::Planned {
+        let planned = |part, download: u64| setup::Planned {
             part,
             version: String::new(),
+            is_here: download == 0,
             download,
             size: download,
         };

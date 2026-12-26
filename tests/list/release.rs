@@ -19,7 +19,13 @@ fn program_carries_a_list_and_trusts_no_key_of_a_test() {
     assert_eq!(current.proton.version, "GE-Proton11-19");
     assert_eq!(
         current.hosts,
-        vec!["https://raw.githubusercontent.com/cld0x67/sixstar/list/".to_owned()]
+        vec![
+            "https://raw.githubusercontent.com/cld0x67/sixstar/list/".to_owned(),
+            "https://git.gtahub.st/cloudy/sixstar/raw/branch/list/".to_owned(),
+            "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path="
+                .to_owned(),
+            "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=".to_owned()
+        ]
     );
     for larp in &current.larp {
         assert_eq!(

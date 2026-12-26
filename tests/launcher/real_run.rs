@@ -16,7 +16,7 @@ use sixstar::engine::setup::{
     Event as SetupEvent, Files, Host, Part, Planned, Ready, Reset as SetupReset, SetupError,
 };
 use sixstar::engine::state::DataFolder;
-use sixstar::ui::{Event, Page, Phase, Progress, Readiness, Section, Stage, StorageClear};
+use sixstar::ui::{Event, Page, Phase, Progress, Readiness, Screen, Section, Stage, StorageClear};
 
 use crate::harness::leave_download;
 use crate::play::{keep, parts, picked, ready, running, say};
@@ -66,27 +66,26 @@ fn kept_package() -> Package {
 /// the bytes its unfinished download holds.
 fn plan_on_disk(data: &DataFolder, report: &mut dyn FnMut(SetupEvent)) {
     let kept = fetch::have(data.path(), &kept_package());
-    let larp = if data.path().join(LARP_DONE).exists() {
-        0
-    } else {
-        LARP_SIZE
-    };
+    let has_larp = data.path().join(LARP_DONE).exists();
     report(SetupEvent::Plan(vec![
         Planned {
             part: Part::Larp,
             version: "v1.3.1".to_owned(),
-            download: larp,
+            is_here: has_larp,
+            download: if has_larp { 0 } else { LARP_SIZE },
             size: LARP_SIZE,
         },
         Planned {
             part: Part::Proton,
             version: "1.0".to_owned(),
+            is_here: fetch::is_complete(data.path(), &kept_package()),
             download: PROTON_SIZE - kept,
             size: PROTON_SIZE,
         },
         Planned {
             part: Part::WindowsFolder,
             version: String::new(),
+            is_here: false,
             download: 0,
             size: 0,
         },
@@ -97,7 +96,7 @@ fn plan_on_disk(data: &DataFolder, report: &mut dyn FnMut(SetupEvent)) {
 /// download, and every later Play keeps it and goes on once `go` exists.
 fn keeps_download(
     data: &DataFolder,
-    _files: &Files,
+    files: &Files,
     host: &Host,
     cancel: &Cancel,
     report: &mut dyn FnMut(SetupEvent),
@@ -112,6 +111,7 @@ fn keeps_download(
         ));
         report(SetupEvent::Done { part: Part::Larp });
         fs::write(data.path().join(LARP_DONE), b"").expect("note larp is here");
+        leave_download(data, &files.larp, LARP_SIZE);
         leave_download(data, &kept_package(), KEPT_SIZE);
         report(fetching(
             Part::Proton,
@@ -171,6 +171,47 @@ fn winecfg_planning_from_disk(
     Err(SetupError::Cancelled)
 }
 
+/// A Play after a Cancel while Proton was unpacked: its whole archive lies on the disk, and nothing
+/// of it is unpacked.
+fn finds_a_whole_archive(
+    data: &DataFolder,
+    _files: &Files,
+    _host: &Host,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(SetupEvent),
+) -> Result<Ready, SetupError> {
+    leave_download(data, &kept_package(), PROTON_SIZE);
+    plan_on_disk(data, report);
+    while !cancel.is_cancelled() {
+        thread::sleep(Duration::from_millis(10));
+    }
+    Err(SetupError::Cancelled)
+}
+
+/// Its bytes are here, and the work on it is not done.
+#[test]
+fn a_part_whose_archive_waits_to_be_unpacked_is_not_shown_as_done() {
+    let home = Home::new("real-run-whole-archive");
+    keep(&home, &picked(&home));
+    let setup = Parts {
+        prepare: finds_a_whole_archive,
+        ..parts()
+    };
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    ready(&mut run);
+    run.handle(Event::Play);
+    let planned = run.until(
+        "the plan",
+        |screen| matches!(&screen.stage, Stage::Getting(getting) if getting.steps.len() == 3),
+    );
+    let Stage::Getting(getting) = &planned.stage else {
+        unreachable!("waited for it")
+    };
+    let proton = getting.steps[1].progress;
+    cancel_and_stop(&mut run, "stopped");
+    assert_eq!(proton, Progress::Waiting, "Proton is not unpacked");
+}
+
 /// Plays until Proton's download stands at half, and gives the share it stood at.
 fn play_until_half(run: &mut Run) -> u16 {
     run.handle(Event::Play);
@@ -192,9 +233,9 @@ fn play_until_half(run: &mut Run) -> u16 {
 }
 
 /// Cancels the job under way and waits until its cancelled state shows.
-fn cancel_and_stop(run: &mut Run, what: &str) {
+fn cancel_and_stop(run: &mut Run, what: &str) -> Screen {
     run.handle(Event::CancelGetting);
-    run.until(what, |screen| screen.stage == Stage::Failed(G7.to_owned()));
+    run.until(what, |screen| screen.stage == Stage::Failed(G7.to_owned()))
 }
 
 /// The share a Play starts from, once its plan is listed.
@@ -433,7 +474,9 @@ fn the_share_is_lower_once_the_kept_download_is_gone() {
     cancel_and_stop(&mut run, "stopped once more");
 }
 
-/// A setup that leaves part of `SDL3.dll`'s download on the disk, then waits to be cancelled.
+/// A setup that leaves part of `SDL3.dll`'s download on the disk, then waits to be cancelled. More
+/// of it came in after the last it told, and the shader compiler's file, whole when it told of it,
+/// was cleared since, as one that turns out wrong is.
 fn leaves_sdl3_download(
     data: &DataFolder,
     files: &Files,
@@ -444,8 +487,15 @@ fn leaves_sdl3_download(
     report(fetching(
         Part::ControllerSupport,
         FetchStep::Downloading,
-        SDL3_KEPT,
+        SDL3_KEPT / 2,
         files.sdl3.size,
+    ));
+    let cabinet = files.shader_compiler.size;
+    report(fetching(
+        Part::ShaderCompiler,
+        FetchStep::Checking,
+        cabinet,
+        cabinet,
     ));
     leave_download(data, &files.sdl3, SDL3_KEPT);
     while !cancel.is_cancelled() {
@@ -454,12 +504,17 @@ fn leaves_sdl3_download(
     Err(SetupError::Cancelled)
 }
 
-/// After a restart the first-start line counts the bytes the kept download no longer needs, and
-/// after Downloads is cleared in Storage it counts the whole package again.
+/// After Cancel and after a restart the first-start line counts the bytes the kept download no
+/// longer needs, and after Downloads is cleared in Storage it counts the whole package again.
 #[test]
-fn the_first_start_line_counts_a_kept_download_after_a_restart_and_a_clear() {
+fn the_first_start_line_counts_a_kept_download_after_a_cancel_a_restart_and_a_clear() {
     let home = Home::new("real-run-kept-line");
     keep(&home, &picked(&home));
+    let counted = Readiness {
+        checked: true,
+        have: SDL3_KEPT,
+        total: FIRST_PLAY,
+    };
     {
         let mut run = Run::start_with(
             &home,
@@ -474,19 +529,12 @@ fn the_first_start_line_counts_a_kept_download_after_a_restart_and_a_clear() {
         run.until("SDL3 downloading", |screen| {
             matches!(screen.stage, Stage::Getting(_))
         });
-        cancel_and_stop(&mut run, "stopped");
+        assert_eq!(cancel_and_stop(&mut run, "stopped").ready, counted);
     }
 
     let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
     let restarted = ready(&mut run);
-    assert_eq!(
-        restarted.ready,
-        Readiness {
-            checked: true,
-            have: SDL3_KEPT,
-            total: FIRST_PLAY,
-        }
-    );
+    assert_eq!(restarted.ready, counted);
     assert_eq!(
         restarted.ready.total - restarted.ready.have,
         FIRST_PLAY - SDL3_KEPT,
@@ -537,12 +585,14 @@ fn downloads_then_unpacks(
         Planned {
             part: Part::Larp,
             version: "v1.3.1".to_owned(),
+            is_here: false,
             download: 2_000_000,
             size: 2_000_000,
         },
         Planned {
             part: Part::WindowsFolder,
             version: String::new(),
+            is_here: false,
             download: 0,
             size: 0,
         },

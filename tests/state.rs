@@ -1692,6 +1692,53 @@ fn a_bad_source_value_is_refused_with_its_reason_and_changes_nothing() {
     }
 }
 
+/// Tangled's and GitFlic's query shapes are list hosts in Sources too; every other query address
+/// is refused, and a stored one that is not a list address is skipped.
+#[test]
+fn the_two_query_shapes_are_list_hosts_in_sources_and_every_near_miss_is_refused() {
+    let tangled = "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=";
+    let gitflic = "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=";
+    let mut sources = Sources::default();
+    sources.add_host(tangled).expect("Tangled's query shape");
+    sources.add_host(gitflic).expect("GitFlic's query shape");
+    assert_eq!(
+        sources.hosts().to_vec(),
+        vec![tangled.to_owned(), gitflic.to_owned()]
+    );
+    assert_eq!(
+        sources.valid_hosts().collect::<Vec<_>>(),
+        vec![tangled, gitflic]
+    );
+    let before = sources.clone();
+    for bad in [
+        "https://gitflic.ru.example/project/uwuclxdy/sixstar-list/blob/raw?file=",
+        "https://user@gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=",
+        "https://GitFlic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=",
+        "https://gitflic.ru/project/uwu%2Fclxdy/sixstar-list/blob/raw?file=",
+        "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=sixstar.json&file=",
+        "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=#",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&path=&ref=list",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?ref=list&repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&path=",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=x",
+        "https://one.example/list/?path=file=",
+    ] {
+        assert_eq!(
+            sources.add_host(bad),
+            Err(SourceError::Host(bad.to_owned())),
+            "{bad}"
+        );
+        assert_eq!(sources, before, "{bad}");
+    }
+    let value = serde_json::json!({
+        "hosts": [tangled, "https://one.example/?file=", gitflic],
+    });
+    let stored: Sources = serde_json::from_value(value).expect("stored sources");
+    assert_eq!(
+        stored.valid_hosts().collect::<Vec<_>>(),
+        vec![tangled, gitflic]
+    );
+}
+
 #[test]
 fn refused_sources_cannot_hide_or_reorder_the_displayed_address() {
     let mut sources = Sources::default();

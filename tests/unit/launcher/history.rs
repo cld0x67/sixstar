@@ -141,6 +141,39 @@ fn a_save_replaces_the_file_the_person_agreed_to_lose_alone() {
     );
 }
 
+/// Where no window of the desktop opens, a typed `~` is the person's home, and a bare name, which
+/// would put the file wherever the launcher was started, is refused in both boxes.
+#[test]
+fn a_typed_place_is_a_full_path_or_below_home() {
+    let folder = TempDir::new().expect("a test folder");
+    let (mut worker, messages) = worker(folder.path());
+    worker.open_state();
+    worker.screen.page = Page::Logs;
+    put_report(&mut worker, "the report");
+
+    worker.report_place_typed("report.zip");
+    let note = view(&worker).note.as_ref().expect("a refusal");
+    assert_eq!((&*note.text, note.failed), ("Enter a full path.", true));
+    assert!(!view(&worker).saving);
+    worker.export_typed("larp.ini");
+    let note = worker.graphics_notice.take().expect("a refusal");
+    assert_eq!((&*note.text, note.failed), ("Enter a full path.", true));
+
+    worker.report_place_typed("~/report.zip");
+    assert_eq!(settle(&mut worker, &messages), None);
+    let saved = fs::read_to_string(folder.path().join("report.zip"));
+    assert_eq!(saved.expect("the report"), "the report");
+    worker.export_typed("~/larp.ini");
+    let result = loop {
+        let message = messages.recv_timeout(WAIT).expect("the export's answer");
+        if let Message::Exported(_, result) = message {
+            break result;
+        }
+    };
+    let saved = result.expect("the export");
+    assert_eq!(saved, folder.path().join("larp.ini"));
+}
+
 /// A report stays with the game it was opened for: the save dialog writes that one, whatever the
 /// person opened before they answered it, and says so under it alone, and one that is made too late
 /// for its page comes up on no other.

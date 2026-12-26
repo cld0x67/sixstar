@@ -4,7 +4,7 @@ use std::env;
 #[cfg(target_os = "linux")]
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sixstar::engine::state::{ExtraFolder, OwnPreset, Profile, Proton, Settings, history};
 use sixstar::engine::watch::{
@@ -870,21 +870,35 @@ fn account_numbers_and_network_cards_go_alone() {
 /// A long line of what a search begins at costs no more than its length: the report would never
 /// come.
 #[test]
-fn a_long_line_is_filtered_in_under_a_second() {
-    for part in [
-        "@",
-        "ab://",
-        "a:b@c",
-        "key: ab12cd ",
-        "user id ",
-        "session:[",
-        r"\u{",
+fn a_long_line_is_filtered_at_once() {
+    // Without optimisation the same work takes several times as long.
+    let limit = Duration::from_secs(if cfg!(debug_assertions) { 5 } else { 1 });
+    let person = Person {
+        host: "DESKTOP-ABC1234".into(),
+        ..zebra()
+    };
+    // The line ends in so many escaped line ends: white space to a reading without the escapes.
+    for (part, times, ends) in [
+        ("@", 200_000, 0),
+        ("ab://", 40_000, 0),
+        // Nothing but what a sentence puts behind an address.
+        (r"..:\\", 40_000, 0),
+        ("a:b@c", 40_000, 0),
+        // A login and an email address without what stands in front of them.
+        ("=:x@a", 40_000, 0),
+        ("=@a.b", 40_000, 0),
+        ("DESKTOP-ABC1234-", 25_000, 0),
+        ("key: ab12cd ", 16_000, 0),
+        ("key: ", 40_000, 100_000),
+        ("user id ", 25_000, 0),
+        ("session:[", 22_000, 0),
+        (r"\u{", 66_000, 0),
     ] {
-        let line = part.repeat(200_000 / part.len());
+        let line = part.repeat(times) + &r"\n".repeat(ends);
         let begun = Instant::now();
-        drop(report_with(&line, &zebra(), &Settings::default()));
+        drop(report_with(&line, &person, &Settings::default()));
         let took = begun.elapsed();
-        assert!(took.as_secs() < 1, "{part:?} took {took:?}");
+        assert!(took < limit, "{part:?} took {took:?}");
     }
 }
 
