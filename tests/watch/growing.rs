@@ -159,7 +159,7 @@ fn a_rising_count_with_no_total_names_a_total_and_the_count_made_stays() {
     let (_folder, log) = log();
     let now = Instant::now();
     let mut watch = Watch::new(log.clone(), now);
-    let mut lines: Vec<String> = LOG.iter().map(|line| (*line).to_owned()).collect();
+    let mut lines: Vec<String> = LOG.iter().map(|line| format!("{line}\n")).collect();
     // After zero the wait ends: the next batch starts at its own count, with no total.
     lines.push(being_made(15).raw);
     let wanted = [
@@ -215,7 +215,10 @@ fn a_rising_count_with_no_total_names_a_total_and_the_count_made_stays() {
         let shaders = watch.poll(now, Duration::ZERO).shaders;
         assert_eq!(shaders, wanted, "{line}");
         let done = match shaders {
-            Some(Shaders { left, all: Some(all) }) => Some(all - left),
+            Some(Shaders {
+                left,
+                all: Some(all),
+            }) => Some(all - left),
             _ => None,
         };
         if let (Some(before), Some(done)) = (made, done) {
@@ -251,7 +254,7 @@ fn a_named_total_grows_with_the_batch_the_title_queues() {
     let (_folder, log) = log();
     let now = Instant::now();
     let mut watch = Watch::new(log.clone(), now);
-    let mut lines: Vec<String> = LOG.iter().map(|line| (*line).to_owned()).collect();
+    let mut lines: Vec<String> = LOG.iter().map(|line| format!("{line}\n")).collect();
     // A batch queued after some are made grows the total by what it adds: 16,364 made stays.
     lines.push(being_made(20_000).raw);
     lines.push(being_made(19_000).raw);

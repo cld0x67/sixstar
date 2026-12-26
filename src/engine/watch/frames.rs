@@ -239,7 +239,9 @@ fn memory(message: &str) -> Option<u64> {
 fn summary_memory(line: &str) -> Option<u64> {
     let (_, rest) = line.split_once(SUMMARY)?;
     let (_, rest) = rest.split_once(CARD_USED)?;
-    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
     rest[..end].parse().ok()
 }
 
