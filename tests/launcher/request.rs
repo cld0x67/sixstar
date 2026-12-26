@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use sixstar::engine::hardware::Maker;
 use sixstar::engine::request::Site;
 use sixstar::engine::state::FolderError;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 use sixstar::ui::Stage;
-use sixstar::ui::{AskSite, Event, OpenBrowser, Platform};
+use sixstar::ui::{AskSite, Event, OpenBrowser, Platform, Screen};
 
 use crate::{FakeCheck, Home, Run, Setup};
 
@@ -134,6 +134,18 @@ fn started(home: &Home, stand: &Stand) -> Run {
     run
 }
 
+/// Presses "Request a build" and waits until the browser answered; a screen from before the press
+/// is not asking either, so the asking one comes first.
+fn requested(run: &mut Run) -> Screen {
+    run.handle(Event::RequestBuild);
+    let asking = run.until("asking", |screen| screen.request.asking);
+    assert_eq!(
+        asking.request.failed, None,
+        "the line goes at the next press"
+    );
+    run.until("opened", |screen| !screen.request.asking)
+}
+
 /// A question to GitHub that stays unanswered until the test lets it through: how many times it
 /// was asked, and the gate.
 #[derive(Clone, Default)]
@@ -143,14 +155,14 @@ struct Gate {
 }
 
 impl Gate {
-    fn wait(&self) -> Option<u16> {
+    fn wait(&self) -> u16 {
         self.asked.fetch_add(1, Ordering::SeqCst);
         let (lock, changed) = &*self.open;
         let mut open = lock.lock().expect("the gate");
         while !*open {
             open = changed.wait(open).expect("the gate");
         }
-        Some(200)
+        200
     }
 
     fn release(&self) {
@@ -179,7 +191,7 @@ fn gated(gate: &Gate) -> (Setup, Arc<Mutex<Vec<String>>>) {
     let opened = Arc::clone(&addresses);
     let waiting = gate.clone();
     let setup = Setup {
-        ask_site: Some(Arc::new(move || waiting.wait())),
+        ask_site: Some(Arc::new(move || Some(waiting.wait()))),
         open_browser: Some(Arc::new(move |address: &str| {
             opened
                 .lock()
@@ -210,10 +222,7 @@ fn a_press_opens_github_unless_github_no_longer_has_the_repository() {
         let home = Home::new("request-site");
         let stand = Stand::new(answer);
         let mut run = started(&home, &stand);
-        run.handle(Event::RequestBuild);
-        let asking = run.until("asking", |screen| screen.request.asking);
-        assert_eq!(asking.request.failed, None, "{answer:?}");
-        let opened = run.until("opened", |screen| !screen.request.asking);
+        let opened = requested(&mut run);
         assert_eq!(opened.request.failed, None, "{answer:?}");
         assert_eq!(stand.asked(), 1, "{answer:?}");
         let addresses = stand.addresses();
@@ -246,11 +255,7 @@ fn a_press_names_only_the_system_and_the_card_encoded() {
         let stand = Stand::new(answer);
         let mut run = Run::start_with(&home, &check, stand.setup());
         run.until("the check answered", |screen| screen.check_answered);
-        run.handle(Event::RequestBuild);
-        let opened = run.until("opened", |screen| {
-            !screen.request.asking && screen.request.failed.is_none()
-        });
-        assert!(!opened.request.asking);
+        assert_eq!(requested(&mut run).request.failed, None);
         let addresses = stand.addresses();
         assert_eq!(addresses.len(), 1, "{answer:?}");
         let address = &addresses[0];
@@ -293,10 +298,7 @@ fn a_request_without_a_known_card_leaves_the_card_out() {
         let home = Home::new("request-no-card");
         let stand = Stand::new(answer);
         let mut run = started(&home, &stand);
-        run.handle(Event::RequestBuild);
-        run.until("opened", |screen| {
-            !screen.request.asking && screen.request.failed.is_none()
-        });
+        assert_eq!(requested(&mut run).request.failed, None);
         let addresses = stand.addresses();
         assert_eq!(addresses.len(), 1, "{answer:?}");
         let address = &addresses[0];
@@ -366,42 +368,36 @@ fn a_second_press_does_nothing_and_a_closed_window_does_not_wait() {
     assert_eq!(addresses.lock().expect("the addresses").len(), 1);
 }
 
-/// G10: a Play pressed while the question is still out is answered without waiting for it.
-#[cfg(any(target_os = "linux", windows))]
+/// G10: a game starts while the question is still out.
+#[cfg(target_os = "linux")]
 #[test]
 fn play_does_not_wait_for_the_question() {
     let home = Home::new("request-play");
-    let game = home.game_folder("my-game");
-    let exe = home.exe("my-game/game.exe");
-    let mut settings = home.settings();
-    settings.game_folder = Some(game);
-    settings.game_exe = Some(exe);
-    settings
-        .save(&home.folders().config)
-        .expect("save the game's paths");
+    crate::play::keep(&home, &crate::play::picked(&home));
+    crate::play::say(&home, "stand-in.sh", "exec sleep 600");
     let gate = Gate::default();
-    let (setup, addresses) = gated(&gate);
+    let (gated, addresses) = gated(&gate);
+    let setup = Setup {
+        ask_site: gated.ask_site,
+        open_browser: gated.open_browser,
+        ..crate::play::parts()
+    };
     let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
-    run.until("ready", |screen| screen.stage == Stage::Ready);
+    crate::play::ready(&mut run);
+    run.saves_read();
     run.handle(Event::RequestBuild);
     run.until("asking", |screen| screen.request.asking);
     gate.wait_asked();
     run.handle(Event::Play);
-    let played = run.until("Play answered", |screen| {
-        matches!(
-            screen.stage,
-            Stage::Failed(_) | Stage::Blocked(_) | Stage::Getting(_)
-        )
-    });
-    assert!(played.request.asking, "the question finished before Play");
+    let playing = crate::play::running(&mut run, sixstar::ui::Phase::Starting);
+    assert!(playing.request.asking, "the question finished before Play");
     assert!(addresses.lock().expect("the addresses").is_empty());
     gate.release();
     let opened = run.until("opened", |screen| !screen.request.asking);
     assert_eq!(opened.request.failed, None);
     assert_eq!(addresses.lock().expect("the addresses").len(), 1);
-    run.until("Play ended", |screen| {
-        !matches!(screen.stage, Stage::Getting(_) | Stage::Running(_))
-    });
+    run.handle(Event::Stop);
+    run.until("stopped", |screen| screen.stage == Stage::Stopped);
 }
 
 /// G11: when no browser opens, the row names the site whose page was to open, and the next press
@@ -413,21 +409,16 @@ fn no_browser_opens_names_the_site_and_the_next_press_tries_again() {
         let stand = Stand::new(answer);
         stand.refuse_browser("no browser here");
         let mut run = started(&home, &stand);
-        run.handle(Event::RequestBuild);
-        let opened = run.until("opened", |screen| !screen.request.asking);
-        assert_eq!(opened.request.failed, Some(site), "{answer:?}");
+        assert_eq!(
+            requested(&mut run).request.failed,
+            Some(site),
+            "{answer:?}"
+        );
         assert_eq!(stand.addresses().len(), 1);
 
         stand.allow_browser();
         stand.set_answer(Some(200));
-        run.handle(Event::RequestBuild);
-        let asking = run.until("asking again", |screen| screen.request.asking);
-        assert_eq!(
-            asking.request.failed, None,
-            "the line goes at the next press"
-        );
-        let opened = run.until("opened again", |screen| !screen.request.asking);
-        assert_eq!(opened.request.failed, None);
+        assert_eq!(requested(&mut run).request.failed, None);
         let addresses = stand.addresses();
         assert_eq!(addresses.len(), 2);
         assert!(
@@ -445,13 +436,9 @@ fn a_press_asks_github_anew_each_time() {
     let home = Home::new("request-again");
     let stand = Stand::new(Some(404));
     let mut run = started(&home, &stand);
-    run.handle(Event::RequestBuild);
-    run.until("gtahub opened", |screen| !screen.request.asking);
+    requested(&mut run);
     stand.set_answer(Some(200));
-    run.handle(Event::RequestBuild);
-    let asking = run.until("asking again", |screen| screen.request.asking);
-    assert_eq!(asking.request.failed, None);
-    run.until("github opened", |screen| !screen.request.asking);
+    requested(&mut run);
     assert_eq!(stand.asked(), 2);
     let addresses = stand.addresses();
     assert_eq!(addresses.len(), 2);
@@ -473,10 +460,7 @@ fn a_press_works_without_a_data_folder() {
     };
     let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
     run.until("the first screen", |_| true);
-    run.handle(Event::RequestBuild);
-    run.until("asking", |screen| screen.request.asking);
-    let opened = run.until("opened", |screen| !screen.request.asking);
-    assert_eq!(opened.request.failed, None);
+    assert_eq!(requested(&mut run).request.failed, None);
     assert_eq!(stand.addresses().len(), 1);
 }
 
@@ -499,11 +483,7 @@ fn a_press_works_while_a_game_runs() {
     run.handle(Event::Play);
     let playing = crate::play::running(&mut run, sixstar::ui::Phase::Starting);
     assert!(matches!(playing.stage, Stage::Running(_)));
-    run.handle(Event::RequestBuild);
-    let asking = run.until("asking", |screen| screen.request.asking);
-    assert_eq!(asking.request.failed, None);
-    let opened = run.until("opened", |screen| !screen.request.asking);
-    assert_eq!(opened.request.failed, None);
+    assert_eq!(requested(&mut run).request.failed, None);
     assert_eq!(stand.addresses().len(), 1);
     run.handle(Event::Stop);
     run.until("stopped", |screen| screen.stage == Stage::Stopped);

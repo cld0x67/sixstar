@@ -236,7 +236,7 @@ fn uri_portal(bus: &Bus, code: u32) -> mpsc::Receiver<String> {
                     &ObjectPath::try_from(handle.as_str()).expect("a path"),
                 )
                 .expect("answer OpenURI");
-            drop(asked.send(uri));
+            drop(sender.send(uri));
             let none: HashMap<&str, Value<'_>> = HashMap::new();
             connection
                 .emit_signal(
