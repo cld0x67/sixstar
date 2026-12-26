@@ -1036,7 +1036,7 @@ component RequestRow inherits Rectangle {
             border-radius: 3 * Size.px;
             border-width: Size.edge;
             border-color: root.lit ? Theme.error : Theme.white.with-alpha(30%);
-            background: root.button.pressed && !root.asking ? Theme.field
+            background: button.pressed && !root.asking ? Theme.field
                 : Theme.white.with-alpha(0%);
 
             animate border-color, background { duration: Motion.duration; easing: Motion.easing; }

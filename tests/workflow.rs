@@ -212,8 +212,7 @@ fn package_workflow_runs_apart_and_reads_only() {
 /// The issue form GitHub shows for a build request.
 fn build_request_form() -> String {
     fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(".github/ISSUE_TEMPLATE/build-request.yml"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/ISSUE_TEMPLATE/build-request.yml"),
     )
     .expect("read the build request form")
     // A Windows checkout can give the file its own line ends.
@@ -256,10 +255,7 @@ fn the_build_request_form_holds_the_fields_its_address_fills() {
 
     // The address's template is this form, and each value it fills names a field of the form.
     let address = request::Site::GitHub.address("Linux", Some("A card"));
-    assert!(
-        address.contains("template=build-request.yml"),
-        "{address}"
-    );
+    assert!(address.contains("template=build-request.yml"), "{address}");
     for (id, _) in form_fields(&form) {
         if matches!(id.as_str(), "system" | "card") {
             assert!(address.contains(&format!("{id}=")), "{id}: {address}");

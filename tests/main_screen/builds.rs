@@ -1646,7 +1646,11 @@ fn pictures_of_the_request_row_in_each_state_keep_it_readable() {
 #[test]
 fn the_request_row_asks_once_from_the_pointer_and_the_keyboard() {
     let opened = Opened::new(&page(), SIZES[0]);
-    let names: Vec<String> = opened.controls().into_iter().map(|node| node.name).collect();
+    let names: Vec<String> = opened
+        .controls()
+        .into_iter()
+        .map(|node| node.name)
+        .collect();
     assert_eq!(
         names.last().map(String::as_str),
         Some("Request a build"),
@@ -1670,7 +1674,9 @@ fn the_request_row_asks_once_from_the_pointer_and_the_keyboard() {
 
     // While it asks, a press by pointer, key or screen reader does nothing.
     opened.display(&requesting(true, None));
-    opened.headless.click(opened.control("Request a build").edges.centre());
+    opened
+        .headless
+        .click(opened.control("Request a build").edges.centre());
     opened.invoke("Request a build");
     assert_eq!(opened.events(), []);
 
@@ -1678,13 +1684,20 @@ fn the_request_row_asks_once_from_the_pointer_and_the_keyboard() {
     opened.display(&requesting(false, Some(Site::GitHub)));
     opened.text("Couldn't open the browser. Go to github.com/cld0x67/sixstar/issues.");
     opened.display(&requesting(true, None));
-    assert!(!opened.words().iter().any(|word| word.starts_with("Couldn't open")));
+    assert!(
+        !opened
+            .words()
+            .iter()
+            .any(|word| word.starts_with("Couldn't open"))
+    );
 
     // With a game running the row still works.
     let mut playing = page();
     playing.builds.unavailable = Some(WHILE_PLAYING.to_owned());
     opened.display(&playing);
     assert!(opened.control("Request a build").enabled);
-    opened.headless.click(opened.control("Request a build").edges.centre());
+    opened
+        .headless
+        .click(opened.control("Request a build").edges.centre());
     assert_eq!(opened.events(), [Event::RequestBuild]);
 }

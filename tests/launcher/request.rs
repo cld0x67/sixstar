@@ -180,7 +180,10 @@ fn gated(gate: &Gate) -> (Setup, Arc<Mutex<Vec<String>>>) {
     let setup = Setup {
         ask_site: Some(Arc::new(move || waiting.wait())),
         open_browser: Some(Arc::new(move |address: &str| {
-            opened.lock().expect("the addresses").push(address.to_owned());
+            opened
+                .lock()
+                .expect("the addresses")
+                .push(address.to_owned());
             Ok(())
         })),
         ..Setup::default()
@@ -418,7 +421,10 @@ fn no_browser_opens_names_the_site_and_the_next_press_tries_again() {
         stand.set_answer(Some(200));
         run.handle(Event::RequestBuild);
         let asking = run.until("asking again", |screen| screen.request.asking);
-        assert_eq!(asking.request.failed, None, "the line goes at the next press");
+        assert_eq!(
+            asking.request.failed, None,
+            "the line goes at the next press"
+        );
         let opened = run.until("opened again", |screen| !screen.request.asking);
         assert_eq!(opened.request.failed, None);
         let addresses = stand.addresses();

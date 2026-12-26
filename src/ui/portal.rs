@@ -384,8 +384,7 @@ fn await_opened(
                 };
             }
             (Some(BUS), Some("NameOwnerChanged")) => {
-                let (name, _old, new): (String, String, String) =
-                    message.body().deserialize()?;
+                let (name, _old, new): (String, String, String) = message.body().deserialize()?;
                 if name == DESTINATION && new.is_empty() {
                     return Err(PortalError::Gone);
                 }

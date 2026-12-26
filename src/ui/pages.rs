@@ -141,10 +141,10 @@ fn show_builds(view: &BuildsView<'_>, screen: &Screen) {
         Some(BuildWork::Starting | BuildWork::Installing(_))
     ));
     view.set_request_asking(screen.request.asking);
-    let request_failed = screen.request.failed.map_or_else(
-        SharedString::new,
-        |site| words::request_failed(site).into(),
-    );
+    let request_failed = screen
+        .request
+        .failed
+        .map_or_else(SharedString::new, |site| words::request_failed(site).into());
     view.set_request_failed(request_failed);
 }
 

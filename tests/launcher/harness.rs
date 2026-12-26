@@ -38,11 +38,11 @@ use sixstar::engine::watch::Person;
 use sixstar::ui::PortalError;
 #[cfg(windows)]
 use sixstar::ui::RaiseShaderHeap;
-#[cfg(any(target_os = "linux", windows))]
-use sixstar::ui::{Check, Page, Prepare, Stage, StartGame};
 use sixstar::ui::{
     AskSite, Event, InstallBuild, Launcher, LookUp, OpenBrowser, Parts, Portal, Screen,
 };
+#[cfg(any(target_os = "linux", windows))]
+use sixstar::ui::{Check, Page, Prepare, Stage, StartGame};
 #[cfg(target_os = "linux")]
 use sixstar::ui::{ResetWindowsFolder, Winecfg};
 
@@ -505,12 +505,8 @@ impl Run {
             },
             look_up: setup.look_up,
             install_build: setup.install_build,
-            ask_site: setup
-                .ask_site
-                .unwrap_or_else(|| Arc::new(|| Some(200))),
-            open_browser: setup
-                .open_browser
-                .unwrap_or_else(|| Arc::new(|_| Ok(()))),
+            ask_site: setup.ask_site.unwrap_or_else(|| Arc::new(|| Some(200))),
+            open_browser: setup.open_browser.unwrap_or_else(|| Arc::new(|_| Ok(()))),
         };
         let shown_on = Arc::new(AtomicI32::new(0));
         let shown = Arc::clone(&shown_on);

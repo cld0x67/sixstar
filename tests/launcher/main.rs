@@ -47,11 +47,11 @@ mod play;
 mod presets;
 #[cfg(target_os = "linux")]
 mod real_run;
+mod request;
 #[cfg(target_os = "linux")]
 mod rest;
 #[cfg(target_os = "linux")]
 mod search;
-mod request;
 mod selfupdate;
 #[cfg(target_os = "linux")]
 mod settings;
