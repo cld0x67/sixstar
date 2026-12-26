@@ -54,6 +54,8 @@ pub struct List {
     pub fixes: Vec<Fix>,
     /// Empty in a list written before builds were offered.
     pub builds: Vec<Build>,
+    /// Builds the list names that this launcher cannot start yet; empty in a list without them.
+    pub soon: Vec<Soon>,
     /// The curated mods; empty in a list written before mods were offered.
     pub mods: Vec<Mod>,
     /// Official list hosts; empty in a list written before hosts were named.
@@ -151,6 +153,10 @@ impl List {
             old.id == new.id
         })
         .map_err(|why| Refused::Broken { part: "build", why })?;
+        let soon = entries("soon", &raw.soon, &mut left_out, soon, |old, new| {
+            old.id == new.id
+        })
+        .map_err(|why| Refused::Broken { part: "soon", why })?;
         let mods = entries("mod", &raw.mods, &mut left_out, curated, |old, new| {
             old.id == new.id
         })
@@ -168,6 +174,7 @@ impl List {
             presets,
             fixes,
             builds,
+            soon,
             mods,
             hosts: raw.hosts,
             left_out,
@@ -524,10 +531,25 @@ impl Build {
     /// Whether the build is offered on `system` for a card of `maker`, `None` being a maker no
     /// list names.
     pub fn is_for(&self, system: System, maker: Option<CardMaker>) -> bool {
-        self.systems.contains(&system)
-            && (self.makers.is_empty() || maker.is_some_and(|maker| self.makers.contains(&maker)))
+        self.systems.contains(&system) && self.is_for_card(maker)
+    }
+
+    /// Whether a card of `maker` gets the build, whatever the system: the card clause of
+    /// [`Self::is_for`].
+    pub fn is_for_card(&self, maker: Option<CardMaker>) -> bool {
+        (self.makers.is_empty() || maker.is_some_and(|maker| self.makers.contains(&maker)))
             && !maker.is_some_and(|maker| self.not_makers.contains(&maker))
     }
+}
+
+/// A build the signed list names that this launcher cannot start yet: a card shows it, and
+/// nothing can be asked, downloaded, chosen or kept for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Soon {
+    pub id: String,
+    pub name: String,
+    /// The line under the name, when the entry has one.
+    pub line: Option<String>,
 }
 
 /// A mod of the curated list, downloaded from its maker's releases.
@@ -682,6 +704,8 @@ struct RawList<'a> {
     #[serde(borrow, default)]
     builds: Vec<&'a RawValue>,
     #[serde(borrow, default)]
+    soon: Vec<&'a RawValue>,
+    #[serde(borrow, default)]
     mods: Vec<&'a RawValue>,
 }
 
@@ -790,6 +814,15 @@ struct RawBuild {
     archive_name: Option<String>,
     #[serde(default, deserialize_with = "present")]
     archive_parts: Option<u16>,
+}
+
+/// A field this launcher does not know is ignored, since a soon entry can start nothing.
+#[derive(Deserialize)]
+struct RawSoon {
+    id: String,
+    name: String,
+    #[serde(default, deserialize_with = "present")]
+    line: Option<String>,
 }
 
 // Only omission means no selector. A null must not widen the search.
@@ -1360,6 +1393,18 @@ fn crash(mut crash: Crash) -> Result<Crash, Fault> {
         .transpose()?;
     crash.larp = words("version", crash.larp)?;
     Ok(crash)
+}
+
+fn soon(entry: &str) -> Result<Soon, Fault> {
+    let raw: RawSoon = shape(entry)?;
+    Ok(Soon {
+        id: word("id", raw.id)?,
+        name: text("name", raw.name, MAX_NAME)?,
+        line: raw
+            .line
+            .map(|line| text("line under the name", line, MAX_SENTENCE))
+            .transpose()?,
+    })
 }
 
 fn build(entry: &str) -> Result<Build, Fault> {

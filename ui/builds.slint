@@ -3,7 +3,7 @@
 // the one Settings scrolls in.
 
 import { Size, Theme } from "theme.slint";
-import { Asking, Control, FocusSpot, Heading, Motion, Press, Question } from "controls.slint";
+import { Asking, Control, FocusSpot, Heading, Motion, Press, Question, TextButton } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
 import {
     Badge, GlyphTextButton, IconButton, MarkTile, ProblemLine, StateGlyph, WorkLine
@@ -168,6 +168,15 @@ export struct BuildCardView {
     can-cancel: bool,
     /// Why its last look-up, install or removal failed.
     problem: string,
+    /// Its card is a gray one: the build is not for this computer, or the first check has not
+    /// said yet.
+    gray: bool,
+    /// The card is a "Soon" entry: a gray card with the badge and nothing to press.
+    soon: bool,
+    /// Why the build is not for this computer, under its line; empty where it fits.
+    reason: string,
+    /// What the chosen card says in place of the reason; empty when it is not the chosen one.
+    sentence: string,
 }
 
 export global BuildsView {
@@ -192,6 +201,8 @@ export global BuildsView {
     callback choose(official: bool, id: string);
     /// `warned`: the person answered the warning that SixStar does not check the build.
     callback install(official: bool, id: string, consent: string, warned: bool);
+    /// The person answered the try question of a build that is not for this computer with yes.
+    callback try-anyway(official: bool, id: string, consent: string);
     /// The person confirmed the removal.
     callback remove(official: bool, id: string, consent: string);
     callback check();
@@ -203,12 +214,14 @@ export global BuildsView {
 }
 
 /// The look a card of a build has: the chosen one with the pink edge and bar of a selected
-/// control, the others plain.
+/// control, the others plain; a gray card's ground is weaker than either.
 component CardGround inherits Rectangle {
     in property <bool> chosen;
     in property <bool> hover;
+    in property <bool> gray;
 
-    background: Theme.card.with-alpha(root.chosen ? 86% : 62%);
+    background: root.gray ? Theme.rail.with-alpha(70%)
+        : Theme.card.with-alpha(root.chosen ? 86% : 62%);
     border-width: Size.edge;
     border-color: root.chosen ? Theme.pink.with-alpha(70%)
         : root.hover ? Theme.white.with-alpha(40%) : Theme.white.with-alpha(14%);
@@ -618,8 +631,23 @@ component Versions inherits Rectangle {
     }
 }
 
+/// A gray card's act, `TRY ANYWAY`: it stays in view as the row's other acts do and hands the
+/// keyboard on as they do.
+component RowTry inherits TextButton {
+    /// Counts the changes that can move it out of view.
+    in property <int> moved;
+
+    changed moved => {
+        if (self.has-focus) {
+            FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y - 6 * Size.px,
+                self.height + 12 * Size.px);
+        }
+    }
+}
+
 /// One build on the Builds page. The row itself picks the build, which a word on it says; at its
 /// right end stand the act that brings files and, apart from it, the glyph that removes them.
+/// A gray card is not picked: its reason stands under its line and `TRY ANYWAY` is its act.
 component BuildRow inherits Rectangle {
     in property <BuildCardView> card;
     in property <bool> chosen;
@@ -632,6 +660,9 @@ component BuildRow inherits Rectangle {
     private property <length> band: 36 * Size.px;
     private property <bool> pickable: root.card.can-choose && !root.chosen;
     private property <bool> pointed: root.pickable && (pick.has-hover || shield.has-hover);
+    /// What the row says under its line: the chosen card's sentence in place of the reason while
+    /// the build does not fit and is not tried, else the reason where it does not fit.
+    private property <string> why: root.card.sentence != "" ? root.card.sentence : root.card.reason;
     /// What the words of the row have, left of its acts or its badge.
     private property <length> room:
         (in-use.visible ? in-use.x : word.visible ? word.x : acts.x) - body.x - 12 * Size.px;
@@ -686,6 +717,7 @@ component BuildRow inherits Rectangle {
     CardGround {
         chosen: root.chosen;
         hover: root.pointed;
+        gray: root.card.gray;
     }
 
     pick := Control {
@@ -744,7 +776,7 @@ component BuildRow inherits Rectangle {
 
             shown-name := Text {
                 text: root.card.name;
-                color: Theme.white;
+                color: root.card.gray ? Theme.muted : Theme.white;
                 font-size: Size.at(15, 16);
                 font-weight: 600;
                 letter-spacing: Theme.dashes(self.text);
@@ -752,20 +784,30 @@ component BuildRow inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            if versions.full-width > 0px && !root.versions-below: Versions {
+            if !root.card.gray && versions.full-width > 0px && !root.versions-below: Versions {
                 version: root.card.version;
                 newer: root.card.newer;
                 height: 20 * Size.px;
             }
 
-            // Its place keeps the shield's width whichever it is.
+            // Its place keeps the shield's width whichever it is; a "Soon" entry has none.
             shield := Rectangle {
-                property <bool> has-hover: checked.has-hover || unchecked.has-hover;
+                property <bool> has-hover: checked.has-hover || unchecked.has-hover
+                    || soon.has-hover;
 
-                width: root.card.checked ? checked.width : unchecked.width;
+                width: root.card.soon ? soon.width
+                    : root.card.checked ? checked.width : unchecked.width;
+
+                soon := Badge {
+                    visible: root.card.soon;
+                    x: 0;
+                    glyph: Glyphs.clock;
+                    text: "Soon";
+                    tip: root.name-cut ? root.card.name : "";
+                }
 
                 checked := BuildShield {
-                    visible: root.card.checked;
+                    visible: !root.card.soon && root.card.checked;
                     checked: true;
                     clicked => {
                         root.press();
@@ -773,7 +815,7 @@ component BuildRow inherits Rectangle {
                 }
 
                 unchecked := Badge {
-                    visible: !root.card.checked;
+                    visible: !root.card.soon && !root.card.checked;
                     x: 0;
                     glyph: Glyphs.shield-alert;
                     text: "Unchecked";
@@ -799,7 +841,7 @@ component BuildRow inherits Rectangle {
             }
         }
 
-        if root.versions-below: HorizontalLayout {
+        if !root.card.gray && root.versions-below: HorizontalLayout {
             Versions {
                 version: root.card.version;
                 newer: root.card.newer;
@@ -818,7 +860,15 @@ component BuildRow inherits Rectangle {
 
         if root.card.work == "" && root.card.line != "": Text {
             text: root.card.line;
-            color: Theme.body;
+            color: root.card.gray ? Theme.muted : Theme.body;
+            font-size: Size.at(12, 13);
+            letter-spacing: Theme.dashes(self.text);
+            wrap: word-wrap;
+        }
+
+        if root.why != "": Text {
+            text: root.why;
+            color: Theme.muted;
             font-size: Size.at(12, 13);
             letter-spacing: Theme.dashes(self.text);
             wrap: word-wrap;
@@ -876,6 +926,47 @@ component BuildRow inherits Rectangle {
         width: self.preferred-width;
         height: 32 * Size.px;
         spacing: 12 * Size.px;
+
+        if root.card.gray && !root.card.soon && root.why != "" && root.card.work == "": RowTry {
+            moved: root.moved;
+            property <bool> asking: Question.asking == Asking.try-build
+                && Question.build-official == root.card.official
+                && Question.build-id == root.card.id;
+            text: "TRY ANYWAY";
+            name: "Try " + root.card.name + " anyway";
+            height: 32 * Size.px;
+            // A row that cannot be picked has no other control to say its whole name.
+            tip: root.name-cut && !root.card.can-choose ? root.card.name : "";
+            enabled: root.card.changeable;
+            init => {
+                if (root.act-keyed) {
+                    self.take-focus();
+                }
+            }
+            came => {
+                root.act-keyed = true;
+            }
+            keyboard-left => {
+                root.act-keyed = false;
+            }
+            changed asking => {
+                if (!self.asking && root.in-view && Question.asking == Asking.nothing) {
+                    self.take-focus();
+                }
+            }
+            activated => {
+                if (root.card.ask-first) {
+                    Question.build-official = root.card.official;
+                    Question.build-id = root.card.id;
+                    Question.build-name = root.card.name;
+                    Question.build-consent = root.card.consent;
+                    Question.build-reason = root.card.reason;
+                    Question.ask(Asking.try-build);
+                } else {
+                    BuildsView.install(root.card.official, root.card.id, root.card.consent, false);
+                }
+            }
+        }
 
         if root.card.install != "": RowAct {
             moved: root.moved;

@@ -334,6 +334,17 @@ fn written_by_another(root: &Path) -> Settings {
                 "archive_parts": null,
             }}),
         ),
+        (
+            "tried_sources",
+            serde_json::json!({"fast": {
+                "id": "fast",
+                "repository": "https://forge.example/maker/fast",
+                "executable": "bin/run.exe",
+                "tag_prefix": null,
+                "archive_name": null,
+                "archive_parts": null,
+            }}),
+        ),
         ("private_saves", choice(1)),
         ("retired_private_saves", choice(2)),
         ("automatic_backups", serde_json::json!(false)),
@@ -611,6 +622,98 @@ fn a_confirmed_source_comes_back_and_a_newer_launchers_source_confirms_nothing()
                 .expect("parse the saved file");
         assert_eq!(saved["warned_sources"]["fast"], written);
     }
+}
+
+/// The try yes is kept by id and source beside the warning's; an older file has none, a damaged
+/// entry gives none and leaves the file and its other yeses readable, and a source a newer launcher
+/// wrote stays as it is and gives no yes here.
+#[test]
+fn the_tried_yes_is_kept_for_one_source_and_a_damaged_entry_gives_none() {
+    use sixstar::engine::builds::Source;
+    use sixstar::engine::list::{Build, System};
+
+    let root = scratch("tried-sources");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let file = config.join("settings.json");
+    let build = Build {
+        id: "fast".to_owned(),
+        name: "Fast".to_owned(),
+        line: "A build of the test's own.".to_owned(),
+        repository: "https://forge.example/maker/fast".to_owned(),
+        executable: "bin/run.exe".to_owned(),
+        tag_prefix: Some("engine-".to_owned()),
+        archive_name: Some("fast-{tag}.zip".to_owned()),
+        archive_parts: Some(4),
+        systems: vec![System::Linux],
+        makers: vec![],
+        not_makers: vec![],
+    };
+    let source = serde_json::json!({
+        "id": "fast",
+        "repository": "https://forge.example/maker/fast",
+        "executable": "bin/run.exe",
+        "tag_prefix": "engine-",
+        "archive_name": "fast-{tag}.zip",
+        "archive_parts": 4,
+    });
+
+    // An older file without the field has no try yes.
+    fs::write(&file, r#"{"version": 1, "sound": false}"#).expect("write an older file");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+    assert!(loaded.settings.tried_sources.is_empty());
+    assert!(!loaded.settings.sound);
+
+    // A damaged entry gives no yes and costs neither the file nor another entry.
+    let damaged = serde_json::json!({
+        "version": 1,
+        "sound": false,
+        "build": "fast",
+        "tried_sources": {"fast": "not a source", "wide": source},
+        "warned_sources": {"fast": {"id": 5}, "wide": source},
+    });
+    fs::write(&file, damaged.to_string()).expect("write a damaged file");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+    assert!(!loaded.settings.sound);
+    assert_eq!(loaded.settings.build.as_deref(), Some("fast"));
+    assert_eq!(
+        loaded.settings.tried_sources.get("wide"),
+        Some(&Source::of(&build))
+    );
+    assert_eq!(loaded.settings.tried_sources.len(), 1);
+    assert_eq!(
+        loaded.settings.warned_sources.get("wide"),
+        Some(&Source::of(&build))
+    );
+    assert_eq!(loaded.settings.warned_sources.len(), 1);
+    loaded.settings.save(&config).expect("save it again");
+    let kept: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).expect("read the saved file"))
+            .expect("parse the saved file");
+    assert_eq!(kept["tried_sources"], serde_json::json!({"wide": source}));
+    assert_eq!(kept["warned_sources"], serde_json::json!({"wide": source}));
+    assert_eq!(Settings::load(&config).settings, loaded.settings);
+
+    // A source a newer launcher wrote stays as written and gives no yes here.
+    let mut newer = source;
+    newer["archive_sum"] = serde_json::json!("sums.txt");
+    let written = serde_json::json!({
+        "version": 1, "tried_sources": {"fast": newer},
+    });
+    fs::write(&file, written.to_string()).expect("write a newer file");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+    assert_ne!(
+        loaded.settings.tried_sources.get("fast"),
+        Some(&Source::of(&build))
+    );
+    loaded.settings.save(&config).expect("save it again");
+    let kept: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).expect("read the saved file"))
+            .expect("parse the saved file");
+    assert_eq!(kept["tried_sources"]["fast"], newer);
 }
 
 /// The build choice, both kinds of its warnings, the daily check and the person's sources share

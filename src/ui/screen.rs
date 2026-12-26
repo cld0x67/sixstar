@@ -534,6 +534,15 @@ pub struct BuildCard {
     pub work: Option<BuildWork>,
     /// Why the last look-up, install or removal of it failed.
     pub problem: Option<String>,
+    /// The card is a gray one: the build is not for this computer, or the first check has not
+    /// said yet.
+    pub gray: bool,
+    /// Why the build is not for this computer, under its line on a gray card or a tried one; empty
+    /// where it fits.
+    pub reason: String,
+    /// What the chosen card says in place of the reason while the build does not fit and is not
+    /// tried; empty otherwise.
+    pub sentence: String,
 }
 
 impl BuildCard {
@@ -551,18 +560,21 @@ impl BuildCard {
             ask_first: false,
             work: None,
             problem: None,
+            gray: false,
+            reason: String::new(),
+            sentence: String::new(),
         }
     }
 
     /// Whether Play can start it once it is chosen: larp's official release, which Play brings
     /// itself, a larp from the person's own repository in its place, or an installed build the
-    /// signed list names.
+    /// signed list names for this computer or the person agreed to try.
     #[must_use]
     pub fn can_start(&self) -> bool {
         match self.source {
             BuildSource::Official | BuildSource::Link => true,
-            BuildSource::Maker => self.installed,
-            BuildSource::Unlisted => false,
+            BuildSource::Maker => self.installed && !self.gray,
+            BuildSource::Soon | BuildSource::Unlisted => false,
         }
     }
 }
@@ -578,9 +590,12 @@ pub enum BuildSource {
     Link,
     /// Its maker's newest release in the repository the signed list in use names.
     Maker,
-    /// The chosen build, which this computer is not offered: it cannot be installed or started, and
-    /// shows only while it is the chosen one. An installation of a larp a removed link left behind
-    /// shows here too, removable.
+    /// A build the signed list names that this launcher cannot start yet: a gray card that
+    /// nothing can be asked, downloaded, chosen or kept for.
+    Soon,
+    /// The chosen build, which the signed list no longer names: it cannot be installed or started,
+    /// and shows only while it is the chosen one. An installation of a larp a removed link left
+    /// behind shows here too, removable.
     Unlisted,
 }
 
@@ -2324,6 +2339,9 @@ pub enum Event {
     /// The build to install or update, with the consent its card showed: `true` only after the
     /// person answered the warning that SixStar does not check the build with install.
     InstallBuild(BuildRef, String, bool),
+    /// The build the person agreed to try after the question about one that is not for this
+    /// computer, with the consent its card showed.
+    TryBuild(BuildRef, String),
     /// The build the person confirmed the removal of, with the consent its card showed.
     RemoveBuild(BuildRef, String),
     /// Asks every build's repository for its newest release.

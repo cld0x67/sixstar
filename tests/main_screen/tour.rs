@@ -126,6 +126,9 @@ fn maker(name: &str, version: &str) -> BuildCard {
         ask_first: true,
         work: None,
         problem: None,
+        gray: false,
+        reason: String::new(),
+        sentence: String::new(),
     }
 }
 

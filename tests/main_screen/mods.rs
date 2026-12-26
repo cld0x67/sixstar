@@ -176,6 +176,9 @@ fn a_late_selection_never_replaces_a_build_question_or_its_keyboard() {
         ask_first: true,
         work: None,
         problem: None,
+        gray: false,
+        reason: String::new(),
+        sentence: String::new(),
     });
     opened.display(&builds);
     assert_eq!(opened.events(), [Event::Mod(ModAction::Discard(number))]);

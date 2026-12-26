@@ -108,8 +108,20 @@ pub struct Settings {
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub warned_builds: BTreeSet<String>,
     /// The source the person confirmed for each build id.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "confirmed_sources"
+    )]
     pub warned_sources: BTreeMap<String, crate::engine::builds::Source>,
+    /// The source the person agreed to try for each build id, after the question about a build
+    /// that is not for this computer.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "confirmed_sources"
+    )]
+    pub tried_sources: BTreeMap<String, crate::engine::builds::Source>,
     /// The unchecked larp source the person confirmed after the warning: the source fields of the
     /// build their repository link gives. Change it through [`Settings::choose_larp_source`] and
     /// [`Settings::confirm_larp`], which keep it in step with the link. Cleared with the sources
@@ -172,6 +184,7 @@ impl Default for Settings {
             build: None,
             warned_builds: BTreeSet::new(),
             warned_sources: BTreeMap::new(),
+            tried_sources: BTreeMap::new(),
             confirmed_larp: None,
             sources: Sources::default(),
             private_saves: Vec::new(),
@@ -489,6 +502,7 @@ impl Settings {
             build,
             warned_builds,
             warned_sources,
+            tried_sources,
             confirmed_larp,
             sources,
         } = window;
@@ -512,6 +526,7 @@ impl Settings {
         self.build.clone_from(build);
         self.warned_builds.clone_from(warned_builds);
         self.warned_sources.clone_from(warned_sources);
+        self.tried_sources.clone_from(tried_sources);
         self.confirmed_larp.clone_from(confirmed_larp);
         self.sources.clone_from(sources);
     }
@@ -609,6 +624,11 @@ impl Settings {
                 &read.warned_sources,
                 file.warned_sources,
             ),
+            tried_sources: changed_entries(
+                self.tried_sources,
+                &read.tried_sources,
+                file.tried_sources,
+            ),
             confirmed_larp: changed(
                 self.confirmed_larp,
                 &read.confirmed_larp,
@@ -696,6 +716,22 @@ fn changed_entries<K: Ord, V: PartialEq>(
         }
     }
     file
+}
+
+/// A map of build ids to confirmed sources. An entry that is not a source is left out, so a
+/// damaged entry gives no yes and the rest of the file and its yeses stand.
+fn confirmed_sources<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, crate::engine::builds::Source>, D::Error> {
+    let raw = BTreeMap::<String, Value>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|(id, value)| {
+            serde_json::from_value::<crate::engine::builds::Source>(value)
+                .ok()
+                .map(|source| (id, source))
+        })
+        .collect())
 }
 
 /// What was counted here since the file was `read`, on top of what the `file` counts by now: a count

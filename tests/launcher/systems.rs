@@ -1700,7 +1700,8 @@ mod windows {
         panic!("the start ran without a confirmed build")
     }
 
-    /// WB-1: the card lists the builds the list names for Windows and this card, and no other.
+    /// WB-1: the card lists the builds the list names for Windows and this card first, then the
+    /// others gray with their reason, in the list's order.
     #[test]
     fn windows_offers_the_builds_the_list_names_for_windows_and_its_card() {
         let home = Home::new("windows-builds-offered");
@@ -1737,18 +1738,25 @@ mod windows {
             },
         );
         let screen = run.until("the check answered", |screen| screen.stage == Stage::Ready);
-        let ids = |screen: &sixstar::ui::Screen| {
+        let shown = |screen: &sixstar::ui::Screen| {
             screen
                 .builds
                 .cards
                 .iter()
                 .filter_map(|card| match &card.id {
                     BuildRef::Official => None,
-                    BuildRef::Id(id) => Some(id.clone()),
+                    BuildRef::Id(id) => Some((id.clone(), card.gray, card.reason.clone())),
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(&screen), ["fast"]);
+        assert_eq!(
+            shown(&screen),
+            [
+                ("fast".to_owned(), false, String::new()),
+                ("lin".to_owned(), true, "Made for Linux.".to_owned()),
+                ("amd".to_owned(), true, "Made for AMD cards.".to_owned()),
+            ]
+        );
 
         *check.card.lock().expect("the card") = Some(card(Maker::Amd));
         run.launcher.came_to_front();
@@ -1757,9 +1765,16 @@ mod windows {
                 .builds
                 .cards
                 .iter()
-                .any(|card| matches!(&card.id, BuildRef::Id(id) if id == "amd"))
+                .any(|card| matches!(&card.id, BuildRef::Id(id) if id == "amd") && !card.gray)
         });
-        assert_eq!(ids(&screen), ["amd"]);
+        assert_eq!(
+            shown(&screen),
+            [
+                ("amd".to_owned(), false, String::new()),
+                ("fast".to_owned(), true, "Made for NVIDIA cards.".to_owned()),
+                ("lin".to_owned(), true, "Made for Linux.".to_owned()),
+            ]
+        );
     }
 
     /// WB-3: without the yes to the warning nothing is asked of the maker's host and nothing
