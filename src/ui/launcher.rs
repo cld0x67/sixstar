@@ -1359,7 +1359,10 @@ impl Gotten {
                 let before = self.received_in_all();
                 put(&mut self.received, part, received.min(end));
                 let now = self.received_in_all();
-                if now > before && self.since.is_none() {
+                if now < before {
+                    // A download that starts over brings its bytes anew, and the rate with them.
+                    self.since = None;
+                } else if now > before && self.since.is_none() {
                     self.since = Some((Instant::now(), now));
                 }
                 put(&mut self.done, part, part_done(progress));
@@ -5865,6 +5868,60 @@ mod tests {
         assert!(last > 950, "{last}");
         gotten.take(setup::Event::Done { part: COMPILER });
         assert_eq!(gotten.shown().share, Getting::ALL_DONE);
+    }
+
+    /// Half a download from an earlier try is thrown away, because the server sends the file from
+    /// its start, after another part came in: the minutes left go by the new bytes alone.
+    #[test]
+    fn a_kept_download_that_starts_over_leaves_the_minutes_right() {
+        use fetch::Step::Downloading;
+        const MB: u64 = 1_000_000;
+        const LARP: setup::Part = setup::Part::Larp;
+        const SDL: setup::Part = setup::Part::ControllerSupport;
+        let planned = |part, download, size| setup::Planned {
+            part,
+            version: String::new(),
+            is_here: false,
+            download,
+            size,
+        };
+        let loaded = |part, done, total| setup::Event::Fetching {
+            part,
+            progress: fetch::Progress {
+                step: Downloading,
+                done,
+                total,
+            },
+        };
+        let mut gotten = Gotten {
+            compiles: Compiles::First,
+            ..Gotten::default()
+        };
+        for event in [
+            setup::Event::Plan(vec![
+                planned(LARP, 100 * MB, 100 * MB),
+                planned(SDL, 100 * MB, 900 * MB),
+            ]),
+            loaded(LARP, MB, 100 * MB),
+            loaded(LARP, 100 * MB, 100 * MB),
+            setup::Event::Fetched { part: LARP },
+            loaded(SDL, 800 * MB, 900 * MB),
+            loaded(SDL, 0, 900 * MB),
+            loaded(SDL, MB, 900 * MB),
+        ] {
+            gotten.take(event);
+        }
+        let (began, before) = gotten.since.expect("bytes came in");
+        let earlier = began
+            .checked_sub(Duration::from_secs(100))
+            .expect("a time before");
+        gotten.since = Some((earlier, before));
+        gotten.take(loaded(SDL, 451 * MB, 900 * MB));
+        // 450 MB came in 100 s, and 449 MB are left.
+        assert_eq!(
+            gotten.shown().left,
+            Some(words::time_to_game(Some(Duration::from_mins(2))))
+        );
     }
 
     /// C3-c: the preset's facts come from the report's card and memory, the display and threads.

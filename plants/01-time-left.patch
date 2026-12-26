@@ -1,0 +1,17 @@
+# red: sixstar ui::launcher::tests::a_kept_download_that_starts_over_leaves_the_minutes_right
+diff --git b/src/ui/launcher.rs a/src/ui/launcher.rs
+index f571457..54d9006 100644
+--- b/src/ui/launcher.rs
++++ a/src/ui/launcher.rs
+@@ -1359,10 +1359,7 @@ impl Gotten {
+                 let before = self.received_in_all();
+                 put(&mut self.received, part, received.min(end));
+                 let now = self.received_in_all();
+-                if now < before {
+-                    // A download that starts over brings its bytes anew, and the rate with them.
+-                    self.since = None;
+-                } else if now > before && self.since.is_none() {
++                if now > before && self.since.is_none() {
+                     self.since = Some((Instant::now(), now));
+                 }
+                 put(&mut self.done, part, part_done(progress));
