@@ -68,7 +68,7 @@ jobs:
           name: sixstar-linux
           path: target/package/release/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 14
 
   windows:
     runs-on: ubuntu-latest
