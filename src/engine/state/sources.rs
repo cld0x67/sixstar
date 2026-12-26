@@ -22,7 +22,9 @@ pub enum SourcePart {
 pub enum SourceError {
     #[error("the address \"{0}\" is not a plain https address")]
     Address(String),
-    #[error("the list host \"{0}\" is not an https address ending in /")]
+    #[error(
+        "the list host \"{0}\" is not an https address ending in / or a Tangled or GitFlic list address"
+    )]
     Host(String),
     #[error("the repository \"{0}\" is not an https address like https://host/owner/name")]
     Repository(String),
@@ -85,11 +87,11 @@ impl Sources {
         Some(addresses.remove(index))
     }
 
-    /// Adds a list host if it is an `https://` base ending in `/`.
+    /// Adds a list host if it is one the signed list accepts.
     ///
     /// # Errors
     ///
-    /// [`SourceError::Host`] when `host` is not such a base.
+    /// [`SourceError::Host`] when `host` is not such an address.
     pub fn add_host(&mut self, host: &str) -> Result<(), SourceError> {
         if !list::is_host_base(host) {
             return Err(SourceError::Host(list::excerpt(host)));

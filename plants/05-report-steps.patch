@@ -1,0 +1,50 @@
+# red: tests::reporting::report_puts_each_of_the_four_hosts_files_where_its_address_reads_them
+--- a/src/bin/sixstar-list/report.rs
++++ b/src/bin/sixstar-list/report.rs
+@@ -762,10 +762,9 @@
+     for host in hosts {
+         put(&mut out, format_args!("    {host}\n"));
+     }
+-    out.push_str("  Put sixstar.json and sixstar.json.minisig where each address reads them:\n");
+-    for host in hosts {
+-        put(&mut out, format_args!("    {}\n", placement(host)));
+-    }
++    out.push_str(
++        "  The commit steps below use the project's GitHub repository; put the same files on any other host's list branch the same way.\n",
++    );
+     let mut files = Vec::from(file_names(list_path));
+     let mut to_sign = vec![list_path.to_owned()];
+     if let Some(path) = handover {
+@@ -809,27 +808,11 @@
+             files.join(" ")
+         ),
+     );
+-    out.push_str("  3. Push the branch to each host the list names:\n");
+-    if hosts.iter().any(|host| host == GITHUB_HOST) {
+-        put(
+-            &mut out,
+-            format_args!("     git push {REPOSITORY} list-{serial}:list\n"),
+-        );
+-    }
+-    if hosts.iter().any(|host| host == GTAHUB_HOST) {
+-        put(
+-            &mut out,
+-            format_args!("     git push {GTAHUB_REPOSITORY} list-{serial}:list\n"),
+-        );
+-    }
+-    if hosts.iter().any(|host| host == TANGLED_HOST || host == GITFLIC_HOST) {
+-        put(
+-            &mut out,
+-            format_args!(
+-                "  For Tangled and GitFlic, push branch list-{serial} to the repository and branch named above with your own remote for each.\n"
+-            ),
+-        );
+-    }
++    out.push_str("  3. Push the branch to the project's repository:\n");
++    put(
++        &mut out,
++        format_args!("     git push {REPOSITORY} list-{serial}:list\n"),
++    );
+     out.push('\n');
+     out.push_str("Run to sign (sixstar-list never touches a key):\n");
+     for file in &to_sign {

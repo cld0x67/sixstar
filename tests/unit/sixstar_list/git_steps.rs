@@ -9,6 +9,7 @@ use crate::run_with;
 use super::*;
 
 const GITHUB: &str = "https://github.com/cld0x67/sixstar";
+const GTAHUB: &str = "ssh://git@ssh.gtahub.st/cloudy/sixstar.git";
 
 fn git_output(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::process::Output {
     Command::new("git")
@@ -31,15 +32,16 @@ fn git_bytes(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Vec<u8> {
     output.stdout
 }
 
-/// Runs the report's indented command lines in `checkout`, with the project's repository
-/// swapped for the local bare repository.
-fn run_printed_steps(report: &str, checkout: &Path, gh: &str, envs: &[(&str, &str)]) {
+/// Runs the report's indented command lines in `checkout`, with the project's GitHub and gtahub
+/// repositories swapped for the local bare repositories.
+fn run_printed_steps(report: &str, checkout: &Path, gh: &str, gt: &str, envs: &[(&str, &str)]) {
     let quote = |path: &str| format!("'{}'", path.replace('\\', "/").replace('\'', "'\\''"));
     let gh = quote(gh);
+    let gt = quote(gt);
     let mut script = String::new();
     for line in report.lines() {
         if let Some(command) = line.strip_prefix("     ") {
-            script.push_str(&command.replace(GITHUB, &gh));
+            script.push_str(&command.replace(GITHUB, &gh).replace(GTAHUB, &gt));
             script.push('\n');
         }
     }
@@ -123,14 +125,18 @@ fn the_printed_git_steps_publish_from_a_checkout_with_a_host_branch() {
 
     let server = Server::new();
     serve(&server);
-    let draft_path = write_json(home.path(), "draft.json", &draft());
+    let draft_path = write_json(home.path(), "draft.json", &{
+        let mut value = draft();
+        value["hosts"] = json!(BUILT_IN_HOSTS);
+        value
+    });
     let local = Local::new(&server);
     let report = run_with(&options(&draft_path, &checkout), &local).expect("a report");
     let list_path = checkout.join("sixstar.json");
     let list_bytes = fs::read(&list_path).unwrap();
     fs::write(checkout.join("sixstar.json.minisig"), "new signature\n").unwrap();
 
-    run_printed_steps(&report, &checkout, &gh_text, &envs);
+    run_printed_steps(&report, &checkout, &gh_text, &cb_text, &envs);
 
     assert_eq!(
         git(&checkout, &["branch", "--show-current"], &envs).trim(),
@@ -177,13 +183,29 @@ fn the_printed_git_steps_publish_from_a_checkout_with_a_host_branch() {
         "chore(list): publish serial 1"
     );
     assert_eq!(
-        git(
+        git_bytes(
             &checkout,
             &["--git-dir", &cb_text, "show", "list:sixstar.json"],
             &envs,
+        ),
+        list_bytes
+    );
+    assert_eq!(
+        git_bytes(
+            &checkout,
+            &["--git-dir", &cb_text, "show", "list:sixstar-key-AAAA.json"],
+            &envs,
+        ),
+        b"old handover\n"
+    );
+    assert_eq!(
+        git(
+            &checkout,
+            &["--git-dir", &cb_text, "log", "-1", "--format=%s", "list"],
+            &envs,
         )
         .trim(),
-        "old list"
+        "chore(list): publish serial 1"
     );
 }
 
@@ -226,7 +248,7 @@ fn a_list_made_after_the_printed_steps_must_follow_the_list_the_hosts_serve() {
     let first_path = write_json(home.path(), "first.json", &draft());
     let report = run_with(&options(&first_path, &out), &local).expect("the first list");
     fs::write(out.join("sixstar.json.minisig"), "first signature\n").unwrap();
-    run_printed_steps(&report, &checkout, &gh_text, &envs);
+    run_printed_steps(&report, &checkout, &gh_text, &cb_text, &envs);
     let published = git_bytes(
         &checkout,
         &["--git-dir", &gh_text, "show", "list:sixstar.json"],
