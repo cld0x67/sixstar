@@ -7,6 +7,7 @@ use std::thread;
 
 use super::*;
 use crate::engine::list::is_host_base;
+use crate::engine::state::Settings;
 
 const DAY: Duration = Duration::from_hours(24);
 
@@ -1356,6 +1357,148 @@ fn with_one_personal_host_up_it_and_github_alone_are_asked() {
     for host in &official[1..] {
         assert_eq!(host.paths(), NO_PATHS);
     }
+}
+
+/// The same host added twice in Sources stays twice in the settings file; a check asks it once,
+/// so the next host's newer list is taken.
+#[test]
+fn a_host_added_twice_to_sources_is_asked_once_and_the_settings_keep_both() {
+    let pair = ["/sixstar.json", "/sixstar.json.minisig"];
+    let folder = Scratch::new("source-host-twice");
+    let key = Key::new();
+    let (first, second) = (Host::new(), Host::new());
+    let mut settings = Settings::default();
+    settings
+        .sources
+        .add_host(&first.address())
+        .expect("a first host");
+    settings
+        .sources
+        .add_host(&first.address())
+        .expect("the same host again");
+    settings.save(folder.path()).expect("save the settings");
+    let saved = fs::read(folder.path().join("settings.json")).expect("the settings bytes");
+    let loaded = Settings::load(folder.path());
+    assert!(loaded.unreadable.is_none());
+    assert_eq!(
+        loaded.settings.sources.hosts(),
+        [first.address(), first.address()],
+        "the settings keep both entries"
+    );
+    let personal: Vec<String> = loaded
+        .settings
+        .sources
+        .valid_hosts()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(personal, [first.address(), first.address()]);
+
+    let hosts = vec![first.address(), second.address()];
+    let built_in_text = built_in_with(&hosts);
+    let lists = Lists::open_from(folder.path(), &key.public, &built_in_text).unwrap();
+    let (sender, events) = std::sync::mpsc::channel();
+    let told = move |event: Event| {
+        if let Err(_gone) = sender.send(event) {}
+    };
+    let updates = Updates::start_with_hosts(
+        lists,
+        folder.path(),
+        Some(CardMaker::Amd),
+        false,
+        personal,
+        told,
+    )
+    .unwrap();
+    assert_eq!(updates.start_inputs().hosts, hosts);
+    serve_unchanged(&first, &built_in_text, &key);
+    second.put_list("sixstar.json", &list(11), &key);
+
+    updates.check_now();
+    loop {
+        match events.recv_timeout(PATIENCE) {
+            Ok(Event::Checking) => {}
+            Ok(Event::Checked(Checked::New(_))) => break,
+            Ok(other) => panic!("unexpected event: {other:?}"),
+            Err(error) => panic!("no check ended: {error}"),
+        }
+    }
+    assert_eq!(updates.with_lists(|lists| lists.current().serial), 11);
+    assert_eq!(first.paths(), pair);
+    assert_eq!(second.paths(), pair);
+    assert_eq!(
+        fs::read(folder.path().join("settings.json")).expect("the settings bytes"),
+        saved,
+        "a check leaves the settings alone"
+    );
+}
+
+/// A personal host that is one of the signed list's own is asked once, at the person's place, and
+/// the next signed host is still asked.
+#[test]
+fn a_personal_host_named_among_the_signed_hosts_is_asked_once_at_its_place() {
+    let pair = ["/sixstar.json", "/sixstar.json.minisig"];
+    let (first, second) = (Host::new(), Host::new());
+    let hosts = vec![first.address(), second.address()];
+    let bench = Bench::new(&hosts, false, DAY);
+    let text = built_in_with(&hosts);
+    serve_unchanged(&first, &text, &bench.key);
+    second.put_list("sixstar.json", &list(11), &bench.key);
+    bench.updates.set_hosts(vec![first.address()]);
+
+    assert_eq!(bench.updates.start_inputs().hosts, hosts);
+
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 11, "the second host's newer list");
+    assert_eq!(first.paths(), pair, "the doubled host is asked once");
+    assert_eq!(second.paths(), pair);
+}
+
+/// A server treats the host name in another letter case alike, so the settings' first spelling of
+/// an address is asked once; what `https_host_base` takes decides the rest. In the test build
+/// `is_host_base` also takes the local server's `http://127.0.0.1:<port>/` bases; for an `https://`
+/// address it is `https_host_base` as shipped.
+#[test]
+fn one_address_spelled_with_another_host_letter_case_is_asked_once() {
+    let upper_github = "https://RAW.githubusercontent.com/cld0x67/sixstar/list/";
+    let mirror_upper = "https://Mirror.Example/list/";
+    let mirror_lower = "https://mirror.example/list/";
+    for good in [
+        upper_github,
+        mirror_upper,
+        mirror_lower,
+        FOUR_HOSTS[2],
+        FOUR_HOSTS[3],
+    ] {
+        assert!(is_host_base(good), "{good}");
+    }
+    for bad in [
+        "https://mirror.example/list",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=/",
+        "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=/",
+        "https://API.TANGLED.ORG/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=",
+    ] {
+        assert!(!is_host_base(bad), "{bad}");
+    }
+
+    let bench = Bench::new(&[], false, DAY);
+    bench.updates.set_hosts(vec![
+        upper_github.to_owned(),
+        FOUR_HOSTS[0].to_owned(),
+        mirror_upper.to_owned(),
+        mirror_lower.to_owned(),
+        "https://mirror.example/list".to_owned(),
+    ]);
+    assert_eq!(
+        bench.updates.start_inputs().hosts,
+        [
+            upper_github.to_owned(),
+            mirror_upper.to_owned(),
+            FOUR_HOSTS[1].to_owned(),
+            FOUR_HOSTS[2].to_owned(),
+            FOUR_HOSTS[3].to_owned(),
+        ]
+    );
 }
 
 #[test]

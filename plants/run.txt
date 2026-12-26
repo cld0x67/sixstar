@@ -1,1 +1,1 @@
--E '(binary(=sixstar) & test(/^engine::update::tests::/)) | binary(=list) | binary(=state) | binary(=update) | binary(/sixstar-list/)'
+-E '(binary(=sixstar) & test(/^engine::update::tests::|^ui::launcher::update_tests::|^ui::launcher::tests::(window_check_plans_the_persons_larp_and_sdl3_in_order_without_downloading|a_held_window_update_worker_gets_the_persons_hosts_in_order)$/)) | binary(/sixstar-list/) | (binary(=main_screen) & test(/^sources::/))'

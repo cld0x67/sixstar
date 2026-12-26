@@ -1,0 +1,54 @@
+# red: tests::reporting::report_puts_each_of_the_four_hosts_files_where_its_address_reads_them
+--- a/src/bin/sixstar-list/report.rs
++++ b/src/bin/sixstar-list/report.rs
+@@ -19,7 +19,7 @@
+ const GTAHUB_HOST: &str = "https://git.gtahub.st/cloudy/sixstar/raw/branch/list/";
+ /// The Tangled list host: the repository's `list` branch, at its root.
+ const TANGLED_HOST: &str = "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=";
+-/// The GitFlic list host: the project's `master` branch, at its root.
++/// The GitFlic list host: the project's default branch, at its root.
+ const GITFLIC_HOST: &str = "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=";
+
+ /// The project's repository; the printed git steps use it, never a host base.
+@@ -724,7 +724,7 @@
+                 .to_owned()
+         }
+         GITFLIC_HOST => {
+-            "GitFlic: branch master of the project uwuclxdy/sixstar-list, at its root (branch names are ignored)"
++            "GitFlic: the default branch of the project uwuclxdy/sixstar-list, at its root (branch names are ignored)"
+                 .to_owned()
+         }
+         other => format!("{other}: at the root of its base"),
+@@ -820,27 +820,14 @@
+             format_args!("     git push {GTAHUB_REPOSITORY} list-{serial}:list\n"),
+         );
+     }
+-    if hosts.iter().any(|host| host == TANGLED_HOST) {
+-        put(
+-            &mut out,
+-            format_args!(
+-                "  For Tangled, push branch list-{serial} to branch list of the repository did:plc:5xv2vone2lb35c4z3i5goi36 with your own remote.\n"
+-            ),
+-        );
+-    }
+-    if hosts.iter().any(|host| host == GITFLIC_HOST) {
+-        put(
+-            &mut out,
+-            format_args!(
+-                "  For GitFlic, push branch list-{serial} to branch master of the project uwuclxdy/sixstar-list with your own remote.\n"
+-            ),
+-        );
+-    }
+-    if hosts.iter().any(|host| !DEFAULT_HOSTS.contains(&host.as_str())) {
++    if hosts
++        .iter()
++        .any(|host| host == TANGLED_HOST || host == GITFLIC_HOST)
++    {
+         put(
+             &mut out,
+             format_args!(
+-                "  For any other host, push branch list-{serial} to the branch its base reads, with your own remote.\n"
++                "  For Tangled and GitFlic, push branch list-{serial} to the repository and branch named above with your own remote for each.\n"
+             ),
+         );
+     }
