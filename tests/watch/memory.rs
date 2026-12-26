@@ -51,12 +51,14 @@ fn measured_alone() {
     let before = memory("VmRSS:");
     let now = Instant::now();
     let mut watch = Watch::new(log.into(), now);
+    // The synthetic counts cycle from 0 up to 999: the final 4,321 comes after 864, a rise
+    // that adds itself to the total, so all 4,321 are still to make.
     assert_eq!(
         watch.poll(now, Duration::ZERO),
         Status {
             shaders: Some(Shaders {
                 left: 4321,
-                all: None
+                all: Some(4321)
             }),
             pictures: true,
             ..Status::default()
