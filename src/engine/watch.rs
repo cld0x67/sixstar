@@ -58,8 +58,10 @@ pub struct Status {
 /// How far larp is with preparing shaders, in its own counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shaders {
+    /// Shaders still to make, as larp last counted them.
     pub left: u64,
-    /// How many there were in all, when larp said so for this batch.
+    /// How many there are in all, when larp named a total or a count rose: a total grows with
+    /// each batch the title queues, and a first rise with none named gives the new count.
     pub all: Option<u64>,
 }
 
