@@ -393,6 +393,34 @@ fn a_saved_file_has_one_name_while_another_program_holds_what_was_written() {
     assert!(scanner.take().is_some(), "nothing held the file");
 }
 
+/// A person's own folder on a server lies below one they may pass and not list. A report goes into
+/// it as any program's file does.
+#[cfg(windows)]
+#[test]
+fn a_file_is_saved_below_a_folder_that_cannot_be_listed() {
+    let scratch = tempfile::tempdir().unwrap();
+    let outer = scratch.path().join("everybody");
+    let own = outer.join("own");
+    fs::create_dir_all(&own).unwrap();
+    let rights = |change: &[&str]| {
+        let done = std::process::Command::new("icacls")
+            .arg(&outer)
+            .args(change)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    rights(&["/deny", "*S-1-1-0:(RD)"]);
+    let listed = fs::read_dir(&outer).is_ok();
+    let by_std = fs::write(own.join("by std.txt"), b"theirs");
+    let saved = save_file(&own.join("report.zip"), b"the report", None);
+    rights(&["/remove:d", "*S-1-1-0"]);
+    assert!(!listed, "the folder can still be listed: this shows nothing");
+    by_std.expect("another program writes there");
+    assert_eq!(saved.expect("the report"), None);
+    assert_eq!(fs::read(own.join("report.zip")).unwrap(), b"the report");
+}
+
 /// A copy to the chosen name that fails, as on a full drive, takes away what it began there, and
 /// not the file another program put in its place meanwhile.
 #[cfg(target_os = "linux")]

@@ -1,1 +1,1 @@
--E 'binary(sixstar) & test(/^(engine::saves|ui::launcher)::/) | binary(saves) | binary(launcher) | binary(unsafe_code)'
+-E 'test(=play::tests::a_command_start_goes_back_to_the_started_version_when_the_newer_archive_is_only_downloaded) | test(=real_run::a_part_whose_archive_waits_to_be_unpacked_is_not_shown_as_done) | test(=report::a_long_line_of_half_addresses_or_of_the_computers_name_is_filtered_at_once) | test(=engine::saves::archive::tests::a_file_is_saved_below_a_folder_that_cannot_be_listed)'

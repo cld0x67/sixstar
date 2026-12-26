@@ -1312,6 +1312,75 @@ mod tests {
         );
     }
 
+    /// The window was closed while a newer version was checked or unpacked: its archive lies whole
+    /// in the work folder and is no version yet, and this one cannot be unpacked. The version
+    /// started last is whole, so `--play` starts it. Takes seconds on a build that tries the
+    /// network: it waits between its tries.
+    #[test]
+    fn a_command_start_goes_back_to_the_started_version_when_the_newer_archive_is_only_downloaded()
+    {
+        const SIZE: usize = 4096;
+        let fixture = Fixture::new();
+        fixture.set_up("exit 0");
+        fixture.write_settings(&sandbox_off_settings(&fixture));
+        let old_text = fixture::BUILT_IN;
+        let mut new_list: serde_json::Value =
+            serde_json::from_str(old_text).expect("the built-in list");
+        new_list["serial"] = serde_json::json!(11);
+        for larp in new_list["larp"].as_array_mut().expect("the larps") {
+            if larp["system"] == "linux" && larp["maker"] == "amd" {
+                larp["version"] = serde_json::json!("v9.9.9");
+                larp["file"]["addresses"] = serde_json::json!(["https://example.invalid/larp.zip"]);
+                larp["file"]["size"] = serde_json::json!(SIZE);
+                larp["file"]["sha256"] = serde_json::json!("09".repeat(32));
+            }
+        }
+        let new_text = new_list.to_string();
+        let (public, signature) = signed_list(&new_text);
+        let versions = serde_json::json!({
+            "checked_at": null,
+            "larp": {
+                "in_use": { "list": old_text, "signature": "" },
+                "trying": { "list": new_text, "signature": signature },
+            },
+            "proton": {
+                "in_use": { "list": old_text, "signature": "" },
+                "trying": null,
+            },
+        });
+        let versions_path = fixture.path("home/.config/sixstar/updates.json");
+        fs::write(&versions_path, versions.to_string()).expect("write the versions");
+        let work = fixture.data().join("tools/larp/.v9.9.9.work");
+        fs::create_dir_all(&work).expect("the work folder");
+        fs::write(work.join("download"), vec![0_u8; SIZE]).expect("the whole archive");
+        let source = serde_json::json!({
+            "sha256": "09".repeat(32),
+            "size": SIZE,
+            "address": "https://example.invalid/larp.zip",
+            "version": null,
+        });
+        fs::write(work.join("source.json"), source.to_string()).expect("its source");
+
+        let chosen = choose(
+            &fixture.folders(),
+            None,
+            Some(fixture.path("home")),
+            |config| Lists::open_from(config, &public, old_text).expect("the test list"),
+            try_sandbox,
+            |_| found_report(Some((3840, 2160)), true),
+            Updates::start_with_hosts,
+        )
+        .expect("the start");
+        let planned = match finish_plan(true, None, chosen) {
+            Ok(planned) => planned,
+            Err(error) => panic!("the version started last does not start: {error}"),
+        };
+        assert_eq!(
+            planned.release,
+            sixstar::engine::saves::Build::official("v1.3.1")
+        );
+    }
+
     /// The version before a yes keeps the chosen build: a newer Proton waiting for its download
     /// does not make the fallback plan larp's official release in place of the person's build.
     #[test]

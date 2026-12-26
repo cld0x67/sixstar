@@ -890,6 +890,34 @@ fn a_long_line_is_filtered_at_once() {
     }
 }
 
+/// More long lines whose searches must stop where the next one begins. For a release build: without
+/// optimisation this takes minutes where it is red.
+#[test]
+fn a_long_line_of_half_addresses_or_of_the_computers_name_is_filtered_at_once() {
+    let person = Person {
+        host: "DESKTOP-ABC1234".into(),
+        ..zebra()
+    };
+    let mut slow = Vec::new();
+    for (part, length) in [
+        ("=:x@a", 100_000),
+        ("=@a.b", 100_000),
+        ("DESKTOP-ABC1234-", 400_000),
+        // As long as the last one, and nothing in it is a name.
+        ("DESKTOP-XYZ1234-", 400_000),
+    ] {
+        let line = part.repeat(length / part.len());
+        let begun = Instant::now();
+        drop(report_with(&line, &person, &Settings::default()));
+        let took = begun.elapsed();
+        println!("{part:?} of {length} bytes took {took:?}");
+        if took > Duration::from_secs(1) {
+            slow.push((part, took));
+        }
+    }
+    assert!(slow.is_empty(), "{slow:?}");
+}
+
 /// Addresses go whole, with the token in them, whatever their scheme and host, and so do emails.
 #[test]
 fn addresses_and_emails_go_whole() {
