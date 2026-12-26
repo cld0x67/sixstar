@@ -170,6 +170,9 @@ pub struct Planned {
     pub part: Part,
     /// The version, or the folder's name of an installed Proton; empty for the prefix.
     pub version: String,
+    /// Whether it was here before this setup, unpacked. An archive that is only downloaded is no
+    /// part yet, and what the prefix needs shows only at the end.
+    pub is_here: bool,
     /// The bytes still to download for it: its size less the bytes of an unfinished download
     /// already in the data folder, and 0 when the version is here or made already.
     pub download: u64,
@@ -628,6 +631,7 @@ fn prepare_parts(
         .map(|(part, package)| Planned {
             part,
             version: package.version.clone(),
+            is_here: fetch::is_complete_in(tools.path(), package),
             download: still_needed_in(tools.path(), package),
             size: package.size,
         })
@@ -639,6 +643,7 @@ fn prepare_parts(
             Planned {
                 part: Part::Build,
                 version: build.version.clone(),
+                is_here: true,
                 download: 0,
                 size: 0,
             },
@@ -651,6 +656,7 @@ fn prepare_parts(
             Planned {
                 part: Part::Proton,
                 version: name.to_string_lossy().into_owned(),
+                is_here: true,
                 download: 0,
                 size: 0,
             },
@@ -659,6 +665,7 @@ fn prepare_parts(
     plan.push(Planned {
         part: Part::WindowsFolder,
         version: String::new(),
+        is_here: false,
         download: 0,
         size: 0,
     });
@@ -844,6 +851,12 @@ pub fn still_to_download(data_folder: &Path, files: &Files) -> u64 {
     missing(data_folder, files)
         .map(|package| still_needed(data_folder, package))
         .fold(0, u64::saturating_add)
+}
+
+/// Whether every package of `files` is unpacked in `data_folder`: one whose archive is only
+/// downloaded can still turn out damaged, or find no space. Reads, and changes nothing.
+pub fn is_set_up(data_folder: &Path, files: &Files) -> bool {
+    missing(data_folder, files).next().is_none()
 }
 
 /// The bytes of `package` still to download into `data_folder`: its size less the bytes of an
