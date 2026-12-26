@@ -14,6 +14,7 @@ mod launcher;
 mod replace;
 mod versions;
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -161,14 +162,22 @@ struct State {
 }
 
 impl State {
-    /// The hosts a check asks, in order: the person's before the list's own.
+    /// The hosts a check asks, in order: the person's before the list's own, each address once.
     fn ask_hosts(&self) -> Vec<String> {
-        let mut hosts = self.personal_hosts.clone();
-        let official = self.lists.hosts();
-        if official.is_empty() {
-            hosts.extend(DEFAULT_HOSTS.map(str::to_owned));
+        let signed = self.lists.hosts();
+        let fallback;
+        let official: &[String] = if signed.is_empty() {
+            fallback = DEFAULT_HOSTS.map(str::to_owned);
+            &fallback
         } else {
-            hosts.extend(official.iter().cloned());
+            signed
+        };
+        let mut seen = HashSet::new();
+        let mut hosts = Vec::new();
+        for host in self.personal_hosts.iter().chain(official) {
+            if seen.insert(host_key(host.as_str())) {
+                hosts.push(host.clone());
+            }
         }
         hosts
     }
@@ -747,6 +756,21 @@ fn valid_hosts(hosts: impl IntoIterator<Item = String>) -> Vec<String> {
         .into_iter()
         .filter(|host| is_host_base(host.as_str()))
         .collect()
+}
+
+/// The key an update host is asked once under: its host name in lower case, since a server treats
+/// the name in another letter case alike, and the rest as written. `https_host_base` takes a query
+/// shape only with its fixed lower-case host and a folder base only ending in `/`, so the host
+/// name is the only part whose case can tell two spellings of one address apart.
+fn host_key(host: &str) -> String {
+    let Some((scheme, rest)) = host.split_once("://") else {
+        return host.to_owned();
+    };
+    let Some((authority, path)) = rest.split_once('/') else {
+        return format!("{scheme}://{}", rest.to_ascii_lowercase());
+    };
+    let authority = authority.to_ascii_lowercase();
+    format!("{scheme}://{authority}/{path}")
 }
 
 /// What one host gave.
