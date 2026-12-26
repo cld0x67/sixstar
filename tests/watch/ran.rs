@@ -22,6 +22,21 @@ fn memory(used: u32) -> String {
     )
 }
 
+/// The card memory summary a build writes in place of the host's count, with `card_mb` as the
+/// card's own memory in use.
+fn card_summary(used: u32) -> String {
+    format!(
+        "2026-12-14T09:00:05.000000Z  INFO larp_gpu::cardmem: card memory summary \
+         pools=Textures 554, FedHeap 174, Streamed 130, Bind 16, Copies 9, Geometry 4, \
+         RayTracing 0 idle_lowered=0 host_textures_mb=543 ram_mb=4739 committed_mb=4458 \
+         card_mb={used} budget_mb=21075 target_mb=20417\n"
+    )
+}
+
+/// The summary line `sixstar-run-000008.log` writes in its world, its card's own memory in use
+/// 12,460 MB.
+const REAL_SUMMARY: &str = r#"2026-12-26T10:14:24.521099Z  INFO larp_gpu::cardmem: card memory summary pools=Textures 3961, Streamed 2678, Copies 1338, RayTracing 1227, Geometry 1128, FedHeap 174, Bind 165 idle_lowered=0 idle_raised=0 idle_max_us=0 host_textures_mb=3950 placed_textures=12 placed_textures_mb=1 evicted_held=0 evicted_held_mb=0 ram_mb=8249 committed_mb=11817 pc_ram_free_mb=37264 pc_commit_free_mb=82373 free_in_layer_heaps_mb=772 placed_card_free_mb=149 placed_fixed_tiles_free_mb=45 placed_geometry_tiles_free_mb=24 pool_free_mb=Some([241, 0, 79, 152, 80]) pool_order="medium,targets,4KiB,large,huge" card_mb=12460 budget_mb=21072 target_mb=20413 budget_samples=900 over_target_samples=0 at_budget_samples=0 min_headroom_mb=8601 window_refused=0 heaps_mb=3168 taken_mb=2614 kept_mb=458 moved=0 moved_mb=0 dropped=0 no_room=0 pool_mb=4603 pool_budget_mb=6236 refused=0 level=0 pipelines=76956 copies_owned_mb=1291 copies_mapped_win_mb=0 copies_slab_live_mb=450 copies_slab_kept_mb=496 rt_slabs=613 rt_leased=596 rt_slab_count=144 rt_own_slabs=66 rt_title_in_slabs=0 rt_positions_held=224 rt_positions_used=188 rt_blocks_held=266 rt_transient=118 rt_live_tables=2 compact_unread=299 title_compacted=8156 prebuilt_compacted=0 compacted_from_mb=0 compacted_to_mb=0 compactions_abandoned=0"#;
+
 /// The summary at the end of a game whose log grows by `pieces`, with a look after each.
 fn ran(pieces: &[String]) -> Option<Summary> {
     let (_folder, log) = log();
@@ -86,4 +101,34 @@ fn a_cut_log_keeps_no_numbers_of_what_it_held_before() {
         assert_eq!(ran.as_ref().map(|ran| ran.lowest), wanted, "{after}");
         assert_eq!(ran.and_then(|ran| ran.video_memory), None, "{after}");
     }
+}
+
+/// Vodka Continued writes the card memory summary in place of the host's count; its `card_mb`
+/// is the card's own memory in use, the figure the host's line names.
+#[test]
+fn a_card_memory_summary_sets_the_video_memory_from_the_card_s_own_field() {
+    // Before the world begins the summary is not the game's use: its card_mb is ignored.
+    let before = ran(&[
+        rate(0, "61.0", 120),
+        card_summary(1_565),
+        rate(5, "60.0", 610),
+        rate(10, "60.0", 620),
+    ])
+    .expect("a summary");
+    assert_eq!(before.video_memory, None);
+
+    // In the world the most of it is kept, and a free figure or a pool's is never the card's own.
+    let pieces = [
+        rate(0, "61.0", 610),
+        format!("{REAL_SUMMARY}\n"),
+        rate(5, "60.0", 620),
+        card_summary(12_245),
+        "2026-12-14T09:00:05.000000Z  INFO larp_gpu::cardmem: card memory summary \
+         pools=Textures 554, FedHeap 174, Streamed 130, Bind 16, Copies 9, Geometry 4, \
+         RayTracing 0 pool_card_mb=9999 card_free_mb=8888\n"
+            .to_owned(),
+        card_summary(9_083),
+    ];
+    let summary = ran(&pieces).expect("a summary");
+    assert_eq!(summary.video_memory, Some(12_460));
 }
