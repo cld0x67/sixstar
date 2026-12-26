@@ -447,9 +447,9 @@ impl Disk {
     }
 
     /// Gives the file `from` the free name `to` in its own folder, in one step that never replaces
-    /// what another program put there meanwhile: that is an `AlreadyExists`. `from` can keep its
-    /// name beside the new one, until [`Self::drop_name`]. `false` says that this file system has
-    /// no such step, and nothing changed.
+    /// what another program put there meanwhile: that is an `AlreadyExists`. On a Linux file system
+    /// without such a rename `from` keeps its name beside the new one, until [`Self::drop_name`].
+    /// `false` says that no such step can be taken, and nothing changed.
     pub(super) fn publish(&self, from: &Path, to: &Path) -> Result<bool> {
         if !self.file(from)? {
             return Err(Error::Changed);
@@ -529,6 +529,28 @@ impl Disk {
         #[cfg(test)]
         at(Step::Removed, path)?;
         folder.sync()?;
+        Ok(())
+    }
+
+    /// Takes away the other names the file at `path` has in its folder, as far as `is_ours` knows
+    /// them. `path` itself stays, and the file with it.
+    pub(super) fn drop_other_names(
+        &self,
+        path: &Path,
+        is_ours: impl Fn(&OsStr) -> bool,
+    ) -> Result<()> {
+        let folder = self.folder(parent(path)?)?;
+        let kept = name(path)?;
+        let file = folder.lock_entry(kept)?;
+        for other in folder.names()? {
+            // Windows finds a file by its name in any case.
+            if is_ours(&other)
+                && !other.eq_ignore_ascii_case(kept)
+                && folder.lock_entry(&other).is_ok_and(|entry| entry == file)
+            {
+                self.drop_name(&path.with_file_name(other))?;
+            }
+        }
         Ok(())
     }
 

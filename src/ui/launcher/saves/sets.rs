@@ -205,7 +205,7 @@ pub(super) fn refusal(
             "A name can have 1 to 80 characters and no line breaks or control characters."
                 .to_owned()
         }
-        SetError::Path => "Enter a full path.".to_owned(),
+        SetError::Path => words::NOT_A_FULL_PATH.to_owned(),
         SetError::Archive(error) => archive_refusal(error),
         SetError::InSet { folder, error } => saves_refusal(error, Some(folder), target, home),
         SetError::DestinationFolder { path } => format!(
@@ -777,27 +777,6 @@ impl Worker {
             version: Build::UNKNOWN.into(),
             repository: None,
         }
-    }
-
-    /// A typed path: `~` is this computer's home, and an absolute path with `..` is the path it
-    /// leads to, as the Folders page takes one.
-    fn typed_path(&self, text: &str) -> PathBuf {
-        let mut path = PathBuf::from(text);
-        if let Some(home) = &self.parts.home {
-            if let Some(rest) = text.strip_prefix("~/") {
-                path = home.join(rest);
-            } else if text == "~" {
-                path.clone_from(home);
-            }
-        }
-        if path.is_absolute()
-            && path
-                .components()
-                .any(|part| matches!(part, std::path::Component::ParentDir))
-        {
-            path = crate::engine::state::resolve(&path);
-        }
-        path
     }
 
     fn card_key(&self, target: &SetTarget) -> Option<String> {

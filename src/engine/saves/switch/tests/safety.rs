@@ -23,9 +23,9 @@ pub(crate) enum Step {
     /// A new file is there and holds nothing of what is copied into it yet.
     Copying,
     /// A refusal here plays a file system without a rename that refuses a taken name.
-    #[cfg(target_os = "linux")]
     RenameNew,
     /// A refusal here plays a file system that gives no file a second name.
+    #[cfg(target_os = "linux")]
     LinkNew,
     #[cfg(windows)]
     InUse,

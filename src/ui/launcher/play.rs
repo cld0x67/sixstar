@@ -13,7 +13,7 @@ use std::thread;
 
 #[cfg(target_os = "linux")]
 use crate::engine::audio::{self, Reach};
-use crate::engine::fetch::Cancel;
+use crate::engine::fetch::{self, Cancel};
 use crate::engine::find::Stop;
 use crate::engine::find::join::{self, Originals};
 #[cfg(target_os = "linux")]
@@ -72,6 +72,9 @@ pub(super) enum Told {
     /// The setup did not bring everything, so a version the person said yes to is taken back;
     /// [`Told::Failed`] follows with the sentence.
     Unready,
+    /// The bytes of each download on the disk as the job ends without doing its work;
+    /// [`Told::Failed`] follows.
+    OnDisk(Vec<(setup::Part, u64)>),
     /// The job ended without doing its work.
     Failed(Refusal),
     /// The game's processes run.
@@ -242,6 +245,14 @@ impl Job {
             #[cfg(target_os = "linux")]
             Kind::Winecfg => self.winecfg().map_err(Refusal::from),
         };
+        if told.is_err() {
+            // The setup's events miss what came in after the last one and what was cleared since.
+            let on_disk = setup::downloads(&self.files)
+                .into_iter()
+                .map(|(part, package)| (part, fetch::have(self.data.path(), package)))
+                .collect();
+            self.tell(Told::OnDisk(on_disk));
+        }
         // Let go of this job's copy of the data folder's claim before the launcher hears it ended;
         // the launcher's own copy goes when it finishes the job.
         drop((self.data, self.saves));
