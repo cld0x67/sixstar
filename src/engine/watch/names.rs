@@ -45,6 +45,9 @@ pub(super) struct Filter {
     /// its links resolve, name by name, and what stands in their place.
     folders: Vec<(Vec<Name>, &'static str)>,
     names: Vec<(Name, &'static str)>,
+    /// The computer's name as Windows cuts it, or as it was before when it comes cut already:
+    /// letters that go on belong to it.
+    cut_host: Option<Name>,
     /// The hosts and repositories of the sources the person added.
     sources: Vec<Vec<char>>,
     /// A name holds a letter beyond ASCII, which a broken text can show in part.
@@ -65,8 +68,6 @@ struct Name {
     stem_of_wine: Vec<char>,
     /// The first letters behind the last dot, which every short form keeps.
     extension: Vec<char>,
-    /// The name is cut: letters that go on belong to it.
-    is_cut: bool,
 }
 
 /// A part of a text to replace, and what stands there instead.
@@ -82,7 +83,6 @@ impl Filter {
             .split_once('.')
             .map_or(&*person.host, |(machine, _)| machine);
         names.add(machine, HOST);
-        names.add_cut(machine);
         names.add(&person.user, USER);
         let chosen = person.folders.iter().map(|folder| (folder, FOLDER));
         for (folder, stand_in) in std::iter::once((&person.home, HOME)).chain(chosen) {
@@ -111,6 +111,7 @@ impl Filter {
         Self {
             folders,
             names: names.0,
+            cut_host: cut_name(machine),
             sources: words_of(sources),
             beyond_ascii,
         }
@@ -195,8 +196,11 @@ impl Filter {
             }
         };
         let knows_person = !self.names.is_empty() || !self.folders.is_empty();
-        // Where the last address ends: what lies in it is no other.
+        // Where the last address ends, with the marks behind it, and the last cut name with what it
+        // goes on with. What begins in one ends there too: to look for that end again for each
+        // would take the square of the line's length.
         let mut address_end = 0;
+        let mut host_end = 0;
         for (at, letter) in letters.iter().enumerate() {
             match letter.is {
                 '/' | '\\' => {
@@ -211,9 +215,13 @@ impl Filter {
                     }
                 }
                 ':' if at >= address_end => {
-                    if let Some((from, to)) = address_around(letters, at) {
-                        put(from, to, ADDRESS);
-                        address_end = to;
+                    if let Some(from) = scheme_before(letters, at) {
+                        let begins = at + 3;
+                        let (to, end) = address_at(letters, begins);
+                        if to > begins {
+                            put(from, to, ADDRESS);
+                        }
+                        address_end = end;
                     }
                 }
                 '@' if knows_person && at >= address_end => {
@@ -237,6 +245,12 @@ impl Filter {
                 if let Some(to) = card_at(letters, at) {
                     put(at, to, CARD);
                 }
+            }
+            if let Some(host) = &self.cut_host
+                && let Some(to) = host.cut_at(letters, at, host_end)
+            {
+                put(at, to, HOST);
+                host_end = to;
             }
             for (name, stand_in) in &self.names {
                 if let Some(to) = name.at(letters, at) {
@@ -303,19 +317,6 @@ impl Names {
         }
     }
 
-    /// Adds the computer's name `host` as Windows cuts it, or as it was before when it comes cut
-    /// already.
-    fn add_cut(&mut self, host: &str) {
-        let cut: String = host.chars().take(CUT_HOST).collect();
-        if cut.chars().count() == CUT_HOST {
-            let name = Name {
-                is_cut: true,
-                ..Name::new(&cut)
-            };
-            self.add_one(name, HOST);
-        }
-    }
-
     fn add_one(&mut self, name: Name, stand_in: &'static str) {
         if !name.spellings.is_empty() && self.0.iter().all(|(other, _)| *other != name) {
             self.0.push((name, stand_in));
@@ -373,7 +374,6 @@ impl Name {
             stems: distinct(stems),
             stem_of_wine,
             extension: extension.iter().copied().take(3).collect(),
-            is_cut: false,
         }
     }
 
@@ -389,17 +389,27 @@ impl Name {
         if let Some(end) = self.short_at(letters, at) {
             return Some(end);
         }
-        let mut ends = self
-            .spellings
+        self.spelled_at(letters, at)
+            .find(|&end| ends_word(letters, end))
+    }
+
+    /// Where each spelling of this name ends that stands at `at`, whatever stands behind it.
+    fn spelled_at(&self, letters: &[Letter], at: usize) -> impl Iterator<Item = usize> {
+        self.spellings
             .iter()
-            .filter_map(|spelling| word_at(letters, at, spelling));
-        if self.is_cut {
-            let end = ends.next()?;
-            return Some(end_of(letters, end, |is| {
-                !(is.is_alphanumeric() || is == '-')
-            }));
+            .filter_map(move |spelling| word_at(letters, at, spelling))
+    }
+
+    /// As [`Self::at`], for a cut name: to the end of the letters and lines it goes on with. That is
+    /// `last_end`, the end of the last cut name, for one that stands in it.
+    fn cut_at(&self, letters: &[Letter], at: usize, last_end: usize) -> Option<usize> {
+        let end = self.spelled_at(letters, at).next()?;
+        if end <= last_end {
+            return Some(last_end);
         }
-        ends.find(|&end| ends_word(letters, end))
+        Some(end_of(letters, end, |is| {
+            !(is.is_alphanumeric() || is == '-')
+        }))
     }
 
     /// As [`Self::at`], for the short forms: `JANEDO~1`, `JANE~1.SMI`, `JA3F2C~1.SMI`, which
@@ -437,6 +447,12 @@ impl Name {
             .flatten()
             .find(|&end| ends_word(letters, end))
     }
+}
+
+/// The computer's name `host` as Windows cuts it, where it is long enough for that.
+fn cut_name(host: &str) -> Option<Name> {
+    let cut: String = host.chars().take(CUT_HOST).collect();
+    (cut.chars().count() == CUT_HOST).then(|| Name::new(&cut))
 }
 
 /// `words` without the empty ones, each once.
@@ -614,9 +630,8 @@ fn card_at(letters: &[Letter], at: usize) -> Option<usize> {
     (is_card && !goes_on && !began_before && ends_word(letters, to)).then_some(to)
 }
 
-/// The web address of any scheme whose colon stands at `at`, to its end: it can hold brackets,
-/// commas and semicolons, and what is cut off too early can be the secret in it.
-fn address_around(letters: &[Letter], at: usize) -> Option<(usize, usize)> {
+/// Where a web address of any scheme begins whose colon stands at `at`, two slashes behind it.
+fn scheme_before(letters: &[Letter], at: usize) -> Option<usize> {
     if !(is_slash(letters, at + 1) && is_slash(letters, at + 2)) {
         return None;
     }
@@ -625,14 +640,17 @@ fn address_around(letters: &[Letter], at: usize) -> Option<(usize, usize)> {
     };
     let scheme = letters[..at].iter().rev().take_while(is_scheme).count();
     // One letter is a drive.
-    if scheme < 2 {
-        return None;
-    }
-    let to = end_of(letters, at + 3, |is| {
+    (scheme >= 2).then_some(at - scheme)
+}
+
+/// Where the web address ends whose host stands at `at`, and where the marks end that a sentence
+/// puts behind it: an address can hold brackets, commas and semicolons, and what is cut off too
+/// early can be the secret in it.
+fn address_at(letters: &[Letter], at: usize) -> (usize, usize) {
+    let end = end_of(letters, at, |is| {
         is.is_whitespace() || matches!(is, '"' | '\'' | '<' | '>' | '`')
     });
-    let to = without_end(letters, to, ".,;:!)]}\\");
-    (to > at + 3).then_some((at - scheme, to))
+    (without_end(letters, end, ".,;:!)]}\\"), end)
 }
 
 /// The email address whose `@` stands at `at`, with a path behind its host, as in
@@ -652,8 +670,11 @@ fn email_around(letters: &[Letter], at: usize) -> Option<(usize, usize)> {
         .take(LONGEST_LOGIN)
         .take_while(|letter| !parts_addresses(letter.is) && !"=:/\\".contains(letter.is))
         .count();
+    if local == 0 {
+        return None;
+    }
     let to = without_end(letters, end_of(letters, at + 1, parts_addresses), ".:!?\\");
-    (local > 0).then_some((at - local, to))
+    Some((at - local, to))
 }
 
 /// The login whose `@` stands at `at`, with its host: `jane:hunter2@localhost:3128`.
@@ -683,8 +704,11 @@ fn login_around(letters: &[Letter], at: usize) -> Option<(usize, usize)> {
     let user = user
         .take_while(|letter| !"=/\\,;|[]{}".contains(letter.is))
         .count();
+    if user == 0 {
+        return None;
+    }
     let to = without_end(letters, end_of(letters, at + 1, parts_addresses), ".:!?\\");
-    (user > 0).then_some((at - length + colon - user, to))
+    Some((at - length + colon - user, to))
 }
 
 /// What stands for a host behind the `@` at `at`.
