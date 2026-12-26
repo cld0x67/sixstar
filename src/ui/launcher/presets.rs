@@ -176,7 +176,12 @@ impl Worker {
             self.graphics_form = None;
             return;
         }
-        self.start_export(PathBuf::from(text), Agreed::Nothing);
+        if let Some(path) = self.typed_full_path(text) {
+            self.start_export(path, Agreed::Nothing);
+        } else if self.exporting.is_none() {
+            self.graphics_form = None;
+            self.refuse_typed_path();
+        }
     }
 
     /// A path typed for an import where no desktop dialog opened.
@@ -185,7 +190,18 @@ impl Worker {
         if self.state.is_none() || text.is_empty() {
             return;
         }
-        self.start_import(PathBuf::from(text));
+        if let Some(path) = self.typed_full_path(text) {
+            self.start_import(path);
+        } else {
+            self.refuse_typed_path();
+        }
+    }
+
+    fn refuse_typed_path(&mut self) {
+        self.graphics_notice = Some(GraphicsNotice {
+            text: words::NOT_A_FULL_PATH.to_owned(),
+            failed: true,
+        });
     }
 
     /// Writes larp's settings export to `path` beside the window.

@@ -1192,7 +1192,7 @@ fn open_source(source: &Path) -> SetResult<SourceRead> {
     let parent = crate::engine::state::resolve(parent_raw);
     let disk = Disk::open(&parent).map_err(|error| source_open_error(source, &error))?;
     let leaf_path = parent.join(leaf);
-    match disk.stat(&leaf_path) {
+    match stat_saved(&disk, &leaf_path) {
         Ok(Some((true, _))) => {
             let disk =
                 Disk::open(&leaf_path).map_err(|error| source_open_error(&leaf_path, &error))?;
@@ -1404,10 +1404,35 @@ fn destination_error(folder: &Path, error: Error) -> SetError {
     }
 }
 
-/// What a chosen export destination is now: `Some(true)` a folder, `Some(false)` a plain file,
-/// `None` missing. A link, a special file or a hard-linked file is refused as a link.
-fn destination_entry(disk: &Disk, path: &Path, folder: &Path) -> SetResult<Option<bool>> {
+/// What the name of a file begins and ends with while it is written.
+const TEMPORARY: (&str, &str) = (".sixstar-export-", ".tmp");
+
+/// Whether [`Place::temporary`] gives names such as `name`.
+fn is_temporary(name: &OsStr) -> bool {
+    let numbers = name
+        .to_str()
+        .and_then(|name| name.strip_prefix(TEMPORARY.0)?.strip_suffix(TEMPORARY.1));
+    numbers.is_some_and(|text| text.bytes().all(|b| b == b'-' || b.is_ascii_digit()))
+}
+
+/// As [`Disk::stat`], for a file SixStar may have saved: where a kill or a refusal left it the name
+/// it was written under as a second one, that name goes first.
+fn stat_saved(disk: &Disk, path: &Path) -> super::Result<Option<(bool, u64)>> {
     match disk.stat(path) {
+        Err(Error::Unsafe) => {
+            // The next look tells whether it helped.
+            drop(disk.drop_other_names(path, is_temporary));
+            disk.stat(path)
+        }
+        found => found,
+    }
+}
+
+/// What a chosen export destination is now: `Some(true)` a folder, `Some(false)` a plain file,
+/// `None` missing. A link, a special file or a file that somebody gave a second name is refused as
+/// a link.
+fn destination_entry(disk: &Disk, path: &Path, folder: &Path) -> SetResult<Option<bool>> {
+    match stat_saved(disk, path) {
         Ok(Some((directory, _))) => Ok(Some(directory)),
         Ok(None) => Ok(None),
         Err(Error::Unsafe) => Err(SetError::DestinationLink {
@@ -1487,8 +1512,8 @@ impl Place {
     }
 
     /// Gives the finished file at `temporary` the chosen name: over the file the person agreed to
-    /// lose, and over nothing else. `before_a_copy` runs where the drive leaves no other way than
-    /// to write the file a second time.
+    /// lose, and over nothing else. `before_a_copy` runs where the drive, or a program that holds
+    /// the file on Windows, leaves no other way than to write the file a second time.
     fn publish(
         &self,
         temporary: &Path,
@@ -1531,10 +1556,11 @@ impl Place {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
         let pid = std::process::id();
+        let (begin, end) = TEMPORARY;
         for attempt in 0..64_u32 {
             let path = self
                 .folder
-                .join(format!(".sixstar-export-{pid}-{nonce}-{attempt}.tmp"));
+                .join(format!("{begin}{pid}-{nonce}-{attempt}{end}"));
             match self.disk.stat(&path) {
                 Ok(None) => return Ok(path),
                 Ok(Some(_)) | Err(Error::Unsafe) => {}

@@ -627,6 +627,22 @@ struct Download {
     have: u64,
 }
 
+/// The part a setup tells of and the bytes of it that are here, more than it has once all are.
+#[cfg(any(target_os = "linux", windows))]
+fn bytes_here(event: &setup::Event) -> Option<(setup::Part, u64)> {
+    match event {
+        setup::Event::Fetching { part, progress } => match progress.step {
+            fetch::Step::Downloading | fetch::Step::Waiting => Some((*part, progress.done)),
+            // Every byte is in: only the check and the unpacking are left.
+            fetch::Step::Checking | fetch::Step::Unpacking => Some((*part, u64::MAX)),
+        },
+        setup::Event::Done { part } => Some((*part, u64::MAX)),
+        setup::Event::Plan(_) | setup::Event::Fetched { .. } | setup::Event::Preparing { .. } => {
+            None
+        }
+    }
+}
+
 /// A download's progress as a step of the window shows it.
 #[cfg(any(target_os = "linux", windows))]
 fn progress_shown(progress: fetch::Progress) -> Progress {
@@ -2803,50 +2819,29 @@ impl Worker {
         }
     }
 
-    /// What a setup tells about a part of the first Play: the bytes it holds so far, and that it
-    /// is all there once it is done.
+    /// Counts `bytes` of a part of the first Play as here, or all of it where they are more.
     #[cfg(any(target_os = "linux", windows))]
-    fn count(&mut self, event: &setup::Event) {
-        let (part, bytes) = match event {
-            setup::Event::Fetching { part, progress } => match progress.step {
-                fetch::Step::Downloading | fetch::Step::Waiting => (*part, progress.done),
-                // Every byte is in: only the check and the unpacking are left.
-                fetch::Step::Checking | fetch::Step::Unpacking => (*part, u64::MAX),
-            },
-            setup::Event::Done { part } => (*part, u64::MAX),
-            setup::Event::Plan(_)
-            | setup::Event::Fetched { .. }
-            | setup::Event::Preparing { .. } => return,
-        };
+    fn count(&mut self, part: setup::Part, bytes: u64) {
         let downloads = self.downloads.iter_mut().flatten();
         for download in downloads.filter(|download| download.part == part) {
             download.have = bytes.min(download.size);
         }
     }
 
-    /// Whether what `job` tells about a part is about the part the stars count. The job fills the
+    /// Whether what `job` tells about `part` is about the part the stars count. The job fills the
     /// data folder it began in and runs the Proton it began with: its parts are another folder's
     /// once the person changed the data folder, and its Proton is another one's once they picked
     /// another.
     #[cfg(target_os = "linux")]
-    fn counts(&self, job: &Underway, event: &setup::Event) -> bool {
-        let about_proton = matches!(
-            event,
-            setup::Event::Fetching {
-                part: setup::Part::Proton,
-                ..
-            } | setup::Event::Done {
-                part: setup::Part::Proton
-            }
-        );
+    fn counts(&self, job: &Underway, part: setup::Part) -> bool {
         self.data_folder().as_deref() == Some(job.data.path())
-            && (!about_proton || same_build(&job.proton, &self.more.proton))
+            && (part != setup::Part::Proton || same_build(&job.proton, &self.more.proton))
     }
 
     /// Whether what `job` tells about a part is about the part the stars count: its parts are
     /// another folder's once the person changed the data folder.
     #[cfg(windows)]
-    fn counts(&self, job: &Underway, _event: &setup::Event) -> bool {
+    fn counts(&self, job: &Underway, _part: setup::Part) -> bool {
         self.data_folder().as_deref() == Some(job.data.path())
     }
 
@@ -3394,10 +3389,14 @@ impl Worker {
             return;
         };
         let job_is_game = job.kind.is_game();
-        if let Told::Setup(event) = &told
-            && self.counts(job, event)
-        {
-            self.count(event);
+        let mut here: Vec<(setup::Part, u64)> = match &told {
+            Told::Setup(event) => bytes_here(event).into_iter().collect(),
+            Told::OnDisk(parts) => parts.clone(),
+            _ => Vec::new(),
+        };
+        here.retain(|(part, _)| self.counts(job, *part));
+        for (part, bytes) in here {
+            self.count(part, bytes);
         }
         if matches!(
             told,
@@ -3442,7 +3441,7 @@ impl Worker {
                 self.screen.left_out = None;
             }
             // Its sentence follows.
-            Told::Unready => {}
+            Told::Unready | Told::OnDisk(_) => {}
             #[cfg(target_os = "linux")]
             Told::Reach(Reach { way, reached }) => {
                 let lost = match way {

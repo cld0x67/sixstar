@@ -16,7 +16,7 @@ use sixstar::engine::setup::{
     Event as SetupEvent, Files, Host, Part, Planned, Ready, Reset as SetupReset, SetupError,
 };
 use sixstar::engine::state::DataFolder;
-use sixstar::ui::{Event, Page, Phase, Progress, Readiness, Section, Stage, StorageClear};
+use sixstar::ui::{Event, Page, Phase, Progress, Readiness, Screen, Section, Stage, StorageClear};
 
 use crate::harness::leave_download;
 use crate::play::{keep, parts, picked, ready, running, say};
@@ -97,7 +97,7 @@ fn plan_on_disk(data: &DataFolder, report: &mut dyn FnMut(SetupEvent)) {
 /// download, and every later Play keeps it and goes on once `go` exists.
 fn keeps_download(
     data: &DataFolder,
-    _files: &Files,
+    files: &Files,
     host: &Host,
     cancel: &Cancel,
     report: &mut dyn FnMut(SetupEvent),
@@ -112,6 +112,7 @@ fn keeps_download(
         ));
         report(SetupEvent::Done { part: Part::Larp });
         fs::write(data.path().join(LARP_DONE), b"").expect("note larp is here");
+        leave_download(data, &files.larp, LARP_SIZE);
         leave_download(data, &kept_package(), KEPT_SIZE);
         report(fetching(
             Part::Proton,
@@ -192,9 +193,9 @@ fn play_until_half(run: &mut Run) -> u16 {
 }
 
 /// Cancels the job under way and waits until its cancelled state shows.
-fn cancel_and_stop(run: &mut Run, what: &str) {
+fn cancel_and_stop(run: &mut Run, what: &str) -> Screen {
     run.handle(Event::CancelGetting);
-    run.until(what, |screen| screen.stage == Stage::Failed(G7.to_owned()));
+    run.until(what, |screen| screen.stage == Stage::Failed(G7.to_owned()))
 }
 
 /// The share a Play starts from, once its plan is listed.
@@ -433,7 +434,9 @@ fn the_share_is_lower_once_the_kept_download_is_gone() {
     cancel_and_stop(&mut run, "stopped once more");
 }
 
-/// A setup that leaves part of `SDL3.dll`'s download on the disk, then waits to be cancelled.
+/// A setup that leaves part of `SDL3.dll`'s download on the disk, then waits to be cancelled. More
+/// of it came in after the last it told, and the shader compiler's file, whole when it told of it,
+/// was cleared since, as one that turns out wrong is.
 fn leaves_sdl3_download(
     data: &DataFolder,
     files: &Files,
@@ -444,8 +447,15 @@ fn leaves_sdl3_download(
     report(fetching(
         Part::ControllerSupport,
         FetchStep::Downloading,
-        SDL3_KEPT,
+        SDL3_KEPT / 2,
         files.sdl3.size,
+    ));
+    let cabinet = files.shader_compiler.size;
+    report(fetching(
+        Part::ShaderCompiler,
+        FetchStep::Checking,
+        cabinet,
+        cabinet,
     ));
     leave_download(data, &files.sdl3, SDL3_KEPT);
     while !cancel.is_cancelled() {
@@ -454,12 +464,17 @@ fn leaves_sdl3_download(
     Err(SetupError::Cancelled)
 }
 
-/// After a restart the first-start line counts the bytes the kept download no longer needs, and
-/// after Downloads is cleared in Storage it counts the whole package again.
+/// After Cancel and after a restart the first-start line counts the bytes the kept download no
+/// longer needs, and after Downloads is cleared in Storage it counts the whole package again.
 #[test]
-fn the_first_start_line_counts_a_kept_download_after_a_restart_and_a_clear() {
+fn the_first_start_line_counts_a_kept_download_after_a_cancel_a_restart_and_a_clear() {
     let home = Home::new("real-run-kept-line");
     keep(&home, &picked(&home));
+    let counted = Readiness {
+        checked: true,
+        have: SDL3_KEPT,
+        total: FIRST_PLAY,
+    };
     {
         let mut run = Run::start_with(
             &home,
@@ -474,19 +489,12 @@ fn the_first_start_line_counts_a_kept_download_after_a_restart_and_a_clear() {
         run.until("SDL3 downloading", |screen| {
             matches!(screen.stage, Stage::Getting(_))
         });
-        cancel_and_stop(&mut run, "stopped");
+        assert_eq!(cancel_and_stop(&mut run, "stopped").ready, counted);
     }
 
     let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
     let restarted = ready(&mut run);
-    assert_eq!(
-        restarted.ready,
-        Readiness {
-            checked: true,
-            have: SDL3_KEPT,
-            total: FIRST_PLAY,
-        }
-    );
+    assert_eq!(restarted.ready, counted);
     assert_eq!(
         restarted.ready.total - restarted.ready.have,
         FIRST_PLAY - SDL3_KEPT,

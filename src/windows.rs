@@ -1,8 +1,8 @@
 //! The Windows calls the engine needs and std does not make: the graphics cards' answers through
 //! DXGI and Direct3D 12, a process created inside a job that ends with the launcher, a program run
-//! with administrator rights, whether Steam runs, when a file came to its name, and a few of
-//! Windows' own settings. Everything here sits behind safe functions; each `unsafe` block holds one
-//! call, with what keeps it sound beside it.
+//! with administrator rights, whether Steam runs, when a file came to its name, a move that never
+//! replaces, and a few of Windows' own settings. Everything here sits behind safe functions; each
+//! `unsafe` block holds one call, with what keeps it sound beside it.
 
 #![expect(
     unsafe_code,
@@ -43,7 +43,7 @@ use windows::Win32::Security::{
     TOKEN_QUERY, TokenOwner, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+    FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx, MOVE_FILE_FLAGS, MoveFileExW,
 };
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -926,6 +926,30 @@ pub(crate) fn change_time(file: BorrowedHandle<'_>) -> io::Result<Option<SystemT
     Ok(UNIX_EPOCH
         .checked_sub(FROM_1601_TO_1970)
         .and_then(|start| start.checked_add(since_1601)))
+}
+
+/// Gives the file `from` the name `to` on the same drive, in one step.
+///
+/// # Errors
+///
+/// `AlreadyExists` when something has that name, which stays, and whatever else Windows refuses.
+pub(crate) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+    let from = wide(from.as_os_str())?;
+    let to = wide(to.as_os_str())?;
+    // SAFETY: both names are NUL-terminated and live for the call. Without a flag Windows neither
+    // replaces a file nor copies one to another drive.
+    let moved = unsafe {
+        MoveFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            MOVE_FILE_FLAGS::default(),
+        )
+    };
+    // std tells what an error is by the code within the `HRESULT`.
+    moved.map_err(|error| match WIN32_ERROR::from_error(&error) {
+        Some(code) => win32_error(code),
+        None => error.into(),
+    })
 }
 
 /// How a program run with administrator rights ended.

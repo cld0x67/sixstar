@@ -417,7 +417,16 @@ impl Worker {
         if text.is_empty() {
             self.screen.logs.typing_report = None;
         } else if let Some(zip) = self.report_to_write() {
-            self.save_report(self.report_open, zip, PathBuf::from(text), Agreed::Nothing);
+            let number = self.report_open;
+            if let Some(path) = self.typed_full_path(text) {
+                self.save_report(number, zip, path, Agreed::Nothing);
+            } else {
+                let note = ReportNote {
+                    text: words::NOT_A_FULL_PATH.to_owned(),
+                    failed: true,
+                };
+                self.note_report(number, note);
+            }
         }
     }
 
