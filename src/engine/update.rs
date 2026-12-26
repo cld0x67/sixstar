@@ -758,19 +758,11 @@ fn valid_hosts(hosts: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
-/// The key an update host is asked once under: its host name in lower case, since a server treats
-/// the name in another letter case alike, and the rest as written. `https_host_base` takes a query
-/// shape only with its fixed lower-case host and a folder base only ending in `/`, so the host
-/// name is the only part whose case can tell two spellings of one address apart.
+/// The key an update host is asked once under: the address as its request spells it, so that
+/// another letter case of the host name, a `.` or `..` folder or another spelling of an IPv4
+/// address is no second host.
 fn host_key(host: &str) -> String {
-    let Some((scheme, rest)) = host.split_once("://") else {
-        return host.to_owned();
-    };
-    let Some((authority, path)) = rest.split_once('/') else {
-        return format!("{scheme}://{}", rest.to_ascii_lowercase());
-    };
-    let authority = authority.to_ascii_lowercase();
-    format!("{scheme}://{authority}/{path}")
+    reqwest::Url::parse(host).map_or_else(|_unreadable| host.to_owned(), String::from)
 }
 
 /// What one host gave.

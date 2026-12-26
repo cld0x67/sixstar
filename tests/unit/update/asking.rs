@@ -1454,15 +1454,16 @@ fn a_personal_host_named_among_the_signed_hosts_is_asked_once_at_its_place() {
     assert_eq!(second.paths(), pair);
 }
 
-/// A server treats the host name in another letter case alike, so the settings' first spelling of
-/// an address is asked once; what `https_host_base` takes decides the rest. In the test build
-/// `is_host_base` also takes the local server's `http://127.0.0.1:<port>/` bases; for an `https://`
-/// address it is `https_host_base` as shipped.
+/// The first of several spellings whose requests are the same is asked, and a folder in another
+/// letter case is an address of its own; what `https_host_base` takes decides the rest. In the test
+/// build `is_host_base` also takes the local server's `http://127.0.0.1:<port>/` bases; for an
+/// `https://` address it is `https_host_base` as shipped.
 #[test]
-fn one_address_spelled_with_another_host_letter_case_is_asked_once() {
+fn one_address_spelled_another_way_is_asked_once() {
     let upper_github = "https://RAW.githubusercontent.com/cld0x67/sixstar/list/";
     let mirror_upper = "https://Mirror.Example/list/";
     let mirror_lower = "https://mirror.example/list/";
+    let other_folder = "https://mirror.example/List/";
     for good in [
         upper_github,
         mirror_upper,
@@ -1487,6 +1488,8 @@ fn one_address_spelled_with_another_host_letter_case_is_asked_once() {
         FOUR_HOSTS[0].to_owned(),
         mirror_upper.to_owned(),
         mirror_lower.to_owned(),
+        "https://mirror.example/./list/".to_owned(),
+        other_folder.to_owned(),
         "https://mirror.example/list".to_owned(),
     ]);
     assert_eq!(
@@ -1494,6 +1497,7 @@ fn one_address_spelled_with_another_host_letter_case_is_asked_once() {
         [
             upper_github.to_owned(),
             mirror_upper.to_owned(),
+            other_folder.to_owned(),
             FOUR_HOSTS[1].to_owned(),
             FOUR_HOSTS[2].to_owned(),
             FOUR_HOSTS[3].to_owned(),
