@@ -254,8 +254,7 @@ fn a_host_that_is_not_an_https_base_refuses_the_list_with_its_reason() {
 /// their host, path, parameter names and order are fixed.
 #[test]
 fn the_two_query_shapes_are_list_hosts_and_every_near_miss_is_refused() {
-    let tangled =
-        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=";
+    let tangled = "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=";
     let gitflic = "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=";
     for good in [
         tangled,
@@ -318,7 +317,7 @@ fn the_two_query_shapes_are_list_hosts_and_every_near_miss_is_refused() {
     );
     let swapped = tangled.replace("&ref=list&path=", "&path=&ref=list");
     let mut refused = list(11);
-    refused["hosts"] = json!([swapped.clone()]);
+    refused["hosts"] = json!([swapped]);
     assert_eq!(
         Bench::refuse(&refused),
         format!(

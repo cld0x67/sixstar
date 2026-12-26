@@ -101,8 +101,7 @@ pub(crate) const GITHUB_HOST: &str = "https://raw.githubusercontent.com/cld0x67/
 /// The gtahub list host.
 pub(crate) const GTAHUB_HOST: &str = "https://git.gtahub.st/cloudy/sixstar/raw/branch/list/";
 /// The Tangled list host.
-pub(crate) const TANGLED_HOST: &str =
-    "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=";
+pub(crate) const TANGLED_HOST: &str = "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=";
 /// The GitFlic list host.
 pub(crate) const GITFLIC_HOST: &str =
     "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=";

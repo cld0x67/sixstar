@@ -840,7 +840,7 @@ fn a_redirect_is_never_followed() {
             Some(head(stream, "302 Found", &location))
         });
         let base = format!("{}{shape}", moved.address());
-        let bench = Bench::new(&[base.clone()], false, DAY);
+        let bench = Bench::new(std::slice::from_ref(&base), false, DAY);
         good.put_list(&format!("{shape}sixstar.json"), &list(11), &bench.key);
 
         bench.updates.check_now();
@@ -1238,7 +1238,7 @@ fn a_newer_list_is_accepted_from_each_host_shape_alone() {
     for shape in shapes {
         let host = Host::new();
         let base = format!("{}{shape}", host.address());
-        let bench = Bench::new(&[base.clone()], false, DAY);
+        let bench = Bench::new(std::slice::from_ref(&base), false, DAY);
         host.put_list(&format!("{shape}sixstar.json"), &list(11), &bench.key);
         bench.updates.check_now();
         assert!(matches!(bench.checked(), Checked::New(_)), "{base}");

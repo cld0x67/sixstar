@@ -18,11 +18,9 @@ const GITHUB_HOST: &str = "https://raw.githubusercontent.com/cld0x67/sixstar/lis
 /// The gtahub list host.
 const GTAHUB_HOST: &str = "https://git.gtahub.st/cloudy/sixstar/raw/branch/list/";
 /// The Tangled list host: the repository's `list` branch, at its root.
-const TANGLED_HOST: &str =
-    "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=";
+const TANGLED_HOST: &str = "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=";
 /// The GitFlic list host: the project's default branch, at its root.
-const GITFLIC_HOST: &str =
-    "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=";
+const GITFLIC_HOST: &str = "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=";
 
 /// The project's repository; the printed git steps use it, never a host base.
 const REPOSITORY: &str = "https://github.com/cld0x67/sixstar";
@@ -822,7 +820,10 @@ pub(crate) fn render(
             format_args!("     git push {GTAHUB_REPOSITORY} list-{serial}:list\n"),
         );
     }
-    if hosts.iter().any(|host| host == TANGLED_HOST || host == GITFLIC_HOST) {
+    if hosts
+        .iter()
+        .any(|host| host == TANGLED_HOST || host == GITFLIC_HOST)
+    {
         put(
             &mut out,
             format_args!(
