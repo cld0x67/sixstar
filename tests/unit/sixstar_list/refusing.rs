@@ -203,13 +203,21 @@ fix 1 (frame-generation) is left out: the setting LARP_FRAME_RATE does not take 
 }
 
 #[test]
-fn a_draft_whose_host_is_not_an_https_base_is_refused_before_any_request() {
+fn a_draft_whose_host_is_not_a_list_address_is_refused_before_any_request() {
     for bad in [
         "http://raw.example/list/",
         "https://raw.example/list",
         "https://user@raw.example/list/",
         "https://raw.example:8443/list/",
         "https://raw.example/list/?x=/",
+        "https://gitflic.ru.example/project/uwuclxdy/sixstar-list/blob/raw?file=",
+        "https://user@gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=",
+        "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=#",
+        "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=sixstar.json&file=",
+        "https://gitflic.ru/project/uwu%2Fclxdy/sixstar-list/blob/raw?file=",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&path=&ref=list",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?ref=list&repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&path=",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=a&ref=list&path=",
     ] {
         let home = Scratch::new("bad-host");
         let server = Server::new();
@@ -221,12 +229,12 @@ fn a_draft_whose_host_is_not_an_https_base_is_refused_before_any_request() {
         let local = Local::new(&server);
 
         let failure = run_with(&options(&draft_path, &out), &local)
-            .expect_err("a host that is not an https base")
+            .expect_err("a host that is not a list address")
             .to_string();
         assert_eq!(
             failure,
             format!(
-                "the launcher of today would not accept this list: the hosts entry of the list cannot be used: the list host \"{bad}\" is not a plain https address ending in /"
+                "the launcher of today would not accept this list: the hosts entry of the list cannot be used: the list host \"{bad}\" is not a plain https address ending in / or a Tangled or GitFlic list address"
             )
         );
         assert_eq!(server.requests(), Vec::<(String, String)>::new());

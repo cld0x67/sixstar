@@ -35,12 +35,20 @@ pub use versions::{Before, NotSaved, Offer, Part, Use};
 use ask::{Cancelled, Network, Pair};
 use versions::Versions;
 
-/// Where the list lies when neither the list in use nor an earlier one named a host. Each host
-/// holds `sixstar.json` with its signature, and every list that handed over to a new key under
-/// the name [`ask::handover_file`] gives it.
-const DEFAULT_HOSTS: [&str; 1] = ["https://raw.githubusercontent.com/cld0x67/sixstar/list/"];
+/// Where the list lies when neither the list in use nor an earlier one named a host: GitHub,
+/// gtahub, Tangled and GitFlic, in that order. The file's name follows each base, and every list
+/// that handed over to a new key under the name [`ask::handover_file`] gives it.
+const DEFAULT_HOSTS: [&str; 4] = [
+    "https://raw.githubusercontent.com/cld0x67/sixstar/list/",
+    "https://git.gtahub.st/cloudy/sixstar/raw/branch/list/",
+    "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=",
+    "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=",
+];
 /// More key changes than this between two checks are not followed.
 const MOST_HANDOVERS: usize = 8;
+/// A check that took no newer list stops once this many hosts gave a valid list: the list in
+/// use, an older one or another with the same serial. Every host asked sees the person's address.
+const ENOUGH_ANSWERS: usize = 2;
 
 /// How patient the asking is.
 #[derive(Debug, Clone)]
@@ -359,7 +367,7 @@ impl Updates {
         self.order(Order::Look);
     }
 
-    /// The list hosts the person added, in the order tried; a value that is not an https base is
+    /// The list hosts the person added, in the order tried; a value that is not a list address is
     /// skipped. The next check asks them before the list's own hosts.
     pub fn set_hosts(&self, hosts: Vec<String>) {
         self.shared.lock().personal_hosts = valid_hosts(hosts);
@@ -588,12 +596,20 @@ impl Shared {
             }
         };
         let mut answers = Vec::new();
+        let mut counted = 0;
         for host in hosts {
             let answer = self.ask_host(&network, host, cancel)?;
-            let enough = matches!(answer, Answer::Took(Ok(Accepted::New)));
+            let took_new = matches!(answer, Answer::Took(Ok(Accepted::New)));
+            let valid = answer.counts();
             answers.push((host.clone(), answer));
-            if enough {
+            if took_new {
                 break;
+            }
+            if valid {
+                counted += 1;
+                if counted == ENOUGH_ANSWERS {
+                    break;
+                }
             }
         }
         Ok(answers)
@@ -738,6 +754,19 @@ fn valid_hosts(hosts: impl IntoIterator<Item = String>) -> Vec<String> {
 enum Answer {
     Took(Result<Accepted, Refused>),
     Unanswered(String),
+}
+
+impl Answer {
+    /// Whether the host showed a signed list the launcher reads: the list in use, an older one or
+    /// another with the same serial. A host that sent no answer, a bad signature, an unreadable or
+    /// a newer-format list does not count.
+    fn counts(&self) -> bool {
+        matches!(self, Self::Took(Ok(Accepted::Unchanged)))
+            || matches!(
+                self,
+                Self::Took(Err(Refused::Older { .. } | Refused::SameSerial { .. }))
+            )
+    }
 }
 
 #[cfg(test)]

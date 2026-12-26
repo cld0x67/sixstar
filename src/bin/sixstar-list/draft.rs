@@ -316,14 +316,14 @@ pub(crate) fn run_with(options: &Options, remote: &dyn Remote) -> Result<String,
     ))
 }
 
-/// The hosts the new list is read from: its own, else those before it, else the approved default.
+/// The hosts the new list is read from: its own, else those before it, else the four built-in ones.
 fn effective_hosts(after: &List, before: &List) -> Vec<String> {
     if !after.hosts.is_empty() {
         after.hosts.clone()
     } else if !before.hosts.is_empty() {
         before.hosts.clone()
     } else {
-        vec![report::DEFAULT_HOST.to_owned()]
+        report::DEFAULT_HOSTS.map(str::to_owned).to_vec()
     }
 }
 

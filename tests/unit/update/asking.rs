@@ -10,6 +10,14 @@ use crate::engine::list::is_host_base;
 
 const DAY: Duration = Duration::from_hours(24);
 
+/// The four list hosts the program falls back to when no list named one.
+const FOUR_HOSTS: [&str; 4] = [
+    "https://raw.githubusercontent.com/cld0x67/sixstar/list/",
+    "https://git.gtahub.st/cloudy/sixstar/raw/branch/list/",
+    "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=",
+    "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=",
+];
+
 #[test]
 fn every_host_gone_leaves_the_list_in_use_and_says_so() {
     let empty = Host::new();
@@ -330,13 +338,19 @@ fn the_update_starter_asks_an_unchanged_first_host_then_a_newer_second() {
 }
 
 #[test]
-fn only_the_local_test_server_base_uses_http_in_the_library_test_build() {
+fn only_the_local_test_server_bases_use_http_in_the_library_test_build() {
     for good in [
         "http://127.0.0.1:1/",
         "http://127.0.0.1:8080/",
         "http://127.0.0.1:65535/",
+        "http://127.0.0.1:8080/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=",
+        "http://127.0.0.1:8080/project/uwuclxdy/sixstar-list/blob/raw?file=",
         "https://one.example/",
         "https://one.example/list/",
+        "https://raw.githubusercontent.com/cld0x67/sixstar/list/",
+        "https://git.gtahub.st/cloudy/sixstar/raw/branch/list/",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=",
+        "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=",
     ] {
         assert!(is_host_base(good), "{good}");
     }
@@ -361,6 +375,8 @@ fn only_the_local_test_server_base_uses_http_in_the_library_test_build() {
         "http://127.0.0.1:8080/list",
         "http://127.0.0.1:8080//",
         "http://127.0.0.1:8080/?q=/",
+        "http://127.0.0.1:8080/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&path=&ref=list",
+        "http://127.0.0.1:8080/project/uwuclxdy/sixstar-list/blob/raw?files=",
         "http://127.0.0.1:8080",
         "http://127.0.0.1.example:8080/",
         "http://127.0.0.1.:8080/",
@@ -812,25 +828,32 @@ fn a_host_that_hands_over_to_the_same_key_again_and_again_is_left_after_eight_tr
 
 #[test]
 fn a_redirect_is_never_followed() {
-    let good = Host::new();
-    let target = format!("{}sixstar.json", good.address());
-    let moved = Host::answering(move |_, stream| {
-        let location = format!("Location: {target}\r\nContent-Length: 0\r\n");
-        Some(head(stream, "302 Found", &location))
-    });
-    let bench = Bench::new(&[moved.address()], false, DAY);
-    good.put_list("sixstar.json", &list(11), &bench.key);
+    for shape in [
+        "",
+        "xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=",
+        "project/uwuclxdy/sixstar-list/blob/raw?file=",
+    ] {
+        let good = Host::new();
+        let target = format!("{}{shape}sixstar.json", good.address());
+        let moved = Host::answering(move |_, stream| {
+            let location = format!("Location: {target}\r\nContent-Length: 0\r\n");
+            Some(head(stream, "302 Found", &location))
+        });
+        let base = format!("{}{shape}", moved.address());
+        let bench = Bench::new(std::slice::from_ref(&base), false, DAY);
+        good.put_list(&format!("{shape}sixstar.json"), &list(11), &bench.key);
 
-    bench.updates.check_now();
-    let Checked::NoAnswer { hosts, .. } = bench.checked() else {
-        panic!("a host that only points elsewhere sent no list");
-    };
-    let expected = Unanswered {
-        host: moved.address(),
-        detail: format!("{}sixstar.json answered 302", moved.address()),
-    };
-    assert_eq!(hosts, [expected]);
-    assert_eq!(good.paths(), NO_PATHS);
+        bench.updates.check_now();
+        let Checked::NoAnswer { hosts, .. } = bench.checked() else {
+            panic!("a host that only points elsewhere sent no list");
+        };
+        let expected = Unanswered {
+            host: base.clone(),
+            detail: format!("{base}sixstar.json answered 302"),
+        };
+        assert_eq!(hosts, [expected], "{base}");
+        assert_eq!(good.paths(), NO_PATHS, "{base}");
+    }
 }
 
 #[test]
@@ -1135,7 +1158,6 @@ fn a_refused_or_unwritable_successor_keeps_the_kept_bytes_and_the_next_checks_ho
 
 #[test]
 fn a_list_without_signed_hosts_falls_back_to_the_default_hosts() {
-    let approved = "https://raw.githubusercontent.com/cld0x67/sixstar/list/";
     let personal = Host::new();
     let bench = Bench::new(&[], false, DAY);
     assert_eq!(
@@ -1145,12 +1167,260 @@ fn a_list_without_signed_hosts_falls_back_to_the_default_hosts() {
     );
     let started = bench.updates.start_inputs();
     assert!(!started.daily);
-    assert_eq!(started.hosts, [approved.to_owned()]);
+    assert_eq!(started.hosts, FOUR_HOSTS.map(str::to_owned));
     bench.updates.set_hosts(vec![personal.address()]);
     let with_personal = bench.updates.start_inputs();
     assert_eq!(
         with_personal.hosts,
-        [personal.address(), approved.to_owned()]
+        [
+            personal.address(),
+            FOUR_HOSTS[0].to_owned(),
+            FOUR_HOSTS[1].to_owned(),
+            FOUR_HOSTS[2].to_owned(),
+            FOUR_HOSTS[3].to_owned()
+        ]
     );
     assert_eq!(personal.paths(), NO_PATHS);
+}
+
+#[test]
+fn a_hostless_list_keeps_the_four_built_in_hosts() {
+    let folder = Scratch::new("hostless-four");
+    let key = Key::new();
+    let mut built_in = list(10);
+    built_in["hosts"] = json!(FOUR_HOSTS);
+    let built_in_text = built_in.to_string();
+    let mut lists = Lists::open_from(folder.path(), &key.public, &built_in_text).unwrap();
+    assert_eq!(
+        lists.hosts().to_vec(),
+        FOUR_HOSTS.map(str::to_owned).to_vec()
+    );
+    let text = list(11).to_string();
+    assert_eq!(
+        lists
+            .accept(text.as_bytes(), &key.sign(text.as_bytes()))
+            .unwrap(),
+        Accepted::New
+    );
+    assert_eq!(lists.current().hosts, Vec::<String>::new());
+    assert_eq!(
+        lists.hosts().to_vec(),
+        FOUR_HOSTS.map(str::to_owned).to_vec()
+    );
+    let restarted = Lists::open_from(folder.path(), &key.public, &built_in_text).unwrap();
+    assert_eq!(
+        restarted.hosts().to_vec(),
+        FOUR_HOSTS.map(str::to_owned).to_vec()
+    );
+}
+
+/// The list bytes of `hosts`, verbatim as the tests' launcher opens them.
+fn built_in_with(hosts: &[String]) -> String {
+    let mut value = list(10);
+    value["hosts"] = json!(hosts);
+    value.to_string()
+}
+
+/// A host that serves the list in use, signed by `key`, so its answer is unchanged.
+fn serve_unchanged(host: &Host, text: &str, key: &Key) {
+    host.put("sixstar.json", text.as_bytes());
+    host.put("sixstar.json.minisig", &key.sign(text.as_bytes()));
+}
+
+#[test]
+fn a_newer_list_is_accepted_from_each_host_shape_alone() {
+    let did = "5xv2vone2lb35c4z3i5goi36";
+    let shapes = [
+        String::new(),
+        format!("xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A{did}&ref=list&path="),
+        "project/uwuclxdy/sixstar-list/blob/raw?file=".to_owned(),
+    ];
+    for shape in shapes {
+        let host = Host::new();
+        let base = format!("{}{shape}", host.address());
+        let bench = Bench::new(std::slice::from_ref(&base), false, DAY);
+        host.put_list(&format!("{shape}sixstar.json"), &list(11), &bench.key);
+        bench.updates.check_now();
+        assert!(matches!(bench.checked(), Checked::New(_)), "{base}");
+        assert_eq!(bench.serial(), 11, "{base}");
+        assert_eq!(
+            host.paths(),
+            [
+                format!("/{shape}sixstar.json"),
+                format!("/{shape}sixstar.json.minisig")
+            ],
+            "{base}"
+        );
+    }
+}
+
+#[test]
+fn a_redirecting_host_is_left_and_the_next_one_is_asked() {
+    let good = Host::new();
+    let target = format!("{}sixstar.json", good.address());
+    let moved = Host::answering(move |_, stream| {
+        let location = format!("Location: {target}\r\nContent-Length: 0\r\n");
+        Some(head(stream, "302 Found", &location))
+    });
+    let bench = Bench::new(&[moved.address(), good.address()], false, DAY);
+    good.put_list("sixstar.json", &list(12), &bench.key);
+
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 12);
+    assert_eq!(moved.paths(), ["/sixstar.json"]);
+    assert_eq!(good.paths(), ["/sixstar.json", "/sixstar.json.minisig"]);
+}
+
+#[test]
+fn with_four_hosts_up_only_the_first_two_are_asked_and_a_newer_second_is_taken() {
+    let pair = ["/sixstar.json", "/sixstar.json.minisig"];
+    let up: Vec<Host> = (0..4).map(|_| Host::new()).collect();
+    let hosts: Vec<String> = up.iter().map(Host::address).collect();
+    let bench = Bench::new(&hosts, false, DAY);
+    let text = built_in_with(&hosts);
+    for host in &up {
+        serve_unchanged(host, &text, &bench.key);
+    }
+
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::UpToDate { .. }));
+    assert_eq!(up[0].paths(), pair);
+    assert_eq!(up[1].paths(), pair);
+    assert_eq!(up[2].paths(), NO_PATHS);
+    assert_eq!(up[3].paths(), NO_PATHS);
+
+    // An unchanged first host and a newer second: it is taken and the rest stay unasked.
+    up[1].put_list("sixstar.json", &list(11), &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 11);
+    assert_eq!(up[0].paths(), pair.repeat(2));
+    assert_eq!(up[1].paths(), pair.repeat(2));
+    assert_eq!(up[2].paths(), NO_PATHS);
+    assert_eq!(up[3].paths(), NO_PATHS);
+}
+
+#[test]
+fn a_failed_host_pushes_the_stop_to_the_next_two() {
+    let pair = ["/sixstar.json", "/sixstar.json.minisig"];
+
+    // The first down: the second and third answer.
+    let up: Vec<Host> = (0..3).map(|_| Host::new()).collect();
+    let hosts = vec![gone(), up[0].address(), up[1].address(), up[2].address()];
+    let bench = Bench::new(&hosts, false, DAY);
+    let text = built_in_with(&hosts);
+    for host in &up {
+        serve_unchanged(host, &text, &bench.key);
+    }
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::UpToDate { .. }));
+    assert_eq!(up[0].paths(), pair);
+    assert_eq!(up[1].paths(), pair);
+    assert_eq!(up[2].paths(), NO_PATHS);
+
+    // The first two down: the third and fourth answer.
+    let up: Vec<Host> = (0..2).map(|_| Host::new()).collect();
+    let hosts = vec![gone(), gone(), up[0].address(), up[1].address()];
+    let bench = Bench::new(&hosts, false, DAY);
+    let text = built_in_with(&hosts);
+    for host in &up {
+        serve_unchanged(host, &text, &bench.key);
+    }
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::UpToDate { .. }));
+    assert_eq!(up[0].paths(), pair);
+    assert_eq!(up[1].paths(), pair);
+}
+
+#[test]
+fn with_one_personal_host_up_it_and_github_alone_are_asked() {
+    let official: Vec<Host> = (0..4).map(|_| Host::new()).collect();
+    let hosts: Vec<String> = official.iter().map(Host::address).collect();
+    let bench = Bench::new(&hosts, false, DAY);
+    let personal = Host::new();
+    bench.updates.set_hosts(vec![personal.address()]);
+    let text = built_in_with(&hosts);
+    for host in &official {
+        serve_unchanged(host, &text, &bench.key);
+    }
+    serve_unchanged(&personal, &text, &bench.key);
+
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::UpToDate { .. }));
+    assert_eq!(personal.paths(), ["/sixstar.json", "/sixstar.json.minisig"]);
+    assert_eq!(
+        official[0].paths(),
+        ["/sixstar.json", "/sixstar.json.minisig"]
+    );
+    for host in &official[1..] {
+        assert_eq!(host.paths(), NO_PATHS);
+    }
+}
+
+#[test]
+fn a_host_without_a_valid_answer_does_not_count_toward_the_two() {
+    let pair = ["/sixstar.json", "/sixstar.json.minisig"];
+    for kind in ["unanswered", "bad signature", "unreadable", "newer format"] {
+        let bad = Host::new();
+        let up: Vec<Host> = (0..2).map(|_| Host::new()).collect();
+        let newer = Host::new();
+        let hosts = vec![
+            bad.address(),
+            up[0].address(),
+            up[1].address(),
+            newer.address(),
+        ];
+        let bench = Bench::new(&hosts, false, DAY);
+        let text = built_in_with(&hosts);
+        for host in &up {
+            serve_unchanged(host, &text, &bench.key);
+        }
+        newer.put_list("sixstar.json", &list(12), &bench.key);
+        match kind {
+            "unanswered" => {}
+            "bad signature" => {
+                bad.put("sixstar.json", list(10).to_string().as_bytes());
+                bad.put("sixstar.json.minisig", b"not a signature");
+            }
+            "unreadable" => {
+                bad.put("sixstar.json", b"not json");
+                bad.put("sixstar.json.minisig", &bench.key.sign(b"not json"));
+            }
+            "newer format" => {
+                let mut future = list(11);
+                future["format"] = json!(2);
+                bad.put_list("sixstar.json", &future, &bench.key);
+            }
+            _ => unreachable!(),
+        }
+
+        bench.updates.check_now();
+        assert!(!matches!(bench.checked(), Checked::New(_)), "{kind}");
+        assert_eq!(bench.serial(), 10, "{kind}");
+        assert_eq!(up[0].paths(), pair, "{kind}");
+        assert_eq!(up[1].paths(), pair, "{kind}");
+        assert_eq!(newer.paths(), NO_PATHS, "{kind}");
+        assert!(!bad.paths().is_empty(), "{kind}");
+    }
+}
+
+#[test]
+fn an_older_list_and_another_with_the_same_serial_count_as_valid_answers() {
+    let pair = ["/sixstar.json", "/sixstar.json.minisig"];
+    let (older, twin, newer) = (Host::new(), Host::new(), Host::new());
+    let hosts = [older.address(), twin.address(), newer.address()];
+    let bench = Bench::new(&hosts, false, DAY);
+    older.put_list("sixstar.json", &list(9), &bench.key);
+    let mut same = list(10);
+    same["launcher"]["news"] = "Another sentence.".into();
+    twin.put_list("sixstar.json", &same, &bench.key);
+    newer.put_list("sixstar.json", &list(11), &bench.key);
+
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::UpToDate { .. }));
+    assert_eq!(bench.serial(), 10);
+    assert_eq!(older.paths(), pair);
+    assert_eq!(twin.paths(), pair);
+    assert_eq!(newer.paths(), NO_PATHS);
 }

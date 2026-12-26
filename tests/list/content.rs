@@ -244,10 +244,86 @@ fn a_host_that_is_not_an_https_base_refuses_the_list_with_its_reason() {
         assert_eq!(
             refused,
             format!(
-                "the hosts entry of the list cannot be used: the list host \"{bad}\" is not a plain https address ending in /"
+                "the hosts entry of the list cannot be used: the list host \"{bad}\" is not a plain https address ending in / or a Tangled or GitFlic list address"
             )
         );
     }
+}
+
+/// Tangled's and GitFlic's query shapes are the only query addresses a list host may have, and
+/// their host, path, parameter names and order are fixed.
+#[test]
+fn the_two_query_shapes_are_list_hosts_and_every_near_miss_is_refused() {
+    let tangled = "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=";
+    let gitflic = "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=";
+    for good in [
+        tangled,
+        gitflic,
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A000000000000000000000000&ref=release/v1&path=",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5XV2VONE2LB35C4Z3I5GOI36&ref=list&path=",
+    ] {
+        assert!(is_host_base(good), "{good}");
+    }
+    for bad in [
+        // another host, user or spelling
+        "https://gitflic.ru.example/project/uwuclxdy/sixstar-list/blob/raw?file=",
+        "https://user@gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=",
+        "https://GitFlic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=",
+        "https://gitflic.ru:443/project/uwuclxdy/sixstar-list/blob/raw?file=",
+        "http://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=",
+        "https://api.tangled.org.example/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=",
+        "https://user@api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=",
+        "https://API.TANGLED.ORG/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=",
+        // another path
+        "https://gitflic.ru/projects/uwuclxdy/sixstar-list/blob/raw?file=",
+        "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw/other?file=",
+        "https://gitflic.ru/project/uwuclxdy/sixstar-list/raw?file=",
+        "https://api.tangled.org/xrpc/org.tangled.other.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=",
+        // another parameter name or order
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?ref=list&repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&path=",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&path=&ref=list",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&paths=",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=x&path=",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=a&ref=list&path=",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=&path=",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=..&path=",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi36&ref=list&path=sixstar.json",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi3&ref=list&path=",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi366&ref=list&path=",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi-6&ref=list&path=",
+        "https://api.tangled.org/xrpc/org.tangled.temp.git.getBlob?repo=did%3Aplc%3A5xv2vone2lb35c4z3i5goi%2F&ref=list&path=",
+        // GitFlic's owner, project and file parameter
+        "https://gitflic.ru/project/uwu%2Fclxdy/sixstar-list/blob/raw?file=",
+        "https://gitflic.ru/project/uwuclxdy/sixstar%2Dlist/blob/raw?file=",
+        "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?files=",
+        "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=sixstar.json&file=",
+        "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=#",
+        "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=sixstar.json",
+        "https://gitflic.ru/project/uwuclxdy/sixstar-list/blob/raw?file=a&file=",
+        "https://gitflic.ru/project//sixstar-list/blob/raw?file=",
+        "https://gitflic.ru/project/uwuclxdy//blob/raw?file=",
+        // any other address with a query
+        "https://one.example/?file=",
+        "https://one.example/list/?path=file=",
+    ] {
+        assert!(!is_host_base(bad), "{bad}");
+    }
+
+    let mut with_shapes = list(11);
+    with_shapes["hosts"] = json!([tangled, gitflic]);
+    assert_eq!(
+        Bench::read(&with_shapes).hosts,
+        vec![tangled.to_owned(), gitflic.to_owned()]
+    );
+    let swapped = tangled.replace("&ref=list&path=", "&path=&ref=list");
+    let mut refused = list(11);
+    refused["hosts"] = json!([swapped]);
+    assert_eq!(
+        Bench::refuse(&refused),
+        format!(
+            "the hosts entry of the list cannot be used: the list host \"{swapped}\" is not a plain https address ending in / or a Tangled or GitFlic list address"
+        )
+    );
 }
 
 #[test]
