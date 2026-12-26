@@ -54,7 +54,10 @@ pub(super) type Identity = (u64, u64);
 #[derive(Clone, Copy)]
 enum Access {
     Read,
+    /// A new file for the person alone.
     New,
+    /// A new file with the rights that any program's gets.
+    NewShared,
     Lock,
     Probe,
 }
@@ -146,6 +149,7 @@ pub(super) struct Disk {
     claim: Option<DataFolder>,
     game: std::sync::OnceLock<Identity>,
     seen: Mutex<BTreeMap<PathBuf, Identity>>,
+    shares_new_files: bool,
 }
 
 impl Disk {
@@ -159,7 +163,14 @@ impl Disk {
             claim: None,
             game: std::sync::OnceLock::new(),
             seen: Mutex::default(),
+            shares_new_files: false,
         })
+    }
+
+    /// New files get the rights that any program's get from now on, on Linux what the person's
+    /// umask leaves. Without this they are the person's alone, as saves are.
+    pub(super) fn share_new_files(&mut self) {
+        self.shares_new_files = true;
     }
 
     pub(super) fn claimed(data: &DataFolder) -> io::Result<Self> {
@@ -412,7 +423,12 @@ impl Disk {
         let folder = self.folder(parent(path)?)?;
         #[cfg(test)]
         at(Step::Create, path)?;
-        let file = folder.open(name(path)?, Access::New)?;
+        let access = if self.shares_new_files {
+            Access::NewShared
+        } else {
+            Access::New
+        };
+        let file = folder.open(name(path)?, access)?;
         if self.entry(path)? != Some(Entry::read(&file)?) {
             return Err(Error::Changed);
         }
