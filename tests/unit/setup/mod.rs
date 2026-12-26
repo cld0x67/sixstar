@@ -499,12 +499,14 @@ fn from_nothing_everything_is_brought_reported_and_prepared_in_the_sandbox() {
     let planned = |part, package: &Package| Planned {
         part,
         version: package.version.clone(),
+        is_here: false,
         download: package.size,
         size: package.size,
     };
     let windows_folder = Planned {
         part: Part::WindowsFolder,
         version: String::new(),
+        is_here: false,
         download: 0,
         size: 0,
     };
@@ -1392,6 +1394,7 @@ fn an_installed_proton_is_used_read_only_where_it_lies() {
         Some(&Planned {
             part: Part::Proton,
             version: "GE-Proton9-1".to_owned(),
+            is_here: true,
             download: 0,
             size: 0,
         })

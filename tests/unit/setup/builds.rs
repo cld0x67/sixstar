@@ -283,6 +283,7 @@ fn a_chosen_build_is_made_ready_in_larps_place_and_larps_release_is_not_fetched(
     let planned = |part, version: &str, download| Planned {
         part,
         version: version.to_owned(),
+        is_here: part == Part::Build,
         download,
         size: download,
     };

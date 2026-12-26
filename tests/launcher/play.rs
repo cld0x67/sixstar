@@ -148,18 +148,21 @@ fn prepared(
         Planned {
             part: Part::Larp,
             version: "v1.3.1".to_owned(),
+            is_here: false,
             download: 2_000_000,
             size: 2_000_000,
         },
         Planned {
             part: Part::Proton,
             version: "GE-Proton11-17".to_owned(),
+            is_here: false,
             download: 1_000_000,
             size: 1_000_000,
         },
         Planned {
             part: Part::WindowsFolder,
             version: String::new(),
+            is_here: false,
             download: 0,
             size: 0,
         },
@@ -715,6 +718,7 @@ fn prepared_part_by_part(
     let planned = |part, download| Planned {
         part,
         version: "1".to_owned(),
+        is_here: false,
         download,
         size: download,
     };
@@ -842,6 +846,7 @@ fn prepared_from_an_earlier_try(
     let planned = |part, download, size| Planned {
         part,
         version: "1".to_owned(),
+        is_here: part == Part::Larp,
         download,
         size,
     };

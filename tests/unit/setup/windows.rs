@@ -367,12 +367,14 @@ fn from_an_empty_data_folder_larp_and_sdl3_come_and_make_a_larp_folder_without_l
             Planned {
                 part: Part::Larp,
                 version: "v1".to_owned(),
+                is_here: false,
                 download: files.larp.as_ref().expect("the official larp").size,
                 size: files.larp.as_ref().expect("the official larp").size,
             },
             Planned {
                 part: Part::ControllerSupport,
                 version: "3".to_owned(),
+                is_here: false,
                 download: files.sdl3.size,
                 size: files.sdl3.size,
             },

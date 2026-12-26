@@ -152,6 +152,9 @@ pub enum Event {
 pub struct Planned {
     pub part: Part,
     pub version: String,
+    /// Whether it was here before this setup, unpacked: an archive that is only downloaded is no
+    /// part yet.
+    pub is_here: bool,
     /// The bytes still to download for it.
     pub download: u64,
     /// The bytes it downloads when none of it is here yet: the package's size, 0 for a part that
@@ -465,6 +468,12 @@ pub fn still_to_download(data_folder: &Path, files: &Files) -> u64 {
         .fold(0, u64::saturating_add)
 }
 
+/// Whether every package of `files` is unpacked in `data_folder`: one whose archive is only
+/// downloaded can still turn out damaged, or find no space. Reads, and changes nothing.
+pub fn is_set_up(data_folder: &Path, files: &Files) -> bool {
+    missing(data_folder, files).next().is_none()
+}
+
 /// The bytes of `package` still to download into `data_folder`: its size less the bytes of an
 /// unfinished download that [`fetch`] goes on from, and none for a complete version.
 fn still_needed(data_folder: &Path, package: &Package) -> u64 {
@@ -545,6 +554,7 @@ pub(crate) fn prepare_with(
         .map(|(part, package)| Planned {
             part,
             version: package.version.clone(),
+            is_here: fetch::is_complete(data_folder, package),
             download: still_needed(data_folder, package),
             size: package.size,
         })
@@ -555,6 +565,7 @@ pub(crate) fn prepare_with(
             Planned {
                 part: Part::Build,
                 version: build.version.clone(),
+                is_here: true,
                 download: 0,
                 size: 0,
             },

@@ -248,6 +248,7 @@ fn noting_the_build(
         report(setup::Event::Plan(vec![Planned {
             part: Part::Build,
             version: build.version.clone(),
+            is_here: true,
             download: 0,
             size: 0,
         }]));
@@ -4810,6 +4811,7 @@ fn bringing_larp(
     report(setup::Event::Plan(vec![Planned {
         part: Part::Larp,
         version: files.larp.version.clone(),
+        is_here: false,
         download: files.larp.size,
         size: files.larp.size,
     }]));

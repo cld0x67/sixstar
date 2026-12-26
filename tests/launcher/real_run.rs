@@ -66,27 +66,26 @@ fn kept_package() -> Package {
 /// the bytes its unfinished download holds.
 fn plan_on_disk(data: &DataFolder, report: &mut dyn FnMut(SetupEvent)) {
     let kept = fetch::have(data.path(), &kept_package());
-    let larp = if data.path().join(LARP_DONE).exists() {
-        0
-    } else {
-        LARP_SIZE
-    };
+    let has_larp = data.path().join(LARP_DONE).exists();
     report(SetupEvent::Plan(vec![
         Planned {
             part: Part::Larp,
             version: "v1.3.1".to_owned(),
-            download: larp,
+            is_here: has_larp,
+            download: if has_larp { 0 } else { LARP_SIZE },
             size: LARP_SIZE,
         },
         Planned {
             part: Part::Proton,
             version: "1.0".to_owned(),
+            is_here: fetch::is_complete(data.path(), &kept_package()),
             download: PROTON_SIZE - kept,
             size: PROTON_SIZE,
         },
         Planned {
             part: Part::WindowsFolder,
             version: String::new(),
+            is_here: false,
             download: 0,
             size: 0,
         },
@@ -170,6 +169,47 @@ fn winecfg_planning_from_disk(
         thread::sleep(Duration::from_millis(10));
     }
     Err(SetupError::Cancelled)
+}
+
+/// A Play after a Cancel while Proton was unpacked: its whole archive lies on the disk, and nothing
+/// of it is unpacked.
+fn finds_a_whole_archive(
+    data: &DataFolder,
+    _files: &Files,
+    _host: &Host,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(SetupEvent),
+) -> Result<Ready, SetupError> {
+    leave_download(data, &kept_package(), PROTON_SIZE);
+    plan_on_disk(data, report);
+    while !cancel.is_cancelled() {
+        thread::sleep(Duration::from_millis(10));
+    }
+    Err(SetupError::Cancelled)
+}
+
+/// Its bytes are here, and the work on it is not done.
+#[test]
+fn a_part_whose_archive_waits_to_be_unpacked_is_not_shown_as_done() {
+    let home = Home::new("real-run-whole-archive");
+    keep(&home, &picked(&home));
+    let setup = Parts {
+        prepare: finds_a_whole_archive,
+        ..parts()
+    };
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    ready(&mut run);
+    run.handle(Event::Play);
+    let planned = run.until(
+        "the plan",
+        |screen| matches!(&screen.stage, Stage::Getting(getting) if getting.steps.len() == 3),
+    );
+    let Stage::Getting(getting) = &planned.stage else {
+        unreachable!("waited for it")
+    };
+    let proton = getting.steps[1].progress;
+    cancel_and_stop(&mut run, "stopped");
+    assert_eq!(proton, Progress::Waiting, "Proton is not unpacked");
 }
 
 /// Plays until Proton's download stands at half, and gives the share it stood at.
@@ -545,12 +585,14 @@ fn downloads_then_unpacks(
         Planned {
             part: Part::Larp,
             version: "v1.3.1".to_owned(),
+            is_here: false,
             download: 2_000_000,
             size: 2_000_000,
         },
         Planned {
             part: Part::WindowsFolder,
             version: String::new(),
+            is_here: false,
             download: 0,
             size: 0,
         },
