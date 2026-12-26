@@ -478,7 +478,11 @@ fn changes() -> Vec<Change> {
     let graphics = screens::settings(Section::Graphics);
     let mut launcher = screens::settings(Section::Launcher);
     launcher.more.window.changed = true;
-    let logs = screens::logs(SystemTime::now());
+    // Runs of over an hour ago: "2 minutes ago" would change while a test compares pictures.
+    let an_hour_ago = SystemTime::now()
+        .checked_sub(Duration::from_secs(3600))
+        .expect("a time after 1970");
+    let logs = screens::logs(an_hour_ago);
     let mut changes: Vec<Change> = flipped_pages()
         .into_iter()
         .map(|flip| Change::flip(flip.page, flip.before, flip.after, flip.switch))
