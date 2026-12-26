@@ -388,6 +388,8 @@ impl Window {
             },
             look_up: Arc::new(|_, _| panic!("no lookups")),
             install_build: Arc::new(|_, _, _, _, _| panic!("no downloads")),
+            ask_site: Arc::new(|| Some(200)),
+            open_browser: Arc::new(|_| Ok(())),
         };
         let launcher = Launcher::start(parts, move |screen| {
             drop(tx.send(screen));

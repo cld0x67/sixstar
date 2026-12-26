@@ -1,0 +1,13 @@
+# red: engine::request::tests::the_github_address_fills_the_system_and_the_card
+diff --git a/src/engine/request.rs b/src/engine/request.rs
+--- a/src/engine/request.rs
++++ b/src/engine/request.rs
+@@ -50,7 +50,7 @@
+                 );
+                 if let Some(card) = card {
+                     address.push_str("&card=");
+-                    address.push_str(&encode(card));
++                    address.push_str(card);
+                 }
+                 address
+             }

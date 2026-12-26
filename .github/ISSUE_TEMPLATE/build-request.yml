@@ -1,0 +1,25 @@
+name: Build request
+description: Ask for a build or port that SixStar doesn't have yet.
+title: "Build request: "
+body:
+  - type: markdown
+    attributes:
+      value: "Link the build's own page. No links to game files: they get removed."
+  - type: input
+    id: link
+    attributes:
+      label: Link to the build or port
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+  - type: input
+    id: card
+    attributes:
+      label: Graphics card
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else?

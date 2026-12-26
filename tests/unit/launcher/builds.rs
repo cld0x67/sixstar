@@ -301,6 +301,8 @@ fn parts(
         person: crate::ui::launcher::test_person(),
         look_up,
         install_build,
+        ask_site: Arc::new(|| Some(200)),
+        open_browser: Arc::new(|_| Ok(())),
     }
 }
 
@@ -2916,7 +2918,9 @@ fn the_saved_choice_cannot_override_the_current_system_or_card() {
         assert!(!screen.builds.cards[1].can_start());
         direct.handle(Event::Play);
         assert!(direct.worker.job.is_none());
-        assert_eq!(direct.screen().stage, Stage::Failed(refused.to_owned()));
+        // A look still under way keeps the click until it answered.
+        let refused = Stage::Failed(refused.to_owned());
+        direct.wait("Play refused", |worker| worker.screen.stage == refused);
         assert_eq!(fixture.prepared(), None);
         assert_eq!(fixture.settings().build, confirmed.build);
         assert_eq!(fixture.settings().warned_sources, confirmed.warned_sources);
@@ -3204,11 +3208,27 @@ fn a_narrowed_chosen_build_turns_gray_and_a_try_yes_lets_it_play() {
     narrowed["makers"] = json!(["intel"]);
     let lists = |entry: &Value| updates(&fixture.folders.config, std::slice::from_ref(entry));
     let asked = Arc::new(AtomicUsize::new(0));
+    // Its maker has v1 when it is installed, and v2 ever after.
+    let look_up: Arc<LookUp> = {
+        let asked = Arc::clone(&asked);
+        let (first, later) = (v1.release.clone(), v2.release.clone());
+        Arc::new(move |build: &Build, _: &fetch::Cancel| {
+            let release = if asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                &first
+            } else {
+                &later
+            };
+            Ok(Release {
+                source: engine_builds::Source::of(build).key(),
+                ..release.clone()
+            })
+        })
+    };
     let mut direct = Direct::start(
         &fixture,
         Some(Maker::Nvidia),
         lists(&fast()),
-        finding(&v2.release, &asked),
+        look_up,
         installing(&[&v1]),
     );
     let id = BuildRef::Id("fast".into());
@@ -3220,7 +3240,7 @@ fn a_narrowed_chosen_build_turns_gray_and_a_try_yes_lets_it_play() {
     // Its maker is asked while it fits, and its card offers the newer release.
     direct.handle(Event::CheckBuilds);
     let screen = direct.pump("the check answered", |s| !s.builds.checking);
-    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
     assert_eq!(
         screen.builds.cards[1].offer,
         Some(BuildOffer {
@@ -3230,7 +3250,6 @@ fn a_narrowed_chosen_build_turns_gray_and_a_try_yes_lets_it_play() {
             changed: false,
         })
     );
-    asked.store(0, Ordering::SeqCst);
 
     // The new list keeps Fast for Intel cards alone: no try yes yet.
     direct.swap_list(lists(&narrowed));
@@ -3251,7 +3270,7 @@ fn a_narrowed_chosen_build_turns_gray_and_a_try_yes_lets_it_play() {
     // No host is asked of a gray build, and its card names no size or newer version.
     direct.handle(Event::CheckBuilds);
     direct.pump("the gray check ended", |s| !s.builds.checking);
-    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
     assert_eq!(direct.screen().builds.cards[1].offer, None);
     // Without the try yes Play is refused, starts nothing, and keeps the choice.
     direct.handle(Event::Play);
@@ -3270,7 +3289,7 @@ fn a_narrowed_chosen_build_turns_gray_and_a_try_yes_lets_it_play() {
     direct.handle(Event::TryBuild(id.clone(), consent));
     let screen = direct.screen();
     assert!(direct.worker.shelf.work.is_none(), "the try yes downloaded");
-    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
     assert_eq!(
         screen.builds.cards[1],
         BuildCard {

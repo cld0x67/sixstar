@@ -1,8 +1,9 @@
 //! The Windows calls the engine needs and std does not make: the graphics cards' answers through
 //! DXGI and Direct3D 12, a process created inside a job that ends with the launcher, a program run
 //! with administrator rights, whether Steam runs, when a file came to its name, a move that never
-//! replaces, and a few of Windows' own settings. Everything here sits behind safe functions; each
-//! `unsafe` block holds one call, with what keeps it sound beside it.
+//! replaces, opening an address in the browser, and a few of Windows' own settings. Everything
+//! here sits behind safe functions; each `unsafe` block holds one call, with what keeps it sound
+//! beside it.
 
 #![expect(
     unsafe_code,
@@ -88,6 +89,8 @@ const ACTIVE_PROCESS_ZERO: u32 = 4;
 const STOPPED: u32 = 1;
 /// `SW_HIDE` (`winuser.h`): the elevated program shows no window of its own.
 const HIDDEN: i32 = 0;
+/// `SW_SHOWNORMAL` (`winuser.h`): the browser shows its window as it usually does.
+const SHOWNORMAL: i32 = 1;
 /// `GetQueuedCompletionStatus` waits forever on this many milliseconds, so a long wait stops short
 /// of it.
 const LONGEST_WAIT: u32 = u32::MAX - 1;
@@ -1019,6 +1022,28 @@ pub(crate) fn run_elevated(
         ));
     }
     Ok(Elevated::Ended(process.exit_code()?))
+}
+
+/// Opens `address` in the person's browser through the shell's own `open`, which takes the
+/// address as one value and never through a command line.
+pub(crate) fn open_address(address: &str) -> io::Result<()> {
+    let verb = wide(OsStr::new("open"))?;
+    let file = wide(OsStr::new(address))?;
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_u32::<SHELLEXECUTEINFOW>(),
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SHOWNORMAL,
+        ..SHELLEXECUTEINFOW::default()
+    };
+    // The shell may hand the verb to a handler, which needs COM on the calling thread.
+    let _com = Com::enter();
+    // SAFETY: `info` and every string it points at live for the call.
+    match unsafe { ShellExecuteExW(&raw mut info) } {
+        Ok(()) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The computer's memory (RAM) in bytes.

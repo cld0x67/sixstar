@@ -697,7 +697,7 @@ fn the_tried_yes_is_kept_for_one_source_and_a_damaged_entry_gives_none() {
     assert_eq!(Settings::load(&config).settings, loaded.settings);
 
     // A source a newer launcher wrote stays as written and gives no yes here.
-    let mut newer = source.clone();
+    let mut newer = source;
     newer["archive_sum"] = serde_json::json!("sums.txt");
     let written = serde_json::json!({
         "version": 1, "tried_sources": {"fast": newer},

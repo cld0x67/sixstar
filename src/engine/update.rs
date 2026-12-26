@@ -14,6 +14,7 @@ mod launcher;
 mod replace;
 mod versions;
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -161,14 +162,22 @@ struct State {
 }
 
 impl State {
-    /// The hosts a check asks, in order: the person's before the list's own.
+    /// The hosts a check asks, in order: the person's before the list's own, each address once.
     fn ask_hosts(&self) -> Vec<String> {
-        let mut hosts = self.personal_hosts.clone();
-        let official = self.lists.hosts();
-        if official.is_empty() {
-            hosts.extend(DEFAULT_HOSTS.map(str::to_owned));
+        let signed = self.lists.hosts();
+        let fallback;
+        let official: &[String] = if signed.is_empty() {
+            fallback = DEFAULT_HOSTS.map(str::to_owned);
+            &fallback
         } else {
-            hosts.extend(official.iter().cloned());
+            signed
+        };
+        let mut seen = HashSet::new();
+        let mut hosts = Vec::new();
+        for host in self.personal_hosts.iter().chain(official) {
+            if seen.insert(host_key(host.as_str())) {
+                hosts.push(host.clone());
+            }
         }
         hosts
     }
@@ -747,6 +756,13 @@ fn valid_hosts(hosts: impl IntoIterator<Item = String>) -> Vec<String> {
         .into_iter()
         .filter(|host| is_host_base(host.as_str()))
         .collect()
+}
+
+/// The key an update host is asked once under: the address as its request spells it, so that
+/// another letter case of the host name, a `.` or `..` folder or another spelling of an IPv4
+/// address is no second host.
+fn host_key(host: &str) -> String {
+    reqwest::Url::parse(host).map_or_else(|_unreadable| host.to_owned(), String::from)
 }
 
 /// What one host gave.

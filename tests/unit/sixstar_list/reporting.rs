@@ -919,7 +919,7 @@ fn report_puts_each_of_the_four_hosts_files_where_its_address_reads_them() {
         "GitHub: branch list of https://github.com/cld0x67/sixstar, at its root",
         "gtahub: branch list of ssh://git@ssh.gtahub.st/cloudy/sixstar.git, at its root",
         "Tangled: branch list of the repository did:plc:5xv2vone2lb35c4z3i5goi36, at its root",
-        "GitFlic: the default branch of the project uwuclxdy/sixstar-list, at its root (branch names are ignored)",
+        "GitFlic: branch master of the project uwuclxdy/sixstar-list, at its root (branch names are ignored)",
     ] {
         assert!(report.contains(line), "{line} is missing from:\n{report}");
     }
@@ -933,10 +933,17 @@ fn report_puts_each_of_the_four_hosts_files_where_its_address_reads_them() {
     );
     assert!(
         report.contains(
-            "  For Tangled and GitFlic, push branch list-1 to the repository and branch named above with your own remote for each.\n"
+            "  For Tangled, push branch list-1 to branch list of the repository did:plc:5xv2vone2lb35c4z3i5goi36 with your own remote.\n"
         ),
         "{report}"
     );
+    assert!(
+        report.contains(
+            "  For GitFlic, push branch list-1 to branch master of the project uwuclxdy/sixstar-list with your own remote.\n"
+        ),
+        "{report}"
+    );
+    assert!(!report.contains("For any other host"), "{report}");
     let commands: Vec<&str> = report
         .lines()
         .filter(|line| line.starts_with("     "))
@@ -948,6 +955,46 @@ fn report_puts_each_of_the_four_hosts_files_where_its_address_reads_them() {
             "{host} in a command: {commands:?}"
         );
     }
+}
+
+/// A host outside the four built in is told how to push the list to it, and a step names only the
+/// hosts the list itself names.
+#[test]
+fn step_three_covers_a_host_outside_the_four_and_names_only_the_hosts_listed() {
+    let home = Scratch::new("report-other-host");
+    let out = home.path().join("out");
+    let server = Server::new();
+    serve(&server);
+    let draft_path = write_json(home.path(), "draft.json", &{
+        let mut value = draft();
+        value["hosts"] = json!([MIRROR_HOST, TANGLED_HOST]);
+        value
+    });
+    let local = Local::new(&server);
+
+    let report = run_with(&options(&draft_path, &out), &local).expect("other hosts");
+    let heading = "  3. Push the branch to each host the list names:\n";
+    let at = report.find(heading).expect("the push step");
+    let step = &report[at..];
+    assert!(
+        step.contains(
+            "  For any other host, push branch list-1 to the branch its base reads, with your own remote.\n"
+        ),
+        "{report}"
+    );
+    assert!(
+        step.contains(
+            "  For Tangled, push branch list-1 to branch list of the repository did:plc:5xv2vone2lb35c4z3i5goi36 with your own remote.\n"
+        ),
+        "{report}"
+    );
+    assert!(!step.contains("GitFlic"), "{report}");
+    assert!(!step.contains("git push https://github.com"), "{report}");
+    assert!(
+        !step.contains("git push ssh://git@ssh.gtahub.st"),
+        "{report}"
+    );
+    assert!(!out.join("sixstar.json.minisig").exists());
 }
 
 #[test]

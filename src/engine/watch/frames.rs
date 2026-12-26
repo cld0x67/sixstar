@@ -235,13 +235,11 @@ fn memory(message: &str) -> Option<u64> {
 }
 
 /// The card's own memory in use, from a build that writes the summary in place of the host's
-/// count.
+/// count. The digits must end before the line does: a line cut off inside them names no figure.
 fn summary_memory(line: &str) -> Option<u64> {
     let (_, rest) = line.split_once(SUMMARY)?;
     let (_, rest) = rest.split_once(CARD_USED)?;
-    let end = rest
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(rest.len());
+    let end = rest.find(|c: char| !c.is_ascii_digit())?;
     rest[..end].parse().ok()
 }
 
