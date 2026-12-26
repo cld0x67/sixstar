@@ -30,7 +30,7 @@ use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SO
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::launch;
 #[cfg(any(target_os = "linux", windows))]
-use crate::engine::list::CardMaker;
+use crate::engine::list::{CardMaker, System};
 use crate::engine::list::{Date, Destination, Fault, Recompile, Refused, Setting};
 use crate::engine::preset::{self, Short};
 #[cfg(any(target_os = "linux", windows))]
@@ -1314,6 +1314,86 @@ pub(crate) fn build_for_other_cards(cards: &OtherCards) -> String {
     }
 }
 
+/// Why a build the list names is not for this computer, under its line on a gray card: the
+/// system's sentence first, and the card's after it when both do not fit.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn build_reason(fit: &crate::engine::builds::Fit) -> String {
+    use crate::engine::builds::Fit;
+    match fit {
+        Fit::Fits => String::new(),
+        Fit::OtherSystems { systems, cards } => {
+            let system = format!("Made for {}.", listed_systems(systems));
+            match cards {
+                Some(cards) => format!("{system} {}", card_reason(cards)),
+                None => system,
+            }
+        }
+        Fit::OtherCards(cards) => card_reason(cards),
+    }
+}
+
+/// "Made for AMD cards.", "Made for AMD and Intel cards."; for `not_makers` "Not made for NVIDIA
+/// cards.", which names this computer's maker alone.
+#[cfg(any(target_os = "linux", windows))]
+fn card_reason(cards: &OtherCards) -> String {
+    match cards {
+        OtherCards::Of(makers) => format!("Made for {} cards.", listed_makers(makers)),
+        OtherCards::NotOf(maker) => format!("Not made for {} cards.", listed_maker(*maker)),
+    }
+}
+
+/// What the chosen build's gray card says in place of the reason: the sentence of 2026-12-22 for a
+/// card, and that the build is made for the system for a system. When both do not fit, the
+/// system's sentence stands alone.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn build_chosen_reason(fit: &crate::engine::builds::Fit) -> String {
+    use crate::engine::builds::Fit;
+    match fit {
+        Fit::Fits => String::new(),
+        Fit::OtherSystems { systems, .. } => format!(
+            "This build is made for {}. Pick another one.",
+            listed_systems(systems)
+        ),
+        Fit::OtherCards(cards) => build_for_other_cards(cards),
+    }
+}
+
+/// The systems a build is made for, in the entry's order: "Linux", "Linux and macOS", or "Linux,
+/// Windows and macOS".
+#[cfg(any(target_os = "linux", windows))]
+fn listed_systems(systems: &[System]) -> String {
+    let names: Vec<&str> = systems.iter().map(|&system| listed_system(system)).collect();
+    join_names(&names)
+}
+
+/// A system as the list's sentences name it.
+#[cfg(any(target_os = "linux", windows))]
+fn listed_system(system: System) -> &'static str {
+    match system {
+        System::Linux => "Linux",
+        System::Windows => "Windows",
+        System::MacOs => "macOS",
+    }
+}
+
+/// The makers a build is made for, in the entry's order: "AMD", "AMD and Intel", or "AMD, NVIDIA
+/// and Intel".
+#[cfg(any(target_os = "linux", windows))]
+fn listed_makers(makers: &[CardMaker]) -> String {
+    let names: Vec<&str> = makers.iter().map(|&maker| listed_maker(maker)).collect();
+    join_names(&names)
+}
+
+/// Names in their own order as one phrase: "A", "A and B", "A, B and C".
+#[cfg(any(target_os = "linux", windows))]
+fn join_names(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// "an AMD card", or "an AMD, NVIDIA or Intel card": every name here takes "an".
 #[cfg(any(target_os = "linux", windows))]
 fn card_of_any(makers: &[CardMaker]) -> String {
@@ -2303,6 +2383,9 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
             },
             _,
         ) => format!("{name} needs {}. Pick another build.", card_of_any(makers)),
+        (setup::FilesError::BuildNotForSystem { name, systems }, _) => {
+            format!("{name} is made for {}. Pick another build.", listed_systems(systems))
+        }
         (
             setup::FilesError::BuildNotForCard {
                 name,
@@ -5836,6 +5919,114 @@ mod tests {
         assert_eq!(
             build_work_of(BuildWork::Starting, None),
             "Starting the download…"
+        );
+    }
+
+    /// The reasons of builds that do not fit, the chosen card's sentences and the line beside Play
+    /// name the systems and makers in the entry's order, the system first and alone where the
+    /// chosen card and Play speak.
+    #[test]
+    fn a_build_that_does_not_fit_names_the_systems_then_the_cards() {
+        use crate::engine::builds::Fit;
+        use crate::engine::list::{CardMaker, System};
+        use crate::engine::setup::OtherCards;
+        let systems = |list: &[System], cards| Fit::OtherSystems {
+            systems: list.to_vec(),
+            cards,
+        };
+        assert_eq!(build_reason(&systems(&[System::Linux], None)), "Made for Linux.");
+        assert_eq!(
+            build_reason(&systems(&[System::Linux, System::MacOs], None)),
+            "Made for Linux and macOS."
+        );
+        assert_eq!(
+            build_reason(&systems(
+                &[System::Windows, System::Linux, System::MacOs],
+                None
+            )),
+            "Made for Windows, Linux and macOS."
+        );
+        assert_eq!(
+            build_reason(&systems(
+                &[System::Windows],
+                Some(OtherCards::Of(vec![CardMaker::Amd]))
+            )),
+            "Made for Windows. Made for AMD cards."
+        );
+        assert_eq!(
+            build_reason(&systems(
+                &[System::Windows],
+                Some(OtherCards::NotOf(CardMaker::Nvidia))
+            )),
+            "Made for Windows. Not made for NVIDIA cards."
+        );
+        assert_eq!(
+            build_reason(&Fit::OtherCards(OtherCards::Of(vec![CardMaker::Amd]))),
+            "Made for AMD cards."
+        );
+        assert_eq!(
+            build_reason(&Fit::OtherCards(OtherCards::Of(vec![
+                CardMaker::Amd,
+                CardMaker::Nvidia,
+                CardMaker::Intel,
+            ]))),
+            "Made for AMD, NVIDIA and Intel cards."
+        );
+        assert_eq!(
+            build_reason(&Fit::OtherCards(OtherCards::NotOf(CardMaker::Nvidia))),
+            "Not made for NVIDIA cards."
+        );
+        assert_eq!(build_reason(&Fit::Fits), "");
+        assert_eq!(
+            build_chosen_reason(&systems(&[System::Linux], None)),
+            "This build is made for Linux. Pick another one."
+        );
+        assert_eq!(
+            build_chosen_reason(&systems(&[System::Linux, System::MacOs], None)),
+            "This build is made for Linux and macOS. Pick another one."
+        );
+        assert_eq!(
+            build_chosen_reason(&systems(
+                &[System::Windows],
+                Some(OtherCards::Of(vec![CardMaker::Amd]))
+            )),
+            "This build is made for Windows. Pick another one."
+        );
+        assert_eq!(
+            build_chosen_reason(&Fit::OtherCards(OtherCards::Of(vec![CardMaker::Amd]))),
+            "This build needs an AMD card. Pick another one."
+        );
+        assert_eq!(
+            build_chosen_reason(&Fit::OtherCards(OtherCards::NotOf(CardMaker::Nvidia))),
+            "This build isn't for NVIDIA cards. Pick another one."
+        );
+        assert_eq!(
+            files_error(
+                &setup::FilesError::BuildNotForSystem {
+                    name: "Fast".to_owned(),
+                    systems: vec![System::Linux, System::MacOs],
+                },
+                None,
+            ),
+            "Fast is made for Linux and macOS. Pick another build."
+        );
+        assert_eq!(
+            files_error(
+                &setup::FilesError::BuildNotForCard {
+                    name: "Fast".to_owned(),
+                    cards: OtherCards::Of(vec![CardMaker::Amd]),
+                },
+                None,
+            ),
+            "Fast needs an AMD card. Pick another build."
+        );
+        assert_eq!(
+            setup::FilesError::BuildNotForSystem {
+                name: "Fast".to_owned(),
+                systems: vec![System::Linux],
+            }
+            .to_string(),
+            "the build Fast chosen to start is made for another system"
         );
     }
 }

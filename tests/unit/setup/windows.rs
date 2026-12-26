@@ -1443,9 +1443,9 @@ fn a_windows_list_entry_is_chosen_for_windows_system_and_card_alone() {
     );
     assert_eq!(
         choose("lin", Some(Maker::Nvidia)),
-        Err(FilesError::BuildNotInstalled {
-            id: "lin".to_owned(),
-            name: None,
+        Err(FilesError::BuildNotForSystem {
+            name: "Linux only".to_owned(),
+            systems: vec![System::Linux],
         })
     );
 }

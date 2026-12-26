@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use sixstar::engine::fetch::Sha256;
 use sixstar::engine::list::{
     Build, CardMaker, Choice, Component, Crash, Date, File, Fix, Kind, Larp, Launcher, List,
-    Measurement, Mod, Preset, Recompile, Remedy, Source, System, When,
+    Measurement, Mod, Preset, Recompile, Remedy, Soon, Source, System, When,
 };
 
 /// The list hosts the built-in list names, in order: GitHub, gtahub, Tangled and GitFlic.
@@ -138,6 +138,14 @@ pub(crate) fn changes(
         &mut out,
     );
     diff_by_id(
+        "soon",
+        &before.soon,
+        &after.soon,
+        |soon| soon.id.as_str(),
+        SOON_FIELDS,
+        &mut out,
+    );
+    diff_by_id(
         "mod",
         &before.mods,
         &after.mods,
@@ -178,6 +186,13 @@ const BUILD_FIELDS: &[Field<Build>] = &[
     }),
     ("not_makers", |build| {
         names(build.not_makers.iter().map(|&maker| maker_name(maker)))
+    }),
+];
+
+const SOON_FIELDS: &[Field<Soon>] = &[
+    ("name", |soon| quote(&soon.name)),
+    ("line", |soon| {
+        soon.line.as_deref().map_or_else(String::new, quote)
     }),
 ];
 

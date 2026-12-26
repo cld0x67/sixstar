@@ -125,6 +125,16 @@ fn updates(config: &Path, builds: &[Value]) -> Arc<Updates> {
     Arc::new(Updates::start(lists, config, None, false, |_| {}).expect("the update thread"))
 }
 
+/// The update thread over the built-in list with `builds` and `soon` in it, asking no host.
+fn updates_with_soon(config: &Path, builds: &[Value], soon: &[Value]) -> Arc<Updates> {
+    let mut list: Value = serde_json::from_str(BUILT_IN).expect("the built-in list");
+    list["builds"] = Value::Array(builds.to_vec());
+    list["soon"] = Value::Array(soon.to_vec());
+    let key = Lists::open(config).trusted_key().to_owned();
+    let lists = Lists::open_from(config, &key, &list.to_string()).expect("the list with builds");
+    Arc::new(Updates::start(lists, config, None, false, |_| {}).expect("the update thread"))
+}
+
 fn card(maker: Maker) -> Card {
     Card {
         name: "A graphics card".to_owned(),
@@ -510,6 +520,9 @@ fn listed(id: &str, name: &str) -> BuildCard {
         ask_first: true,
         work: None,
         problem: None,
+        gray: false,
+        reason: String::new(),
+        sentence: String::new(),
     }
 }
 
@@ -541,8 +554,9 @@ fn install_fast(run: &mut Run, version: &str) -> Screen {
     })
 }
 
-/// The cards are larp's official release, then the builds the list offers this card's
-/// maker in the list's order: the AMD one in place of the one for every other maker.
+/// The cards are larp's official release, then the builds the list offers this card's maker in
+/// the list's order, then the ones kept for other systems or cards in the list's order, each gray
+/// with its reason.
 #[test]
 fn the_cards_are_official_larp_then_the_builds_offered_for_the_cards_maker() {
     let builds = [
@@ -559,6 +573,14 @@ fn the_cards_are_official_larp_then_the_builds_offered_for_the_cards_maker() {
         }),
     ];
     let official = || BuildCard::official(Some(OFFICIAL.to_owned()), false);
+    let gray = |id: &str, name: &str, reason: &str| BuildCard {
+        gray: true,
+        reason: reason.to_owned(),
+        ..listed(id, name)
+    };
+    let windows = "Made for Windows.";
+    let amd = "Made for AMD cards.";
+    let not_amd = "Not made for AMD cards.";
     let cases = [
         (
             Some(Maker::Amd),
@@ -566,17 +588,31 @@ fn the_cards_are_official_larp_then_the_builds_offered_for_the_cards_maker() {
                 official(),
                 listed("quick-red", "Quick Red"),
                 listed("wide", "Wide"),
+                gray("quick", "Quick", not_amd),
+                gray("elsewhere", "Elsewhere", windows),
             ],
         ),
         (
             Some(Maker::Nvidia),
-            vec![official(), listed("quick", "Quick"), listed("wide", "Wide")],
+            vec![
+                official(),
+                listed("quick", "Quick"),
+                listed("wide", "Wide"),
+                gray("quick-red", "Quick Red", amd),
+                gray("elsewhere", "Elsewhere", windows),
+            ],
         ),
-        // No card named: the larp release every Linux card maker shares is picked, and the
-        // builds for every other maker show.
+        // No card named: the larp release every Linux card maker shares is picked, the builds for
+        // every other maker show, and one kept for cards alone does not fit.
         (
             None,
-            vec![official(), listed("quick", "Quick"), listed("wide", "Wide")],
+            vec![
+                official(),
+                listed("quick", "Quick"),
+                listed("wide", "Wide"),
+                gray("quick-red", "Quick Red", amd),
+                gray("elsewhere", "Elsewhere", windows),
+            ],
         ),
     ];
     for (maker, expected) in cases {
@@ -1830,19 +1866,15 @@ fn a_stale_consent_after_a_card_maker_refresh_acts_on_nothing_and_a_current_one_
             .any(|card| card.id == BuildRef::Id("plain".to_owned()) && card.installed)
     });
 
-    // The card maker changes to NVIDIA: Pad is no longer offered and Plain still is.
+    // The card maker changes to NVIDIA: Pad turns gray with its reason and Plain still fits.
     direct.worker.known_card = Some(card(Maker::Nvidia));
     direct.worker.report.as_mut().unwrap().card = Some(card(Maker::Nvidia));
     let screen = direct.screen();
-    assert_eq!(screen.builds.cards.len(), 2);
+    assert_eq!(screen.builds.cards.len(), 3);
     assert_eq!(screen.builds.cards[1].id, BuildRef::Id("plain".to_owned()));
-    assert!(
-        !screen
-            .builds
-            .cards
-            .iter()
-            .any(|card| card.id == BuildRef::Id("pad".to_owned()))
-    );
+    assert_eq!(screen.builds.cards[2].id, BuildRef::Id("pad".to_owned()));
+    assert!(screen.builds.cards[2].gray);
+    assert_eq!(screen.builds.cards[2].reason, "Made for AMD cards.");
     let asked_before = asked.load(Ordering::SeqCst);
     // A question opened for Pad before the refresh cannot install or remove it now.
     direct.handle(Event::InstallBuild(
@@ -2728,7 +2760,7 @@ fn a_cancel_keeps_only_the_confirmed_source_and_the_previous_files_across_restar
             .join("v1/files/bin/run.exe");
         direct.swap_list(lists(&replacement));
         let token = consent_for(&direct.screen(), "fast");
-        let source = engine_builds::Source::of(&direct.worker.offered("fast").unwrap());
+        let source = engine_builds::Source::of(&direct.worker.listed("fast").unwrap());
         if step != "question" {
             let (reached, wait) = mpsc::channel();
             let (resume, gate) = mpsc::channel();
@@ -2824,49 +2856,44 @@ fn the_saved_choice_cannot_override_the_current_system_or_card() {
     assert_eq!(confirmed.build.as_deref(), Some("fast"));
     let mut windows = restricted.clone();
     windows["systems"] = json!(["windows"]);
-    let awaited = || BuildCard {
-        source: BuildSource::Unlisted,
-        ask_first: false,
+    let amd = "This build needs an AMD card. Pick another one.";
+    let gray = |reason: &str, sentence: &str| BuildCard {
+        gray: true,
+        reason: reason.to_owned(),
+        sentence: sentence.to_owned(),
+        version: Some("v1".to_owned()),
+        installed: true,
         ..listed("fast", "Fast")
     };
-    let amd = "This build needs an AMD card. Pick another one.";
-    // Each card keeps the build's own name, line and reason beside the saved choice.
-    for (entry, maker, expected) in [
+    // Each card is the gray one, marked as the played one: the system's sentence alone when the
+    // system does not fit, and her sentence for a card; Play says what keeps it from starting.
+    for (entry, maker, expected, refused) in [
         (
             &windows,
             Some(Maker::Amd),
-            BuildCard {
-                name: "Fast".to_owned(),
-                line: String::new(),
-                version: Some("v1".to_owned()),
-                installed: true,
-                problem: Some(crate::ui::words::BUILD_NOT_LISTED.to_owned()),
-                ..awaited()
-            },
+            gray(
+                "Made for Windows.",
+                "This build is made for Windows. Pick another one.",
+            ),
+            "Fast is made for Windows. Pick another build.",
         ),
         (
             &restricted,
             Some(Maker::Nvidia),
-            BuildCard {
-                problem: Some(amd.to_owned()),
-                ..awaited()
-            },
+            gray("Made for AMD cards.", amd),
+            "Fast needs an AMD card. Pick another build.",
         ),
         (
             &restricted,
             Some(Maker::Other),
-            BuildCard {
-                problem: Some(amd.to_owned()),
-                ..awaited()
-            },
+            gray("Made for AMD cards.", amd),
+            "Fast needs an AMD card. Pick another build.",
         ),
         (
             &restricted,
             None,
-            BuildCard {
-                problem: Some(amd.to_owned()),
-                ..awaited()
-            },
+            gray("Made for AMD cards.", amd),
+            "Fast needs an AMD card. Pick another build.",
         ),
     ] {
         direct.swap_list(updates(
@@ -2889,10 +2916,11 @@ fn the_saved_choice_cannot_override_the_current_system_or_card() {
         assert!(!screen.builds.cards[1].can_start());
         direct.handle(Event::Play);
         assert!(direct.worker.job.is_none());
-        assert!(matches!(direct.screen().stage, Stage::Failed(_)));
+        assert_eq!(direct.screen().stage, Stage::Failed(refused.to_owned()));
         assert_eq!(fixture.prepared(), None);
         assert_eq!(fixture.settings().build, confirmed.build);
         assert_eq!(fixture.settings().warned_sources, confirmed.warned_sources);
+        assert!(fixture.settings().tried_sources.is_empty());
     }
     direct.handle(Event::ChooseBuild(BuildRef::Official));
     assert_eq!(fixture.settings().build, None);
@@ -2900,7 +2928,8 @@ fn the_saved_choice_cannot_override_the_current_system_or_card() {
 }
 
 /// The system check asks again when the window comes to the front, and its newest answer decides:
-/// a card it no longer names, or another maker's, takes the restricted choice's start away.
+/// a card it no longer names, or another maker's, turns the restricted choice's card gray and
+/// takes its start away until the card is back.
 #[test]
 fn a_new_check_without_the_allowed_card_refuses_the_saved_choice_until_the_card_is_back() {
     for next in [None, Some(Maker::Nvidia)] {
@@ -2928,9 +2957,15 @@ fn a_new_check_without_the_allowed_card_refuses_the_saved_choice_until_the_card_
         *maker.lock().unwrap() = next;
         run.launcher.came_to_front();
         let screen = run.until("the choice is not offered", |screen| {
-            screen.builds.cards.get(1).map(|card| card.source) == Some(BuildSource::Unlisted)
+            screen.builds.cards.get(1).is_some_and(|card| card.gray)
         });
         assert_eq!(screen.builds.chosen, 1);
+        assert_eq!(screen.builds.cards[1].source, BuildSource::Maker);
+        assert_eq!(screen.builds.cards[1].reason, "Made for AMD cards.");
+        assert_eq!(
+            screen.builds.cards[1].sentence,
+            "This build needs an AMD card. Pick another one."
+        );
         assert!(!screen.builds.cards[1].can_start());
         run.handle(Event::Play);
         run.until("Play refused", |screen| {
@@ -2947,8 +2982,8 @@ fn a_new_check_without_the_allowed_card_refuses_the_saved_choice_until_the_card_
     }
 }
 
-/// While no check has named the card, the chosen build's card names the build and reports no
-/// problem; the first answer decides whether it is offered.
+/// Before the first check has ended the chosen build keeps its card with name and line, without a
+/// reason, a sentence or a button; the check decides what the card says.
 #[test]
 fn the_chosen_build_reports_no_problem_before_the_first_check_answers() {
     let fixture = Fixture::new();
@@ -2965,39 +3000,42 @@ fn the_chosen_build_reports_no_problem_before_the_first_check_answers() {
         Arc::new(|_, _| panic!("a host was asked")),
         installing(&[]),
     );
-    let awaited = BuildCard {
-        source: BuildSource::Unlisted,
-        ask_first: false,
+    let gray = |reason: &str, sentence: &str| BuildCard {
+        gray: true,
+        reason: reason.to_owned(),
+        sentence: sentence.to_owned(),
         ..listed("fast", "Fast")
     };
-    let refused = BuildCard {
-        problem: Some("This build needs an AMD card. Pick another one.".to_owned()),
-        ..awaited.clone()
-    };
+    let refused = gray("Made for AMD cards.", "This build needs an AMD card. Pick another one.");
     assert_eq!(direct.screen().builds.cards[1], refused);
     let answered = direct.worker.report.take();
     let screen = direct.screen();
     assert_eq!(screen.stage, Stage::Checking);
     assert_eq!(screen.builds.chosen, 1);
-    assert_eq!(screen.builds.cards[1], awaited);
+    assert_eq!(
+        screen.builds.cards[1],
+        BuildCard {
+            gray: true,
+            ..listed("fast", "Fast")
+        }
+    );
+    // A build made for another system is gray at once, by its systems alone.
     direct.swap_list(updates(&fixture.folders.config, &[elsewhere]));
     assert_eq!(
         direct.screen().builds.cards[1],
-        BuildCard {
-            name: "fast".to_owned(),
-            line: String::new(),
-            problem: Some(crate::ui::words::BUILD_NOT_LISTED.to_owned()),
-            ..awaited
-        }
+        gray(
+            "Made for Windows.",
+            "This build is made for Windows. Pick another one."
+        )
     );
     direct.swap_list(updates(&fixture.folders.config, &[restricted]));
     direct.worker.report = answered;
     assert_eq!(direct.screen().builds.cards[1], refused);
 }
 
-/// The chosen build's card and the line beside Play say which card the build is for, from its entry
-/// alone; only a build that is not for this card's maker names that maker. A build the list offers
-/// for no card here keeps the sentences of one that is gone.
+/// The chosen build's gray card and the line beside Play say what keeps the build from this
+/// computer, the system's sentence first and alone when both do not fit; a build the list no
+/// longer names keeps today's card and sentence.
 #[test]
 fn a_chosen_build_for_other_cards_says_which_and_a_delisted_one_that_it_is_gone() {
     let only = |makers: &[&str]| entry("fast", "Fast", makers, &[]);
@@ -3005,34 +3043,55 @@ fn a_chosen_build_for_other_cards_says_which_and_a_delisted_one_that_it_is_gone(
     elsewhere["systems"] = json!(["windows"]);
     let amd = "This build needs an AMD card. Pick another one.";
     let gone = "This build is no longer offered. Pick another one.";
-    for (listed, maker, sentence, named) in [
-        (only(&["amd"]), Some(Maker::Nvidia), Some(amd), "AMD"),
-        (only(&["amd"]), Some(Maker::Other), Some(amd), "AMD"),
-        (only(&["amd"]), None, Some(amd), "AMD"),
+    for (listed, maker, reason, sentence, said) in [
+        (
+            only(&["amd"]),
+            Some(Maker::Nvidia),
+            "Made for AMD cards.",
+            amd,
+            "Fast needs an AMD card. Pick another build.",
+        ),
+        (
+            only(&["amd"]),
+            Some(Maker::Other),
+            "Made for AMD cards.",
+            amd,
+            "Fast needs an AMD card. Pick another build.",
+        ),
+        (
+            only(&["amd"]),
+            None,
+            "Made for AMD cards.",
+            amd,
+            "Fast needs an AMD card. Pick another build.",
+        ),
         (
             only(&["amd", "intel"]),
             Some(Maker::Nvidia),
-            Some("This build needs an AMD or Intel card. Pick another one."),
-            "AMD or Intel",
+            "Made for AMD and Intel cards.",
+            "This build needs an AMD or Intel card. Pick another one.",
+            "Fast needs an AMD or Intel card. Pick another build.",
         ),
         (
             only(&["nvidia", "intel", "apple"]),
             Some(Maker::Amd),
-            Some("This build needs an NVIDIA, Intel or Apple card. Pick another one."),
-            "NVIDIA, Intel or Apple",
+            "Made for NVIDIA, Intel and Apple cards.",
+            "This build needs an NVIDIA, Intel or Apple card. Pick another one.",
+            "Fast needs an NVIDIA, Intel or Apple card. Pick another build.",
         ),
         (
             entry("fast", "Fast", &[], &["intel", "nvidia"]),
             Some(Maker::Nvidia),
-            None,
-            "NVIDIA",
+            "Not made for NVIDIA cards.",
+            "This build isn't for NVIDIA cards. Pick another one.",
+            "Fast isn't for NVIDIA cards. Pick another build.",
         ),
-        (elsewhere, Some(Maker::Nvidia), Some(gone), ""),
         (
-            entry("other", "Other", &[], &[]),
+            elsewhere,
             Some(Maker::Nvidia),
-            Some(gone),
-            "",
+            "Made for Windows. Made for AMD cards.",
+            "This build is made for Windows. Pick another one.",
+            "Fast is made for Windows. Pick another build.",
         ),
     ] {
         let fixture = Fixture::new();
@@ -3050,36 +3109,433 @@ fn a_chosen_build_for_other_cards_says_which_and_a_delisted_one_that_it_is_gone(
         let builds = direct.screen().builds;
         let card = &builds.cards[builds.chosen];
         assert_eq!(card.id, BuildRef::Id("fast".to_owned()), "{case}");
+        assert_eq!(card.name, "Fast", "{case}");
+        assert!(card.gray, "{case}");
         assert!(!card.can_start(), "{case}");
-        let problem = card.problem.as_deref().expect("the card says why");
-        match sentence {
-            Some(sentence) => assert_eq!(problem, sentence, "{case}"),
-            None => assert!(
-                problem.contains("NVIDIA") && !problem.contains("Intel") && problem != gone,
-                "{case}: {problem}"
-            ),
-        }
+        assert_eq!(card.reason, reason, "{case}");
+        assert_eq!(card.sentence, sentence, "{case}");
         direct.handle(Event::Play);
         let Stage::Failed(line) = direct.screen().stage else {
             panic!("{case}: Play was not refused");
         };
-        if named.is_empty() {
-            assert_eq!(
-                line, "fast is no longer offered. Pick another build.",
-                "{case}"
-            );
-        } else {
-            assert_eq!(card.name, "Fast", "{case}");
-            assert!(
-                line.starts_with("Fast ")
-                    && line.contains(named)
-                    && !line.contains("no longer offered"),
-                "{case}: {line}"
-            );
-        }
+        assert_eq!(line, said, "{case}");
         assert_eq!(fixture.prepared(), None, "{case}");
         assert_eq!(fixture.settings().build.as_deref(), Some("fast"), "{case}");
     }
+
+    // A chosen build the list no longer names keeps today's card and sentence, without TRY
+    // ANYWAY.
+    let fixture = Fixture::new();
+    let mut settings = fixture.settings();
+    settings.build = Some("fast".to_owned());
+    settings.save(&fixture.folders.config).unwrap();
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[entry("other", "Other", &[], &[])]),
+        Arc::new(|_, _| panic!("a host was asked")),
+        installing(&[]),
+    );
+    let builds = direct.screen().builds;
+    assert_eq!(builds.chosen, 2, "the official card, Other's and the chosen one's");
+    let card = &builds.cards[2];
+    assert_eq!(card.id, BuildRef::Id("fast".to_owned()));
+    assert_eq!(card.source, BuildSource::Unlisted);
+    assert_eq!(card.problem.as_deref(), Some(gone));
+    assert!(!card.gray);
+    assert!(!card.can_start());
+    direct.handle(Event::Play);
+    assert_eq!(
+        direct.screen().stage,
+        Stage::Failed("fast is no longer offered. Pick another build.".to_owned())
+    );
+
+    // A chosen build the list names and offers has the sentence of an uninstalled one.
+    let fixture = Fixture::new();
+    let mut settings = fixture.settings();
+    settings.build = Some("other".to_owned());
+    settings.save(&fixture.folders.config).unwrap();
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[entry("other", "Other", &[], &[])]),
+        Arc::new(|_, _| panic!("a host was asked")),
+        installing(&[]),
+    );
+    let builds = direct.screen().builds;
+    let card = &builds.cards[builds.chosen];
+    assert_eq!(card.id, BuildRef::Id("other".to_owned()));
+    assert_eq!(card.source, BuildSource::Maker);
+    assert!(!card.gray);
+    assert_eq!(card.reason, "");
+    assert_eq!(card.sentence, "");
+    assert!(!card.can_start());
+    direct.handle(Event::Play);
+    assert_eq!(
+        direct.screen().stage,
+        Stage::Failed(
+            "Other isn't installed. Install it on the Builds page, or pick another build."
+                .to_owned()
+        )
+    );
+}
+
+/// A build installed and chosen while it fit turns gray when a new list narrows it to cards this
+/// computer lacks: the card is the gray one, marked as the played one, with her sentence; Play is
+/// refused and starts nothing; the try yes downloads nothing, asks no host and lets Play prepare
+/// its files; a later removal keeps the yes and turns the card gray again with its reason.
+#[test]
+fn a_narrowed_chosen_build_turns_gray_and_a_try_yes_lets_it_play() {
+    let fixture = Fixture::new();
+    let (v1, v2) = (served("v1", 100), served("v2", 200));
+    let mut narrowed = fast();
+    narrowed["makers"] = json!(["intel"]);
+    let lists = |entry: &Value| updates(&fixture.folders.config, std::slice::from_ref(entry));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        lists(&fast()),
+        finding(&v2.release, &asked),
+        installing(&[&v1]),
+    );
+    let id = BuildRef::Id("fast".into());
+    let consent = consent_for(&direct.screen(), "fast");
+    direct.handle(Event::InstallBuild(id.clone(), consent, true));
+    direct.pump("Fast installed", |s| s.builds.cards[1].installed);
+    direct.handle(Event::ChooseBuild(id.clone()));
+    assert_eq!(fixture.settings().build.as_deref(), Some("fast"));
+    // Its maker is asked while it fits, and its card offers the newer release.
+    direct.handle(Event::CheckBuilds);
+    let screen = direct.pump("the check answered", |s| !s.builds.checking);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        screen.builds.cards[1].offer,
+        Some(BuildOffer {
+            version: "v2".into(),
+            size: v2.release.size,
+            repair: false,
+            changed: false,
+        })
+    );
+    asked.store(0, Ordering::SeqCst);
+
+    // The new list keeps Fast for Intel cards alone: no try yes yet.
+    direct.swap_list(lists(&narrowed));
+    let screen = direct.screen();
+    assert_eq!(screen.builds.chosen, 1);
+    assert_eq!(
+        screen.builds.cards[1],
+        BuildCard {
+            gray: true,
+            reason: "Made for Intel cards.".to_owned(),
+            sentence: "This build needs an Intel card. Pick another one.".to_owned(),
+            version: Some("v1".to_owned()),
+            installed: true,
+            ..listed("fast", "Fast")
+        }
+    );
+    assert!(!screen.builds.cards[1].can_start());
+    // No host is asked of a gray build, and its card names no size or newer version.
+    direct.handle(Event::CheckBuilds);
+    direct.pump("the gray check ended", |s| !s.builds.checking);
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert_eq!(direct.screen().builds.cards[1].offer, None);
+    // Without the try yes Play is refused, starts nothing, and keeps the choice.
+    direct.handle(Event::Play);
+    assert!(direct.worker.job.is_none());
+    assert_eq!(
+        direct.screen().stage,
+        Stage::Failed("Fast needs an Intel card. Pick another build.".to_owned())
+    );
+    assert_eq!(fixture.prepared(), None);
+    assert_eq!(fixture.settings().build.as_deref(), Some("fast"));
+    assert!(fixture.settings().tried_sources.is_empty());
+
+    // The try yes keeps the source, downloads nothing and asks no host: the card is an ordinary
+    // one again, keeping its reason and its offer.
+    let consent = consent_for(&direct.screen(), "fast");
+    direct.handle(Event::TryBuild(id.clone(), consent));
+    let screen = direct.screen();
+    assert!(direct.worker.shelf.work.is_none(), "the try yes downloaded");
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        screen.builds.cards[1],
+        BuildCard {
+            reason: "Made for Intel cards.".to_owned(),
+            offer: Some(BuildOffer {
+                version: "v2".into(),
+                size: v2.release.size,
+                repair: false,
+                changed: false,
+            }),
+            version: Some("v1".to_owned()),
+            installed: true,
+            ask_first: false,
+            ..listed("fast", "Fast")
+        }
+    );
+    assert!(screen.builds.cards[1].can_start());
+    assert_eq!(
+        fixture.settings().tried_sources.get("fast"),
+        fixture.settings().warned_sources.get("fast")
+    );
+    assert!(fixture.settings().tried_sources.contains_key("fast"));
+
+    // Play prepares its files.
+    direct.handle(Event::Play);
+    direct.wait("Play noted the plan", |worker| {
+        worker.job.is_none() && matches!(worker.screen.stage, Stage::Failed(_))
+    });
+    assert_eq!(fixture.prepared().as_deref(), Some("Some(\"fast v1\")"));
+
+    // A removal keeps the yes: the card is gray again, keeps her sentence and asks no question.
+    let consent = consent_for(&direct.screen(), "fast");
+    direct.handle(Event::RemoveBuild(id.clone(), consent));
+    let screen = direct.pump("Fast removed", |s| {
+        s.builds.cards.get(1).is_some_and(|card| !card.installed)
+    });
+    assert!(screen.builds.cards[1].gray);
+    assert_eq!(screen.builds.cards[1].reason, "Made for Intel cards.");
+    assert_eq!(
+        screen.builds.cards[1].sentence,
+        "This build needs an Intel card. Pick another one."
+    );
+    assert!(!screen.builds.cards[1].ask_first);
+    assert!(fixture.settings().tried_sources.contains_key("fast"));
+    assert!(!fixture.data().join(folder("fast")).exists());
+}
+
+/// The try yes belongs to the source: another repository under the same id turns the card gray
+/// again, asks again, and Play starts nothing of the old files.
+#[test]
+fn the_try_yes_belongs_to_the_source() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let mut narrowed = fast();
+    narrowed["makers"] = json!(["intel"]);
+    let mut moved = narrowed.clone();
+    moved["repository"] = json!("https://forge.example/maker/fast-moved");
+    let lists = |entry: &Value| updates(&fixture.folders.config, std::slice::from_ref(entry));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        lists(&narrowed),
+        finding(&v1.release, &asked),
+        installing(&[&v1]),
+    );
+    let id = BuildRef::Id("fast".into());
+    let screen = direct.screen();
+    assert!(screen.builds.cards[1].gray);
+    assert!(screen.builds.cards[1].ask_first);
+    let consent = consent_for(&screen, "fast");
+    let old = engine_builds::Source::of(&direct.worker.listed("fast").unwrap());
+    direct.handle(Event::TryBuild(id.clone(), consent));
+    let installed = direct.pump("Fast installed after the try yes", |s| {
+        s.builds.cards[1].installed && !s.builds.cards[1].gray
+    });
+    assert_eq!(installed.builds.cards[1].reason, "Made for Intel cards.");
+    assert_eq!(fixture.settings().tried_sources.get("fast"), Some(&old));
+    assert_eq!(fixture.settings().warned_sources.get("fast"), Some(&old));
+    direct.handle(Event::ChooseBuild(id.clone()));
+    assert_eq!(fixture.settings().build.as_deref(), Some("fast"));
+
+    direct.swap_list(lists(&moved));
+    let screen = direct.screen();
+    assert!(screen.builds.cards[1].gray);
+    assert!(screen.builds.cards[1].ask_first);
+    assert_eq!(
+        screen.builds.cards[1].sentence,
+        "This build needs an Intel card. Pick another one."
+    );
+    assert!(!screen.builds.cards[1].installed);
+    direct.handle(Event::Play);
+    assert!(direct.worker.job.is_none());
+    assert_eq!(
+        direct.screen().stage,
+        Stage::Failed("Fast needs an Intel card. Pick another build.".to_owned())
+    );
+    assert_eq!(fixture.prepared(), None);
+}
+
+/// A question belongs to the card it was asked from: when the build stops or starts to fit while
+/// the install question or the try question is open, its answer changes nothing and downloads
+/// nothing.
+#[test]
+fn a_question_changes_nothing_when_the_build_stops_or_starts_to_fit() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut narrowed = fast();
+    narrowed["makers"] = json!(["intel"]);
+    let lists = |entry: &Value| updates(&fixture.folders.config, std::slice::from_ref(entry));
+    let id = BuildRef::Id("fast".into());
+
+    // The install question was asked while Fast fit, and a new list narrowed it meanwhile.
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        lists(&fast()),
+        finding(&v1.release, &asked),
+        installing(&[&v1]),
+    );
+    let consent = consent_for(&direct.screen(), "fast");
+    direct.swap_list(lists(&narrowed));
+    direct.handle(Event::InstallBuild(id.clone(), consent, true));
+    assert!(direct.worker.shelf.work.is_none());
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(fixture.settings().warned_sources.is_empty());
+    assert!(fixture.settings().tried_sources.is_empty());
+    assert!(!fixture.data().join(folder("fast")).exists());
+
+    // The try question was asked while Fast did not fit, and a new list offers it here meanwhile.
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        lists(&narrowed),
+        finding(&v1.release, &asked),
+        installing(&[&v1]),
+    );
+    let consent = consent_for(&direct.screen(), "fast");
+    assert!(direct.screen().builds.cards[1].ask_first);
+    direct.swap_list(lists(&fast()));
+    direct.handle(Event::TryBuild(id, consent));
+    assert!(direct.worker.shelf.work.is_none());
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(fixture.settings().warned_sources.is_empty());
+    assert!(fixture.settings().tried_sources.is_empty());
+    assert!(!fixture.data().join(folder("fast")).exists());
+}
+
+/// A cancelled install after the try yes keeps the promise: the card stays gray with the reason,
+/// its button starts the install without asking again, and the host is asked once.
+#[test]
+fn a_cancelled_try_install_keeps_the_yes_and_its_button_starts_it_again() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut narrowed = fast();
+    narrowed["makers"] = json!(["intel"]);
+    let lists = |entry: &Value| updates(&fixture.folders.config, std::slice::from_ref(entry));
+    let real = installing(&[&v1]);
+    let first = Arc::new(AtomicBool::new(true));
+    let flaky: Arc<InstallBuild> = {
+        let first = Arc::clone(&first);
+        Arc::new(
+            move |data: &DataFolder,
+                  build: &Build,
+                  release: &Release,
+                  cancel: &fetch::Cancel,
+                  progress: &mut dyn FnMut(Fetched)|
+                  -> Result<engine_builds::Installed, InstallError> {
+                if first.swap(false, Ordering::SeqCst) {
+                    return Err(InstallError::Cancelled);
+                }
+                real(data, build, release, cancel, progress)
+            },
+        )
+    };
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        lists(&narrowed),
+        finding(&v1.release, &asked),
+        flaky,
+    );
+    let id = BuildRef::Id("fast".into());
+    let consent = consent_for(&direct.screen(), "fast");
+    direct.handle(Event::TryBuild(id.clone(), consent));
+    let screen = direct.pump("the cancelled install", |s| {
+        s.builds.cards[1].work.is_none() && !s.builds.cards[1].ask_first
+    });
+    assert!(screen.builds.cards[1].gray);
+    assert_eq!(screen.builds.cards[1].reason, "Made for Intel cards.");
+    assert_eq!(
+        fixture.settings().tried_sources.get("fast"),
+        fixture.settings().warned_sources.get("fast")
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(!fixture.data().join(folder("fast")).exists());
+    // The button starts the install without asking: the yes is kept, the host is not asked again.
+    let consent = consent_for(&screen, "fast");
+    direct.handle(Event::InstallBuild(id.clone(), consent, false));
+    let screen = direct.pump("installed by the kept yes", |s| {
+        s.builds.cards[1].installed && !s.builds.cards[1].gray
+    });
+    assert_eq!(screen.builds.cards[1].reason, "Made for Intel cards.");
+    assert!(!screen.builds.cards[1].ask_first);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(fixture.data().join(folder("fast")).exists());
+}
+
+/// A "Soon" entry shows at the end as a gray card nothing can be asked, downloaded, chosen or
+/// kept for; a build of the same id that this launcher took hides it, while one it left out
+/// hides nothing.
+#[test]
+fn a_soon_entry_shows_unless_a_build_of_its_id_was_taken() {
+    let soon = json!([{ "id": "victory", "name": "VIctory" }]);
+    let fixture = Fixture::new();
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates_with_soon(&fixture.folders.config, &[], &soon),
+        Arc::new(|_, _| panic!("a host was asked")),
+        installing(&[]),
+    );
+    let screen = direct.screen();
+    assert_eq!(screen.builds.cards.len(), 2);
+    let card = &screen.builds.cards[1];
+    assert_eq!(card.id, BuildRef::Id("victory".to_owned()));
+    assert_eq!(card.name, "VIctory");
+    assert_eq!(card.source, BuildSource::Soon);
+    assert!(card.gray);
+    assert!(!card.can_start());
+    assert_eq!(
+        (card.offer.is_some(), card.work.is_some(), card.problem.is_some()),
+        (false, false, false)
+    );
+    let id = BuildRef::Id("victory".to_owned());
+    let consent = consent_for(&screen, "victory");
+    direct.handle(Event::ChooseBuild(id.clone()));
+    direct.handle(Event::InstallBuild(id.clone(), consent.clone(), true));
+    direct.handle(Event::TryBuild(id, consent));
+    assert!(direct.worker.shelf.work.is_none());
+    assert_eq!(fixture.settings().build, None);
+    assert!(fixture.settings().warned_sources.is_empty());
+    assert!(fixture.settings().tried_sources.is_empty());
+
+    // A build of that id this launcher took: only the build shows.
+    let fixture = Fixture::new();
+    let taken = entry("victory", "VIctory", &[], &[]);
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates_with_soon(&fixture.folders.config, &[taken], &soon),
+        finding(&served("v1", 100).release, &Arc::default()),
+        installing(&[]),
+    );
+    let screen = direct.screen();
+    assert_eq!(screen.builds.cards.len(), 2);
+    assert_eq!(screen.builds.cards[1].source, BuildSource::Maker);
+
+    // A build of that id left out for a field this launcher does not know hides nothing.
+    let fixture = Fixture::new();
+    let mut unknown = entry("victory", "VIctory", &[], &[]);
+    unknown["zz_new"] = json!(1);
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates_with_soon(&fixture.folders.config, &[unknown], &soon),
+        Arc::new(|_, _| panic!("a host was asked")),
+        installing(&[]),
+    );
+    let screen = direct.screen();
+    assert_eq!(screen.builds.cards.len(), 2);
+    assert_eq!(screen.builds.cards[1].source, BuildSource::Soon);
 }
 
 /// D4: a chosen build the list no longer names keeps the name it was installed under and shows
@@ -3126,6 +3582,9 @@ fn a_chosen_build_the_list_no_longer_names_keeps_the_name_it_was_installed_under
             ask_first: false,
             work: None,
             problem: Some(crate::ui::words::BUILD_NOT_LISTED.to_owned()),
+            gray: false,
+            reason: String::new(),
+            sentence: String::new(),
         }
     );
     assert!(!screen.builds.cards[1].can_start());
@@ -3523,7 +3982,7 @@ fn a_scan_and_a_removal_belong_to_one_folder_and_one_published_installation() {
             let root = fixture.root.path().canonicalize().unwrap();
             let other = root.join("other");
             fs::create_dir_all(&other).unwrap();
-            let build = direct.worker.offered("fast").unwrap();
+            let build = direct.worker.listed("fast").unwrap();
             let put = |which: &Served| {
                 engine_builds::install_with(
                     &fetch::Conduct::through(which.server.door),

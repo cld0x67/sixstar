@@ -245,18 +245,117 @@ pub enum OtherCards {
     NotOf(CardMaker),
 }
 
+/// Whether the list in use offers a build for this computer, and when it does not, what keeps
+/// the build from it.
 #[cfg(any(target_os = "linux", windows))]
-impl OtherCards {
-    /// Nothing for a build the list offers for `card` on this system, or keeps for other systems.
-    pub fn of(build: &Build, card: Option<&Card>) -> Option<Self> {
-        let maker = card.and_then(CardMaker::of);
-        if !build.systems.contains(&THIS_SYSTEM) || build.is_for(THIS_SYSTEM, maker) {
-            return None;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fit {
+    /// The list offers it for this system and the card the last check found.
+    Fits,
+    /// Made for other systems, in the entry's order; `cards` is what of the card rules it also
+    /// misses, when it does.
+    OtherSystems {
+        systems: Vec<System>,
+        cards: Option<OtherCards>,
+    },
+    /// Made for this system and other cards than the computer's.
+    OtherCards(OtherCards),
+}
+
+impl Fit {
+    /// Whether the list offers the build for this computer.
+    pub fn fits(&self) -> bool {
+        matches!(self, Self::Fits)
+    }
+}
+
+/// How a build of the signed list stands for this computer.
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// The list offers it for this system and the card the last check found.
+    Fits,
+    /// It does not fit, and the person has not agreed to try this source.
+    MayTry(Fit),
+    /// It does not fit, and the person agreed to try exactly this source after the question.
+    Tried(Fit),
+}
+
+impl Standing {
+    /// The list offers the build for this computer.
+    pub fn fits(&self) -> bool {
+        matches!(self, Self::Fits)
+    }
+
+    /// Whether the person may use the build: the list offers it here, or the person agreed to try
+    /// exactly this source.
+    pub fn may_use(&self) -> bool {
+        !matches!(self, Self::MayTry(_))
+    }
+}
+
+/// Whether `build` fits for this system and the card the last check found, and when it does not,
+/// what keeps it from this computer.
+#[cfg(any(target_os = "linux", windows))]
+fn fit(build: &Build, card: Option<&Card>) -> Fit {
+    let maker = card.and_then(CardMaker::of);
+    if !build.systems.contains(&THIS_SYSTEM) {
+        return Fit::OtherSystems {
+            systems: build.systems.clone(),
+            cards: card_rules(build, maker),
+        };
+    }
+    match card_rules(build, maker) {
+        Some(cards) => Fit::OtherCards(cards),
+        None => Fit::Fits,
+    }
+}
+
+/// What of `build`'s card rules a computer whose card's maker is `maker` does not meet.
+#[cfg(any(target_os = "linux", windows))]
+fn card_rules(build: &Build, maker: Option<CardMaker>) -> Option<OtherCards> {
+    if build.is_for_card(maker) {
+        return None;
+    }
+    Some(match maker {
+        Some(maker) if build.not_makers.contains(&maker) => OtherCards::NotOf(maker),
+        _ => OtherCards::Of(build.makers.clone()),
+    })
+}
+
+/// How `build` stands for this system and the card the last check found, with the person's
+/// answers in `settings`: it fits, may be tried after one question, or was tried for exactly
+/// this source. The window, `--play`, `print-start`, Storage and Saves all ask this.
+#[cfg(any(target_os = "linux", windows))]
+pub fn standing(build: &Build, card: Option<&Card>, settings: &Settings) -> Standing {
+    answered(fit(build, card), build, settings)
+}
+
+/// How a build shows before the first system check has ended, when no card is known yet: only a
+/// build made for another system does not fit, by its systems alone.
+#[cfg(any(target_os = "linux", windows))]
+pub fn standing_until_check(build: &Build, settings: &Settings) -> Standing {
+    let fit = if build.systems.contains(&THIS_SYSTEM) {
+        Fit::Fits
+    } else {
+        Fit::OtherSystems {
+            systems: build.systems.clone(),
+            cards: None,
         }
-        Some(match maker {
-            Some(maker) if build.not_makers.contains(&maker) => Self::NotOf(maker),
-            _ => Self::Of(build.makers.clone()),
-        })
+    };
+    answered(fit, build, settings)
+}
+
+/// `fit` with whether the person agreed to try exactly `build`'s source.
+#[cfg(any(target_os = "linux", windows))]
+fn answered(fit: Fit, build: &Build, settings: &Settings) -> Standing {
+    if fit.fits() {
+        return Standing::Fits;
+    }
+    if settings.tried_sources.get(&build.id) == Some(&Source::of(build)) {
+        Standing::Tried(fit)
+    } else {
+        Standing::MayTry(fit)
     }
 }
 
@@ -273,12 +372,15 @@ pub(crate) enum ChoiceError {
     /// A file the installed version's record names is missing or of another size, so the start
     /// needs a fresh install.
     Incomplete { name: String },
+    /// The list keeps the build for other systems.
+    NotForSystem { name: String, systems: Vec<System> },
     /// The list keeps the build for other graphics cards.
     NotForCard { name: String, cards: OtherCards },
 }
 
-/// The installed version of the build `settings.build` names, when the list in use offers it for
-/// this system and card and the person confirmed its source after the warning.
+/// The installed version of the build `settings.build` names, when the list in use names it for
+/// this computer, or the person agreed to try it, and the person confirmed its source after the
+/// warning.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn chosen(
     updates: &Updates,
@@ -294,40 +396,59 @@ pub(crate) fn chosen(
             .current()
             .builds
             .iter()
-            .find(|build| build.id == id && build.systems.contains(&THIS_SYSTEM))
+            .find(|build| build.id == id)
             .cloned()
     });
-    if let Some(build) = &listed
-        && let Some(cards) = OtherCards::of(build, card)
-    {
-        return Err(ChoiceError::NotForCard {
-            name: build.name.clone(),
-            cards,
-        });
-    }
-    let listed_name = listed.as_ref().map(|build| build.name.clone());
-    let Some(build) = listed
-        .as_ref()
-        .filter(|build| settings.warned_sources.get(id) == Some(&Source::of(build)))
-    else {
+    let Some(build) = listed else {
         return Err(ChoiceError::NotInstalled {
             id: id.to_owned(),
-            name: listed_name,
+            name: None,
         });
     };
-    match installed_state(data_folder, build) {
+    let standing = standing(&build, card, settings);
+    match &standing {
+        Standing::Fits | Standing::Tried(_) => {}
+        Standing::MayTry(Fit::OtherSystems { systems, .. }) => {
+            return Err(ChoiceError::NotForSystem {
+                name: build.name.clone(),
+                systems: systems.clone(),
+            });
+        }
+        Standing::MayTry(Fit::OtherCards(cards)) => {
+            return Err(ChoiceError::NotForCard {
+                name: build.name.clone(),
+                cards: cards.clone(),
+            });
+        }
+        Standing::MayTry(Fit::Fits) => {
+            return Err(ChoiceError::NotInstalled {
+                id: id.to_owned(),
+                name: Some(build.name.clone()),
+            });
+        }
+    }
+    let source = Source::of(&build);
+    let confirmed = settings.warned_sources.get(id) == Some(&source)
+        && (standing.fits() || settings.tried_sources.get(id) == Some(&source));
+    if !confirmed {
+        return Err(ChoiceError::NotInstalled {
+            id: id.to_owned(),
+            name: Some(build.name.clone()),
+        });
+    }
+    match installed_state(data_folder, &build) {
         Ok(Some(installed)) if installed.damaged => Err(ChoiceError::Incomplete {
             name: build.name.clone(),
         }),
         Ok(Some(installed)) => Ok(Some(installed)),
         Ok(None) | Err(UnreadableInstalled::Unreadable) => Err(ChoiceError::NotInstalled {
             id: id.to_owned(),
-            name: listed_name,
+            name: Some(build.name.clone()),
         }),
         #[cfg(windows)]
         Err(UnreadableInstalled::InUse { .. }) => Err(ChoiceError::InUse {
             id: id.to_owned(),
-            name: listed_name,
+            name: Some(build.name.clone()),
         }),
     }
 }

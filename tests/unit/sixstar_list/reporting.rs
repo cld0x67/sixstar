@@ -703,6 +703,30 @@ fn each_change_of_archive_selection_is_reported() {
 }
 
 #[test]
+fn the_report_names_soon_entries_added_removed_and_changed() {
+    let mut old = measured_before();
+    old["soon"] = json!([
+        { "id": "victory", "name": "VIctory" },
+        { "id": "gone", "name": "Gone", "line": "Was here." },
+    ]);
+    let mut new = old.clone();
+    new["serial"] = json!(5);
+    new["soon"] = json!([
+        { "id": "victory", "name": "VIctory", "line": "Starts soon." },
+        { "id": "soon", "name": "Soon build" },
+    ]);
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 5",
+            "soon victory line: \"\" -> \"Starts soon.\"",
+            "soon gone: removed (name \"Gone\", line \"Was here.\")",
+            "soon soon: added (name \"Soon build\")",
+        ]
+    );
+}
+
+#[test]
 fn an_existing_temporary_file_is_left_alone() {
     let home = Scratch::new("temp-file");
     let out = home.path().join("out");

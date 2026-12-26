@@ -1,0 +1,12 @@
+# red: builds::a_gray_card_asks_its_question_and_only_try_installs
+--- a/src/ui/pages.rs
++++ b/src/ui/pages.rs
+@@ -177,7 +177,7 @@
+     // A damaged installation offers a fresh install to repair it, never a build whose maker
+     // changed the file under its version. A gray card's only act is TRY ANYWAY.
+     let repair = card.installed && card.offer.as_ref().is_some_and(|offer| offer.repair);
+-    let install = if card.gray {
++    let install = if false {
+         None
+     } else {
+         match (card.source, &card.offer, card.installed) {

@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use sixstar::engine::list::{
     Build, CardMaker, Choice, Component, Crash, Date, Fault, File, Fix, Kind, Larp, Launcher,
     LauncherFile, Measurement, Mod, ModFile, Preset, Recompile, Refused, Remedy, Setting, Size,
-    Source, System, When, is_host_base, is_local_host, is_repository_link,
+    Soon, Source, System, When, is_host_base, is_local_host, is_repository_link,
 };
 
 use crate::bench::{Bench, build, curated, file, fix, kept, larp, list, preset};
@@ -1531,6 +1531,113 @@ fn builds_are_offered_by_their_systems_and_card_makers() {
     assert_eq!(offered(System::MacOs, Some(CardMaker::Amd)), ["everyone"]);
     assert_eq!(offered(System::MacOs, Some(CardMaker::Apple)), ["everyone"]);
     assert_eq!(offered(System::MacOs, None), ["everyone"]);
+}
+
+/// "Soon" entries follow a build's rules: a wrong one is left out alone with its reason, an id that
+/// stands twice counts once, past 256 entries the whole list is refused, and a field this launcher
+/// does not know is ignored since the entry can start nothing.
+#[test]
+fn soon_entries_are_read_by_a_builds_rules_and_unknown_fields_are_ignored() {
+    let mut full = list(11);
+    full["soon"] = json!([
+        { "id": "victory", "name": "VIctory" },
+        { "id": "second", "name": "Second", "line": "Later.", "zz_new": 1 },
+    ]);
+    let read = Bench::read(&full);
+    assert_eq!(read.left_out, []);
+    assert_eq!(
+        read.soon,
+        [
+            Soon {
+                id: "victory".to_owned(),
+                name: "VIctory".to_owned(),
+                line: None,
+            },
+            Soon {
+                id: "second".to_owned(),
+                name: "Second".to_owned(),
+                line: Some("Later.".to_owned()),
+            },
+        ]
+    );
+    // A list without the section has none.
+    assert_eq!(Bench::read(&list(11)).soon, []);
+
+    let word = |field: &str, text: &str| format!("the {field} \"{text}\" is not a plain word");
+    for (entry, why) in [
+        (json!({ "id": "../up", "name": "Up" }), word("id", "../up")),
+        (
+            json!({ "id": "", "name": "Empty" }),
+            word("id", ""),
+        ),
+        (json!({ "id": "empty", "name": "" }), "the name is empty".to_owned()),
+        (
+            json!({ "id": "long", "name": "x".repeat(65) }),
+            "the name has 65 characters, more than 64".to_owned(),
+        ),
+        (
+            json!({ "id": "blank", "name": "Blank", "line": "  " }),
+            "the line under the name is empty".to_owned(),
+        ),
+        (
+            json!({ "id": "long-line", "name": "Long", "line": "x".repeat(301) }),
+            "the line under the name has 301 characters, more than 300".to_owned(),
+        ),
+    ] {
+        let mut changed = full.clone();
+        changed["soon"] = json!([entry, { "id": "good", "name": "Good" }]);
+        let read = Bench::read(&changed);
+        let kept: Vec<&str> = read.soon.iter().map(|soon| soon.id.as_str()).collect();
+        assert_eq!(kept, ["good"], "{entry}");
+        assert_eq!(read.left_out.len(), 1, "{entry}: {:?}", read.left_out);
+        let left = &read.left_out[0];
+        assert_eq!((left.part, left.place), ("soon", Some(1)), "{entry}");
+        assert_eq!(left.why.to_string(), why, "{entry}");
+    }
+    // A missing field and a null line are left out alone with a shape reason.
+    for entry in [
+        json!({ "name": "No id" }),
+        json!({ "id": "null-line", "name": "Null", "line": null }),
+    ] {
+        let mut changed = full.clone();
+        changed["soon"] = json!([entry, { "id": "good", "name": "Good" }]);
+        let read = Bench::read(&changed);
+        assert_eq!(read.soon.len(), 1, "{entry}");
+        assert_eq!(read.left_out.len(), 1, "{entry}");
+        assert_eq!(
+            (read.left_out[0].part, read.left_out[0].place),
+            ("soon", Some(1)),
+            "{entry}"
+        );
+        let why = read.left_out[0].why.to_string();
+        assert!(
+            why.starts_with("it does not have the form this launcher reads: "),
+            "{entry}: {why}"
+        );
+    }
+    // An id that stands twice counts once.
+    let mut twice = full.clone();
+    twice["soon"] = json!([
+        { "id": "victory", "name": "VIctory" },
+        { "id": "victory", "name": "Victory again" },
+    ]);
+    let read = Bench::read(&twice);
+    assert_eq!(read.soon.len(), 1);
+    assert_eq!(read.soon[0].name, "VIctory");
+    assert_eq!(
+        read.left_out
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["soon 2 (victory) is left out: an entry before it is for the same"]
+    );
+    // Past the section's cap the whole list is refused, as any other section is.
+    let mut crowd = list(11);
+    crowd["soon"] = vec![0; 257].into();
+    assert_eq!(
+        Bench::refuse(&crowd),
+        "the soon entry of the list cannot be used: it has 257 entries, more than 256"
+    );
 }
 
 #[test]

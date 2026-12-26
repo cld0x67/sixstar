@@ -65,6 +65,9 @@ fn named(id: &str, name: &str, version: Option<&str>, installed: bool) -> BuildC
         ask_first: false,
         work: None,
         problem: None,
+        gray: false,
+        reason: String::new(),
+        sentence: String::new(),
     }
 }
 
@@ -1543,5 +1546,536 @@ fn the_keyboard_stays_in_view_through_a_long_builds_page() {
         assert_eq!(focused_in_view(&opened, ring, &what).name, "Update Build 5");
         let picture = opened.headless.picture(width, height);
         picture.write(&pictures("builds").join(format!("page-refreshed-{width}x{height}.ppm")));
+    }
+}
+
+/// A build on the Builds page that this computer is not offered, as its gray card.
+#[cfg(target_os = "linux")]
+fn gray(id: &str, name: &str, reason: &str, ask_first: bool) -> BuildCard {
+    BuildCard {
+        gray: true,
+        reason: reason.to_owned(),
+        ask_first,
+        ..named(id, name, None, false)
+    }
+}
+
+/// The Builds page with larp's official release, a build that fits, a gray one, the chosen one
+/// gray, a tried and installed one that keeps its reason, and a "Soon" entry.
+#[cfg(target_os = "linux")]
+fn gray_page() -> Screen {
+    Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".to_owned()), true),
+                card("Wide", Some("v1"), true),
+                gray("gimzzy", "Gimzzy Larp", "Made for Linux.", true),
+                BuildCard {
+                    sentence: "This build needs an AMD card. Pick another one.".to_owned(),
+                    version: Some("v1".to_owned()),
+                    installed: true,
+                    ..gray("fast", "Fast", "Made for AMD cards.", true)
+                },
+                BuildCard {
+                    reason: "Made for Windows.".to_owned(),
+                    ..card("Tried", Some("v1"), true)
+                },
+                BuildCard {
+                    source: BuildSource::Soon,
+                    gray: true,
+                    line: String::new(),
+                    ..named("victory", "VIctory", None, false)
+                },
+            ],
+            3,
+        )
+    }
+}
+
+/// A gray card shows its reason in quiet text and asks one question before it installs anything:
+/// the safe answer in focus, Escape changing nothing, the button back in focus after, and the
+/// chosen card's sentence in place of the reason while its question still names the reason.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gray_card_asks_its_question_and_only_try_installs() {
+    let opened = Opened::new(&gray_page(), SIZES[0]);
+    // The badges: the official release is checked, each build from its maker is unchecked, and
+    // the "Soon" entry has its own badge and no shield.
+    let badges: Vec<String> = opened
+        .nodes()
+        .into_iter()
+        .map(|node| node.name)
+        .filter(|name| name == "Checked" || name == "Unchecked" || name == "Soon")
+        .collect();
+    assert_eq!(
+        badges,
+        ["Checked", "Unchecked", "Unchecked", "Unchecked", "Unchecked", "Soon"]
+    );
+    // The chosen gray card says her sentence in place of the reason; the gray card that is not
+    // chosen says its reason.
+    opened.text("Made for Linux.");
+    opened.text("This build needs an AMD card. Pick another one.");
+    assert!(
+        !opened
+            .words()
+            .iter()
+            .any(|text| text == "Made for AMD cards."),
+        "the chosen card shows her sentence in place of the reason"
+    );
+    // A gray card is no radio button, and its only act is TRY ANYWAY: no INSTALL or UPDATE.
+    assert!(
+        !opened
+            .controls()
+            .iter()
+            .any(|node| node.name == "Gimzzy Larp" || node.name == "Fast"),
+        "{:?}",
+        opened.controls()
+    );
+    assert!(
+        !opened
+            .controls()
+            .iter()
+            .any(|node| node.name.starts_with("Install ") || node.name.starts_with("Update ")),
+        "{:?}",
+        opened.controls()
+    );
+    assert!(opened.control("Try Gimzzy Larp anyway").enabled);
+    // The Soon card has no control at all.
+    opened.text("VIctory");
+    assert!(!opened.controls().iter().any(|node| node.name.contains("VIctory")));
+
+    // The question names the gray card's reason, never the chosen card's sentence.
+    opened
+        .headless
+        .click(opened.control("Try Gimzzy Larp anyway").edges.centre());
+    assert_eq!(opened.events(), []);
+    opened.text("Try Gimzzy Larp anyway?");
+    opened.text("Made for Linux. It may not start. SixStar doesn't check it.");
+    assert_eq!(opened.focused().as_deref(), Some("Don't try"));
+    for (how, answer) in [
+        ("Enter on the safe answer", Key::Return),
+        ("Escape", Key::Escape),
+    ] {
+        opened.headless.press(answer);
+        assert_eq!(opened.events(), [], "{how}");
+        assert!(
+            !opened
+                .words()
+                .iter()
+                .any(|text| text == "Try Gimzzy Larp anyway?"),
+            "{how}: the question stays"
+        );
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Try Gimzzy Larp anyway"),
+            "{how}"
+        );
+    }
+    opened
+        .headless
+        .click(opened.control("Try Gimzzy Larp anyway").edges.centre());
+    opened.headless.click(opened.control("Try").edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::TryBuild(
+            BuildRef::Id("gimzzy".to_owned()),
+            consent_of("gimzzy")
+        )]
+    );
+    assert_eq!(opened.focused().as_deref(), Some("Try Gimzzy Larp anyway"));
+
+    // The chosen card's question names its reason, not its sentence.
+    opened.headless.click(opened.control("Try Fast anyway").edges.centre());
+    opened.text("Made for AMD cards. It may not start. SixStar doesn't check it.");
+    assert!(
+        !opened
+            .words()
+            .iter()
+            .any(|text| text.contains("Pick another one.") && text.contains("It may not start"))
+    );
+    opened.headless.press(Key::Escape);
+    assert_eq!(opened.events(), []);
+
+    // With no sandbox holding the game, the question says so as the install warning does.
+    let mut free = gray_page();
+    free.more.advanced.sandbox_off = true;
+    opened.display(&free);
+    opened
+        .headless
+        .click(opened.control("Try Gimzzy Larp anyway").edges.centre());
+    opened.text(
+        "Made for Linux. It may not start. SixStar doesn't check it. No sandbox holds it: it can \
+         read and change all your files.",
+    );
+    opened.headless.press(Key::Escape);
+    assert_eq!(opened.events(), []);
+
+    // A tried build whose install stopped keeps its yes: its button installs without a question.
+    let mut tried = gray_page();
+    tried.builds.cards[2] = gray("gimzzy", "Gimzzy Larp", "Made for Linux.", false);
+    opened.display(&tried);
+    opened
+        .headless
+        .click(opened.control("Try Gimzzy Larp anyway").edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::InstallBuild(
+            BuildRef::Id("gimzzy".to_owned()),
+            consent_of("gimzzy"),
+            false
+        )]
+    );
+    assert!(
+        !opened
+            .words()
+            .iter()
+            .any(|text| text == "Try Gimzzy Larp anyway?")
+    );
+}
+
+/// With the keyboard alone every control is reached in the order it stands, a gray card is no
+/// radio button, the tried installed one is, and the gray card's button gets the keyboard back
+/// after the question.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_keyboard_reaches_the_gray_cards_controls_in_order() {
+    let screen = Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".to_owned()), true),
+                card("Plain", Some("v1"), true),
+                BuildCard {
+                    reason: "Made for AMD cards.".to_owned(),
+                    ..card("Fast", Some("v1"), true)
+                },
+                gray("gimzzy", "Gimzzy Larp", "Made for Linux.", true),
+                BuildCard {
+                    source: BuildSource::Soon,
+                    gray: true,
+                    line: String::new(),
+                    ..named("victory", "VIctory", None, false)
+                },
+            ],
+            0,
+        )
+    };
+    let opened = Opened::new(&screen, SIZES[0]);
+    let expected = [
+        CHECK,
+        "larp (official)",
+        "Plain",
+        "Remove Plain",
+        "Fast",
+        "Remove Fast",
+        "Try Gimzzy Larp anyway",
+    ];
+    let names: Vec<String> = opened.controls().into_iter().map(|node| node.name).collect();
+    assert_eq!(names, expected);
+    opened.clear_focus();
+    let in_list = |name: &str| expected.contains(&name);
+    for name in expected {
+        assert_eq!(
+            walk(&opened, Key::Tab, name, 3.0, in_list, "the keyboard order"),
+            1,
+            "{name}"
+        );
+    }
+    let roles: Vec<(String, AccessibleRole)> = opened
+        .controls()
+        .into_iter()
+        .filter(|node| {
+            node.name == "Plain" || node.name == "Fast" || node.name == "Gimzzy Larp"
+        })
+        .map(|node| (node.name, node.role))
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            ("Plain".to_owned(), AccessibleRole::RadioButton),
+            ("Fast".to_owned(), AccessibleRole::RadioButton),
+        ]
+    );
+    // The question's answer gives the keyboard back to the gray card's button.
+    opened
+        .headless
+        .click(opened.control("Try Gimzzy Larp anyway").edges.centre());
+    opened.text("Try Gimzzy Larp anyway?");
+    assert_eq!(opened.focused().as_deref(), Some("Don't try"));
+    opened.headless.click(opened.control("Don't try").edges.centre());
+    assert_eq!(opened.events(), []);
+    assert_eq!(opened.focused().as_deref(), Some("Try Gimzzy Larp anyway"));
+    opened.headless.press(Key::Return);
+    opened.text("Try Gimzzy Larp anyway?");
+    opened.headless.click(opened.control("Try").edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::TryBuild(
+            BuildRef::Id("gimzzy".to_owned()),
+            consent_of("gimzzy")
+        )]
+    );
+    assert_eq!(opened.focused().as_deref(), Some("Try Gimzzy Larp anyway"));
+}
+
+/// Play's own list shows a tried build as any installed one, the chosen gray one as the played
+/// one, and never a gray build that is not chosen nor a "Soon" entry.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sheet_shows_the_tried_one_the_chosen_one_and_no_other_gray_one() {
+    let mut main = gray_page();
+    main.page = Page::Main;
+    let opened = Opened::new(&sheet(main), SIZES[0]);
+    let words = opened.words();
+    assert!(words.iter().any(|text| text == "Tried"), "{words:?}");
+    assert!(words.iter().any(|text| text == "Fast"), "{words:?}");
+    assert!(!words.iter().any(|text| text == "Gimzzy Larp"), "{words:?}");
+    assert!(!words.iter().any(|text| text == "VIctory"), "{words:?}");
+    let controls: Vec<String> = opened.controls().into_iter().map(|node| node.name).collect();
+    assert!(controls.iter().any(|name| name == "Tried"), "{controls:?}");
+    assert!(controls.iter().any(|name| name == "Fast"), "{controls:?}");
+    assert!(
+        !controls.iter().any(|name| name == "Gimzzy Larp"),
+        "{controls:?}"
+    );
+    assert!(
+        !controls.iter().any(|name| name.contains("VIctory")),
+        "{controls:?}"
+    );
+}
+
+/// The refresh button is absent when only gray builds and a "Soon" entry are left to ask about,
+/// and a tried and installed build brings it back.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_refresh_button_is_absent_when_only_gray_builds_remain() {
+    let alone = Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".to_owned()), true),
+                gray("gimzzy", "Gimzzy Larp", "Made for Linux.", true),
+                BuildCard {
+                    source: BuildSource::Soon,
+                    gray: true,
+                    line: String::new(),
+                    ..named("victory", "VIctory", None, false)
+                },
+            ],
+            0,
+        )
+    };
+    let opened = Opened::new(&alone, SIZES[0]);
+    assert!(!opened.controls().iter().any(|node| node.name == CHECK));
+    let mut tried = alone.clone();
+    tried.builds.cards[1] = BuildCard {
+        reason: "Made for Linux.".to_owned(),
+        ..named("gimzzy", "Gimzzy Larp", Some("v1"), true)
+    };
+    opened.display(&tried);
+    assert!(opened.controls().iter().any(|node| node.name == CHECK));
+}
+
+/// Pictures of the gray cards, the "Soon" entry and the try question at every size: gray, chosen
+/// and gray, tried and installed, "Soon", a long name with a long line and reason, more cards
+/// than fit, the pointer on a gray card's button, the keyboard on it, the question with and
+/// without a sandbox, and a failed try: nothing overlaps or leaves the window and every text
+/// keeps its contrast.
+#[cfg(target_os = "linux")]
+#[test]
+fn pictures_of_the_gray_cards_the_soon_entry_and_the_try_question() {
+    let sizes = [(1000, 680), (760, 560), (2560, 1440)];
+    let opened = Opened::new(&gray_page(), SIZES[0]);
+    for (width, height) in sizes {
+        let what = format!("the gray cards at {width}x{height}");
+        opened.display(&gray_page());
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("builds").join(format!("gray-cards-{width}x{height}.ppm")));
+        opened.assert_tidy_in_view(&what);
+        let texts = opened.texts();
+        for (index, text) in texts.iter().enumerate() {
+            assert!(!text.is_cut, "{what}: {text:?}");
+            let contrast = lowest_contrast(&opened, &picture, &texts, index);
+            assert!(contrast >= 4.5, "{what}: {contrast:.2} for {text:?}");
+        }
+    }
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
+    opened.display(&gray_page());
+    opened.settle();
+
+    // The pointer on a gray card's button, and the keyboard on it.
+    let button = opened.control("Try Gimzzy Larp anyway");
+    opened.headless.point_at(button.edges.centre());
+    opened.settle();
+    let picture = opened.headless.picture(SIZES[0].0, SIZES[0].1);
+    picture.write(&pictures("builds").join("gray-card-pointer-1000x680.ppm"));
+    opened.assert_tidy_in_view("the pointer on TRY ANYWAY");
+    opened.headless.point_at((1.0, 1.0));
+    opened.clear_focus();
+    opened.tab_to("Try Gimzzy Larp anyway");
+    opened.settle();
+    let picture = opened.headless.picture(SIZES[0].0, SIZES[0].1);
+    picture.write(&pictures("builds").join("gray-card-keyboard-1000x680.ppm"));
+    opened.assert_tidy_in_view("the keyboard on TRY ANYWAY");
+
+    // The try question, with a sandbox and without one.
+    opened
+        .headless
+        .click(opened.control("Try Gimzzy Larp anyway").edges.centre());
+    opened.text("Try Gimzzy Larp anyway?");
+    opened.settle();
+    for (width, height) in sizes {
+        let what = format!("the try question at {width}x{height}");
+        opened.headless.resize(width, height);
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("questions").join(format!("question-try-{width}x{height}.ppm")));
+        opened.assert_tidy(&what);
+    }
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
+    opened.headless.press(Key::Escape);
+    let mut free = gray_page();
+    free.more.advanced.sandbox_off = true;
+    opened.display(&free);
+    opened
+        .headless
+        .click(opened.control("Try Gimzzy Larp anyway").edges.centre());
+    opened.text(
+        "Made for Linux. It may not start. SixStar doesn't check it. No sandbox holds it: it can \
+         read and change all your files.",
+    );
+    opened.settle();
+    for (width, height) in sizes {
+        let what = format!("the try question without a sandbox at {width}x{height}");
+        opened.headless.resize(width, height);
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("questions").join(format!(
+            "question-try-free-{width}x{height}.ppm"
+        )));
+        opened.assert_tidy(&what);
+    }
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
+    opened.headless.press(Key::Escape);
+
+    // A failed try keeps the gray card and says what failed.
+    let mut failed = gray_page();
+    failed.builds.cards[2] = BuildCard {
+        problem: Some(
+            "The drive filled up while getting Gimzzy Larp. Free some space, then try again."
+                .to_owned(),
+        ),
+        ..gray("gimzzy", "Gimzzy Larp", "Made for Linux.", false)
+    };
+    opened.display(&failed);
+    for (width, height) in sizes {
+        let what = format!("the failed try at {width}x{height}");
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("builds").join(format!("gray-card-failed-{width}x{height}.ppm")));
+        opened.assert_tidy_in_view(&what);
+    }
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
+
+    // A long name with a long line and a two-sentence reason, and a "Soon" entry with a line.
+    let long_name = "An Extraordinarily Long Build Name Of Its Own";
+    let chosen_long = "Another Extraordinarily Long Build Name";
+    let long_line = "A line under the name that wraps onto a second line in the smallest window \
+                     and still reads.";
+    let long = Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".to_owned()), true),
+                BuildCard {
+                    line: long_line.to_owned(),
+                    ..gray(
+                        "long",
+                        long_name,
+                        "Made for Windows, Linux and macOS. Made for AMD, NVIDIA and Intel cards.",
+                        true,
+                    )
+                },
+                BuildCard {
+                    line: long_line.to_owned(),
+                    sentence: "This build is made for Windows, Linux and macOS. Pick another one."
+                        .to_owned(),
+                    ..gray(
+                        "chosen-long",
+                        chosen_long,
+                        "Made for Windows, Linux and macOS.",
+                        true,
+                    )
+                },
+                BuildCard {
+                    source: BuildSource::Soon,
+                    gray: true,
+                    line: Some("A line of the signed list under its name.".to_owned()),
+                    ..named("later", "Later Build", None, false)
+                },
+            ],
+            2,
+        )
+    };
+    opened.display(&long);
+    for (width, height) in sizes {
+        let what = format!("the long gray cards at {width}x{height}");
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("builds").join(format!("gray-cards-long-{width}x{height}.ppm")));
+        opened.assert_tidy_in_view_cutting(&what, |text| {
+            text.text == long_name || text.text == chosen_long
+        });
+    }
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
+
+    // More cards than fit: fitting, gray, tried and "Soon" cards down the page.
+    let crowd = Screen {
+        page: Page::Builds,
+        ..with_builds(
+            [BuildCard::official(Some("v1.3.1".to_owned()), true)]
+                .into_iter()
+                .chain((1..=4).map(|n| {
+                    named(&format!("fit-{n}"), &format!("Fit {n}"), Some("v1"), true)
+                }))
+                .chain((1..=4).map(|n| {
+                    gray(
+                        &format!("gray-{n}"),
+                        &format!("Gray {n}"),
+                        "Made for AMD cards.",
+                        true,
+                    )
+                }))
+                .chain((1..=2).map(|n| BuildCard {
+                    source: BuildSource::Soon,
+                    gray: true,
+                    line: String::new(),
+                    ..named(&format!("soon-{n}"), &format!("Soon {n}"), None, false)
+                }))
+                .collect(),
+            0,
+        )
+    };
+    opened.display(&crowd);
+    for (width, height) in sizes {
+        let what = format!("the many gray cards at {width}x{height}");
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("builds").join(format!("gray-cards-many-{width}x{height}.ppm")));
+        opened.assert_tidy_in_view(&what);
     }
 }

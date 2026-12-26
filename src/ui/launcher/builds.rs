@@ -1,5 +1,6 @@
 //! The builds Play can start, on Play's cards, its build sheet and the Builds page: larp's official
-//! release, and the builds from their makers' releases that the signed list offers this computer.
+//! release, the builds from their makers' releases that the signed list offers this computer, the
+//! ones shown gray with the reason they are not for it, and the signed list's "Soon" entries.
 //! Their installs, updates, removals and look-ups run beside the window, one install or removal at
 //! a time and none of them while a job of Play's or a game started elsewhere runs; Play waits for
 //! an install or removal under way.
@@ -12,20 +13,22 @@ use std::thread;
 use crate::engine::builds::{self, InstallError, Installed, LookupError, Release, Source};
 use crate::engine::fetch::{self, Cancel};
 use crate::engine::hardware::Maker;
-use crate::engine::list::{Build, CardMaker};
-use crate::engine::setup::{self, Files, OtherCards};
+use crate::engine::list::{self, Build};
+use crate::engine::setup::{self, Files};
 use crate::engine::state::DataFolder;
 use crate::ui::screen::{BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds};
 use crate::ui::words;
 
 use super::{Kind, Message, Unopened, Worker, deliver, progress_shown};
 
-/// What a card showed an install or removal was asked for: the build's source and the data
-/// folder its files go into.
+/// What a card showed an install or removal was asked for: the build's source, the data folder
+/// its files go into and whether it fit here, so a question about a card whose build stops or
+/// starts to fit changes nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Consent {
     source: Source,
     target: Option<PathBuf>,
+    fits: bool,
 }
 
 /// Why a look-up, install or removal of a build failed, under its card; it belongs to the source
@@ -144,49 +147,40 @@ impl Worker {
         self.report.as_ref()?.card.as_ref()
     }
 
-    /// A saved choice outside the current offer gets an unavailable card, not an exception.
-    fn offered_builds(&self) -> Vec<Build> {
+    /// Every build the signed list in use names, in its order.
+    fn listed_builds(&self) -> Vec<Build> {
         let Some(updates) = &self.updates else {
             return Vec::new();
         };
-        let maker = self.current_build_card().and_then(CardMaker::of);
-        updates.with_lists(|lists| {
-            lists
-                .current()
-                .builds
-                .iter()
-                .filter(|build| build.is_for(builds::THIS_SYSTEM, maker))
-                .cloned()
-                .collect()
+        updates.with_lists(|lists| lists.current().builds.clone())
+    }
+
+    /// How a build the list names stands here. Before the first system check has ended, a build
+    /// with `makers` is not decided by the card alone: `None` stands for a card shown only while
+    /// it is chosen.
+    fn standing_of(&self, build: &Build) -> Option<builds::Standing> {
+        if self.report.is_none()
+            && build.systems.contains(&builds::THIS_SYSTEM)
+            && !build.makers.is_empty()
+        {
+            return None;
+        }
+        Some(if self.report.is_some() {
+            builds::standing(build, self.current_build_card(), &self.more)
+        } else {
+            builds::standing_until_check(build, &self.more)
         })
     }
 
-    /// The list's entry of a chosen build this computer is not offered, and why it is not: nothing
-    /// is wrong while no system check has named the card, since it may still be offered.
-    fn unoffered_build(&self, id: &str) -> (Option<Build>, Option<String>) {
-        let listed = self.updates.as_ref().and_then(|updates| {
-            updates.with_lists(|lists| {
-                lists
-                    .current()
-                    .builds
-                    .iter()
-                    .find(|build| build.id == id && build.systems.contains(&builds::THIS_SYSTEM))
-                    .cloned()
-            })
-        });
-        let Some(build) = listed else {
-            return (None, Some(words::BUILD_NOT_LISTED.to_owned()));
-        };
-        let problem = self.report.as_ref().and_then(|report| {
-            OtherCards::of(&build, report.card.as_ref())
-                .map(|cards| words::build_for_other_cards(&cards))
-        });
-        (Some(build), problem)
+    /// Whether the list offers the build for this computer.
+    fn fits(&self, build: &Build) -> bool {
+        self.standing_of(build)
+            .is_some_and(|standing| standing.fits())
     }
 
-    /// The build the list in use offers for `id`, if it still offers it.
-    fn offered(&self, id: &str) -> Option<Build> {
-        self.offered_builds()
+    /// The build the list in use names by `id`, whatever its standing here.
+    fn listed(&self, id: &str) -> Option<Build> {
+        self.listed_builds()
             .into_iter()
             .find(|build| build.id == id)
     }
@@ -204,14 +198,14 @@ impl Worker {
         {
             return true;
         }
-        self.offered(id)
+        self.listed(id)
             .is_some_and(|build| Source::of(&build) == *source)
     }
 
     /// The name the signed list gives the build of this id; its id where the list names it no
     /// more.
     pub(super) fn build_name(&self, id: &str) -> String {
-        self.offered_builds()
+        self.listed_builds()
             .into_iter()
             .find(|build| build.id == id)
             .map_or_else(|| id.to_owned(), |build| build.name)
@@ -273,14 +267,14 @@ impl Worker {
         let (Some(data_folder), Some(updates)) = (self.data_folder(), self.updates.clone()) else {
             return;
         };
-        let offered = self.offered_builds();
+        let listed = self.listed_builds();
         let link = self.link_build();
         self.shelf.looks = self.shelf.looks.wrapping_add(1);
         let (look, sender) = (self.shelf.looks, self.sender.clone());
         let card = self.known_card.clone();
         let settings = self.more.clone();
         self.spawn("builds", move || {
-            let installed = offered
+            let installed = listed
                 .iter()
                 .filter_map(|build| {
                     let found = builds::installed(&data_folder, build)?;
@@ -308,7 +302,7 @@ impl Worker {
                 let installed = builds::installed(&data_folder, &build);
                 (build.repository, installed)
             });
-            let mut known: Vec<_> = offered
+            let mut known: Vec<_> = listed
                 .iter()
                 .map(|build| Source::of(build).key())
                 .collect();
@@ -339,10 +333,22 @@ impl Worker {
         }
     }
 
+    /// Whether the update check asks the maker of `build`: when the list offers it for this
+    /// computer, or the person tried it and it is installed. Nobody agreed to anything of a gray
+    /// build's maker.
+    fn asks_maker(&self, build: &Build) -> bool {
+        match self.standing_of(build) {
+            Some(builds::Standing::Fits) => true,
+            Some(builds::Standing::Tried(_)) => self.installed_build(build).is_some(),
+            _ => false,
+        }
+    }
+
     /// The installed builds whose makers offered nothing newer when they were last asked.
     pub(super) fn current_builds(&self) -> Vec<BuildRef> {
-        self.offered_builds()
+        self.listed_builds()
             .iter()
+            .filter(|build| self.asks_maker(build))
             .filter(|build| {
                 let source = Source::of(build);
                 let installed = self.installed_build(build);
@@ -462,7 +468,7 @@ impl Worker {
         {
             let data = self.data_folder()?;
             let mut known: Vec<_> = self
-                .offered_builds()
+                .listed_builds()
                 .iter()
                 .map(|build| Source::of(build).key())
                 .collect();
@@ -562,6 +568,7 @@ impl Worker {
         Consent {
             source: Source::of(build),
             target: self.data_folder(),
+            fits: self.fits(build),
         }
     }
 
@@ -587,7 +594,7 @@ impl Worker {
     fn consented(&self, build: &BuildRef, consent: &str) -> Option<Build> {
         let entry = match build {
             BuildRef::Official => self.link_build()?,
-            BuildRef::Id(id) => self.offered(id).or_else(|| self.leftover_build(id))?,
+            BuildRef::Id(id) => self.listed(id).or_else(|| self.leftover_build(id))?,
         };
         let key = card_key(&entry);
         let (token, stored, shown) = self.shelf.consents.get(&key)?;
@@ -612,16 +619,20 @@ impl Worker {
     }
 
     /// Makes `build` the build Play starts, where it can start: larp's official release, which
-    /// Play brings itself, or an installed build the list in use still names. The build sheet
-    /// closes once the choice is good.
+    /// Play brings itself, or an installed build the list in use names for this computer or the
+    /// person agreed to try. The build sheet closes once the choice is good.
     pub(super) fn choose_build(&mut self, build: BuildRef) {
         let choice = match build {
             BuildRef::Official => None,
             BuildRef::Id(id) => {
-                let Some(entry) = self.offered(&id) else {
+                let Some(entry) = self.listed(&id) else {
                     return;
                 };
-                if self.installed_build(&entry).is_none() {
+                if self.installed_build(&entry).is_none()
+                    || !self
+                        .standing_of(&entry)
+                        .is_some_and(|standing| standing.may_use())
+                {
                     return;
                 }
                 Some(entry.id)
@@ -731,8 +742,19 @@ impl Worker {
 
     /// Installs the newest release of the build, or updates it to that release, while the card's
     /// consent still names the build, its source and its install target. A build whose warning
-    /// the person has not answered with install yet is installed only with `warned`.
+    /// the person has not answered with install yet is installed only with `warned`; a build the
+    /// list does not offer here installs only after the try question's yes.
     pub(super) fn install_build(&mut self, build: &BuildRef, consent: &str, warned: bool) {
+        self.install_answered(build, consent, warned, false);
+    }
+
+    /// Installs the build the person answered the try question about with yes: the yes is kept
+    /// for this source, with the install warning's yes, before anything can fail.
+    pub(super) fn try_build(&mut self, build: &BuildRef, consent: &str) {
+        self.install_answered(build, consent, true, true);
+    }
+
+    fn install_answered(&mut self, build: &BuildRef, consent: &str, warned: bool, tried: bool) {
         if self.builds_unavailable().is_some() || self.shelf.work.is_some() {
             return;
         }
@@ -744,21 +766,43 @@ impl Worker {
             return;
         }
         let id = entry.id.clone();
-        // The window asks first; an install that gets here unasked does nothing.
+        // The window asks first; an install that gets here unasked does nothing. A build that
+        // fits needs no try yes, and a try yes answers nothing about a build that fits now.
         let source = Source::of(&entry);
+        let allowed = match self.standing_of(&entry) {
+            Some(builds::Standing::Fits) => !tried,
+            Some(builds::Standing::MayTry(_)) => tried,
+            Some(builds::Standing::Tried(_)) => true,
+            None => false,
+        };
+        if !allowed {
+            return;
+        }
         let confirmed = self.more.warned_sources.get(&id) == Some(&source);
         if !warned && !confirmed {
             return;
         }
-        self.bump_stamp(&id);
-        let Some(data) = self.judged_for(&entry) else {
-            return;
-        };
-        if !confirmed {
-            self.more.warned_sources.insert(id.clone(), source.clone());
+        // The yes is kept the moment the question is answered, before anything can fail.
+        let tried_here = self.more.tried_sources.get(&id) == Some(&source);
+        if (warned && !confirmed) || (tried && !tried_here) {
+            if warned && !confirmed {
+                self.more.warned_sources.insert(id.clone(), source.clone());
+            }
+            if tried && !tried_here {
+                self.more.tried_sources.insert(id.clone(), source.clone());
+            }
             self.touched = true;
             self.save();
         }
+        self.bump_stamp(&id);
+        // An installed build needs no download: the yes alone makes it usable.
+        if tried && self.installed_build(&entry).is_some() {
+            self.shelf.problems.remove(&id);
+            return;
+        }
+        let Some(data) = self.judged_for(&entry) else {
+            return;
+        };
         self.shelf.problems.remove(&id);
         let known = self
             .shelf
@@ -1152,8 +1196,8 @@ impl Worker {
         );
     }
 
-    /// Asks each offered build's repository for its newest release, one after the other beside the
-    /// window.
+    /// Asks the maker of each build it would ask for its newest release, one after the other beside
+    /// the window: the builds that fit and the tried ones that are installed, never a gray one.
     pub(super) fn check_builds(&mut self) {
         if self.builds_unavailable().is_some()
             || self.shelf.check.is_some()
@@ -1161,11 +1205,15 @@ impl Worker {
         {
             return;
         }
-        let offered = self.offered_builds();
-        if offered.is_empty() {
+        let asked: Vec<Build> = self
+            .listed_builds()
+            .into_iter()
+            .filter(|build| self.asks_maker(build))
+            .collect();
+        if asked.is_empty() {
             return;
         }
-        let looking = offered
+        let looking = asked
             .iter()
             .map(|build| {
                 let id = build.id.clone();
@@ -1179,7 +1227,7 @@ impl Worker {
         let check = {
             let cancel = cancel.clone();
             move || {
-                for build in offered {
+                for build in asked {
                     if cancel.is_cancelled() {
                         break;
                     }
@@ -1258,9 +1306,18 @@ impl Worker {
         self.shelf.looking.clear();
     }
 
-    /// The builds as the cards show them, and which one Play starts.
+    /// The builds as the cards show them, and which one Play starts: the official larp, the builds
+    /// that fit, the ones that do not (gray or tried) in the list's order, a larp a removed link
+    /// left behind, the "Soon" entries, and a chosen build the list no longer names.
     pub(super) fn builds_shown(&mut self) -> Builds {
-        let offered = self.offered_builds();
+        let listed = self.listed_builds();
+        let soon: Vec<list::Soon> = self.updates.as_ref().map_or_else(Vec::new, |updates| {
+            updates.with_lists(|lists| lists.current().soon.clone())
+        });
+        let soon: Vec<list::Soon> = soon
+            .into_iter()
+            .filter(|entry| !listed.iter().any(|build| build.id == entry.id))
+            .collect();
         let target = self.data_folder();
         let link = self.link_build();
         let official = self
@@ -1277,7 +1334,7 @@ impl Worker {
         let leftovers: Vec<builds::Unlisted> = leftovers
             .into_iter()
             .filter(|leftover| {
-                !offered
+                !listed
                     .iter()
                     .any(|build| card_key(build) == card_key(&leftover.build))
             })
@@ -1304,11 +1361,32 @@ impl Worker {
                 .or_else(|| self.source_look_problem(&build.repository))
                 .or_else(|| self.source_refusal_problem())
         });
+        // Each listed build shows as fitting, gray or tried; one whose card the first check has
+        // not decided yet is hidden unless it is chosen.
+        let chosen_id = self.more.build.clone();
+        let mut fitting: Vec<(Build, builds::Standing)> = Vec::new();
+        let mut other: Vec<(Build, Option<builds::Standing>)> = Vec::new();
+        for build in &listed {
+            match self.standing_of(build) {
+                Some(standing) if standing.fits() => fitting.push((build.clone(), standing)),
+                Some(standing) => other.push((build.clone(), Some(standing))),
+                None if chosen_id.as_deref() == Some(build.id.as_str()) => {
+                    other.push((build.clone(), None));
+                }
+                None => {}
+            }
+        }
+        // A chosen build the list no longer names keeps the name it was installed under and shows
+        // its installation.
+        let unlisted = chosen_id
+            .as_deref()
+            .filter(|id| !listed.iter().any(|build| build.id == *id))
+            .map(|id| (id.to_owned(), self.installed_unlisted(id).cloned()));
         let mut consents = vec![
             link.as_ref()
                 .map_or_else(String::new, |build| self.card_consent(build)),
         ];
-        for build in &offered {
+        for (build, _) in fitting.iter().chain(&other) {
             consents.push(self.card_consent(build));
         }
         for leftover in &leftovers {
@@ -1326,6 +1404,9 @@ impl Worker {
                 ask_first: link_ask_first,
                 work: link_work,
                 problem: link_problem,
+                gray: false,
+                reason: String::new(),
+                sentence: String::new(),
             },
             None => BuildCard::official(
                 official.as_ref().map(|(version, _)| version.clone()),
@@ -1339,59 +1420,16 @@ impl Worker {
                 Some(BuildWork::Starting | BuildWork::Installing(_) | BuildWork::Removing)
             )
         });
-        for build in &offered {
-            let source = Source::of(build);
-            let installed = self.installed_build(build);
-            let offer = self
-                .shelf
-                .newest
-                .get(&build.id)
-                .filter(|(stored, _)| *stored == source)
-                .and_then(|(_, release)| builds::offer(release, installed))
-                .map(|offer| BuildOffer {
-                    version: offer.version,
-                    size: offer.size,
-                    repair: installed.is_some_and(|installed| installed.damaged),
-                    changed: false,
-                });
-            let work = match &self.shelf.work {
-                Some(work)
-                    if work.build.id == build.id
-                        && Source::of(&work.build) == source
-                        && work.consent.target == target =>
-                {
-                    work_shown = true;
-                    Some(work.shown())
-                }
-                _ => self
-                    .shelf
-                    .looking
-                    .get(&build.id)
-                    .is_some_and(|(asked, baseline)| {
-                        asked.source == source
-                            && asked.target == target
-                            && *baseline == self.stamp(&build.id)
-                    })
-                    .then_some(BuildWork::LookingUp),
-            };
-            cards.push(BuildCard {
-                id: BuildRef::Id(build.id.clone()),
-                name: build.name.clone(),
-                line: build.line.clone(),
-                source: BuildSource::Maker,
-                version: installed.map(|installed| installed.version.clone()),
-                installed: installed.is_some(),
-                offer,
-                ask_first: self.more.warned_sources.get(&build.id) != Some(&source),
-                work,
-                problem: self
-                    .shelf
-                    .problems
-                    .get(&build.id)
-                    .filter(|problem| problem.source == source && problem.target == target)
-                    .map(|problem| problem.sentence.clone()),
-            });
+        for (build, standing) in fitting.iter().chain(&other) {
+            let card = self.build_card(build, standing.as_ref());
+            if matches!(
+                card.work,
+                Some(BuildWork::Starting | BuildWork::Installing(_) | BuildWork::Removing)
+            ) {
+                work_shown = true;
+            }
             ids.push(Some(build.id.clone()));
+            cards.push(card);
         }
         // A larp a removed link left behind: listed as any installed build is, removable, and not
         // a choice for Play.
@@ -1418,48 +1456,57 @@ impl Worker {
                 ask_first: false,
                 work: None,
                 problem,
+                gray: false,
+                reason: String::new(),
+                sentence: String::new(),
             });
             ids.push(Some(key));
         }
-        // A chosen build that this computer is not offered still shows as the one Play starts, so
-        // that Play is never taken to start another. A build the list no longer names keeps the
-        // name it was installed under and shows its installation.
-        let chosen = self.more.build.clone();
-        if let Some(id) = &chosen
-            && !ids.iter().flatten().any(|known| known == id)
-        {
-            let (listed, problem) = self.unoffered_build(id);
-            let installed = if listed.is_none() {
-                self.installed_unlisted(id).cloned()
-            } else {
-                None
-            };
-            let (name, line) = listed.map_or_else(
-                || (self.installed_name(id), String::new()),
-                |build| (build.name, build.line),
-            );
-            let (version, is_installed, consent) = match &installed {
-                Some(leftover) => (
-                    Some(leftover.installed.version.clone()),
-                    true,
-                    self.card_consent(&leftover.build),
-                ),
-                None => (None, false, String::new()),
+        // A "Soon" entry is a gray card with nothing to ask, download, choose or keep.
+        for entry in &soon {
+            cards.push(BuildCard {
+                id: BuildRef::Id(entry.id.clone()),
+                name: entry.name.clone(),
+                line: entry.line.clone().unwrap_or_default(),
+                source: BuildSource::Soon,
+                version: None,
+                installed: false,
+                offer: None,
+                ask_first: false,
+                work: None,
+                problem: None,
+                gray: true,
+                reason: String::new(),
+                sentence: String::new(),
+            });
+            ids.push(None);
+            consents.push(String::new());
+        }
+        if let Some((id, installed)) = &unlisted {
+            let (version, is_installed) = match installed {
+                Some(leftover) => (Some(leftover.installed.version.clone()), true),
+                None => (None, false),
             };
             cards.push(BuildCard {
                 id: BuildRef::Id(id.clone()),
-                name,
-                line,
+                name: self.installed_name(id),
+                line: String::new(),
                 source: BuildSource::Unlisted,
                 version,
                 installed: is_installed,
                 offer: None,
                 ask_first: false,
                 work: None,
-                problem,
+                problem: Some(words::BUILD_NOT_LISTED.to_owned()),
+                gray: false,
+                reason: String::new(),
+                sentence: String::new(),
             });
             ids.push(Some(id.clone()));
-            consents.push(consent);
+            consents.push(match installed {
+                Some(leftover) => self.card_consent(&leftover.build),
+                None => String::new(),
+            });
         }
         let chosen = ids
             .iter()
@@ -1483,6 +1530,100 @@ impl Worker {
             checking: self.shelf.check.is_some() || self.source_look_running(),
             busy,
             hidden_work,
+        }
+    }
+
+    /// One card of a build the list names, as its standing here and what the data folder holds
+    /// of it make it.
+    fn build_card(&self, build: &Build, standing: Option<&builds::Standing>) -> BuildCard {
+        let id = build.id.clone();
+        let source = Source::of(build);
+        let target = self.data_folder();
+        let installed = self.installed_build(build);
+        let chosen = self.more.build.as_deref() == Some(id.as_str());
+        let (gray, reason, sentence) = match standing {
+            Some(builds::Standing::Fits) => (false, String::new(), String::new()),
+            Some(builds::Standing::Tried(fit)) => {
+                // The yes alone leaves the card gray until the build is installed as well.
+                let gray = installed.is_none();
+                let sentence = if gray && chosen {
+                    words::build_chosen_reason(fit)
+                } else {
+                    String::new()
+                };
+                (gray, words::build_reason(fit), sentence)
+            }
+            Some(builds::Standing::MayTry(fit)) => {
+                let sentence = if chosen {
+                    words::build_chosen_reason(fit)
+                } else {
+                    String::new()
+                };
+                (true, words::build_reason(fit), sentence)
+            }
+            // Before the first check has ended: the chosen build whose card the check has not
+            // decided keeps its card with name and line, without a reason, a sentence or a button.
+            None => (true, String::new(), String::new()),
+        };
+        let offer = if gray {
+            None
+        } else {
+            self.shelf
+                .newest
+                .get(&id)
+                .filter(|(stored, _)| *stored == source)
+                .and_then(|(_, release)| builds::offer(release, installed))
+                .map(|offer| BuildOffer {
+                    version: offer.version,
+                    size: offer.size,
+                    repair: installed.is_some_and(|installed| installed.damaged),
+                    changed: false,
+                })
+        };
+        let work = match &self.shelf.work {
+            Some(work)
+                if work.build.id == id
+                    && Source::of(&work.build) == source
+                    && work.consent.target == target =>
+            {
+                Some(work.shown())
+            }
+            _ => self
+                .shelf
+                .looking
+                .get(&id)
+                .is_some_and(|(asked, baseline)| {
+                    asked.source == source
+                        && asked.target == target
+                        && *baseline == self.stamp(&id)
+                })
+                .then_some(BuildWork::LookingUp),
+        };
+        let ask_first = match standing {
+            Some(builds::Standing::MayTry(_)) | None => true,
+            Some(builds::Standing::Fits | builds::Standing::Tried(_)) => {
+                self.more.warned_sources.get(&id) != Some(&source)
+            }
+        };
+        BuildCard {
+            id: BuildRef::Id(id.clone()),
+            name: build.name.clone(),
+            line: build.line.clone(),
+            source: BuildSource::Maker,
+            version: installed.map(|installed| installed.version.clone()),
+            installed: installed.is_some(),
+            offer,
+            ask_first,
+            work,
+            problem: self
+                .shelf
+                .problems
+                .get(&id)
+                .filter(|problem| problem.source == source && problem.target == target)
+                .map(|problem| problem.sentence.clone()),
+            gray,
+            reason,
+            sentence,
         }
     }
 }
