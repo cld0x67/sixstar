@@ -1,0 +1,1 @@
+-E '(binary(=sixstar) & test(/^(engine::request|ui::portal|ui::words|ui::screen|ui::pages|ui::launcher)::/)) | binary(=launcher) | binary(=main_screen) | binary(=workflow) | binary(=launch)'

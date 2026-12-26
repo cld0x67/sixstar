@@ -291,6 +291,8 @@ fn parts(
         person: crate::ui::launcher::test_person(),
         look_up,
         install_build,
+        ask_site: Arc::new(|| Some(200)),
+        open_browser: Arc::new(|_| Ok(())),
     }
 }
 

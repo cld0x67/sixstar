@@ -1,0 +1,14 @@
+# red: request::a_second_press_does_nothing_and_a_closed_window_does_not_wait
+diff --git a/src/ui/launcher/request.rs b/src/ui/launcher/request.rs
+--- a/src/ui/launcher/request.rs
++++ b/src/ui/launcher/request.rs
+@@ -30,9 +30,6 @@
+     /// on a thread of its own so that nothing else waits; a press while one is asking does
+     /// nothing.
+     pub(super) fn request_build(&mut self) {
+-        if self.request.asking {
+-            return;
+-        }
+         self.request.asking = true;
+         self.request.failed = None;
+         let system = system_name(self.screen.platform);

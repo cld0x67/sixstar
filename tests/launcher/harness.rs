@@ -31,7 +31,7 @@ use sixstar::engine::list::Size;
 use sixstar::engine::list::{Build, Lists};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::setup::SetupError;
-use sixstar::engine::state::{DataFolder, Folders, Settings};
+use sixstar::engine::state::{DataFolder, FolderError, Folders, Settings};
 use sixstar::engine::update::{self, Updates};
 use sixstar::engine::watch::Person;
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -40,7 +40,9 @@ use sixstar::ui::PortalError;
 use sixstar::ui::RaiseShaderHeap;
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::ui::{Check, Page, Prepare, Stage, StartGame};
-use sixstar::ui::{Event, InstallBuild, Launcher, LookUp, Parts, Portal, Screen};
+use sixstar::ui::{
+    AskSite, Event, InstallBuild, Launcher, LookUp, OpenBrowser, Parts, Portal, Screen,
+};
 #[cfg(target_os = "linux")]
 use sixstar::ui::{ResetWindowsFolder, Winecfg};
 
@@ -331,6 +333,12 @@ pub(crate) struct Setup {
     pub(crate) clock: fn() -> SystemTime,
     pub(crate) look_up: Arc<LookUp>,
     pub(crate) install_build: Arc<InstallBuild>,
+    /// Asks whether GitHub still has SixStar's repository; a test's own, else one that says yes.
+    pub(crate) ask_site: Option<Arc<AskSite>>,
+    /// Opens an address in the browser; a test's own, else one that opens it.
+    pub(crate) open_browser: Option<Arc<OpenBrowser>>,
+    /// The launcher's folders, or why it has none; the test's home otherwise.
+    pub(crate) folders: Option<Result<Folders, FolderError>>,
 }
 
 impl Default for Setup {
@@ -388,6 +396,9 @@ impl Default for Setup {
                  _: &fetch::Cancel,
                  _: &mut dyn FnMut(Progress)| Err(InstallError::Cancelled),
             ),
+            ask_site: None,
+            open_browser: None,
+            folders: None,
         }
     }
 }
@@ -432,7 +443,7 @@ impl Run {
             )
         });
         let parts = Parts {
-            folders: Ok(home.folders()),
+            folders: setup.folders.unwrap_or_else(|| Ok(home.folders())),
             home: Some(home.root.clone()),
             portal: setup.portal,
             exe_from_folder: setup.exe_from_folder,
@@ -494,6 +505,12 @@ impl Run {
             },
             look_up: setup.look_up,
             install_build: setup.install_build,
+            ask_site: setup
+                .ask_site
+                .unwrap_or_else(|| Arc::new(|| Some(200))),
+            open_browser: setup
+                .open_browser
+                .unwrap_or_else(|| Arc::new(|_| Ok(()))),
         };
         let shown_on = Arc::new(AtomicI32::new(0));
         let shown = Arc::clone(&shown_on);

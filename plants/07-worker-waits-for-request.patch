@@ -1,0 +1,16 @@
+# red: request::play_does_not_wait_for_the_question
+diff --git a/src/ui/launcher/request.rs b/src/ui/launcher/request.rs
+--- a/src/ui/launcher/request.rs
++++ b/src/ui/launcher/request.rs
+@@ -52,9 +52,8 @@
+                 }
+                 deliver(&sender, Message::RequestOpened(site, opened.is_ok()));
+             });
+-        if let Err(error) = started {
+-            self.log("the build request thread", &error);
+-            self.request.asking = false;
++        if let Ok(handle) = started {
++            drop(handle.join());
+         }
+     }
+

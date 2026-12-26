@@ -140,6 +140,12 @@ fn show_builds(view: &BuildsView<'_>, screen: &Screen) {
         builds.hidden_work,
         Some(BuildWork::Starting | BuildWork::Installing(_))
     ));
+    view.set_request_asking(screen.request.asking);
+    let request_failed = screen.request.failed.map_or_else(
+        SharedString::new,
+        |site| words::request_failed(site).into(),
+    );
+    view.set_request_failed(request_failed);
 }
 
 fn build_card(
@@ -657,6 +663,7 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     builds.on_open_sheet(with(|| Event::OpenBuildSheet));
     builds.on_close_sheet(with(|| Event::CloseBuildSheet));
     builds.on_manage(with(|| Event::OpenBuilds));
+    builds.on_request(with(|| Event::RequestBuild));
 
     // A chooser reply can already be queued ahead of the worker's next screen.
     let leave = |event: Event| {

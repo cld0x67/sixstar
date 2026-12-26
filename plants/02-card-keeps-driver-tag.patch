@@ -1,0 +1,15 @@
+# red: request::a_press_names_only_the_system_and_the_card_encoded
+diff --git a/src/ui/launcher/request.rs b/src/ui/launcher/request.rs
+--- a/src/ui/launcher/request.rs
++++ b/src/ui/launcher/request.rs
+@@ -16,9 +16,7 @@
+     fn request_card(&self) -> Option<String> {
+         #[cfg(any(target_os = "linux", windows))]
+         {
+-            self.known_card
+-                .as_ref()
+-                .map(|card| model_name(&card.name).to_owned())
++            self.known_card.as_ref().map(|card| card.name.clone())
+         }
+         #[cfg(not(any(target_os = "linux", windows)))]
+         {

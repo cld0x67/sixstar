@@ -188,6 +188,12 @@ export global BuildsView {
     in property <bool> busy;
     /// An install under way that no card shows can be stopped from the Builds page.
     in property <bool> can-cancel-hidden;
+    /// A press on "Request a build" is asking GitHub which site to open: the button shows a
+    /// spinner, and a second press does nothing.
+    in property <bool> request-asking;
+    /// Why no browser opened on the last press, naming where to go by hand; empty while none
+    /// failed.
+    in property <string> request-failed;
 
     callback choose(official: bool, id: string);
     /// `warned`: the person answered the warning that SixStar does not check the build.
@@ -200,6 +206,8 @@ export global BuildsView {
     callback close-sheet();
     /// From the sheet to the Builds page.
     callback manage();
+    /// The person pressed "Request a build".
+    callback request();
 }
 
 /// The look a card of a build has: the chosen one with the pink edge and bar of a selected
@@ -977,6 +985,102 @@ component BuildRow inherits Rectangle {
     }
 }
 
+/// The last row of the Builds page, under the cards: a quiet button over the whole width that
+/// opens the browser on a filled-in request for another build, and under it why no browser
+/// opened.
+component RequestRow inherits Rectangle {
+    /// Counts the changes that can move the row out of view, as its page's box reports them.
+    in property <int> moved;
+    private property <bool> asking: BuildsView.request-asking;
+    private property <bool> failed: BuildsView.request-failed != "";
+    /// The left edge the cards' marks and this row's glyph share.
+    private property <length> pad: 12 * Size.px;
+    private property <length> gap: 6 * Size.px;
+    /// Under the pointer or pressed, which while asking says nothing: a second press does
+    /// nothing.
+    private property <bool> lit: (button.has-hover || button.pressed) && !root.asking;
+    private property <color> ink: root.lit ? Theme.error : Theme.body;
+
+    height: button.height + (self.failed ? self.gap + failure.height : 0px);
+
+    // With its ring, as the list's acts ask when the keyboard comes to them.
+    changed moved => {
+        if (button.has-focus) {
+            FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y - 4 * Size.px,
+                self.height + 8 * Size.px);
+        }
+    }
+
+    button := Control {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: Size.at(34, 38);
+        ring-gap: 0px;
+        name: "Request a build";
+        tip: root.asking ? "Opening the request in the browser." : "";
+        // A failure line under the row comes into view with the keyboard on the button.
+        came => {
+            if (root.failed) {
+                FocusSpot.reveal(root.absolute-position.x, root.absolute-position.y - 4 * Size.px,
+                    root.height + 8 * Size.px);
+            }
+        }
+        activated => {
+            if (!root.asking) {
+                BuildsView.request();
+            }
+        }
+
+        Rectangle {
+            border-radius: 3 * Size.px;
+            border-width: Size.edge;
+            border-color: root.lit ? Theme.error : Theme.white.with-alpha(30%);
+            background: root.button.pressed && !root.asking ? Theme.field
+                : Theme.white.with-alpha(0%);
+
+            animate border-color, background { duration: Motion.duration; easing: Motion.easing; }
+        }
+
+        if root.asking: Spinner {
+            x: root.pad;
+            y: (parent.height - self.height) / 2;
+            size: 15 * Size.px;
+            tint: root.ink;
+            name: "Requesting a build";
+        }
+
+        if !root.asking: Glyph {
+            x: root.pad;
+            y: (parent.height - self.height) / 2;
+            size: 15 * Size.px;
+            path: Glyphs.external-link;
+            tint: root.ink;
+        }
+
+        Text {
+            x: 34 * Size.px;
+            height: parent.height;
+            text: "Request a build";
+            color: root.ink;
+            font-family: Theme.display-font;
+            font-size: 14 * Size.px;
+            font-weight: 500;
+            letter-spacing: 0.09 * self.font-size;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    failure := ProblemLine {
+        x: root.pad;
+        y: button.height + (root.failed ? root.gap : 0px);
+        width: parent.width - 2 * self.x;
+        visible: root.failed;
+        text: BuildsView.request-failed;
+    }
+}
+
 /// The Builds page: every build on its row, why nothing can change now over them, and the look for
 /// updates at the right end of the page's title.
 export component BuildsPage inherits Rectangle {
@@ -1054,6 +1158,10 @@ export component BuildsPage inherits Rectangle {
                 card: card;
                 chosen: index == BuildsView.chosen;
                 in-view: root.visible;
+                moved: list.moved;
+            }
+
+            RequestRow {
                 moved: list.moved;
             }
         }

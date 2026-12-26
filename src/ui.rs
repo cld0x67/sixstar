@@ -36,7 +36,7 @@ pub use chooser::{Chooser, Portal, PortalError};
 pub use launcher::RaiseShaderHeap;
 #[cfg(any(target_os = "linux", windows))]
 pub use launcher::{Check, Prepare, StartGame};
-pub use launcher::{InstallBuild, LookUp};
+pub use launcher::{AskSite, InstallBuild, LookUp, OpenBrowser};
 pub use launcher::{Launcher, Log, Parts};
 #[cfg(target_os = "linux")]
 pub use launcher::{ResetWindowsFolder, Trial, Winecfg};
@@ -53,7 +53,7 @@ pub use screen::{
     LauncherAction, LogLines, LogText, Logs, Match, ModAction, ModCard, ModTyping, ModWarning,
     Mods, More, NewLauncher, Offer, Offered, Origin, Page, Phase, Picture, Platform, PlayTime,
     Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Readiness, Reason, Recommended,
-    ReplaceQuestion, Report, ReportNote, ReportState, ReportView, Running, Screen, Section,
+    ReplaceQuestion, Report, ReportNote, ReportState, ReportView, Request, Running, Screen, Section,
     SettingFile, Slot, Source, SourceKind, SourceRow, SourceSettings, Spot, Stage, SteamLine,
     SteamPage, Step, StorageBuild, StorageClear, StorageKind, StorageLine, StoragePage,
     StoragePart, UntestedCard, UpdateSettings, Variable, VariableRow, Which, WindowSettings,

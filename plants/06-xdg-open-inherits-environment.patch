@@ -1,0 +1,12 @@
+# red: ui::portal::tests::xdg_open_gets_the_address_alone_in_the_hosts_environment
+diff --git a/src/ui/portal.rs b/src/ui/portal.rs
+--- a/src/ui/portal.rs
++++ b/src/ui/portal.rs
+@@ -341,7 +341,6 @@
+ ) -> Result<(), PortalError> {
+     let status = Command::new(program)
+         .arg(address)
+-        .env_clear()
+         .envs(environment)
+         .status()
+         .map_err(|error| {

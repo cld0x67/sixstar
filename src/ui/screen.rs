@@ -11,6 +11,7 @@ use crate::engine::list::{
     Control as SettingControl, DefaultValue, Destination, F10, Heading, split_custom,
 };
 use crate::engine::preset::{PresetOrigin, PresetSource};
+use crate::engine::request::Site;
 use crate::engine::state::{Settings, SourcePart, history};
 use crate::engine::update::LauncherOffer;
 
@@ -29,6 +30,8 @@ pub struct Screen {
     pub picture: Picture,
     /// The builds Play can start, on Play's cards, its build sheet and the Builds page.
     pub builds: Builds,
+    /// The Builds page's "Request a build" row at its foot.
+    pub request: Request,
     pub saves: SavesPage,
     pub mods: Mods,
     /// Boxed so that a [`Screen`] stays small on the stack, like [`More::graphics`].
@@ -96,6 +99,7 @@ impl Default for Screen {
             faults: Faults::default(),
             picture: Picture::default(),
             builds: Builds::default(),
+            request: Request::default(),
             saves: SavesPage::default(),
             mods: Mods::default(),
             storage: Box::default(),
@@ -509,6 +513,17 @@ impl Default for Builds {
             hidden_work: None,
         }
     }
+}
+
+/// The Builds page's "Request a build" row at its foot.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Request {
+    /// A press is asking GitHub which site to open: the button shows a spinner, and a second
+    /// press does nothing.
+    pub asking: bool,
+    /// No browser opened on the last press: the site whose page was to open, named under the
+    /// button.
+    pub failed: Option<Site>,
 }
 
 /// One build on its card.
@@ -2334,6 +2349,8 @@ pub enum Event {
     CloseBuildSheet,
     /// The button beside the advice that runs its fix with administrator rights.
     Elevate,
+    /// The person pressed "Request a build" on the Builds page.
+    RequestBuild,
 }
 
 /// One of larp's files the Graphics page's form picks for a custom setting.

@@ -185,6 +185,8 @@ impl Fixture {
             person: test_person(),
             look_up: Arc::new(|_, _| Err(LookupError::Cancelled)),
             install_build: Arc::new(|_: &DataFolder, _, _, _, _| Err(InstallError::Cancelled)),
+            ask_site: Arc::new(|| Some(200)),
+            open_browser: Arc::new(|_| Ok(())),
         };
         change(&mut parts);
         let (sender, screens) = mpsc::channel();

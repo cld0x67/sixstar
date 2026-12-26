@@ -51,6 +51,7 @@ mod real_run;
 mod rest;
 #[cfg(target_os = "linux")]
 mod search;
+mod request;
 mod selfupdate;
 #[cfg(target_os = "linux")]
 mod settings;

@@ -22,7 +22,7 @@ use zbus::Message;
 use zbus::blocking::connection::Builder;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::Type;
-use zbus::names::MemberName;
+use zbus::names::{InterfaceName, MemberName};
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
 use crate::{FakeCheck, Home, Run, Setup};
@@ -193,6 +193,63 @@ fn serve(
             )
             .expect("send the answer");
     }
+}
+
+/// A desktop portal that answers `OpenURI.OpenURI` with `code`, and reports each address it was
+/// asked to open.
+fn uri_portal(bus: &Bus, code: u32) -> mpsc::Receiver<String> {
+    let connection = Builder::address(bus.address.as_str())
+        .expect("the bus's address")
+        .build()
+        .expect("connect the test's portal");
+    let messages = MessageIterator::from(&connection);
+    connection
+        .request_name("org.freedesktop.portal.Desktop")
+        .expect("the portal's name");
+    let (sender, asked) = mpsc::channel();
+    thread::spawn(move || {
+        for message in messages {
+            let Ok(message) = message else { return };
+            let header = message.header();
+            let method = header.member().map_or_default(MemberName::as_str);
+            let interface = header.interface().map(InterfaceName::as_str);
+            if header.message_type() != Type::MethodCall
+                || method != "OpenURI"
+                || interface != Some("org.freedesktop.portal.OpenURI")
+            {
+                continue;
+            }
+            let (_parent, uri, options): (String, String, HashMap<String, OwnedValue>) =
+                message.body().deserialize().expect("OpenURI's arguments");
+            let token = options
+                .get("handle_token")
+                .and_then(|value| String::try_from(value.try_clone().ok()?).ok())
+                .expect("a handle token");
+            let caller = header.sender().expect("a caller").to_string();
+            let handle = format!(
+                "/org/freedesktop/portal/desktop/request/{}/{token}",
+                caller.trim_start_matches(':').replace('.', "_")
+            );
+            connection
+                .reply(
+                    &header,
+                    &ObjectPath::try_from(handle.as_str()).expect("a path"),
+                )
+                .expect("answer OpenURI");
+            drop(asked.send(uri));
+            let none: HashMap<&str, Value<'_>> = HashMap::new();
+            connection
+                .emit_signal(
+                    Some(caller.as_str()),
+                    handle.as_str(),
+                    "org.freedesktop.portal.Request",
+                    "Response",
+                    &(code, none),
+                )
+                .expect("send the answer");
+        }
+    });
+    asked
 }
 
 /// A desktop whose file windows stand until the test answers one or SixStar closes it.
@@ -938,4 +995,23 @@ fn a_mod_box_blames_the_portal_only_when_it_is_missing() {
     let no_file = why(&mut run, 1, false);
     assert_ne!(no_file, NO_CHOOSER);
     assert_ne!(no_file, ended, "the two failures are told apart");
+}
+
+/// G10: the desktop's portal opens the address of a browser request, through `OpenURI.OpenURI`.
+#[test]
+fn the_portal_opens_an_address_in_the_browser() {
+    let home = Home::new("portal-open-address");
+    let bus = Bus::start(&home.root);
+    let asked = uri_portal(&bus, 0);
+    let address =
+        "https://github.com/cld0x67/sixstar/issues/new?template=build-request.yml&system=Linux";
+    Portal::at(bus.address.clone())
+        .open_address(address)
+        .expect("the portal opened the address");
+    assert_eq!(
+        asked
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the portal was asked"),
+        address
+    );
 }
