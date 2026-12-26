@@ -106,6 +106,8 @@ impl Bench {
             person: crate::ui::launcher::test_person(),
             look_up: Arc::new(|_, _| Err(LookupError::Cancelled)),
             install_build: Arc::new(|_, _, _, _, _| Err(InstallError::Cancelled)),
+            ask_site: Arc::new(|| Some(200)),
+            open_browser: Arc::new(|_| Ok(())),
         };
         let (sender, messages) = mpsc::channel();
         let mut worker = Worker::new(parts, Box::new(|_| {}), sender);

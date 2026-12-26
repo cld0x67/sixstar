@@ -33,6 +33,7 @@ mod place;
 mod play;
 #[cfg(any(target_os = "linux", windows))]
 mod presets;
+mod request;
 #[cfg(any(target_os = "linux", windows))]
 mod saves;
 mod selfupdate;
@@ -77,6 +78,7 @@ use crate::engine::list::{ALLOWED, Build as ListBuild, Larp, Lists, Overrides, S
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::list::{CardMaker, Recompile, Size};
 use crate::engine::preset;
+use crate::engine::request::Site;
 #[cfg(target_os = "linux")]
 use crate::engine::sandbox;
 #[cfg(target_os = "linux")]
@@ -219,6 +221,11 @@ pub type InstallBuild = dyn Fn(
     ) -> Result<engine_builds::Installed, engine_builds::InstallError>
     + Send
     + Sync;
+/// Asks whether GitHub still has SixStar's repository: its page's status, or `None` when no
+/// answer came within [`crate::engine::request::PATIENCE`].
+pub type AskSite = dyn Fn() -> Option<u16> + Send + Sync;
+/// Opens an address in the person's browser; the text says why when none opened.
+pub type OpenBrowser = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 
 /// What the launcher works with, so that a test can hand in its own.
 pub struct Parts {
@@ -256,6 +263,8 @@ pub struct Parts {
     pub person: Person,
     pub look_up: Arc<LookUp>,
     pub install_build: Arc<InstallBuild>,
+    pub ask_site: Arc<AskSite>,
+    pub open_browser: Arc<OpenBrowser>,
 }
 
 impl std::fmt::Debug for Parts {
@@ -286,10 +295,11 @@ impl Parts {
                 .inspect_err(|error| log(&format!("the update thread: {error}")))
                 .ok()
         });
+        let portal = Portal::session();
         Self {
             folders,
             home: std::env::home_dir(),
-            portal: Portal::session(),
+            portal: portal.clone(),
             exe_from_folder: find::exe_from_folder,
             folder_from_exe: find::folder_from_exe,
             #[cfg(any(target_os = "linux", windows))]
@@ -330,6 +340,12 @@ impl Parts {
                     .cloned()
             }),
             install_build: Arc::new(engine_builds::install),
+            ask_site: Arc::new(crate::engine::request::github_answers),
+            open_browser: Arc::new(move |address: &str| {
+                portal
+                    .open_address(address)
+                    .map_err(|error| error.to_string())
+            }),
         }
     }
 }
@@ -517,6 +533,9 @@ enum Message {
     Front,
     /// A question opened over the page, or the window is about to go.
     QuestionOpened,
+    /// The browser was asked to open a build-request form: the site the form was on, and whether
+    /// a browser opened.
+    RequestOpened(Site, bool),
     /// What the desktop's window to choose in answered, by its number.
     Chosen(u64, Result<Option<PathBuf>, PortalError>),
     Found(u64, Found),
@@ -835,6 +854,9 @@ struct Worker {
     touched: bool,
     screen: Screen,
     shown: Option<Screen>,
+    /// The Builds page's "Request a build" row: asking GitHub which site to open, and where the
+    /// last press failed to open a browser.
+    request: shown::Request,
     /// The game the settings get, the folder's half and then the exe's, whatever the slots show
     /// until a pick is found good.
     halves: [Half; 2],
@@ -1607,6 +1629,7 @@ impl Worker {
             touched: false,
             screen: Screen::default(),
             shown: None,
+            request: shown::Request::default(),
             halves: <[Half; 2]>::default(),
             search: 0,
             cancel: None,
@@ -1723,6 +1746,7 @@ impl Worker {
                 // Whatever the person installed, plugged in or fixed meanwhile.
                 Message::Front => self.front(),
                 Message::QuestionOpened => self.forget_kept_play(),
+                Message::RequestOpened(site, opened) => self.request_opened(site, opened),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Job(number, told) => self.told(number, told),
                 #[cfg(any(target_os = "linux", windows))]
@@ -2501,6 +2525,7 @@ impl Worker {
             Event::RestoreChanges => self.answer_changes(changes::Answer::Restore),
             Event::Back => self.open(Page::Main),
             Event::OpenBuilds => self.open(Page::Builds),
+            Event::RequestBuild => self.request_build(),
             Event::OpenMods => {
                 #[cfg(target_os = "linux")]
                 {
@@ -4683,9 +4708,10 @@ impl Worker {
         match error {
             PortalError::Bus(_) => words::no_portal(None),
             PortalError::NotAFile(_) => words::CHOOSER_NO_LOCAL_FILE.to_owned(),
-            PortalError::Ended(_) | PortalError::Gone | PortalError::NotOpened(_) => {
-                words::CHOOSER_FAILED.to_owned()
-            }
+            PortalError::Ended(_)
+            | PortalError::Gone
+            | PortalError::NotOpened(_)
+            | PortalError::NoBrowser(_) => words::CHOOSER_FAILED.to_owned(),
         }
     }
 
@@ -5348,6 +5374,7 @@ impl Worker {
             self.screen.picture = self.picture_shown();
             self.screen.crash = self.crash_shown();
         }
+        self.screen.request = self.request.clone();
         #[cfg(target_os = "linux")]
         {
             self.screen.mods = self.mods_shown();
@@ -5628,6 +5655,8 @@ mod tests {
             person: test_person(),
             look_up: no_look_up(),
             install_build: no_install(),
+            ask_site: Arc::new(|| Some(200)),
+            open_browser: Arc::new(|_| Ok(())),
         };
         let (sender, _receiver) = mpsc::channel();
         let mut worker = Worker::new(parts, Box::new(|_| {}), sender);
@@ -7876,6 +7905,8 @@ mod tests {
             person: test_person(),
             look_up: no_look_up(),
             install_build: no_install(),
+            ask_site: Arc::new(|| Some(200)),
+            open_browser: Arc::new(|_| Ok(())),
         }
     }
 

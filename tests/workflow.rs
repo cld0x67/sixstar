@@ -5,6 +5,8 @@
 use std::fs;
 use std::path::Path;
 
+use sixstar::engine::request;
+
 /// What `continue-on-error` may say: never, or for the macOS leg alone.
 const ALLOWED: [&str; 2] = ["false", "${{ matrix.os == 'macos-latest' }}"];
 
@@ -205,4 +207,62 @@ fn package_workflow_runs_apart_and_reads_only() {
         1
     );
     assert_eq!(text.matches("actions/upload-artifact@v7").count(), 3);
+}
+
+/// The issue form GitHub shows for a build request.
+fn build_request_form() -> String {
+    fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/ISSUE_TEMPLATE/build-request.yml"),
+    )
+    .expect("read the build request form")
+    // A Windows checkout can give the file its own line ends.
+    .replace("\r\n", "\n")
+}
+
+/// The form's fields in the order they stand: each `id` and whether it is required.
+fn form_fields(form: &str) -> Vec<(String, bool)> {
+    let mut fields: Vec<(String, bool)> = Vec::new();
+    for line in form.lines() {
+        let line = line.trim();
+        if let Some(id) = line.strip_prefix("id: ") {
+            fields.push((id.trim().to_owned(), false));
+        } else if line == "required: true"
+            && let Some(last) = fields.last_mut()
+        {
+            last.1 = true;
+        }
+    }
+    fields
+}
+
+/// G10, G14: the build request form holds the fields the GitHub address fills, the link alone is
+/// required, and no config hides the blank-issue link beside the form.
+#[test]
+fn the_build_request_form_holds_the_fields_its_address_fills() {
+    let form = build_request_form();
+    assert!(form.starts_with("name: "), "{form}");
+    assert!(form.contains("\ndescription: "), "{form}");
+    assert!(form.contains("\ntitle: "), "{form}");
+    assert_eq!(
+        form_fields(&form),
+        [
+            ("link".to_owned(), true),
+            ("system".to_owned(), false),
+            ("card".to_owned(), false),
+            ("notes".to_owned(), false),
+        ]
+    );
+
+    // The address's template is this form, and each value it fills names a field of the form.
+    let address = request::Site::GitHub.address("Linux", Some("A card"));
+    assert!(address.contains("template=build-request.yml"), "{address}");
+    for (id, _) in form_fields(&form) {
+        if matches!(id.as_str(), "system" | "card") {
+            assert!(address.contains(&format!("{id}=")), "{id}: {address}");
+        }
+    }
+
+    // GitHub goes on offering an empty issue beside the form.
+    let templates = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/ISSUE_TEMPLATE");
+    assert!(!templates.join("config.yml").exists());
 }

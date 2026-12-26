@@ -2,11 +2,12 @@
 //! `org.freedesktop.portal.FileChooser` on the session bus, and opening a folder in the desktop's
 //! file manager.
 
-use std::collections::HashMap;
-use std::ffi::OsString;
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -18,6 +19,7 @@ use zbus::names::{InterfaceName, MemberName};
 use zbus::zvariant::{Fd, ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{MatchRule, Message, OwnedMatchRule};
 
+use crate::engine::host_environment;
 use crate::ui::screen::{Choice, Which};
 
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
@@ -52,6 +54,8 @@ pub enum PortalError {
     NotAFile(String),
     #[error("no file manager opened {0}")]
     NotOpened(String),
+    #[error("no browser opened {0}")]
+    NoBrowser(String),
 }
 
 impl Portal {
@@ -257,38 +261,139 @@ impl Portal {
         if handle.as_str() != expected {
             rules.push(listen(&connection, handle.as_str())?);
         }
-        for message in all {
-            let message = message?;
-            let header = message.header();
-            if header.message_type() != Type::Signal {
-                continue;
-            }
-            let member = header.member().map(MemberName::as_str);
-            let interface = header.interface().map(InterfaceName::as_str);
-            match (interface, member) {
-                (Some(REQUEST), Some("Response"))
-                    if header.path().map(ObjectPath::as_str) == Some(handle.as_str()) =>
-                {
-                    let (code, _results): (u32, HashMap<String, OwnedValue>) =
-                        message.body().deserialize()?;
-                    return match code {
-                        0 => Ok(()),
-                        code => Err(PortalError::Ended(code)),
-                    };
-                }
-                (Some(BUS), Some("NameOwnerChanged")) => {
-                    let (name, _old, new): (String, String, String) =
-                        message.body().deserialize()?;
-                    if name == DESTINATION && new.is_empty() {
-                        return Err(PortalError::Gone);
-                    }
-                }
-                _ => {}
-            }
-        }
-        drop(rules);
-        Err(PortalError::Gone)
+        await_opened(&handle, all, rules)
     }
+
+    /// Opens `address` in the person's browser: the desktop's portal where it opened it, else
+    /// `xdg-open`, which gets the environment [`host_environment::current`] gives a program of
+    /// the host.
+    ///
+    /// # Errors
+    ///
+    /// A [`PortalError`] when neither the portal nor `xdg-open` opened it.
+    pub fn open_address(&self, address: &str) -> Result<(), PortalError> {
+        open_with(address, |address| self.open_uri(address), xdg_open)
+    }
+
+    /// Asks the desktop's portal to open `address` through its `OpenURI.OpenURI`.
+    fn open_uri(&self, address: &str) -> Result<(), PortalError> {
+        let builder = match &self.address {
+            None => Builder::session()?,
+            Some(address) => Builder::address(address.as_str())?,
+        };
+        let connection = builder.method_timeout(OPEN_PATIENCE).build()?;
+        let token = format!(
+            "sixstar{}_{}",
+            std::process::id(),
+            TOKENS.fetch_add(1, Ordering::Relaxed)
+        );
+        let sender = connection.unique_name().map_or_else(String::new, |name| {
+            name.trim_start_matches(':').replace('.', "_")
+        });
+        let expected = format!("{OBJECT}/request/{sender}/{token}");
+        let all = MessageIterator::from(&connection);
+        let mut rules = vec![listen(&connection, &expected)?, owner_changes(&connection)?];
+        let options: HashMap<&str, Value<'_>> =
+            HashMap::from([("handle_token", Value::from(token.as_str()))]);
+        let reply = connection.call_method(
+            Some(DESTINATION),
+            OBJECT,
+            Some(OPEN_URI),
+            "OpenURI",
+            &("", address, options),
+        )?;
+        let handle: OwnedObjectPath = reply.body().deserialize()?;
+        if handle.as_str() != expected {
+            rules.push(listen(&connection, handle.as_str())?);
+        }
+        await_opened(&handle, all, rules)
+    }
+}
+
+/// Opens `address` through `portal`, and where that did not, through `fallback`. When both fail,
+/// the fallback's error is the one returned.
+fn open_with(
+    address: &str,
+    portal: impl FnOnce(&str) -> Result<(), PortalError>,
+    fallback: impl FnOnce(&str) -> Result<(), PortalError>,
+) -> Result<(), PortalError> {
+    if portal(address).is_ok() {
+        return Ok(());
+    }
+    fallback(address)
+}
+
+/// Opens `address` with `xdg-open`, in the environment [`host_environment::current`] gives a
+/// program of the host.
+fn xdg_open(address: &str) -> Result<(), PortalError> {
+    run_opener(
+        OsStr::new("xdg-open"),
+        address,
+        &host_environment::current(),
+    )
+}
+
+/// Runs `program` with `address` as its one argument, in `environment` alone.
+fn run_opener(
+    program: &OsStr,
+    address: &str,
+    environment: &BTreeMap<OsString, OsString>,
+) -> Result<(), PortalError> {
+    let status = Command::new(program)
+        .arg(address)
+        .env_clear()
+        .envs(environment)
+        .status()
+        .map_err(|error| {
+            PortalError::NoBrowser(format!("{}: {error}", Path::new(program).display()))
+        })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(PortalError::NoBrowser(format!(
+            "{} exited with {status}",
+            Path::new(program).display()
+        )))
+    }
+}
+
+/// Waits for the portal's answer to the request at `handle`, keeping `rules` alive meanwhile:
+/// code 0 means it opened what it was asked, and any other code or the portal's end is an error.
+fn await_opened(
+    handle: &OwnedObjectPath,
+    all: MessageIterator,
+    rules: Vec<MessageIterator>,
+) -> Result<(), PortalError> {
+    for message in all {
+        let message = message?;
+        let header = message.header();
+        if header.message_type() != Type::Signal {
+            continue;
+        }
+        let member = header.member().map(MemberName::as_str);
+        let interface = header.interface().map(InterfaceName::as_str);
+        match (interface, member) {
+            (Some(REQUEST), Some("Response"))
+                if header.path().map(ObjectPath::as_str) == Some(handle.as_str()) =>
+            {
+                let (code, _results): (u32, HashMap<String, OwnedValue>) =
+                    message.body().deserialize()?;
+                return match code {
+                    0 => Ok(()),
+                    code => Err(PortalError::Ended(code)),
+                };
+            }
+            (Some(BUS), Some("NameOwnerChanged")) => {
+                let (name, _old, new): (String, String, String) = message.body().deserialize()?;
+                if name == DESTINATION && new.is_empty() {
+                    return Err(PortalError::Gone);
+                }
+            }
+            _ => {}
+        }
+    }
+    drop(rules);
+    Err(PortalError::Gone)
 }
 
 /// A window of the desktop to choose in, held to close it while another thread waits for its
@@ -440,5 +545,96 @@ mod tests {
             file_uri(Path::new("/data/game/cache")),
             "file:///data/game/cache"
         );
+    }
+
+    #[test]
+    fn the_portal_opens_the_address_and_a_fallback_comes_only_when_it_did_not() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let opened = open_with(
+            "https://example.org/a",
+            |address| {
+                calls.borrow_mut().push(format!("portal {address}"));
+                Ok(())
+            },
+            |address| {
+                calls.borrow_mut().push(format!("xdg-open {address}"));
+                Ok(())
+            },
+        );
+        opened.expect("the portal opened the address");
+        assert_eq!(calls.into_inner(), ["portal https://example.org/a"]);
+
+        let calls = std::cell::RefCell::new(Vec::new());
+        let opened = open_with(
+            "https://example.org/a",
+            |address| {
+                calls.borrow_mut().push(format!("portal {address}"));
+                Err(PortalError::Ended(2))
+            },
+            |address| {
+                calls.borrow_mut().push(format!("xdg-open {address}"));
+                Ok(())
+            },
+        );
+        opened.expect("xdg-open opened the address");
+        assert_eq!(
+            calls.into_inner(),
+            [
+                "portal https://example.org/a",
+                "xdg-open https://example.org/a",
+            ]
+        );
+
+        let failed = open_with(
+            "https://example.org/a",
+            |_| Err(PortalError::Ended(2)),
+            |_| Err(PortalError::NoBrowser("none".to_owned())),
+        );
+        let error = failed.expect_err("neither opened the address");
+        assert!(matches!(error, PortalError::NoBrowser(_)));
+    }
+
+    /// A script as an opener writes the address it got and its environment below `$OUT`.
+    #[test]
+    fn xdg_open_gets_the_address_alone_in_the_hosts_environment() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir().expect("a scratch folder");
+        let opener = folder.path().join("opener");
+        let dump = folder.path().join("dump");
+        fs::write(
+            &opener,
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" > \"$OUT\"\n/usr/bin/env >> \"$OUT\"\n",
+        )
+        .expect("write the opener");
+        fs::set_permissions(&opener, fs::Permissions::from_mode(0o755))
+            .expect("make the opener runnable");
+        let environment = BTreeMap::from([
+            (OsString::from("OUT"), dump.as_os_str().to_os_string()),
+            (OsString::from("ONLY"), OsString::from("this")),
+        ]);
+        run_opener(
+            opener.as_os_str(),
+            "https://example.org/a?b=c",
+            &environment,
+        )
+        .expect("the opener ran");
+        let text = fs::read_to_string(&dump).expect("the environment dump");
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("https://example.org/a?b=c"));
+        let carried: Vec<&str> = lines.collect();
+        assert!(carried.contains(&"ONLY=this"), "{carried:?}");
+        if std::env::var_os("PATH").is_some() {
+            assert!(
+                !carried.iter().any(|line| line.starts_with("PATH=")),
+                "{carried:?}"
+            );
+        }
+
+        fs::write(&opener, "#!/bin/sh\nexit 3\n").expect("write a failing opener");
+        let failed = run_opener(opener.as_os_str(), "https://example.org/", &environment);
+        let error = failed.expect_err("an opener that exited with 3");
+        assert!(matches!(error, PortalError::NoBrowser(_)));
     }
 }

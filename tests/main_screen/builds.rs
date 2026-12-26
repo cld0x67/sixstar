@@ -9,6 +9,8 @@ use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use i_slint_core::items::AccessibleRole;
 #[cfg(target_os = "linux")]
+use sixstar::engine::request::Site;
+#[cfg(target_os = "linux")]
 use sixstar::ui::Progress;
 use sixstar::ui::{
     BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds, Event, Page, Platform, Screen,
@@ -29,6 +31,9 @@ use crate::opened::Opened;
 const PINK: [u8; 3] = [0xFD, 0x8A, 0xB4];
 #[cfg(target_os = "linux")]
 const ERROR: [u8; 3] = [0xFE, 0xC4, 0xD7];
+/// The colour of the quiet text of the request row at rest.
+#[cfg(target_os = "linux")]
+const QUIET: [u8; 3] = [0xE1, 0xDE, 0xE0];
 /// The titles of the two questions, which name the build and what is asked of it.
 const ASK_INSTALL: &str = "Install Fast unchecked?";
 const ASK_REMOVE: &str = "Remove Wide?";
@@ -339,6 +344,7 @@ fn an_install_asks_first_with_the_safe_answer_focused_and_only_install_installs(
             "Wide",
             "Update Wide",
             "Remove Wide",
+            "Request a build",
         ]
     );
     for (how, answer) in [
@@ -1784,6 +1790,7 @@ fn the_keyboard_reaches_the_gray_cards_controls_in_order() {
         "Fast",
         "Remove Fast",
         "Try Gimzzy Larp anyway",
+        "Request a build",
     ];
     let names: Vec<String> = opened
         .controls()
@@ -2101,4 +2108,154 @@ fn pictures_of_the_gray_cards_the_soon_entry_and_the_try_question() {
         picture.write(&pictures("builds").join(format!("gray-cards-many-{width}x{height}.ppm")));
         opened.assert_tidy_in_view(&what);
     }
+}
+
+/// The three windows of G12.
+#[cfg(target_os = "linux")]
+const REQUEST_SIZES: [(u16, u16); 3] = [(1000, 680), (760, 560), (2560, 1440)];
+
+/// The Builds page with the request row asking GitHub, or naming why no browser opened.
+#[cfg(target_os = "linux")]
+fn requesting(asking: bool, failed: Option<Site>) -> Screen {
+    let mut screen = page();
+    screen.request.asking = asking;
+    screen.request.failed = failed;
+    screen
+}
+
+/// No text cut or overlapping, and every text at a contrast of 4.5 or more.
+#[cfg(target_os = "linux")]
+fn assert_readable(opened: &Opened, picture: &Picture, what: &str) {
+    opened.assert_tidy_in_view(what);
+    let texts = opened.texts();
+    for (index, text) in texts.iter().enumerate() {
+        let contrast = lowest_contrast(opened, picture, &texts, index);
+        assert!(contrast >= 4.5, "{what}: {contrast:.2} for {text:?}");
+    }
+}
+
+/// G12: the request row at rest, under the pointer, with the keyboard, asking and failed, at the
+/// three sizes: its picture, no text cut or overlapping, every text readable, and its own mark
+/// under the pointer and while asking.
+#[cfg(target_os = "linux")]
+#[test]
+fn pictures_of_the_request_row_in_each_state_keep_it_readable() {
+    let row = "Request a build";
+    let opened = Opened::new(&requesting(false, None), REQUEST_SIZES[0]);
+    for (width, height) in REQUEST_SIZES {
+        let at = format!("{width}x{height}");
+        opened.display(&requesting(false, None));
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("builds").join(format!("request-rest-{at}.ppm")));
+        assert_readable(&opened, &picture, &format!("at rest at {at}"));
+        assert_eq!(opened.text(row).color, QUIET, "at rest at {at}");
+
+        opened.headless.point_at(opened.control(row).edges.centre());
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("builds").join(format!("request-hover-{at}.ppm")));
+        assert_readable(&opened, &picture, &format!("under the pointer at {at}"));
+        assert_eq!(opened.text(row).color, ERROR, "hover at {at}");
+
+        opened.display(&requesting(false, None));
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        opened.tab_to(row);
+        opened.settle();
+        assert_eq!(opened.focused().as_deref(), Some(row), "focus at {at}");
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("builds").join(format!("request-focus-{at}.ppm")));
+        assert_readable(&opened, &picture, &format!("with the keyboard at {at}"));
+
+        for (state, screen) in [
+            ("asking", requesting(true, None)),
+            ("failed", requesting(false, Some(Site::GitHub))),
+        ] {
+            opened.display(&screen);
+            opened.headless.point_at((1.0, 1.0));
+            opened.clear_focus();
+            opened.settle();
+            let picture = opened.headless.picture(width, height);
+            picture.write(&pictures("builds").join(format!("request-{state}-{at}.ppm")));
+            assert_readable(&opened, &picture, &format!("{state} at {at}"));
+        }
+
+        opened.display(&requesting(true, None));
+        assert!(opened.has_glyph("Requesting a build"), "asking at {at}");
+        let github = "Couldn't open the browser. Go to github.com/cld0x67/sixstar/issues.";
+        opened.display(&requesting(false, Some(Site::GitHub)));
+        assert_eq!(opened.text(github).color, ERROR, "GitHub at {at}");
+        let gtahub = "Couldn't open the browser. Go to git.gtahub.st/cloudy/sixstar/issues.";
+        opened.display(&requesting(false, Some(Site::Gtahub)));
+        assert_eq!(opened.text(gtahub).color, ERROR, "gtahub at {at}");
+    }
+}
+
+/// G10, G11, G13: the keyboard reaches the request row last of the page's controls, a click or
+/// key asks once, asking takes no second press, a failed line goes at the next press, and a game
+/// running does not stop the row.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_request_row_asks_once_from_the_pointer_and_the_keyboard() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    let names: Vec<String> = opened
+        .controls()
+        .into_iter()
+        .map(|node| node.name)
+        .collect();
+    assert_eq!(
+        names.last().map(String::as_str),
+        Some("Request a build"),
+        "{names:?}"
+    );
+    let row = opened.control("Request a build");
+    assert_eq!(row.role, AccessibleRole::Button);
+    assert!(row.enabled);
+    opened.headless.click(row.edges.centre());
+    assert_eq!(opened.events(), [Event::RequestBuild]);
+
+    opened.clear_focus();
+    opened.tab_to("Request a build");
+    assert_eq!(opened.focused().as_deref(), Some("Request a build"));
+    for key in [Key::Return, Key::Space] {
+        opened.headless.press(key);
+        assert_eq!(opened.events(), [Event::RequestBuild], "{key:?}");
+    }
+    opened.invoke("Request a build");
+    assert_eq!(opened.events(), [Event::RequestBuild]);
+
+    // While it asks, a press by pointer, key or screen reader does nothing.
+    opened.display(&requesting(true, None));
+    opened
+        .headless
+        .click(opened.control("Request a build").edges.centre());
+    opened.invoke("Request a build");
+    assert_eq!(opened.events(), []);
+
+    // A failed line stands until the next press.
+    opened.display(&requesting(false, Some(Site::GitHub)));
+    opened.text("Couldn't open the browser. Go to github.com/cld0x67/sixstar/issues.");
+    opened.display(&requesting(true, None));
+    assert!(
+        !opened
+            .words()
+            .iter()
+            .any(|word| word.starts_with("Couldn't open"))
+    );
+
+    // With a game running the row still works.
+    let mut playing = page();
+    playing.builds.unavailable = Some(WHILE_PLAYING.to_owned());
+    opened.display(&playing);
+    assert!(opened.control("Request a build").enabled);
+    opened
+        .headless
+        .click(opened.control("Request a build").edges.centre());
+    assert_eq!(opened.events(), [Event::RequestBuild]);
 }
