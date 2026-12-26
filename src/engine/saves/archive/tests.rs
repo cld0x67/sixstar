@@ -1,6 +1,8 @@
 use std::cell::Cell;
 use std::fs;
 use std::io::{self, Cursor, Write};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -391,6 +393,34 @@ fn a_saved_file_has_one_name_while_another_program_holds_what_was_written() {
     assert_eq!(next, None);
     assert_eq!(fs::read(&dest).unwrap(), b"the next report");
     assert!(scanner.take().is_some(), "nothing held the file");
+}
+
+/// A report in a folder that people share can be read by them, as any program's file there, and an
+/// export of saves by its person alone. Both go for the copy too that a drive without another way
+/// takes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_saved_file_has_the_rights_of_any_new_one_and_an_export_is_the_persons_alone() {
+    let rights = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for &lacking in LACKING {
+        let drive = Drive::new();
+        seed(&drive.shared(), b"one");
+        let folder = dest_parent(&drive);
+        let [others, report, export] =
+            ["others.txt", "report.zip", "export.zip"].map(|name| folder.join(name));
+        write(&others, b"any program's");
+        let mut state = drive.open();
+        let store = drive.saves(&mut state);
+        during(
+            move |step, _| offered(lacking, step),
+            || {
+                assert_eq!(save_file(&report, b"the report", None).unwrap(), None);
+                store.export(Source::Shared, &export, None).unwrap();
+            },
+        );
+        assert_eq!(rights(&report), rights(&others), "without {lacking:?}");
+        assert_eq!(rights(&export), 0o600, "without {lacking:?}");
+    }
 }
 
 /// A copy to the chosen name that fails, as on a full drive, takes away what it began there, and

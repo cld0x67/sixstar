@@ -114,6 +114,10 @@ impl Folder {
                 OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
                 Mode::from_bits_truncate(0o600),
             ),
+            Access::NewShared => (
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+                Mode::from_bits_truncate(0o666),
+            ),
             Access::Lock => (
                 OFlags::RDWR | OFlags::CREATE,
                 Mode::from_bits_truncate(0o600),

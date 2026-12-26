@@ -1348,7 +1348,8 @@ pub(crate) fn save_file(
 }
 
 fn write_file(destination: &Path, bytes: &[u8], agreed: Option<&FileSeen>) -> SetResult<()> {
-    let place = Place::open(destination)?;
+    let mut place = Place::open(destination)?;
+    place.disk.share_new_files();
     // Before the work too, so that a question costs none.
     place.holds_agreed(agreed)?;
     let temporary = place.temporary()?;
