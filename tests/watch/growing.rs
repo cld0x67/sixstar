@@ -103,6 +103,197 @@ fn a_first_start_counts_down_without_a_total_and_a_batch_ends_at_zero() {
     );
 }
 
+/// The counts of `sixstar-run-000008.log` around Vodka Continued's rises: 48,538, then 55,615
+/// at the first rise when the title queued its batch, 55,423, 54,383, 54,222 and 54,664 at a
+/// small batch, 77,034 and 76,997 at its next, then 22,561, 478 and 0. With no total named,
+/// the first rise names one, the new count; each later rise adds itself to it, so the count
+/// made stays.
+#[test]
+fn a_rising_count_with_no_total_names_a_total_and_the_count_made_stays() {
+    const LOG: [&str; 11] = [
+        "2026-12-26T10:00:35.003339Z  INFO larp_gpu::host: 52.6 fps, 19.0 ms/frame (1.7 ms \
+         preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 3 \
+         draws/frame; dropped per frame: 0 without a host pipeline (48538 being made), 0 indirect \
+         executions; card_copies=0.0/frame card_barriers=0.0/frame",
+        "2026-12-26T10:00:40.338185Z  INFO larp_gpu::host: 5.8 fps, 173.1 ms/frame (0.2 ms \
+         preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 3 \
+         draws/frame; dropped per frame: 0 without a host pipeline (55615 being made), 0 indirect \
+         executions; card_copies=0.0/frame card_barriers=0.0/frame",
+        "2026-12-26T10:00:45.356190Z  INFO larp_gpu::host: 62.0 fps, 16.1 ms/frame (0.1 ms \
+         preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 13 \
+         draws/frame; dropped per frame: 0 without a host pipeline (55423 being made), 0 indirect \
+         executions; card_copies=0.0/frame card_barriers=0.0/frame",
+        "2026-12-26T10:02:46.115847Z  INFO larp_gpu::host: 60.9 fps, 16.4 ms/frame (0.1 ms \
+         preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 13 \
+         draws/frame; dropped per frame: 0 without a host pipeline (54383 being made), 0 indirect \
+         executions; card_copies=0.0/frame card_barriers=0.0/frame",
+        "2026-12-26T10:03:06.199394Z  INFO larp_gpu::host: 63.9 fps, 15.6 ms/frame (0.1 ms \
+         preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 6 \
+         draws/frame; dropped per frame: 0 without a host pipeline (54222 being made), 0 indirect \
+         executions; card_copies=0.0/frame card_barriers=0.0/frame",
+        "2026-12-26T10:03:11.220005Z  INFO larp_gpu::host: 57.7 fps, 17.3 ms/frame (2.8 ms \
+         preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 12 \
+         draws/frame; dropped per frame: 0 without a host pipeline (54664 being made), 0 indirect \
+         executions; card_copies=0.0/frame card_barriers=0.0/frame",
+        "2026-12-26T10:03:16.234591Z  INFO larp_gpu::host: 60.5 fps, 16.5 ms/frame (0.2 ms \
+         preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 12 \
+         draws/frame; dropped per frame: 0 without a host pipeline (77034 being made), 0 indirect \
+         executions; card_copies=0.0/frame card_barriers=0.0/frame",
+        "2026-12-26T10:03:26.293567Z  INFO larp_gpu::host: 59.7 fps, 16.7 ms/frame (0.3 ms \
+         preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 12 \
+         draws/frame; dropped per frame: 0 without a host pipeline (76997 being made), 0 indirect \
+         executions; card_copies=0.0/frame card_barriers=0.0/frame",
+        "2026-12-26T10:04:21.669572Z  INFO larp_gpu::host: 60.0 fps, 16.7 ms/frame (0.1 ms \
+         preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 12 \
+         draws/frame; dropped per frame: 0 without a host pipeline (22561 being made), 0 indirect \
+         executions; card_copies=0.0/frame card_barriers=0.0/frame",
+        "2026-12-26T10:07:27.739228Z  INFO larp_gpu::host: 60.0 fps, 16.7 ms/frame (0.1 ms \
+         preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 11 \
+         draws/frame; dropped per frame: 0 without a host pipeline (478 being made), 0 indirect \
+         executions; card_copies=0.0/frame card_barriers=0.0/frame",
+        "2026-12-26T10:07:32.773793Z  INFO larp_gpu::host: 60.0 fps, 16.7 ms/frame (0.1 ms \
+         preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 11 \
+         draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect \
+         executions; card_copies=0.0/frame card_barriers=0.0/frame",
+    ];
+    let (_folder, log) = log();
+    let now = Instant::now();
+    let mut watch = Watch::new(log.clone(), now);
+    let mut lines: Vec<String> = LOG.iter().map(|line| (*line).to_owned()).collect();
+    // After zero the wait ends: the next batch starts at its own count, with no total.
+    lines.push(being_made(15).raw);
+    let wanted = [
+        Some(Shaders {
+            left: 48_538,
+            all: None,
+        }),
+        Some(Shaders {
+            left: 55_615,
+            all: Some(55_615),
+        }),
+        Some(Shaders {
+            left: 55_423,
+            all: Some(55_615),
+        }),
+        Some(Shaders {
+            left: 54_383,
+            all: Some(55_615),
+        }),
+        Some(Shaders {
+            left: 54_222,
+            all: Some(55_615),
+        }),
+        Some(Shaders {
+            left: 54_664,
+            all: Some(56_057),
+        }),
+        Some(Shaders {
+            left: 77_034,
+            all: Some(78_427),
+        }),
+        Some(Shaders {
+            left: 76_997,
+            all: Some(78_427),
+        }),
+        Some(Shaders {
+            left: 22_561,
+            all: Some(78_427),
+        }),
+        Some(Shaders {
+            left: 478,
+            all: Some(78_427),
+        }),
+        None,
+        Some(Shaders {
+            left: 15,
+            all: None,
+        }),
+    ];
+    let mut made: Option<u64> = None;
+    for (line, wanted) in lines.iter().zip(wanted) {
+        append(&log, line);
+        let shaders = watch.poll(now, Duration::ZERO).shaders;
+        assert_eq!(shaders, wanted, "{line}");
+        let done = match shaders {
+            Some(Shaders { left, all: Some(all) }) => Some(all - left),
+            _ => None,
+        };
+        if let (Some(before), Some(done)) = (made, done) {
+            assert!(done >= before, "{before} made became {done}: {line}");
+        }
+        made = done;
+    }
+}
+
+/// The queued count and the first counts of `sixstar-run-000009.log`: 83,543 listed, then 88,460
+/// being made when the title queued its batch, and 19,052 and 18,364 after. A named total grows
+/// with the batch the title queues, so the count made never falls.
+#[test]
+fn a_named_total_grows_with_the_batch_the_title_queues() {
+    const LOG: [&str; 4] = [
+        "2026-12-26T10:16:53.600199Z  INFO larp_gpu::pipeline::make: pipelines: those of the \
+         title's creations in earlier runs are queued listed=83543 drawn_only=false \
+         related_preloads=0 selected=83543 stored_shaders=19056 queued=83543 quad_mask_variants=7052 \
+         drawn_preloads=2101 their_target_sets=3 without_a_stored_shader=0 ms=1567",
+        "2026-12-26T10:16:58.501697Z  INFO larp_gpu::host: 48.6 fps, 20.6 ms/frame (0.2 ms \
+         preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 3 \
+         draws/frame; dropped per frame: 0 without a host pipeline (88460 being made), 0 indirect \
+         executions; card_copies=0.0/frame card_barriers=0.0/frame",
+        "2026-12-26T10:17:07.478829Z  INFO larp_gpu::host: 8.3 fps, 120.6 ms/frame (0.1 ms \
+         preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 3 \
+         draws/frame; dropped per frame: 0 without a host pipeline (19052 being made), 0 indirect \
+         executions; card_copies=0.0/frame card_barriers=0.0/frame",
+        "2026-12-26T10:17:12.493782Z  INFO larp_gpu::host: 61.0 fps, 16.4 ms/frame (0.1 ms \
+         preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 13 \
+         draws/frame; dropped per frame: 0 without a host pipeline (18364 being made), 0 indirect \
+         executions; card_copies=0.0/frame card_barriers=0.0/frame",
+    ];
+    let (_folder, log) = log();
+    let now = Instant::now();
+    let mut watch = Watch::new(log.clone(), now);
+    let mut lines: Vec<String> = LOG.iter().map(|line| (*line).to_owned()).collect();
+    // A batch queued after some are made grows the total by what it adds: 16,364 made stays.
+    lines.push(being_made(20_000).raw);
+    lines.push(being_made(19_000).raw);
+    let wanted = [
+        Shaders {
+            left: 83_543,
+            all: Some(83_543),
+        },
+        Shaders {
+            left: 88_460,
+            all: Some(88_460),
+        },
+        Shaders {
+            left: 19_052,
+            all: Some(88_460),
+        },
+        Shaders {
+            left: 18_364,
+            all: Some(88_460),
+        },
+        Shaders {
+            left: 20_000,
+            all: Some(90_096),
+        },
+        Shaders {
+            left: 19_000,
+            all: Some(90_096),
+        },
+    ];
+    let mut made: Option<u64> = None;
+    for (line, wanted) in lines.iter().zip(wanted) {
+        append(&log, line);
+        let shaders = watch.poll(now, Duration::ZERO).shaders.expect("a wait");
+        assert_eq!(shaders, wanted, "{line}");
+        let done = shaders.all.expect("a total").saturating_sub(shaders.left);
+        if let Some(before) = made {
+            assert!(done >= before, "{line}: {before} made became {done}");
+        }
+        made = Some(done);
+    }
+}
+
 #[test]
 fn after_the_hold_only_a_batch_larp_shows_is_a_wait() {
     let (_folder, log) = log();

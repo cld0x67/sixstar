@@ -22,6 +22,11 @@ const PRESENTS: &str = "times between presents over ";
 /// `card memory, the system's count: the card's own in use <MB> MB of a budget of <MB> MB, ...`,
 /// just after it.
 const MEMORY: &str = "card memory, the system's count: the card's own in use ";
+/// Another build's summary in place of the host's count, `larp_gpu::cardmem: card memory
+/// summary ... card_mb=<MB> ...`: `card_mb` is the card's own memory in use, the figure the
+/// host's line names.
+const SUMMARY: &str = "larp_gpu::cardmem: card memory summary ";
+const CARD_USED: &str = " card_mb=";
 /// The share of frames below each time of a line of times between presents, in hundredths.
 const MEDIAN: u64 = 50;
 const P95: u64 = 95;
@@ -61,6 +66,11 @@ pub struct Measure {
 impl Measure {
     pub fn line(&mut self, line: &str) {
         let Some((head, message)) = line.split_once(HOST) else {
+            if self.in_the_world()
+                && let Some(used) = summary_memory(line)
+            {
+                self.note_memory(used);
+            }
             return;
         };
         if let Some((fps, draws)) = frame_rate(message) {
@@ -82,9 +92,14 @@ impl Measure {
             if let Some(window) = presents(message) {
                 self.windows.push(window);
             } else if let Some(used) = memory(message) {
-                self.video_memory = Some(self.video_memory.map_or(used, |most| most.max(used)));
+                self.note_memory(used);
             }
         }
+    }
+
+    /// Keeps the most of the card's own memory seen in use.
+    fn note_memory(&mut self, used: u64) {
+        self.video_memory = Some(self.video_memory.map_or(used, |most| most.max(used)));
     }
 
     /// Whether larp wrote the line that begins the world.
@@ -217,6 +232,15 @@ fn memory(message: &str) -> Option<u64> {
         .strip_prefix(MEMORY)?
         .split_once(" MB")?;
     used.parse().ok()
+}
+
+/// The card's own memory in use, from a build that writes the summary in place of the host's
+/// count.
+fn summary_memory(line: &str) -> Option<u64> {
+    let (_, rest) = line.split_once(SUMMARY)?;
+    let (_, rest) = rest.split_once(CARD_USED)?;
+    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    rest[..end].parse().ok()
 }
 
 /// A number larp wrote with `{:.1}`: neither negative nor endless.
