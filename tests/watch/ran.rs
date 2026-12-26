@@ -132,3 +132,28 @@ fn a_card_memory_summary_sets_the_video_memory_from_the_card_s_own_field() {
     let summary = ran(&pieces).expect("a summary");
     assert_eq!(summary.video_memory, Some(12_460));
 }
+
+/// A last card memory summary line cut off inside its `card_mb` digits names no figure: the
+/// most of the whole lines before it stands, or none. A whole last line without its line end
+/// still counts, because the space after the number in it shows the digits ended.
+#[test]
+fn a_card_memory_summary_cut_inside_card_mb_gives_no_figure() {
+    let world = format!("{}{}", rate(0, "61.0", 610), rate(5, "60.0", 620));
+    let (before, _) = REAL_SUMMARY.split_once("card_mb=").expect("card_mb");
+    let cut = |tail: &str| format!("{before}card_mb={tail}");
+    let one_thousand = card_summary(1_000);
+    let cases = [
+        // Cut off inside the digits, with no whole line before: no figure at all.
+        (vec![world.clone(), cut("1246")], None),
+        // Cut off inside the digits, with a whole line before: its figure stands.
+        (vec![world.clone(), one_thousand.clone(), cut("1246")], Some(1_000)),
+        // Cut off right after the digits: nothing in the line shows the number ended.
+        (vec![world.clone(), one_thousand.clone(), cut("12460")], Some(1_000)),
+        // A whole last line without its line end: the space after the number shows it ended.
+        (vec![world, card_summary(9_083).trim_end().to_owned()], Some(9_083)),
+    ];
+    for (pieces, wanted) in cases {
+        let summary = ran(&pieces).expect("a summary");
+        assert_eq!(summary.video_memory, wanted, "{pieces:?}");
+    }
+}

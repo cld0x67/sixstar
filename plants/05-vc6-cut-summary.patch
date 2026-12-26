@@ -1,0 +1,16 @@
+# red: ran::a_card_memory_summary_cut_inside_card_mb_gives_no_figure
+--- a/src/engine/watch/frames.rs
++++ b/src/engine/watch/frames.rs
+@@ -237,8 +237,10 @@
+ /// The card's own memory in use, from a build that writes the summary in place of the host's
+-/// count. The digits must end before the line does: a line cut off inside them names no figure.
++/// count.
+ fn summary_memory(line: &str) -> Option<u64> {
+     let (_, rest) = line.split_once(SUMMARY)?;
+     let (_, rest) = rest.split_once(CARD_USED)?;
+-    let end = rest.find(|c: char| !c.is_ascii_digit())?;
++    let end = rest
++        .find(|c: char| !c.is_ascii_digit())
++        .unwrap_or(rest.len());
+     rest[..end].parse().ok()
+ }
