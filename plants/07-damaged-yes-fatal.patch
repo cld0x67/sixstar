@@ -1,0 +1,16 @@
+# red: the_tried_yes_is_kept_for_one_source_and_a_damaged_entry_gives_none
+--- a/src/engine/state/settings.rs
++++ b/src/engine/state/settings.rs
+@@ -116,11 +116,7 @@
+     pub warned_sources: BTreeMap<String, crate::engine::builds::Source>,
+     /// The source the person agreed to try for each build id, after the question about a build
+     /// that is not for this computer.
+-    #[serde(
+-        default,
+-        skip_serializing_if = "BTreeMap::is_empty",
+-        deserialize_with = "confirmed_sources"
+-    )]
++    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+     pub tried_sources: BTreeMap<String, crate::engine::builds::Source>,
+     /// The unchecked larp source the person confirmed after the warning: the source fields of the
+     /// build their repository link gives. Change it through [`Settings::choose_larp_source`] and

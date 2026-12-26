@@ -1,0 +1,14 @@
+# red: tests::reporting::the_report_names_soon_entries_added_removed_and_changed
+--- a/src/bin/sixstar-list/report.rs
++++ b/src/bin/sixstar-list/report.rs
+@@ -191,9 +191,7 @@
+ 
+ const SOON_FIELDS: &[Field<Soon>] = &[
+     ("name", |soon| quote(&soon.name)),
+-    ("line", |soon| {
+-        soon.line.as_deref().map_or_else(String::new, quote)
+-    }),
++    ("line", |_| String::new()),
+ ];
+ 
+ const MOD_FIELDS: &[Field<Mod>] = &[

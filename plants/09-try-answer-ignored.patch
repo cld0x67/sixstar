@@ -1,0 +1,12 @@
+# red: ui::launcher::builds::tests::a_narrowed_chosen_build_turns_gray_and_a_try_yes_lets_it_play
+--- a/src/ui/launcher/builds.rs
++++ b/src/ui/launcher/builds.rs
+@@ -751,7 +751,7 @@
+     /// Installs the build the person answered the try question about with yes: the yes is kept
+     /// for this source, with the install warning's yes, before anything can fail.
+     pub(super) fn try_build(&mut self, build: &BuildRef, consent: &str) {
+-        self.install_answered(build, consent, true, true);
++        self.install_answered(build, consent, true, false);
+     }
+ 
+     fn install_answered(&mut self, build: &BuildRef, consent: &str, warned: bool, tried: bool) {
