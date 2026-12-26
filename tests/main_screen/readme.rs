@@ -13,18 +13,16 @@ use sixstar::engine::state::Settings;
 use sixstar::engine::watch::utc_time;
 use sixstar::ui::{
     BackupRow, BuildCard, BuildOffer, BuildRef, BuildSource, Builds, Getting, GraphicsSettings,
-    LastGame, ModCard, Mods, Origin, Page, Picture, PlayTime, Progress, Readiness, Reason,
-    Recommended, SaveState, SavesPage, Screen, Section, SetCard, Slot, Stage, Step, UntestedCard,
+    ModCard, Mods, Origin, Page, Picture, PlayTime, Progress, Readiness, Reason,
+    Recommended, SaveState, SavesPage, Screen, Section, SetCard, Slot, Stage, Step,
 };
 
 use crate::common::screens::{self, SIZES};
 use crate::opened::Opened;
 
-/// The sample card the preset is picked for: 16 GB of video memory, from no maker the list names.
-/// The list keeps the one tested card of its own, so on Linux the window marks this sample card
-/// untested.
-const CARD: &str = "sample card";
-const CARD_MEMORY_GB: u32 = 16;
+/// The card the preset is picked for: the one SixStar was tested with.
+const CARD: &str = "AMD Radeon RX 7900 XTX";
+const CARD_MEMORY_GB: u32 = 24;
 /// The dots of the interface at the pictures' scale of 2: 2000 by 1360 for a 1000 by 680 window.
 const SCALE: f32 = 2.0;
 
@@ -179,7 +177,7 @@ fn fresh(list: &List) -> Screen {
     screen.folder = folder;
     screen.exe = exe;
     screen.check_answered = true;
-    screen.untested_card = Some(UntestedCard);
+    screen.untested_card = None;
     screen.picture = picture_of(list);
     screen.builds = official_only(list);
     screen
@@ -346,14 +344,10 @@ fn after_playing(list: &List) -> Screen {
     screen.mods = mods_page();
     screen.saves = saves_page(list, now);
     screen.play_time = Some(PlayTime {
-        total: 14 * 3600,
+        total: 14 * 3600 + 22 * 60,
         last: now.checked_sub(Duration::from_hours(48)).expect("a time after 1970"),
     });
-    screen.last_game = Some(LastGame {
-        average: 60,
-        lowest: 52,
-        video_memory: Some("9.4\u{a0}GB".to_owned()),
-    });
+    screen.last_game = None;
     screen
 }
 
