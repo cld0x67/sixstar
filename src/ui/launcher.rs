@@ -4705,9 +4705,10 @@ impl Worker {
         match error {
             PortalError::Bus(_) => words::no_portal(None),
             PortalError::NotAFile(_) => words::CHOOSER_NO_LOCAL_FILE.to_owned(),
-            PortalError::Ended(_) | PortalError::Gone | PortalError::NotOpened(_) => {
-                words::CHOOSER_FAILED.to_owned()
-            }
+            PortalError::Ended(_)
+            | PortalError::Gone
+            | PortalError::NotOpened(_)
+            | PortalError::NoBrowser(_) => words::CHOOSER_FAILED.to_owned(),
         }
     }
 

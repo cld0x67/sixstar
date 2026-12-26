@@ -58,7 +58,7 @@ fn query(address: &str) -> Vec<(String, String)> {
 
 /// GitHub's answer and the browser: what GitHub says, how many times it was asked, and the
 /// addresses the browser was handed.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Stand {
     answer: Arc<Mutex<Option<u16>>>,
     opens: Arc<Mutex<Result<(), String>>>,
@@ -72,7 +72,8 @@ impl Stand {
         Self {
             answer: Arc::new(Mutex::new(answer)),
             opens: Arc::new(Mutex::new(Ok(()))),
-            ..Self::default()
+            asked: Arc::default(),
+            addresses: Arc::default(),
         }
     }
 
