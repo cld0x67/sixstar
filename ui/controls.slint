@@ -177,6 +177,11 @@ export global FocusSpot {
     }
 }
 
+/// Something a slot takes is held over the window: the slots light as they do under the pointer.
+export global DropTarget {
+    in-out property <bool> over;
+}
+
 /// Where the pointer is on a control, in window coordinates, for the glyphs that lie on it: they
 /// leave the press to the control.
 export struct ControlPointer {
@@ -618,7 +623,7 @@ export component PathField inherits Control {
     in property <length> state-room: 0px;
     out property <length> inset: self.glyph == "" ? 8 * Size.px : 36 * Size.px;
     out property <length> room: self.width - self.inset - 28 * Size.px - self.state-room;
-    private property <bool> lit: self.has-hover || self.has-ring;
+    private property <bool> lit: self.has-hover || self.has-ring || DropTarget.over;
     /// It holds no path, and no box to type one in either.
     private property <bool> bare: self.empty && !self.typing;
 

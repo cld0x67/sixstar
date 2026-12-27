@@ -13,13 +13,13 @@ use slint::{
 
 use crate::engine::watch;
 use crate::markup::{
-    AccessView, AppWindow, Asking, BoxLeaving, Cut, Elevation, MainView, MatchView, Panel,
-    PathView, Question, ReplaceView, SettingsView, Size, SlotState, SlotView, StepState, StepView,
-    SwitchView,
+    AccessView, AppWindow, Asking, BoxLeaving, Cut, DropTarget, Elevation, MainView, MatchView,
+    Panel, PathView, Question, ReplaceView, SettingsView, Size, SlotState, SlotView, StepState,
+    StepView, SwitchView,
 };
 use crate::ui::screen::{
-    Access, CrashNews, Elevate, Event, Getting, INTERFACE_SIZES, Origin, Phase, Picture, Platform,
-    Progress, Readiness, Reason, Running, Screen, Slot, Stage, Step, Which,
+    Access, CrashNews, Elevate, Event, Getting, INTERFACE_SIZES, Origin, Page, Phase, Picture,
+    Platform, Progress, Readiness, Reason, Running, Screen, Slot, Stage, Step, Which,
 };
 use crate::ui::{pages, words};
 
@@ -59,6 +59,9 @@ impl AppWindow {
     /// ```
     pub fn display(&self, screen: &Screen) {
         let view = self.global::<MainView<'_>>();
+        if screen.page != Page::Main {
+            self.global::<DropTarget<'_>>().set_over(false);
+        }
         self.set_checked_answered(screen.check_answered);
 
         let sandboxed = screen.platform == Platform::Linux;
@@ -447,7 +450,11 @@ impl AppWindow {
                 size.get_sized_display_width(),
                 size.get_sized_display_height(),
             );
-            w > 0.0 && ((at.size.width - w).abs() > 0.5 || (at.size.height - h).abs() > 0.5)
+            // Windows opens a new window where its own cascade puts it, which can end behind
+            // the taskbar: the first display known holds the window to it as another does.
+            (cfg!(windows) && (w <= 0.0 || h <= 0.0))
+                || (w > 0.0
+                    && ((at.size.width - w).abs() > 0.5 || (at.size.height - h).abs() > 0.5))
         });
         let window = self.window();
         let scale = window.scale_factor();
@@ -583,11 +590,10 @@ impl AppWindow {
         let told = window
             .with_winit_window(|shown| {
                 shown.current_monitor().map(|monitor| {
-                    let size = monitor.size();
-                    let at = monitor.position();
+                    let (x, y, width, height) = monitor_area(&monitor);
                     Display {
-                        at: LogicalPosition::new(at.x as f32 / scale, at.y as f32 / scale),
-                        size: PhysicalSize::new(size.width, size.height).to_logical(scale),
+                        at: LogicalPosition::new(x as f32 / scale, y as f32 / scale),
+                        size: PhysicalSize::new(width, height).to_logical(scale),
                     }
                 })
             })
@@ -611,6 +617,21 @@ impl AppWindow {
 struct Display {
     at: LogicalPosition,
     size: LogicalSize,
+}
+
+/// The corner and size of the monitor `monitor` the window may fill, in physical pixels: on
+/// Windows the work area, the screen without the taskbar; the whole monitor on every other
+/// system.
+fn monitor_area(monitor: &slint::winit_030::winit::monitor::MonitorHandle) -> (i32, i32, u32, u32) {
+    let (at, size) = (monitor.position(), monitor.size());
+    #[cfg(windows)]
+    {
+        use slint::winit_030::winit::platform::windows::MonitorHandleExtWindows as _;
+        if let Some((x, y, width, height)) = crate::windows::work_area(monitor.hmonitor()) {
+            return (x, y, width, height);
+        }
+    }
+    (at.x, at.y, size.width, size.height)
 }
 
 /// What SixStar knows of the window's content size: the person's own size at interface size 1,
@@ -1490,5 +1511,121 @@ mod tests {
             size(760.0, 560.0),
         );
         assert_eq!(sized, size(800.0, 600.0));
+    }
+
+    /// The work area a Windows run measured, in physical pixels, in the window's own pixels.
+    fn work_area(scale: f32, width: u32, height: u32) -> Display {
+        Display {
+            at: at(0.0, 0.0),
+            size: size(width as f32 / scale, height as f32 / scale),
+        }
+    }
+
+    /// A frame a Windows run measured, in physical pixels, in the window's own pixels.
+    fn measured_frame(scale: f32, width: f32, height: f32) -> LogicalSize {
+        size(width / scale, height / scale)
+    }
+
+    fn physical(one: LogicalSize, scale: f32) -> (i32, i32) {
+        (
+            (one.width * scale).round() as i32,
+            (one.height * scale).round() as i32,
+        )
+    }
+
+    fn physical_at(one: LogicalPosition, scale: f32) -> (i32, i32) {
+        (
+            (one.x * scale).round() as i32,
+            (one.y * scale).round() as i32,
+        )
+    }
+
+    fn outer_of(sized: LogicalSize, frame: LogicalSize) -> LogicalSize {
+        size(sized.width + frame.width, sized.height + frame.height)
+    }
+
+    /// The rows a Windows run on a 1920 by 1080 screen measured at 100, 125, 150 and 175 %,
+    /// with the taskbar shown and hidden: the display is the monitor's work area, the frame
+    /// counts in the size chosen and in the place kept, a size that does not fit gets smaller
+    /// against the work area, and a place the system's cascade put too low or too far right
+    /// moves in.
+    #[test]
+    fn the_work_area_holds_the_window_at_every_windows_scale() {
+        let smallest = size(760.0, 560.0);
+        let base = size(1000.0, 680.0);
+        // 100 %: the taskbar takes 48 px, all six interface sizes fit, and the cascade's 52, 52
+        // stands whole.
+        let screen = work_area(1.0, 1920, 1032);
+        let frame = measured_frame(1.0, 16.0, 39.0);
+        assert_eq!(sizes_that_fit(smallest, Some(screen), frame), 6);
+        let sized = bounded(base, Some(screen), frame, smallest);
+        assert_eq!(sized, base);
+        assert_eq!(physical(outer_of(sized, frame), 1.0), (1016, 719));
+        let placed = kept_at(at(52.0, 52.0), sized, frame, screen);
+        assert_eq!(physical_at(placed, 1.0), (52, 52));
+        // The same window too far right moves back in.
+        let placed = kept_at(at(1200.0, 52.0), sized, frame, screen);
+        assert_eq!(physical_at(placed, 1.0), (904, 52));
+
+        // 125 %: 1920 by 1020 holds the 1268 by 897 window, and the cascade's 128, 128 leaves
+        // 5 px below the taskbar, so it moves up to 123.
+        let screen = work_area(1.25, 1920, 1020);
+        let frame = measured_frame(1.25, 18.0, 47.0);
+        assert_eq!(sizes_that_fit(smallest, Some(screen), frame), 5);
+        let sized = bounded(base, Some(screen), frame, smallest);
+        assert_eq!(sized, base);
+        assert_eq!(physical(outer_of(sized, frame), 1.25), (1268, 897));
+        let placed = kept_at(at(128.0 / 1.25, 128.0 / 1.25), sized, frame, screen);
+        assert_eq!(physical_at(placed, 1.25), (128, 123));
+
+        // 150 %, taskbar shown: 1920 by 1008 holds 75, 90, 100 and 110 %, not 125 %. The 100 %
+        // window is 1522 by 1008, not 1522 by 1076, and the cascade's 152, 152 moves to the top.
+        let screen = work_area(1.5, 1920, 1008);
+        let frame = measured_frame(1.5, 22.0, 56.0);
+        assert_eq!(sizes_that_fit(smallest, Some(screen), frame), 4);
+        let sized = bounded(base, Some(screen), frame, smallest);
+        assert_eq!(physical(outer_of(sized, frame), 1.5), (1522, 1008));
+        let placed = kept_at(at(152.0 / 1.5, 152.0 / 1.5), sized, frame, screen);
+        assert_eq!(physical_at(placed, 1.5), (152, 0));
+        // Kept at 75 %: 750 by 510 content stays 1147 by 821, and the cascade's 190, 190 moves
+        // to 187 so its bottom stands on the taskbar's line (1008), not 41 px behind it.
+        let sized = bounded(size(750.0, 510.0), Some(screen), frame, size(570.0, 420.0));
+        assert_eq!(physical(outer_of(sized, frame), 1.5), (1147, 821));
+        let placed = kept_at(at(190.0 / 1.5, 190.0 / 1.5), sized, frame, screen);
+        assert_eq!(physical_at(placed, 1.5), (190, 187));
+        // Kept at 125 % (index 4) is drawn at 110 %, the largest offered: 1100 by 748 content is
+        // held to 1100 by 634.667, an outer 1672 by 1008.
+        let sized = bounded(size(1100.0, 748.0), Some(screen), frame, size(836.0, 616.0));
+        assert_eq!(physical(outer_of(sized, frame), 1.5), (1672, 1008));
+
+        // 175 %, taskbar shown: 1920 by 996 offers 75 and 90 % only (the 100 % smallest window is
+        // 1044 px high with its frame), so a kept 100 % is drawn at 90 %: 900 by 612 content,
+        // held to 900 by 532.571, an outer 1599 by 996.
+        let screen = work_area(1.75, 1920, 996);
+        let frame = measured_frame(1.75, 24.0, 64.0);
+        assert_eq!(sizes_that_fit(smallest, Some(screen), frame), 2);
+        let sized = bounded(size(900.0, 612.0), Some(screen), frame, size(684.0, 504.0));
+        assert_eq!(physical(outer_of(sized, frame), 1.75), (1599, 996));
+        let placed = kept_at(at(88.0 / 1.75, 88.0 / 1.75), sized, frame, screen);
+        assert_eq!(physical_at(placed, 1.75), (88, 0));
+
+        // 175 %, taskbar hidden: 1920 by 1080 offers 75, 90 and 100 %; the 100 % content is held
+        // to 580.571 high, an outer 1774 by 1080, whole with the cascade's 88, 88 moved up.
+        let screen = work_area(1.75, 1920, 1080);
+        assert_eq!(sizes_that_fit(smallest, Some(screen), frame), 3);
+        let sized = bounded(base, Some(screen), frame, smallest);
+        assert_eq!(physical(outer_of(sized, frame), 1.75), (1774, 1080));
+        let placed = kept_at(at(88.0 / 1.75, 88.0 / 1.75), sized, frame, screen);
+        assert_eq!(physical_at(placed, 1.75), (88, 0));
+
+        // 150 %, taskbar hidden: 1920 by 1080 holds the 1522 by 1076 window; the cascade's 228,
+        // 228 moves to y = 4, not 148 px below the screen.
+        let screen = work_area(1.5, 1920, 1080);
+        let frame = measured_frame(1.5, 22.0, 56.0);
+        assert_eq!(sizes_that_fit(smallest, Some(screen), frame), 4);
+        let sized = bounded(base, Some(screen), frame, smallest);
+        assert_eq!(physical(outer_of(sized, frame), 1.5), (1522, 1076));
+        let placed = kept_at(at(228.0 / 1.5, 228.0 / 1.5), sized, frame, screen);
+        assert_eq!(physical_at(placed, 1.5), (228, 4));
     }
 }

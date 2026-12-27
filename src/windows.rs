@@ -39,6 +39,7 @@ use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_REMOTE, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
     DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIFactory6,
 };
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
 use windows::Win32::Security::{
     EqualSid, GetFileSecurityW, GetLengthSid, GetSecurityDescriptorOwner, GetTokenInformation,
     IsValidSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_INFORMATION_CLASS,
@@ -1233,6 +1234,31 @@ pub(crate) fn open_address(address: &str) -> io::Result<()> {
         Ok(()) => Ok(()),
         Err(error) => Err(error.into()),
     }
+}
+
+/// The free part of the monitor `hmonitor` names, in physical pixels: the monitor's rectangle
+/// without the taskbar or any other app bar, as Windows' `GetMonitorInfoW` gives its work area,
+/// the left, top, width and height.
+pub(crate) fn work_area(hmonitor: isize) -> Option<(i32, i32, u32, u32)> {
+    let mut info = MONITORINFO {
+        cbSize: size_u32::<MONITORINFO>(),
+        ..MONITORINFO::default()
+    };
+    // SAFETY: `hmonitor` is the monitor handle the caller was given; `info` is a local with its
+    // own size in `cbSize`, and Windows writes the monitor's rectangles into it.
+    let got = unsafe {
+        GetMonitorInfoW(
+            HMONITOR(ptr::without_provenance_mut(hmonitor as usize)),
+            &raw mut info,
+        )
+    };
+    if !got.as_bool() {
+        return None;
+    }
+    let work = info.rcWork;
+    let width = u32::try_from(work.right.checked_sub(work.left)?).ok()?;
+    let height = u32::try_from(work.bottom.checked_sub(work.top)?).ok()?;
+    Some((work.left, work.top, width, height))
 }
 
 /// The computer's memory, as `GlobalMemoryStatusEx` gives it.

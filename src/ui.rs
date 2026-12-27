@@ -20,20 +20,27 @@ mod words;
 
 use std::cell::{Cell, RefCell};
 use std::env;
-use std::io;
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use slint::winit_030::winit::event::WindowEvent;
 #[cfg(target_os = "macos")]
-use slint::winit_030::winit::keyboard::ModifiersState;
+use slint::winit_030::winit::event::ElementState;
+use slint::winit_030::winit::event::WindowEvent;
 #[cfg(any(target_os = "macos", test))]
-use slint::winit_030::winit::keyboard::{Key, KeyCode, PhysicalKey};
+use slint::winit_030::winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, PlatformError, Timer};
 
 pub use crate::markup::AppWindow;
+use crate::markup::{
+    Asking, DropTarget, MainView, PageView, Panel, Question, SavesView, SettingsView,
+};
+#[cfg(any(target_os = "macos", test))]
+use crate::markup::{Opening, Tips};
 #[cfg(not(target_os = "linux"))]
 pub use chooser::{Chooser, Portal, PortalError};
 #[cfg(windows)]
@@ -193,62 +200,260 @@ fn connect(window: &AppWindow, behind: &Behind) {
             }
         }
     };
-    let behind = behind.clone();
-    let focused = move |shown: &slint::Window| {
-        // The display the window is on now, the preset's fallback where the check reports none.
-        let display = shown
-            .with_winit_window(|window| window.current_monitor().map(|monitor| monitor.size()))
-            .flatten();
-        behind.tell(|launcher| {
-            if let Some(size) = display {
-                launcher.shown_on(size.width, size.height);
-            }
-            launcher.came_to_front();
-        });
+    let focused = {
+        let behind = behind.clone();
+        move |shown: &slint::Window| {
+            // The display the window is on now, the preset's fallback where the check reports none.
+            let display = shown
+                .with_winit_window(|window| window.current_monitor().map(|monitor| monitor.size()))
+                .flatten();
+            behind.tell(|launcher| {
+                if let Some(size) = display {
+                    launcher.shown_on(size.width, size.height);
+                }
+                launcher.came_to_front();
+            });
+        }
     };
-    watch_display(window, focused, painted);
+    watch_display(window, behind.clone(), focused, painted);
+}
+
+/// Whether `logical`, at `physical`, is `letter` typed: its own letter is `letter`, or where the
+/// layout gives no Latin letter on that key, the key on the place of `letter`.
+#[cfg(any(target_os = "macos", test))]
+fn is_letter(logical: &Key, physical: PhysicalKey, letter: char, place: KeyCode) -> bool {
+    match logical {
+        Key::Character(text)
+            if text
+                .chars()
+                .next()
+                .is_some_and(|c| c.eq_ignore_ascii_case(&letter))
+                && text.chars().nth(1).is_none() =>
+        {
+            true
+        }
+        Key::Character(text) if text.chars().any(|c| c.is_ascii_alphabetic()) => false,
+        _ => matches!(physical, PhysicalKey::Code(code) if code == place),
+    }
 }
 
 /// Whether `key` is W: its own letter is W, or where the layout gives no Latin letter on that
 /// key, the key on the place of W.
 #[cfg(any(target_os = "macos", test))]
 fn is_w(logical: &Key, physical: PhysicalKey) -> bool {
-    match logical {
-        Key::Character(letter) if letter.as_str().eq_ignore_ascii_case("w") => true,
-        Key::Character(letter) if letter.chars().any(|c| c.is_ascii_alphabetic()) => false,
-        _ => matches!(physical, PhysicalKey::Code(KeyCode::KeyW)),
+    is_letter(logical, physical, 'w', KeyCode::KeyW)
+}
+
+/// Whether `logical`, at `physical`, is Escape.
+#[cfg(any(target_os = "macos", test))]
+fn is_escape(logical: &Key, physical: PhysicalKey) -> bool {
+    matches!(logical, Key::Named(NamedKey::Escape))
+        || matches!(physical, PhysicalKey::Code(KeyCode::Escape))
+}
+
+/// What a key press does to the window before Slint sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(any(target_os = "macos", test))]
+enum KeyAction {
+    None,
+    Close,
+    ToggleFullScreen,
+    LeaveFullScreen,
+}
+
+/// What a pressed key (`logical`, at `physical`) with `modifiers` does on macOS: Cmd+W closes as
+/// the red button does, Cmd+Ctrl+F toggles full screen, and Escape leaves full screen when it is
+/// on and nothing on the page wants Escape.
+#[cfg(any(target_os = "macos", test))]
+fn key_action(
+    logical: &Key,
+    physical: PhysicalKey,
+    modifiers: ModifiersState,
+    full_screen: bool,
+    escape_wanted: bool,
+) -> KeyAction {
+    if modifiers == ModifiersState::SUPER && is_w(logical, physical) {
+        KeyAction::Close
+    } else if modifiers == (ModifiersState::SUPER | ModifiersState::CONTROL)
+        && is_letter(logical, physical, 'f', KeyCode::KeyF)
+    {
+        KeyAction::ToggleFullScreen
+    } else if full_screen && !escape_wanted && is_escape(logical, physical) {
+        KeyAction::LeaveFullScreen
+    } else {
+        KeyAction::None
+    }
+}
+
+/// Whether a question stands over the window: the launcher's, the saves page's, or the one about
+/// settings changed in the game.
+fn question_open(window: &AppWindow) -> bool {
+    let question = window.global::<Question<'_>>().get_asking() != Asking::Nothing;
+    let saves = window.global::<SavesView<'_>>();
+    let settings = window.global::<SettingsView<'_>>();
+    let main = window.global::<MainView<'_>>();
+    let changes = settings.get_changes_showing()
+        && !question
+        && !saves.get_asking()
+        && saves.get_question().is_empty()
+        && !(settings.get_page() == PageView::Main && main.get_panel() == Panel::Crash);
+    question || saves.get_asking() || !saves.get_question().is_empty() || changes
+}
+
+/// Whether a drop counts now: Play is in front, no game runs and no question stands.
+fn takes_drop(window: &AppWindow) -> bool {
+    !window.global::<MainView<'_>>().get_running()
+        && window.global::<SettingsView<'_>>().get_page() == PageView::Main
+        && !question_open(window)
+}
+
+/// Whether something on the page would take Escape: a question, an open tip, the opening still
+/// under way, another page's way back to Play, or a slot's box to type a path in.
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "the macOS keys are its only caller")
+)]
+fn escape_wanted(window: &AppWindow) -> bool {
+    let settings = window.global::<SettingsView<'_>>();
+    let main = window.global::<MainView<'_>>();
+    question_open(window)
+        || window.global::<Tips<'_>>().get_shown()
+        || !window.global::<Opening<'_>>().get_finished()
+        || settings.get_page() != PageView::Main
+        || main.get_folder().typing
+        || main.get_exe().typing
+}
+
+/// What a dropped path is by its own bytes: a folder, a program (the two bytes the engine takes
+/// for one), or something neither slot takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropKind {
+    Folder,
+    Program,
+    Other,
+}
+
+/// What a path is by its bytes; a path that cannot be read is neither folder nor program.
+fn drop_kind(path: &Path) -> DropKind {
+    let Ok(metadata) = fs::metadata(path) else {
+        return DropKind::Other;
+    };
+    if metadata.is_dir() {
+        return DropKind::Folder;
+    }
+    if !metadata.is_file() || metadata.len() < 2 {
+        return DropKind::Other;
+    }
+    let mut head = [0_u8; 2];
+    match fs::File::open(path).and_then(|mut file| file.read_exact(&mut head)) {
+        Ok(()) if head == *b"MZ" => DropKind::Program,
+        _ => DropKind::Other,
+    }
+}
+
+/// What a drop under way fills: each slot takes the first folder or first program of the drag,
+/// once.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Dropped {
+    folder: Option<PathBuf>,
+    exe: Option<PathBuf>,
+}
+
+impl Dropped {
+    /// Takes `path`, of `kind`, of the drop under way: `Some` with the slot it fills when it is
+    /// the first folder or the first program of the drag, `None` for the rest of that kind and
+    /// for what neither slot takes.
+    fn take(&mut self, path: PathBuf, kind: DropKind) -> Option<(Which, PathBuf)> {
+        match kind {
+            DropKind::Folder if self.folder.is_none() => {
+                self.folder = Some(path.clone());
+                Some((Which::Folder, path))
+            }
+            DropKind::Program if self.exe.is_none() => {
+                self.exe = Some(path.clone());
+                Some((Which::Exe, path))
+            }
+            DropKind::Folder | DropKind::Program | DropKind::Other => None,
+        }
     }
 }
 
 fn watch_display(
     window: &AppWindow,
+    behind: Behind,
     focused: impl Fn(&slint::Window) + 'static,
     painted: impl Fn() + 'static,
 ) {
     let weak = window.as_weak();
     #[cfg(target_os = "macos")]
     let mut modifiers = ModifiersState::empty();
+    let mut dropped = Dropped::default();
     window.window().on_winit_window_event(move |shown, event| {
         #[cfg(target_os = "macos")]
         if let WindowEvent::ModifiersChanged(changed) = event {
             modifiers = changed.state();
             return EventResult::Propagate;
         }
-        // Cmd+W closes as the red button does; the macOS menu has no Close item.
         match event {
             #[cfg(target_os = "macos")]
             WindowEvent::KeyboardInput { event, .. }
-                if event.state == slint::winit_030::winit::event::ElementState::Pressed
-                    && !event.repeat
-                    && modifiers == ModifiersState::SUPER
-                    && is_w(&event.logical_key, event.physical_key) =>
+                if event.state == ElementState::Pressed && !event.repeat =>
             {
-                let _closed = weak.upgrade_in_event_loop(|window| {
-                    if window.close_asked() {
-                        let _shown = window.hide();
+                let full_screen = shown.is_fullscreen();
+                let wanted = weak.upgrade().is_some_and(|app| escape_wanted(&app));
+                return match key_action(
+                    &event.logical_key,
+                    event.physical_key,
+                    modifiers,
+                    full_screen,
+                    wanted,
+                ) {
+                    KeyAction::Close => {
+                        let _closed = weak.upgrade_in_event_loop(|window| {
+                            if window.close_asked() {
+                                let _shown = window.hide();
+                            }
+                        });
+                        EventResult::PreventDefault
                     }
-                });
-                return EventResult::PreventDefault;
+                    KeyAction::ToggleFullScreen => {
+                        shown.set_fullscreen(!full_screen);
+                        EventResult::PreventDefault
+                    }
+                    KeyAction::LeaveFullScreen => {
+                        shown.set_fullscreen(false);
+                        EventResult::PreventDefault
+                    }
+                    KeyAction::None => EventResult::Propagate,
+                };
+            }
+            WindowEvent::HoveredFile(_) => {
+                dropped = Dropped::default();
+                if let Some(app) = weak.upgrade() {
+                    let over = takes_drop(&app);
+                    app.global::<DropTarget<'_>>().set_over(over);
+                }
+                return EventResult::Propagate;
+            }
+            WindowEvent::HoveredFileCancelled => {
+                dropped = Dropped::default();
+                if let Some(app) = weak.upgrade() {
+                    app.global::<DropTarget<'_>>().set_over(false);
+                }
+                return EventResult::Propagate;
+            }
+            WindowEvent::DroppedFile(path) => {
+                if let Some(app) = weak.upgrade() {
+                    app.global::<DropTarget<'_>>().set_over(false);
+                    if takes_drop(&app) {
+                        let kind = drop_kind(path);
+                        if let Some((which, chosen)) = dropped.take(path.clone(), kind) {
+                            behind.tell(|launcher| launcher.handle(Event::Typed(which, chosen)));
+                        }
+                    }
+                }
+                return EventResult::Propagate;
             }
             WindowEvent::RedrawRequested => {
                 painted();
@@ -290,8 +495,9 @@ fn desktop_session_is_set() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_w;
-    use slint::winit_030::winit::keyboard::{Key, KeyCode, PhysicalKey};
+    use super::*;
+    use slint::winit_030::winit::keyboard::ModifiersState;
+    use std::fs;
 
     /// The key on the place of W closes the window where the layout gives no Latin letter there:
     /// Cyrillic and Greek letters do, a Latin one from another layout does not, and another key's
@@ -314,5 +520,130 @@ mod tests {
                 "{letter} at {code:?}"
             );
         }
+    }
+
+    /// A drag with several things fills each slot from the first of its kind: the first folder
+    /// for the folder slot and the first program for the exe slot; what neither slot takes and
+    /// the rest of each kind do nothing.
+    #[test]
+    fn a_drop_takes_the_first_folder_and_the_first_program() {
+        let path = |name: &str| PathBuf::from(name);
+        let mut dropped = Dropped::default();
+        assert_eq!(dropped.take(path("readme.txt"), DropKind::Other), None);
+        assert_eq!(
+            dropped.take(path("game"), DropKind::Folder),
+            Some((Which::Folder, path("game")))
+        );
+        assert_eq!(dropped.take(path("other"), DropKind::Folder), None);
+        assert_eq!(
+            dropped.take(path("game.exe"), DropKind::Program),
+            Some((Which::Exe, path("game.exe")))
+        );
+        assert_eq!(dropped.take(path("again.exe"), DropKind::Program), None);
+        assert_eq!(dropped.folder, Some(path("game")));
+        assert_eq!(dropped.exe, Some(path("game.exe")));
+        // The next drag starts over.
+        let mut dropped = Dropped::default();
+        assert_eq!(
+            dropped.take(path("second"), DropKind::Folder),
+            Some((Which::Folder, path("second")))
+        );
+        assert_eq!(
+            dropped.take(path("only.exe"), DropKind::Program),
+            Some((Which::Exe, path("only.exe")))
+        );
+    }
+
+    /// A dropped folder is a folder, a program is a file whose first two bytes are MZ, and a text
+    /// file, an empty or one-byte file or a missing path counts as neither.
+    #[test]
+    fn a_dropped_path_is_a_folder_or_a_program_by_its_bytes() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let folder = dir.path().join("game");
+        fs::create_dir_all(&folder).expect("create the folder");
+        let program = dir.path().join("game.exe");
+        fs::write(&program, b"MZ hello").expect("write the program");
+        let text = dir.path().join("readme.txt");
+        fs::write(&text, b"hello").expect("write the text");
+        let empty = dir.path().join("empty.exe");
+        fs::write(&empty, b"").expect("write the empty file");
+        let short = dir.path().join("short.exe");
+        fs::write(&short, b"M").expect("write the short file");
+        assert_eq!(drop_kind(&folder), DropKind::Folder);
+        assert_eq!(drop_kind(&program), DropKind::Program);
+        assert_eq!(drop_kind(&text), DropKind::Other);
+        assert_eq!(drop_kind(&empty), DropKind::Other);
+        assert_eq!(drop_kind(&short), DropKind::Other);
+        assert_eq!(drop_kind(&dir.path().join("missing")), DropKind::Other);
+    }
+
+    /// Cmd+W closes in full screen too, Cmd+Ctrl+F toggles full screen on and off on any page,
+    /// and Escape leaves full screen only while it is on and nothing on the page wants Escape.
+    #[test]
+    fn the_keys_that_toggle_and_leave_full_screen() {
+        let case = |logical: Key, code: KeyCode, modifiers, full_screen, wanted| {
+            key_action(
+                &logical,
+                PhysicalKey::Code(code),
+                modifiers,
+                full_screen,
+                wanted,
+            )
+        };
+        let key = |text: &str| Key::Character(text.into());
+        let none = ModifiersState::empty();
+        let cmd = ModifiersState::SUPER;
+        let cmd_ctrl = ModifiersState::SUPER | ModifiersState::CONTROL;
+        let escape = Key::Named(NamedKey::Escape);
+        // Cmd+W closes, full screen or not.
+        assert_eq!(
+            case(key("w"), KeyCode::KeyW, cmd, false, false),
+            KeyAction::Close
+        );
+        assert_eq!(
+            case(key("w"), KeyCode::KeyW, cmd, true, false),
+            KeyAction::Close
+        );
+        // Cmd+Ctrl+F toggles; Cmd+F and Ctrl+F alone do nothing.
+        assert_eq!(
+            case(key("f"), KeyCode::KeyF, cmd_ctrl, false, false),
+            KeyAction::ToggleFullScreen
+        );
+        assert_eq!(
+            case(key("f"), KeyCode::KeyF, cmd_ctrl, true, false),
+            KeyAction::ToggleFullScreen
+        );
+        assert_eq!(
+            case(key("f"), KeyCode::KeyF, cmd, true, false),
+            KeyAction::None
+        );
+        assert_eq!(
+            case(
+                key("f"),
+                KeyCode::KeyF,
+                ModifiersState::CONTROL,
+                true,
+                false
+            ),
+            KeyAction::None
+        );
+        // F counts at its place where the layout gives no Latin letter there.
+        assert_eq!(
+            case(key("а"), KeyCode::KeyF, cmd_ctrl, false, false),
+            KeyAction::ToggleFullScreen
+        );
+        // Escape leaves full screen only while it is on and nothing else wants Escape.
+        assert_eq!(
+            case(escape.clone(), KeyCode::Escape, none, true, false),
+            KeyAction::LeaveFullScreen
+        );
+        assert_eq!(
+            case(escape.clone(), KeyCode::Escape, none, true, true),
+            KeyAction::None
+        );
+        assert_eq!(
+            case(escape, KeyCode::Escape, none, false, false),
+            KeyAction::None
+        );
     }
 }
