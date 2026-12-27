@@ -829,6 +829,44 @@ fn empty_page() -> Screen {
 }
 
 #[test]
+fn an_empty_save_sets_place_points_to_save_garage_and_the_import_tips_say_so() {
+    let opened = Opened::new(&empty_page(), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.display(&empty_page());
+        opened.assert_tidy_in_view(&format!("empty-save-sets-{width}x{height}"));
+    }
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
+    opened.display(&empty_page());
+    opened.saying("From a console: export a PC port save in ");
+    opened.saying("Save Garage");
+    opened.saying(", then import it here.");
+    let link = opened.control("Save Garage");
+    opened.headless.click(link.edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::Saves(37, SaveAction::OpenSaveGarage)]
+    );
+    opened.tab_to("Save Garage");
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::Saves(37, SaveAction::OpenSaveGarage)]
+    );
+
+    let import = opened.control("Import");
+    opened.headless.point_at(import.edges.centre());
+    opened.headless.advance(Duration::from_millis(450));
+    opened.saying("Import a .zip, also from Save Garage");
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
+    let folder = opened.control("Import a folder");
+    opened.headless.point_at(folder.edges.centre());
+    opened.headless.advance(Duration::from_millis(450));
+    opened.saying("Import a folder, also from Save Garage");
+}
+
+#[test]
 fn a_set_without_progress_offers_only_what_works() {
     let opened = Opened::new(&empty_page(), SIZES[0]);
     for name in ["Copy Shared saves", "Export Shared saves", "Back up now"] {
@@ -909,7 +947,15 @@ fn lists_nobody_could_read_are_not_shown_as_empty() {
     playing.saves.rows.clear();
     playing.saves.sets.truncate(1);
     opened.display(&playing);
-    assert_eq!((said("No backups yet"), said("No other saves")), (1, 1));
+    assert_eq!(
+        (
+            said("No backups yet"),
+            said("From a console: export a PC port save in "),
+            said("Save Garage"),
+            said(", then import it here."),
+        ),
+        (1, 1, 1, 1)
+    );
 }
 
 /// A window of the desktop that never answers can be given up on, by pointer and by keyboard.
@@ -1369,8 +1415,6 @@ fn the_separate_saves_tip_stands_beside_its_name() {
 /// row's second line; a label that already says the exact time has no tip.
 #[test]
 fn the_exact_time_tips_beside_the_time_clear_of_the_second_line() {
-    const DETAIL: &str =
-        "After playing Alpine v5  /  Shared saves copy with a long name that reaches under the tip";
     const DATE: &str = "2024-02-29 12:34:56 UTC";
     let mut one = page();
     one.saves.rows[0].detail = DETAIL.into();

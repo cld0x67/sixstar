@@ -1,4 +1,5 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Cursor, Write};
 #[cfg(target_os = "linux")]
@@ -9,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::super::harness::{Drive, seed, seen, temporaries, tree, work_gone, write};
+use super::super::harness::{Drive, TITLE, seed, seen, temporaries, tree, work_gone, write};
 #[cfg(target_os = "linux")]
 use super::super::switch::tests::safety::stopped;
-use super::super::{FileSeen, NamedSource, SetError, Source};
+use super::super::{Error, FileSeen, Kind, NamedSource, SetError, Source};
 use super::{ArchiveError, save_file};
 use crate::engine::saves::{Step, during};
 use zip::write::SimpleFileOptions;
@@ -689,7 +690,6 @@ fn import_stops_at_every_step_and_reopens_whole_or_absent() {
             store.import(&zip, Some("Imported"))
         });
         assert!(reached, "{name}: the hook did not fire");
-        assert!(result.is_err(), "{name}: a stop must not report success");
         drop(store);
         drop(state);
         let mut state = drive.open();
@@ -706,6 +706,10 @@ fn import_stops_at_every_step_and_reopens_whole_or_absent() {
                 | "removed job"
         );
         if created {
+            let returned = result.unwrap_or_else(|error| {
+                panic!("{name}: a whole set that got its place reported {error:?}")
+            });
+            assert_eq!(returned.name, "Imported", "{name}");
             let set = inventory.named.first().expect("the published set");
             assert_eq!(set.name, "Imported", "{name}");
             assert_eq!(set.source, NamedSource::Import, "{name}");
@@ -721,6 +725,10 @@ fn import_stops_at_every_step_and_reopens_whole_or_absent() {
             );
             set.verify(&store.disk, store.id()).unwrap();
         } else {
+            assert!(
+                result.is_err(),
+                "{name}: a stop before the set got its place reported success"
+            );
             assert!(inventory.named.is_empty(), "{name}");
         }
         assert_eq!(fs::read(&zip).unwrap(), original, "{name}: source changed");
@@ -785,6 +793,675 @@ fn import_from_a_folder_stops_at_its_extraction_steps() {
             fs::read(again.contents().join("saves/slot")).unwrap(),
             b"one",
             "{name}"
+        );
+    }
+}
+
+fn console_word(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn console_title(title: &str, out: &mut [u8]) {
+    let mut at = 0;
+    for unit in title.encode_utf16() {
+        out[at..at + 2].copy_from_slice(&unit.to_le_bytes());
+        at += 2;
+    }
+}
+
+fn console_data() -> Vec<u8> {
+    let mut data = vec![0_u8; 0x1a0];
+    data[..4].copy_from_slice(b"ASAV");
+    console_word(&mut data, 4, 2);
+    console_word(&mut data, 8, 1);
+    console_word(&mut data, 0x0c, 3);
+    console_word(&mut data, 0x10, 0x180);
+    console_word(&mut data, 0x14, 0x170);
+    console_word(&mut data, 0x18, 0x180);
+    console_word(&mut data, 0x1c, 0x370);
+    data[0x20..0x28].copy_from_slice(&1_795_098_284_u64.to_le_bytes());
+    console_title("(Test) Slam Dunk", &mut data[0x28..0x128]);
+    data[0x128..0x130].copy_from_slice(b"SARC0003");
+    console_word(&mut data, 0x154, 0x001c_a430);
+    data[0x158..0x15c].copy_from_slice(&32.67_f32.to_le_bytes());
+    console_word(&mut data, 0x15c, 3);
+    console_word(&mut data, 0x160, 0x14c7_a6b1);
+    console_word(&mut data, 0x168, 0x1a0);
+    for (at, byte) in data[0x170..0x180].iter_mut().enumerate() {
+        *byte = at as u8;
+    }
+    data
+}
+
+fn console_header() -> Vec<u8> {
+    let mut header = vec![0_u8; 296];
+    console_word(&mut header, 0, 6);
+    console_word(&mut header, 4, 0x1a0);
+    console_word(&mut header, 8, 0x5525_f10f);
+    header[0x10..0x18].copy_from_slice(&1_795_098_284_u64.to_le_bytes());
+    console_word(&mut header, 0x18, 0x001c_a430);
+    console_word(&mut header, 0x1c, 0x180);
+    console_word(&mut header, 0x20, 0x370);
+    console_title("(Test) Slam Dunk", &mut header[0x24..0x124]);
+    console_word(&mut header, 0x0c, 0x0fe4_baa1);
+    header
+}
+
+fn console_manifest() -> Vec<u8> {
+    let mut out = Vec::new();
+    for name in ["SARC0003", "SARC0003", "Save Game Data", "Save Game Header"] {
+        out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+    }
+    out
+}
+
+fn console_entries() -> Vec<(String, Vec<u8>)> {
+    let base = format!(
+        "{TITLE}/saves/0009000000000001/00000000-0000-0000-0000-00007952987a/\
+         SARC0003~f3a9b3e1a0576ae3/v1"
+    );
+    vec![
+        (format!("{base}/0"), console_data()),
+        (format!("{base}/1"), console_header()),
+        (format!("{base}/manifest"), console_manifest()),
+        (format!("{TITLE}/storage/extra"), b"storage".to_vec()),
+    ]
+}
+
+fn console_zip_in(scratch: &Path) -> (PathBuf, Vec<u8>) {
+    let zip = scratch.join("console.zip");
+    let entries = console_entries();
+    let references: Vec<(&str, &[u8])> = entries
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.as_slice()))
+        .collect();
+    let bytes = zip_file(&zip, &references);
+    (zip, bytes)
+}
+
+struct ConsoleHistory {
+    drive: Drive,
+    shared: BTreeMap<PathBuf, Option<Vec<u8>>>,
+    backup: BTreeMap<PathBuf, Option<Vec<u8>>>,
+    named: BTreeMap<PathBuf, Option<Vec<u8>>>,
+}
+
+fn console_drive() -> ConsoleHistory {
+    let drive = Drive::new();
+    seed(&drive.shared(), b"old");
+    let mut state = drive.open();
+    let store = drive.saves(&mut state);
+    let backup = store
+        .backup(&drive.official(), Kind::Manual)
+        .unwrap()
+        .unwrap();
+    let named = store.copy(Source::Shared, Some("Other")).unwrap();
+    let shared = tree(&drive.shared());
+    let backup_tree = tree(&backup.contents());
+    let named_tree = tree(&named.contents());
+    drop(store);
+    drop(state);
+    ConsoleHistory {
+        drive,
+        shared,
+        backup: backup_tree,
+        named: named_tree,
+    }
+}
+
+#[test]
+fn console_import_stops_at_every_step_and_reopens_whole_or_absent() {
+    let entries = console_entries();
+    let scratch = tempfile::tempdir().unwrap();
+    let scratch = fs::canonicalize(scratch.path()).unwrap();
+    let (zip, original) = console_zip_in(&scratch);
+
+    let mut expected = BTreeMap::new();
+    let prefix = format!("{TITLE}/");
+    for (name, data) in &entries {
+        let relative = name.strip_prefix(&prefix).unwrap();
+        let parts: Vec<&str> = relative.split('/').collect();
+        let mut path = PathBuf::new();
+        for part in &parts[..parts.len() - 1] {
+            path.push(part);
+            expected.entry(path.clone()).or_insert(None);
+        }
+        path.push(parts[parts.len() - 1]);
+        expected.insert(path, Some(data.clone()));
+    }
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    {
+        let history = console_drive();
+        let drive = history.drive;
+        let mut state = drive.open();
+        let store = drive.saves(&mut state);
+        let recorded = Rc::clone(&events);
+        during(
+            move |step, path| {
+                recorded.borrow_mut().push((step, path.to_path_buf()));
+                Ok(())
+            },
+            || store.import(&zip, Some("Console")),
+        )
+        .unwrap();
+    }
+    let events = events.borrow().clone();
+    assert!(events.len() > 10, "too few steps: {}", events.len());
+
+    for (index, event) in events.iter().enumerate() {
+        if event.0 == Step::Read {
+            continue;
+        }
+        let ConsoleHistory {
+            drive,
+            shared: shared_before,
+            backup: backup_before,
+            named: named_before,
+        } = console_drive();
+        let mut state = drive.open();
+        let store = drive.saves(&mut state);
+        let seen = Rc::new(Cell::new(0_usize));
+        let counter = Rc::clone(&seen);
+        let result = during(
+            move |_step, _path| {
+                let at = counter.get();
+                counter.set(at + 1);
+                if at == index {
+                    Err(io::ErrorKind::Interrupted.into())
+                } else {
+                    Ok(())
+                }
+            },
+            || store.import(&zip, Some("Console")),
+        );
+        drop(store);
+        drop(state);
+        let mut state = drive.open();
+        let store = drive.saves(&mut state);
+        let inventory = store.inspect().unwrap();
+        assert!(work_gone(&drive), "stop {index}: work remains");
+        assert_eq!(
+            tree(&drive.shared()),
+            shared_before,
+            "stop {index}: shared changed"
+        );
+        let backup = inventory
+            .backups
+            .iter()
+            .find(|row| row.kind == Kind::Manual)
+            .expect("the backup");
+        assert_eq!(
+            tree(&backup.contents()),
+            backup_before,
+            "stop {index}: backup changed"
+        );
+        let other = inventory
+            .named
+            .iter()
+            .find(|set| set.name == "Other")
+            .expect("the other set");
+        assert_eq!(
+            tree(&other.contents()),
+            named_before,
+            "stop {index}: other set changed"
+        );
+        assert!(inventory.named.len() <= 2, "stop {index}: too many sets");
+        if let Some(set) = inventory.named.iter().find(|set| set.name == "Console") {
+            assert_eq!(
+                tree(&set.contents()),
+                expected,
+                "stop {index}: the new set is not whole"
+            );
+            set.verify(&store.disk, store.id()).unwrap();
+            let returned = result.unwrap_or_else(|error| {
+                panic!("stop {index} at {event:?}: a whole set was reported failed: {error:?}")
+            });
+            assert_eq!(returned.name, "Console", "stop {index}");
+        } else {
+            assert!(
+                result.is_err(),
+                "stop {index} at {event:?}: no set was left, yet the import reported success"
+            );
+        }
+        assert_eq!(
+            fs::read(&zip).unwrap(),
+            original,
+            "stop {index}: source changed"
+        );
+    }
+}
+
+#[test]
+fn a_refused_console_import_clears_its_work_after_a_read_failure() {
+    let scratch = tempfile::tempdir().unwrap();
+    let scratch = fs::canonicalize(scratch.path()).unwrap();
+    let (zip, original) = console_zip_in(&scratch);
+    let drive = Drive::new();
+    seed(&drive.shared(), b"old");
+    let mut state = drive.open();
+    let store = drive.saves(&mut state);
+    store.check().unwrap();
+    let before = tree(&drive.folders.data);
+    let mut failed = false;
+    let result = during(
+        move |step, path| {
+            let staged = Path::new("staged").join("files");
+            let staged = staged.to_string_lossy();
+            if step == Step::Read && !failed && path.to_string_lossy().contains(&*staged) {
+                failed = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        },
+        || store.import(&zip, Some("Console")),
+    );
+    let _refusal = result.expect_err("a refused read must stop the import");
+    assert!(work_gone(&drive), "a refused read left the work folder");
+    assert_eq!(
+        tree(&drive.folders.data),
+        before,
+        "a read refusal left files behind"
+    );
+    assert_eq!(fs::read(&zip).unwrap(), original);
+}
+
+/// A failure after the new set got its place leaves it whole or in `set-aside/`: a spoiled set
+/// is never listed, and a whole one is the import's result, not a refusal.
+#[test]
+fn console_import_that_fails_after_the_set_got_its_place_leaves_it_whole_or_aside() {
+    let scratch = tempfile::tempdir().unwrap();
+    let scratch = fs::canonicalize(scratch.path()).unwrap();
+    let (zip, _) = console_zip_in(&scratch);
+
+    // A file spoiled after the move and before the last look: the set goes to `set-aside/`.
+    let drive = Drive::new();
+    seed(&drive.shared(), b"old");
+    let before = tree(&drive.shared());
+    let mut state = drive.open();
+    let store = drive.saves(&mut state);
+    let spoiled = Rc::new(Cell::new(false));
+    let mark = Rc::clone(&spoiled);
+    let result = during(
+        move |step, path| {
+            if step == Step::Renamed
+                && path.parent().is_some_and(|at| at.ends_with("named"))
+                && path.is_dir()
+                && !mark.replace(true)
+            {
+                fs::write(path.join("files/storage/extra"), b"spoiled")?;
+            }
+            Ok(())
+        },
+        || store.import(&zip, Some("Console")),
+    );
+    assert!(spoiled.get(), "the hook did not fire");
+    assert!(result.is_err(), "a spoiled set must not report success");
+    drop(store);
+    drop(state);
+    let mut state = drive.open();
+    let store = drive.saves(&mut state);
+    let inventory = store.inspect().unwrap();
+    assert!(
+        inventory.named.is_empty(),
+        "the spoiled set is still listed"
+    );
+    assert!(work_gone(&drive), "the work folder stayed");
+    let aside = drive.base().join("set-aside/named-1");
+    assert_eq!(
+        fs::read(aside.join("files/storage/extra")).ok().as_deref(),
+        Some(b"spoiled".as_slice()),
+        "the spoiled set was thrown away"
+    );
+    assert_eq!(tree(&drive.shared()), before, "the shared saves changed");
+    drop(store);
+    drop(state);
+
+    // A stop after the move leaves the whole set: the import reports that set.
+    let drive = Drive::new();
+    seed(&drive.shared(), b"old");
+    let mut state = drive.open();
+    let store = drive.saves(&mut state);
+    let stopped = Rc::new(Cell::new(false));
+    let mark = Rc::clone(&stopped);
+    let result = during(
+        move |step, path| {
+            if step == Step::Renamed
+                && path.parent().is_some_and(|at| at.ends_with("named"))
+                && path.is_dir()
+                && !mark.replace(true)
+            {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        },
+        || store.import(&zip, Some("Console")),
+    );
+    let set = result.expect("a whole set that got its place must not be reported failed");
+    assert_eq!(set.name, "Console");
+    drop(store);
+    drop(state);
+    let mut state = drive.open();
+    let store = drive.saves(&mut state);
+    let inventory = store.inspect().unwrap();
+    let [listed] = inventory.named.as_slice() else {
+        panic!("expected the imported set, got {}", inventory.named.len());
+    };
+    assert_eq!(listed.name, "Console");
+    listed.verify(&store.disk, store.id()).unwrap();
+    assert!(work_gone(&drive), "the work folder stayed");
+    drop(store);
+    drop(state);
+
+    // A work folder that refuses to clear after the move: still the whole set, not a refusal.
+    let drive = Drive::new();
+    seed(&drive.shared(), b"old");
+    let mut state = drive.open();
+    let store = drive.saves(&mut state);
+    let job = drive.base().join("set-work/job.json");
+    let refused = Rc::new(Cell::new(false));
+    let mark = Rc::clone(&refused);
+    let result = during(
+        move |step, path| {
+            if step == Step::Unlink && path == job && !mark.replace(true) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        },
+        || store.import(&zip, Some("Console")),
+    );
+    assert!(refused.get(), "the hook did not fire");
+    let set = result.expect("a work folder that would not clear must not fail the import");
+    assert_eq!(set.name, "Console");
+    drop(store);
+    drop(state);
+    let mut state = drive.open();
+    let store = drive.saves(&mut state);
+    let inventory = store.inspect().unwrap();
+    assert_eq!(inventory.named.len(), 1);
+    inventory.named[0].verify(&store.disk, store.id()).unwrap();
+    assert!(work_gone(&drive), "the work folder stayed");
+    drop(store);
+    drop(state);
+
+    // A copy whose new set is changed and held at the last look: refused, as before, so the
+    // original is never deleted after a false success; the next look sets it aside.
+    let drive = Drive::new();
+    seed(&drive.shared(), b"old");
+    let before = tree(&drive.shared());
+    let mut state = drive.open();
+    let store = drive.saves(&mut state);
+    let held = Rc::new(Cell::new(false));
+    let mark = Rc::clone(&held);
+    let watched = drive.base().join("named/1");
+    let result = during(
+        move |step, path| {
+            if step == Step::Renamed && path == watched && !mark.replace(true) {
+                fs::write(watched.join("files/saves/slot"), b"spoiled")?;
+            }
+            if mark.get() && step == Step::Read && path.starts_with(&watched) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        },
+        || store.copy(Source::Shared, Some("Console")),
+    );
+    assert!(held.get(), "the hook did not fire");
+    let error = match result {
+        Err(SetError::InSet {
+            error: Error::File(error),
+            ..
+        }) => error,
+        other => panic!("a held copy must not report success: {other:?}"),
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(tree(&drive.shared()), before, "the original changed");
+    drop(store);
+    drop(state);
+    let mut state = drive.open();
+    let store = drive.saves(&mut state);
+    let inventory = store.inspect().unwrap();
+    assert!(
+        inventory.named.is_empty(),
+        "the spoiled copy is still listed"
+    );
+    assert!(work_gone(&drive), "the work folder stayed");
+    assert_eq!(
+        fs::read(drive.base().join("set-aside/named-1/files/saves/slot"))
+            .ok()
+            .as_deref(),
+        Some(b"spoiled".as_slice()),
+        "the spoiled copy was thrown away"
+    );
+    drop(store);
+    drop(state);
+
+    // An import whose new set is changed (the last look proves it) and then held while the job
+    // ends: the refusal already in hand, never a success for a set that will be set aside.
+    let drive = Drive::new();
+    seed(&drive.shared(), b"old");
+    let before = tree(&drive.shared());
+    let mut state = drive.open();
+    let store = drive.saves(&mut state);
+    let moved = Rc::new(Cell::new(false));
+    let mark = Rc::clone(&moved);
+    let watched = drive.base().join("named/1");
+    let read_job = drive.base().join("set-work/job.json");
+    let mut refuse = false;
+    let result = during(
+        move |step, path| {
+            if step == Step::Renamed && path == watched && !mark.replace(true) {
+                fs::write(watched.join("files/storage/extra"), b"spoiled")?;
+            }
+            if mark.get() && step == Step::Read && path == read_job {
+                refuse = true;
+            }
+            if refuse && step == Step::Read && path.starts_with(watched.join("files")) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        },
+        || store.import(&zip, Some("Console")),
+    );
+    assert!(moved.get(), "the hook did not fire");
+    assert!(
+        matches!(&result, Err(SetError::Saves(Error::Integrity))),
+        "a spoiled set whose job held it must stay a refusal: {result:?}"
+    );
+    drop(store);
+    drop(state);
+    let mut state = drive.open();
+    let store = drive.saves(&mut state);
+    let inventory = store.inspect().unwrap();
+    assert!(
+        inventory.named.is_empty(),
+        "the spoiled set is still listed"
+    );
+    assert!(work_gone(&drive), "the work folder stayed");
+    assert_eq!(
+        fs::read(drive.base().join("set-aside/named-1/files/storage/extra"))
+            .ok()
+            .as_deref(),
+        Some(b"spoiled".as_slice()),
+        "the spoiled set was thrown away"
+    );
+    assert_eq!(tree(&drive.shared()), before, "the shared saves changed");
+    drop(store);
+    drop(state);
+}
+
+fn console_slots_in(scratch: &Path) -> PathBuf {
+    let folder = scratch.join("slots");
+    write(&folder.join("SARC0003/Save Game Data"), &console_data());
+    write(&folder.join("SARC0003/Save Game Header"), &console_header());
+    folder
+}
+
+/// A slot folder changed between the look at the source and its copy is judged on the copy: the
+/// import refuses it and lists nothing.
+#[test]
+fn console_import_judges_the_copied_slot_folders() {
+    let mut head = console_data();
+    head[0x14c] ^= 0xff;
+    let mut body = console_data();
+    body[0x175] ^= 0xff;
+    let mut header = console_header();
+    header[9] ^= 1;
+    let mut playstation = console_data();
+    playstation[4] = 1;
+    for (what, file, bytes, is_ps5) in [
+        ("the data's head", "Save Game Data", head, false),
+        ("the data's body", "Save Game Data", body, false),
+        ("the header", "Save Game Header", header, false),
+        ("a PS5 save", "Save Game Data", playstation, true),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let scratch = fs::canonicalize(scratch.path()).unwrap();
+        let folder = console_slots_in(&scratch);
+        let drive = Drive::new();
+        seed(&drive.shared(), b"old");
+        let before = tree(&drive.shared());
+        let mut state = drive.open();
+        let store = drive.saves(&mut state);
+        store.check().unwrap();
+        let target = folder.join("SARC0003").join(file);
+        let changed = Rc::new(Cell::new(false));
+        let mark = Rc::clone(&changed);
+        let result = during(
+            move |step, path| {
+                if step == Step::Create
+                    && path.to_string_lossy().contains("staged")
+                    && !mark.replace(true)
+                {
+                    fs::write(&target, &bytes)?;
+                }
+                Ok(())
+            },
+            || store.import(&folder, Some("Console")),
+        );
+        assert!(changed.get(), "{what}: the hook did not fire");
+        if is_ps5 {
+            assert!(
+                matches!(&result, Err(SetError::Archive(ArchiveError::Ps5))),
+                "{what}: the changed copy must be refused: {result:?}"
+            );
+        } else {
+            match result {
+                Err(SetError::Archive(ArchiveError::DamagedSlot { slot })) => {
+                    assert_eq!(slot, "SARC0003", "{what}");
+                }
+                other => panic!("the changed copy must be refused: {other:?}"),
+            }
+        }
+        assert_eq!(
+            store.inspect().unwrap().named.len(),
+            0,
+            "{what}: the changed copy is listed"
+        );
+        assert!(work_gone(&drive), "{what}: the work folder stayed");
+        assert_eq!(
+            tree(&drive.shared()),
+            before,
+            "{what}: the progress changed"
+        );
+    }
+
+    // An unchanged source still imports.
+    let scratch = tempfile::tempdir().unwrap();
+    let scratch = fs::canonicalize(scratch.path()).unwrap();
+    let folder = console_slots_in(&scratch);
+    let drive = Drive::new();
+    seed(&drive.shared(), b"old");
+    let before = tree(&drive.shared());
+    let mut state = drive.open();
+    let store = drive.saves(&mut state);
+    let set = store
+        .import(&folder, Some("Console"))
+        .expect("the unchanged source imports");
+    assert_eq!(set.name, "Console");
+    let v1 = set.contents().join(
+        "saves/0009000000000001/00000000-0000-0000-0000-00007952987a/SARC0003~f3a9b3e1a0576ae3/v1",
+    );
+    assert_eq!(fs::read(v1.join("0")).unwrap(), console_data());
+    assert_eq!(fs::read(v1.join("1")).unwrap(), console_header());
+    assert_eq!(fs::read(v1.join("manifest")).unwrap(), console_manifest());
+    assert_eq!(store.inspect().unwrap().named.len(), 1);
+    set.verify(&store.disk, store.id()).unwrap();
+    assert!(work_gone(&drive));
+    assert_eq!(tree(&drive.shared()), before, "the shared saves changed");
+}
+
+/// A whole set another program holds during recovery is not set aside: the job waits for the next
+/// look, and once it is free the set stays whole.
+#[test]
+fn a_held_whole_set_is_not_set_aside() {
+    let scratch = tempfile::tempdir().unwrap();
+    let scratch = fs::canonicalize(scratch.path()).unwrap();
+    let (zip, _) = console_zip_in(&scratch);
+    for held in ["record", "file"] {
+        let drive = Drive::new();
+        seed(&drive.shared(), b"old");
+        let before = tree(&drive.shared());
+        let mut state = drive.open();
+        let store = drive.saves(&mut state);
+        let job = drive.base().join("set-work/job.json");
+        let refused = Rc::new(Cell::new(false));
+        let mark = Rc::clone(&refused);
+        let result = during(
+            move |step, path| {
+                if step == Step::Unlink && path == job && !mark.replace(true) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                Ok(())
+            },
+            || store.import(&zip, Some("Console")),
+        );
+        assert!(refused.get(), "{held}: the hook did not fire");
+        result.expect("the whole set stays with its job");
+        drop(store);
+        drop(state);
+        let two = drive.base().join("named/1");
+        let aside = drive.base().join("set-aside/named-1");
+        let hold = if held == "record" {
+            two.join("record.json")
+        } else {
+            two.join("files")
+        };
+        let mut state = drive.open();
+        let store = drive.saves(&mut state);
+        during(
+            move |step, path| {
+                if step == Step::Read && path.starts_with(&hold) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                Ok(())
+            },
+            || store.inspect().unwrap(),
+        );
+        assert!(
+            two.join("record.json").is_file() && !aside.exists(),
+            "{held}: the held whole set was set aside"
+        );
+        drop(store);
+        drop(state);
+        let mut state = drive.open();
+        let store = drive.saves(&mut state);
+        let inventory = store.inspect().unwrap();
+        let [listed] = inventory.named.as_slice() else {
+            panic!(
+                "{held}: expected the set once free, got {}",
+                inventory.named.len()
+            );
+        };
+        assert_eq!(listed.name, "Console", "{held}");
+        listed.verify(&store.disk, store.id()).unwrap();
+        assert!(work_gone(&drive), "{held}: the work folder stayed");
+        assert!(!aside.exists(), "{held}: the whole set went to set-aside/");
+        assert_eq!(
+            tree(&drive.shared()),
+            before,
+            "{held}: the shared saves changed"
         );
     }
 }

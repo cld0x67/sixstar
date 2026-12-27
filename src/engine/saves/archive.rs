@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,9 +20,10 @@ mod tests;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use super::named::{FILES, NAMED, NamedSet, NamedSource, Op, STAGED, valid_name};
+use super::named::{FILES, NAMED, NamedSet, NamedSource, Op, Published, STAGED, valid_name};
 use super::store::sharing_violation;
 use super::tree::{Disk, Stamp, Tree};
+use super::xbox;
 use super::{Error, FileSeen, Saves, SetError, SetResult, Source, SourceProblem};
 use crate::engine::fetch::record::Hasher;
 use crate::engine::fetch::unpack::{ZipName, device_name, folded, zip_parts};
@@ -33,6 +34,8 @@ const MAX_ENTRIES: usize = 4096;
 const MAX_UNPACKED: u64 = 96 << 20;
 const MAX_ARCHIVE: u64 = 64 << 20;
 const MAX_RECORD: u64 = 16 << 20;
+const MAX_MANIFEST: u64 = 64 << 10;
+const SGH_SIZE: usize = 296;
 const MAX_FOLDERS: usize = 10;
 const MAX_COMPONENT: usize = 255;
 const MAX_SECONDS: u64 = 253_402_300_799;
@@ -94,6 +97,10 @@ pub enum ArchiveError {
     NoSaves,
     #[error("an archive entry is not allowed at the top of the save set")]
     Unexpected,
+    #[error("the save is still in PS5 format")]
+    Ps5,
+    #[error("the story slot {slot} is damaged or incomplete")]
+    DamagedSlot { slot: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,16 +113,26 @@ struct ArchiveRecord {
     files: BTreeMap<String, Stamp>,
 }
 
+enum Origin {
+    Zip(usize),
+    /// A file under the chosen folder, by its path from that folder.
+    Folder(String),
+    /// Bytes made here, such as a slot folder's list of names.
+    Bytes(Vec<u8>),
+}
+
 struct Planned {
     path: String,
     size: u64,
-    zip: Option<usize>,
+    origin: Origin,
 }
 
 struct Plan {
     dirs: Vec<String>,
     files: Vec<Planned>,
     record: Option<ArchiveRecord>,
+    /// Whether the story slots of a larp-shaped set must pass the checks after they are read.
+    validate_slots: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,7 +166,7 @@ impl PlanShape {
         parts: &[String],
         is_dir: bool,
         size: u64,
-        zip: Option<usize>,
+        origin: Option<Origin>,
     ) -> Result<(), ArchiveError> {
         for part in parts {
             check_component(part)?;
@@ -244,10 +261,11 @@ impl PlanShape {
                             self.dirs.insert(prefix.clone());
                         } else {
                             self.total = self.total.saturating_add(size);
+                            let origin = origin.ok_or(ArchiveError::Shape)?;
                             self.files.push(Planned {
                                 path: prefix.clone(),
                                 size,
-                                zip,
+                                origin,
                             });
                         }
                         return Ok(());
@@ -288,6 +306,7 @@ impl PlanShape {
             dirs: self.dirs.into_iter().collect(),
             files: self.files,
             record,
+            validate_slots: false,
         }
     }
 }
@@ -335,6 +354,14 @@ fn metadata_path(text: &str) -> bool {
 /// the launcher writes there.
 fn is_launcher_file(name: &str) -> bool {
     matches!(name, "settings.ini" | "menu_style.ini" | "controls.ini")
+}
+
+/// Whether `name` is `saves` or `storage` in other letter case, which Windows takes for the same
+/// folder: left out, its files would be missing from the new set without a word.
+fn is_misspelt_part(name: &str) -> bool {
+    ["saves", "storage"]
+        .iter()
+        .any(|part| name != *part && name.eq_ignore_ascii_case(part))
 }
 
 fn is_title_name(name: &str) -> bool {
@@ -493,7 +520,623 @@ fn has_saves(plan: &Plan) -> bool {
         .any(|planned| planned.path.starts_with("saves/"))
 }
 
-fn plan_zip(archive: &mut ZipArchive<fs::File>, our_title: u32) -> SetResult<Plan> {
+/// The story slot folder `dir` is, when it lies where larp's tree keeps its slots:
+/// `saves/<user>/<scid>/<slot folder>`.
+fn story_slot_of(dir: &str) -> Option<xbox::SlotFolder<'_>> {
+    let (parent, name) = dir.rsplit_once('/')?;
+    let mut parts = parent.split('/');
+    if parts.next() != Some("saves")
+        || parts.next() != Some(xbox::USER_FOLDER)
+        || !parts
+            .next()
+            .is_some_and(|title| title.eq_ignore_ascii_case(xbox::SCID))
+        || parts.next().is_some()
+    {
+        return None;
+    }
+    xbox::slot_folder(name)
+}
+
+/// Whether a story slot folder is planned, even an empty one that the checks then name.
+fn has_story_slot(plan: &Plan) -> bool {
+    plan.dirs.iter().any(|dir| story_slot_of(dir).is_some())
+}
+
+fn has_any_save(plan: &Plan) -> bool {
+    has_saves(plan) || has_story_slot(plan)
+}
+
+struct ZipItem {
+    parts: Vec<String>,
+    is_dir: bool,
+    index: usize,
+    size: u64,
+}
+
+#[derive(Clone)]
+enum Blob {
+    Zip { index: usize, size: u64 },
+    Folder { rel: String, size: u64 },
+}
+
+impl Blob {
+    fn size(&self) -> u64 {
+        match self {
+            Self::Zip { size, .. } | Self::Folder { size, .. } => *size,
+        }
+    }
+}
+
+enum SourceRef<'a> {
+    Zip {
+        archive: &'a mut ZipArchive<fs::File>,
+        path: &'a Path,
+    },
+    Folder {
+        disk: &'a Disk,
+        root: &'a Path,
+    },
+}
+
+impl SourceRef<'_> {
+    fn with_reader<T>(
+        &mut self,
+        blob: &Blob,
+        f: impl FnOnce(&mut dyn Read, u64) -> io::Result<T>,
+    ) -> SetResult<T> {
+        match self {
+            Self::Zip { archive, path } => {
+                let Blob::Zip { index, size } = blob else {
+                    return Err(Error::Integrity.into());
+                };
+                let mut entry = archive
+                    .by_index(*index)
+                    .map_err(|error| zip_source_error(path, zip_error(error)))?;
+                f(&mut entry, *size).map_err(|error| {
+                    if error.raw_os_error().is_some() {
+                        source_io_error(path, &error)
+                    } else {
+                        ArchiveError::Corrupt.into()
+                    }
+                })
+            }
+            Self::Folder { disk, root } => {
+                let Blob::Folder { rel, size } = blob else {
+                    return Err(Error::Integrity.into());
+                };
+                let full = root.join(path_from_slash(rel));
+                let (mut file, found) = disk.open_read(&full).map_err(|error| match error {
+                    Error::Unsafe => classify_refusal(&full),
+                    Error::Changed | Error::Integrity => SetError::Source {
+                        path: full.clone(),
+                        problem: SourceProblem::Changed,
+                    },
+                    Error::File(error) => source_io_error(&full, &error),
+                    other => other.into(),
+                })?;
+                if found != *size {
+                    return Err(SetError::Source {
+                        path: full,
+                        problem: SourceProblem::Changed,
+                    });
+                }
+                f(&mut file, *size).map_err(|error| source_io_error(&full, &error))
+            }
+        }
+    }
+
+    fn read_small(&mut self, blob: &Blob, limit: u64) -> SetResult<Option<Vec<u8>>> {
+        let size = blob.size();
+        if size > limit {
+            return Ok(None);
+        }
+        let bytes = self.with_reader(blob, |reader, _size| {
+            let mut bytes = Vec::new();
+            reader.take(size).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })?;
+        if bytes.len() as u64 != size {
+            return Err(ArchiveError::Corrupt.into());
+        }
+        Ok(Some(bytes))
+    }
+
+    fn story(&mut self, blob: &Blob) -> SetResult<xbox::Story> {
+        self.with_reader(blob, |reader, len| xbox::read_story(reader, len))
+    }
+}
+
+struct SlotBlobs {
+    label: String,
+    data: Option<Blob>,
+    header: Option<Blob>,
+}
+
+struct ValidSlot {
+    slot: String,
+    data: Blob,
+    header: Blob,
+}
+
+fn damaged(label: &str) -> SetError {
+    ArchiveError::DamagedSlot {
+        slot: label.to_owned(),
+    }
+    .into()
+}
+
+fn validate_slot_folders(
+    source: &mut SourceRef<'_>,
+    slots: &[SlotBlobs],
+) -> SetResult<Vec<ValidSlot>> {
+    enum Checked {
+        Damaged,
+        Good { info: Box<xbox::StoryInfo> },
+    }
+    // The declared data sizes are held to the unpacked bound before any blob is read.
+    let mut declared = 0_u64;
+    for slot in slots {
+        let Some(data) = &slot.data else {
+            continue;
+        };
+        declared = declared
+            .checked_add(data.size())
+            .ok_or(ArchiveError::TooLarge)?;
+        if data.size() > MAX_UNPACKED || declared > MAX_UNPACKED {
+            return Err(ArchiveError::TooLarge.into());
+        }
+    }
+    let mut outcomes = Vec::with_capacity(slots.len());
+    for slot in slots {
+        let Some(data) = &slot.data else {
+            outcomes.push(Checked::Damaged);
+            continue;
+        };
+        match source.story(data) {
+            Ok(xbox::Story::Ps5) => return Err(ArchiveError::Ps5.into()),
+            Ok(xbox::Story::Damaged) => outcomes.push(Checked::Damaged),
+            Ok(xbox::Story::Valid(info)) => {
+                if info.slot() == slot.label {
+                    outcomes.push(Checked::Good { info });
+                } else {
+                    outcomes.push(Checked::Damaged);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let mut valid = Vec::new();
+    for (slot, outcome) in slots.iter().zip(outcomes) {
+        let Checked::Good { info } = outcome else {
+            return Err(damaged(&slot.label));
+        };
+        let Some(expected) = info.save_game_header() else {
+            return Err(damaged(&slot.label));
+        };
+        let Some(header) = &slot.header else {
+            return Err(damaged(&slot.label));
+        };
+        if header.size() != SGH_SIZE as u64 {
+            return Err(damaged(&slot.label));
+        }
+        let Some(bytes) = source.read_small(header, SGH_SIZE as u64)? else {
+            return Err(damaged(&slot.label));
+        };
+        if bytes.as_slice() != expected.as_slice() {
+            return Err(damaged(&slot.label));
+        }
+        let Some(data) = &slot.data else {
+            return Err(damaged(&slot.label));
+        };
+        valid.push(ValidSlot {
+            slot: slot.label.clone(),
+            data: data.clone(),
+            header: header.clone(),
+        });
+    }
+    Ok(valid)
+}
+
+enum ZipPayload {
+    Larp {
+        content: Vec<String>,
+        strip: Vec<String>,
+    },
+    Slots {
+        content: Vec<String>,
+        slots_dir: Vec<String>,
+    },
+}
+
+fn direct_children(items: &[ZipItem], prefix: &[String]) -> BTreeMap<String, bool> {
+    let mut children: BTreeMap<String, bool> = BTreeMap::new();
+    for item in items {
+        if item.parts.len() <= prefix.len() || !item.parts.starts_with(prefix) {
+            continue;
+        }
+        let name = &item.parts[prefix.len()];
+        let is_dir = item.is_dir || item.parts.len() > prefix.len() + 1;
+        let entry = children.entry(name.clone()).or_insert(false);
+        *entry = *entry || is_dir;
+    }
+    children
+}
+
+fn zip_dirs(items: &[ZipItem]) -> BTreeSet<String> {
+    let mut dirs = BTreeSet::new();
+    for item in items {
+        for len in 1..item.parts.len() {
+            dirs.insert(item.parts[..len].join("/"));
+        }
+        if item.is_dir {
+            dirs.insert(item.parts.join("/"));
+        }
+    }
+    dirs
+}
+
+fn has_ps5_marker(parts: &[String]) -> bool {
+    parts.windows(2).any(|pair| {
+        pair[0].eq_ignore_ascii_case("sce_sys") && pair[1].eq_ignore_ascii_case("param.sfo")
+    })
+}
+
+fn classify_zip(items: &[ZipItem], our_hex: &str) -> SetResult<ZipPayload> {
+    let dirs = zip_dirs(items);
+    let mut tops = BTreeSet::new();
+    for item in items {
+        let Some(first) = item.parts.first() else {
+            continue;
+        };
+        if !is_title_name(first) {
+            continue;
+        }
+        if !first.eq_ignore_ascii_case(our_hex) {
+            return Err(ArchiveError::WrongTitle {
+                archive: first.clone(),
+                ours: our_hex.to_owned(),
+            }
+            .into());
+        }
+        if item.parts.len() == 1 && !item.is_dir {
+            return Err(ArchiveError::FileAsFolder.into());
+        }
+        tops.insert(first.clone());
+    }
+    if tops.len() > 1 {
+        let mut names = tops.into_iter();
+        return Err(ArchiveError::Duplicate {
+            first: names.next().unwrap_or_default(),
+            second: names.next().unwrap_or_default(),
+        }
+        .into());
+    }
+    let mut titles = Vec::new();
+    for dir in &dirs {
+        let (_, name) = dir.rsplit_once('/').unwrap_or(("", dir.as_str()));
+        if is_title_name(name) && dirs.contains(&format!("{dir}/saves")) {
+            titles.push(name.to_owned());
+        }
+    }
+    let mut ours = Vec::new();
+    for name in titles {
+        if name.eq_ignore_ascii_case(our_hex) {
+            ours.push(name);
+        } else {
+            return Err(ArchiveError::WrongTitle {
+                archive: name,
+                ours: our_hex.to_owned(),
+            }
+            .into());
+        }
+    }
+    if ours.len() > 1 {
+        return Err(ArchiveError::Duplicate {
+            first: ours[0].clone(),
+            second: ours[1].clone(),
+        }
+        .into());
+    }
+    let find_marker = |prefix: &[String]| -> Option<ZipPayload> {
+        let children = direct_children(items, prefix);
+        if let Some((name, _)) = children
+            .iter()
+            .find(|(name, is_dir)| **is_dir && name.eq_ignore_ascii_case(our_hex))
+        {
+            let mut strip = prefix.to_vec();
+            strip.push(name.clone());
+            return Some(ZipPayload::Larp {
+                content: prefix.to_vec(),
+                strip,
+            });
+        }
+        if children.get("saves").is_some_and(|is_dir| *is_dir) {
+            return Some(ZipPayload::Larp {
+                content: prefix.to_vec(),
+                strip: prefix.to_vec(),
+            });
+        }
+        if children
+            .iter()
+            .any(|(name, is_dir)| *is_dir && xbox::is_slot_name(name))
+        {
+            return Some(ZipPayload::Slots {
+                content: prefix.to_vec(),
+                slots_dir: prefix.to_vec(),
+            });
+        }
+        if children.get("reconstructed").is_some_and(|is_dir| *is_dir) {
+            let mut slots_dir = prefix.to_vec();
+            slots_dir.push("reconstructed".to_owned());
+            return Some(ZipPayload::Slots {
+                content: prefix.to_vec(),
+                slots_dir,
+            });
+        }
+        None
+    };
+    if let Some(payload) = find_marker(&[]) {
+        return Ok(payload);
+    }
+    let root = direct_children(items, &[]);
+    let mut wrappers = Vec::new();
+    for (name, is_dir) in root {
+        if !is_dir {
+            continue;
+        }
+        let prefix = vec![name.clone()];
+        if find_marker(&prefix).is_some() {
+            wrappers.push(name);
+        }
+    }
+    if wrappers.len() == 1 {
+        let prefix = vec![wrappers[0].clone()];
+        if let Some(payload) = find_marker(&prefix) {
+            return Ok(payload);
+        }
+    }
+    Err(ArchiveError::Shape.into())
+}
+
+fn read_zip_record(
+    archive: &mut ZipArchive<fs::File>,
+    index: usize,
+    our_title: u32,
+) -> SetResult<ArchiveRecord> {
+    let mut entry = archive.by_index(index).map_err(zip_error)?;
+    if entry.size() > MAX_RECORD {
+        return Err(ArchiveError::BadRecord.into());
+    }
+    let mut bytes = Vec::new();
+    entry
+        .by_ref()
+        .take(MAX_RECORD + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| zip_error(zip::result::ZipError::Io(error)))?;
+    if bytes.len() as u64 > MAX_RECORD {
+        return Err(ArchiveError::BadRecord.into());
+    }
+    parse_record(&bytes, our_title)
+}
+
+fn take_zip_record(
+    archive: &mut ZipArchive<fs::File>,
+    items: &[ZipItem],
+    prefixes: &[&[String]],
+    our_title: u32,
+) -> SetResult<Option<ArchiveRecord>> {
+    let mut wanted = vec![RECORD_NAME.to_owned()];
+    for prefix in prefixes {
+        if prefix.is_empty() {
+            continue;
+        }
+        let mut parts = prefix.to_vec();
+        parts.push(RECORD_NAME.to_owned());
+        let path = parts.join("/");
+        if !wanted.contains(&path) {
+            wanted.push(path);
+        }
+    }
+    for item in items {
+        if item.is_dir && wanted.contains(&item.parts.join("/")) {
+            return Err(ArchiveError::BadRecord.into());
+        }
+    }
+    let mut record = None;
+    for item in items {
+        if item.is_dir || !wanted.contains(&item.parts.join("/")) {
+            continue;
+        }
+        let read = read_zip_record(archive, item.index, our_title)?;
+        if record.is_some() {
+            return Err(ArchiveError::Duplicate {
+                first: RECORD_NAME.to_owned(),
+                second: RECORD_NAME.to_owned(),
+            }
+            .into());
+        }
+        record = Some(read);
+    }
+    Ok(record)
+}
+
+fn check_save_title(plan: &Plan) -> Result<(), ArchiveError> {
+    let prefix = format!("saves/{}/", xbox::USER_FOLDER);
+    for dir in &plan.dirs {
+        let Some(rest) = dir.strip_prefix(&prefix) else {
+            continue;
+        };
+        let name = rest.split('/').next().unwrap_or_default();
+        if !name.is_empty() && !name.eq_ignore_ascii_case(xbox::SCID) {
+            return Err(ArchiveError::WrongTitle {
+                archive: name.to_owned(),
+                ours: xbox::SCID.to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn plan_larp_zip(
+    archive: &mut ZipArchive<fs::File>,
+    items: &[ZipItem],
+    content: &[String],
+    strip: &[String],
+    our_title: u32,
+) -> SetResult<Plan> {
+    let mut shape = PlanShape::new();
+    for item in items {
+        if !item.parts.starts_with(strip) {
+            continue;
+        }
+        let relative = &item.parts[strip.len()..];
+        if relative.is_empty() {
+            continue;
+        }
+        let head = &relative[0];
+        if head != "saves" && head != "storage" {
+            if is_misspelt_part(head) {
+                return Err(ArchiveError::Unexpected.into());
+            }
+            continue;
+        }
+        if relative.len() == 1 && !item.is_dir {
+            return Err(ArchiveError::FileAsFolder.into());
+        }
+        if item.is_dir {
+            shape.add(relative, true, 0, None)?;
+        } else {
+            shape.add(relative, false, item.size, Some(Origin::Zip(item.index)))?;
+        }
+    }
+    let mut plan = shape.finish(None);
+    let record = take_zip_record(archive, items, &[content, strip], our_title)?;
+    if let Some(record) = record {
+        check_record_plan(&plan, &record)?;
+        plan.record = Some(record);
+    }
+    if !has_any_save(&plan) {
+        return Err(ArchiveError::NoSaves.into());
+    }
+    check_save_title(&plan)?;
+    plan.validate_slots = plan.record.is_none();
+    Ok(plan)
+}
+
+fn blob_origin(blob: Blob) -> Origin {
+    match blob {
+        Blob::Zip { index, .. } => Origin::Zip(index),
+        Blob::Folder { rel, .. } => Origin::Folder(rel),
+    }
+}
+
+fn build_slot_plan(valid: Vec<ValidSlot>, record: Option<ArchiveRecord>) -> SetResult<Plan> {
+    let mut shape = PlanShape::new();
+    for slot in valid {
+        let container = xbox::container_folder(&slot.slot);
+        let base = vec![
+            "saves".to_owned(),
+            xbox::USER_FOLDER.to_owned(),
+            xbox::SCID.to_owned(),
+            container,
+            "v1".to_owned(),
+        ];
+        let manifest = xbox::manifest(&slot.slot);
+        let manifest_size = manifest.len() as u64;
+        let data_size = slot.data.size();
+        let data_origin = blob_origin(slot.data);
+        let header_size = slot.header.size();
+        let header_origin = blob_origin(slot.header);
+        for (name, size, origin) in [
+            ("0", data_size, data_origin),
+            ("1", header_size, header_origin),
+            ("manifest", manifest_size, Origin::Bytes(manifest)),
+        ] {
+            let mut parts = base.clone();
+            parts.push(name.to_owned());
+            shape.add(&parts, false, size, Some(origin))?;
+        }
+    }
+    let mut plan = shape.finish(None);
+    if let Some(record) = record {
+        check_record_plan(&plan, &record)?;
+        plan.record = Some(record);
+    }
+    // The source can change after the look at it: the copy is judged too.
+    plan.validate_slots = plan.record.is_none();
+    Ok(plan)
+}
+
+fn plan_zip_slots(
+    archive: &mut ZipArchive<fs::File>,
+    source: &Path,
+    items: &[ZipItem],
+    content: &[String],
+    slots_dir: &[String],
+    our_title: u32,
+) -> SetResult<Plan> {
+    let files: BTreeMap<String, &ZipItem> = items
+        .iter()
+        .filter(|item| !item.is_dir)
+        .map(|item| (item.parts.join("/"), item))
+        .collect();
+    let children = direct_children(items, slots_dir);
+    let names: Vec<String> = children
+        .into_iter()
+        .filter(|(name, is_dir)| *is_dir && xbox::is_slot_name(name))
+        .map(|(name, _)| name)
+        .collect();
+    if names.is_empty() {
+        return Err(ArchiveError::NoSaves.into());
+    }
+    let mut blobs = Vec::new();
+    for name in names {
+        let mut dir = slots_dir.to_vec();
+        dir.push(name.clone());
+        let base = dir.join("/");
+        let data = files
+            .get(&format!("{base}/{}", xbox::DATA_BLOB))
+            .map(|item| Blob::Zip {
+                index: item.index,
+                size: item.size,
+            });
+        let header = files
+            .get(&format!("{base}/{}", xbox::HEADER_BLOB))
+            .map(|item| Blob::Zip {
+                index: item.index,
+                size: item.size,
+            });
+        blobs.push(SlotBlobs {
+            label: name,
+            data,
+            header,
+        });
+    }
+    let record = take_zip_record(archive, items, &[content, slots_dir], our_title)?;
+    let valid = if record.is_none() {
+        let mut reference = SourceRef::Zip {
+            archive,
+            path: source,
+        };
+        validate_slot_folders(&mut reference, &blobs)?
+    } else {
+        let mut valid = Vec::new();
+        for slot in &blobs {
+            let (Some(data), Some(header)) = (&slot.data, &slot.header) else {
+                return Err(damaged(&slot.label));
+            };
+            valid.push(ValidSlot {
+                slot: slot.label.clone(),
+                data: data.clone(),
+                header: header.clone(),
+            });
+        }
+        valid
+    };
+    build_slot_plan(valid, record)
+}
+
+fn plan_zip(archive: &mut ZipArchive<fs::File>, source: &Path, our_title: u32) -> SetResult<Plan> {
     let our_hex = format!("{our_title:08X}");
     let count = archive.len();
     if count > MAX_ENTRIES {
@@ -503,9 +1146,7 @@ fn plan_zip(archive: &mut ZipArchive<fs::File>, our_title: u32) -> SetResult<Pla
     if archive.has_duplicate_names() {
         return Err(ArchiveError::Repeated.into());
     }
-    let mut shape = PlanShape::new();
-    let mut record_index = None;
-    let mut saw_title = false;
+    let mut items = Vec::new();
     for index in 0..count {
         let entry = archive.by_index_data(index).map_err(zip_error)?;
         let raw = entry.name().map_err(|_| ArchiveError::Corrupt)?;
@@ -540,86 +1181,24 @@ fn plan_zip(archive: &mut ZipArchive<fs::File>, our_title: u32) -> SetResult<Pla
         if parts.iter().any(|part| is_metadata(part)) {
             continue;
         }
-        if parts.len() == 1 && parts[0] == RECORD_NAME {
-            if is_dir {
-                return Err(ArchiveError::BadRecord.into());
-            }
-            if record_index.is_some() {
-                return Err(ArchiveError::Duplicate {
-                    first: RECORD_NAME.to_owned(),
-                    second: RECORD_NAME.to_owned(),
-                }
-                .into());
-            }
-            record_index = Some(index);
-            continue;
+        items.push(ZipItem {
+            parts,
+            is_dir,
+            index,
+            size: entry.size(),
+        });
+    }
+    if items.iter().any(|item| has_ps5_marker(&item.parts)) {
+        return Err(ArchiveError::Ps5.into());
+    }
+    match classify_zip(&items, &our_hex)? {
+        ZipPayload::Larp { content, strip } => {
+            plan_larp_zip(archive, &items, &content, &strip, our_title)
         }
-        let top = &parts[0];
-        if !is_title_name(top) {
-            return Err(ArchiveError::Shape.into());
-        }
-        if !top.eq_ignore_ascii_case(&our_hex) {
-            return Err(ArchiveError::WrongTitle {
-                archive: top.clone(),
-                ours: our_hex,
-            }
-            .into());
-        }
-        saw_title = true;
-        if parts.len() == 1 {
-            if !is_dir {
-                return Err(ArchiveError::FileAsFolder.into());
-            }
-            continue;
-        }
-        let relative = &parts[1..];
-        let head = &relative[0];
-        if relative.len() == 1 && !is_dir && is_launcher_file(head) {
-            continue;
-        }
-        if head != "saves" && head != "storage" {
-            return Err(ArchiveError::Unexpected.into());
-        }
-        if relative.len() == 1 && !is_dir {
-            return Err(ArchiveError::FileAsFolder.into());
-        }
-        if is_dir {
-            shape.add(relative, true, 0, None)?;
-        } else {
-            shape.add(relative, false, entry.size(), Some(index))?;
+        ZipPayload::Slots { content, slots_dir } => {
+            plan_zip_slots(archive, source, &items, &content, &slots_dir, our_title)
         }
     }
-    if !saw_title {
-        return Err(ArchiveError::Shape.into());
-    }
-    let record = match record_index {
-        Some(index) => {
-            let mut entry = archive.by_index(index).map_err(zip_error)?;
-            if entry.size() > MAX_RECORD {
-                return Err(ArchiveError::BadRecord.into());
-            }
-            let mut bytes = Vec::new();
-            entry
-                .by_ref()
-                .take(MAX_RECORD + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|error| zip_error(zip::result::ZipError::Io(error)))?;
-            if bytes.len() as u64 > MAX_RECORD {
-                return Err(ArchiveError::BadRecord.into());
-            }
-            Some(parse_record(&bytes, our_title)?)
-        }
-        None => None,
-    };
-    let mut plan = shape.finish(None);
-    if let Some(record) = record {
-        check_record_plan(&plan, &record)?;
-        plan.record = Some(record);
-    }
-    if !has_saves(&plan) {
-        return Err(ArchiveError::NoSaves.into());
-    }
-    Ok(plan)
 }
 
 struct DirEntry {
@@ -682,79 +1261,177 @@ fn visible(entries: Vec<DirEntry>) -> Vec<DirEntry> {
         .collect()
 }
 
-/// The title's folder in the chosen one, whatever lies beside it, and the record beside both. Only
-/// names are read there: a neighbour is never judged, opened or followed.
-fn find_title(
-    source: &Disk,
-    chosen: &Path,
-    our_title: u32,
-) -> SetResult<Option<(PathBuf, Option<ArchiveRecord>)>> {
-    let our_hex = format!("{our_title:08X}");
-    let names = source
-        .names(chosen)
-        .map_err(|error| listing_error(chosen, error))?;
-    let is_ours = |name: &str| name.eq_ignore_ascii_case(&our_hex);
-    // The title's own folder was chosen: it is judged whole, whatever another copy in it holds.
-    if chosen
-        .file_name()
-        .and_then(OsStr::to_str)
-        .is_some_and(is_ours)
-        && names.iter().any(|name| {
-            ["saves", "storage"]
-                .iter()
-                .any(|own| name.eq_ignore_ascii_case(own))
-        })
-    {
-        return Ok(None);
+fn child_names(disk: &Disk, dir: &Path) -> SetResult<Vec<String>> {
+    let names = disk.names(dir).map_err(|error| listing_error(dir, error))?;
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        let Some(text) = name.to_str() else {
+            return Err(ArchiveError::BadName.into());
+        };
+        out.push(text.to_owned());
     }
-    let mut ours = names
-        .iter()
-        .filter_map(|name| name.to_str())
-        .filter(|name| is_ours(name));
-    let Some(name) = ours.next() else {
-        return Ok(None);
-    };
-    if let Some(second) = ours.next() {
-        return Err(ArchiveError::Duplicate {
-            first: name.to_owned(),
-            second: second.to_owned(),
-        }
-        .into());
-    }
-    let title_root = chosen.join(name);
-    if !stat_source(source, &title_root)?.0 {
-        return Ok(None);
-    }
-    if names.iter().all(|name| name != RECORD_NAME) {
-        return Ok(Some((title_root, None)));
-    }
-    let alone = names
-        .iter()
-        .filter_map(|name| name.to_str())
-        .filter(|name| is_ours(name) || *name == RECORD_NAME || is_metadata(name))
-        .count()
-        == names.len();
-    let record = match read_record(source, &chosen.join(RECORD_NAME), our_title) {
-        // Among other things it can be another title's, or no record at all.
-        Err(SetError::Archive(
-            ArchiveError::WrongTitle { .. }
-            | ArchiveError::Link
-            | ArchiveError::Special
-            | ArchiveError::FolderAsFile,
-        )) if !alone => None,
-        Err(SetError::Archive(ArchiveError::FolderAsFile)) => {
-            return Err(ArchiveError::BadRecord.into());
-        }
-        other => Some(other?),
-    };
-    Ok(Some((title_root, record)))
+    out.sort_unstable();
+    Ok(out)
 }
 
-fn read_record(source: &Disk, path: &Path, our_title: u32) -> SetResult<ArchiveRecord> {
-    if stat_source(source, path)?.0 {
+fn visible_names(disk: &Disk, dir: &Path) -> SetResult<Vec<String>> {
+    Ok(child_names(disk, dir)?
+        .into_iter()
+        .filter(|name| !is_metadata(name))
+        .collect())
+}
+
+fn is_folder(disk: &Disk, path: &Path) -> SetResult<bool> {
+    match disk.stat(path) {
+        Ok(Some((dir, _))) => Ok(dir),
+        Ok(None) => Ok(false),
+        Err(Error::Unsafe) => Err(classify_refusal(path)),
+        Err(Error::File(error)) => Err(source_io_error(path, &error)),
+        Err(other) => Err(other.into()),
+    }
+}
+
+fn holds_saves_dir(disk: &Disk, dir: &Path) -> SetResult<bool> {
+    if child_names(disk, dir)?.iter().any(|name| name == "saves") {
+        is_folder(disk, &dir.join("saves"))
+    } else {
+        Ok(false)
+    }
+}
+
+fn folder_source_size(disk: &Disk, path: &Path) -> SetResult<Option<u64>> {
+    match disk.stat(path) {
+        Ok(Some((false, size))) => Ok(Some(size)),
+        Ok(Some((true, _)) | None) => Ok(None),
+        Err(Error::Unsafe) => Err(classify_refusal(path)),
+        Err(Error::File(error)) => Err(source_io_error(path, &error)),
+        Err(other) => Err(other.into()),
+    }
+}
+
+fn folder_has_ps5(disk: &Disk, root: &Path) -> bool {
+    let mut todo = vec![(root.to_owned(), 0_usize)];
+    let mut budget = 2048_usize;
+    while let Some((dir, depth)) = todo.pop() {
+        if budget == 0 {
+            break;
+        }
+        let Ok(names) = disk.names(&dir) else {
+            continue;
+        };
+        budget -= 1;
+        for name in names {
+            if budget == 0 {
+                break;
+            }
+            let Some(text) = name.to_str() else {
+                continue;
+            };
+            if is_metadata(text) {
+                continue;
+            }
+            let child = dir.join(&name);
+            budget -= 1;
+            let Ok(inner) = disk.names(&child) else {
+                continue;
+            };
+            if text.eq_ignore_ascii_case("sce_sys")
+                && inner
+                    .iter()
+                    .filter_map(|part| part.to_str())
+                    .any(|part| part.eq_ignore_ascii_case("param.sfo"))
+            {
+                return true;
+            }
+            if depth < 6 {
+                todo.push((child, depth + 1));
+            }
+        }
+    }
+    false
+}
+
+fn second_title(name: &str, our_hex: &str) -> SetError {
+    if name.eq_ignore_ascii_case(our_hex) {
+        ArchiveError::Duplicate {
+            first: name.to_owned(),
+            second: name.to_owned(),
+        }
+        .into()
+    } else {
+        ArchiveError::WrongTitle {
+            archive: name.to_owned(),
+            ours: our_hex.to_owned(),
+        }
+        .into()
+    }
+}
+
+fn prefix_of(base: &Path, root: &Path) -> SetResult<Vec<String>> {
+    let relative = root.strip_prefix(base).map_err(|_| Error::Unsafe)?;
+    let mut prefix = Vec::new();
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            return Err(Error::Unsafe.into());
+        };
+        let Some(text) = part.to_str() else {
+            return Err(Error::Unsafe.into());
+        };
+        prefix.push(text.to_owned());
+    }
+    Ok(prefix)
+}
+
+enum FolderKind {
+    Larp {
+        root: PathBuf,
+        source_prefix: Vec<String>,
+    },
+    Slots {
+        slots_dir: PathBuf,
+    },
+    /// The chosen folder is a slot folder itself, such as `SARC0003`.
+    BareSlot {
+        folder: String,
+        dir: PathBuf,
+    },
+}
+
+struct FolderLayout {
+    kind: FolderKind,
+    record_dirs: Vec<PathBuf>,
+}
+
+fn folder_has_payload_marker(disk: &Disk, dir: &Path, our_hex: &str) -> SetResult<bool> {
+    let names = visible_names(disk, dir)?;
+    if names.iter().any(|name| name == "saves") && is_folder(disk, &dir.join("saves"))? {
+        return Ok(true);
+    }
+    if names.iter().any(|name| name == "reconstructed")
+        && is_folder(disk, &dir.join("reconstructed"))?
+    {
+        return Ok(true);
+    }
+    for name in names {
+        let path = dir.join(&name);
+        if xbox::is_slot_name(&name) && is_folder(disk, &path)? {
+            return Ok(true);
+        }
+        if is_title_name(&name)
+            && is_folder(disk, &path)?
+            && (name.eq_ignore_ascii_case(our_hex) || holds_saves_dir(disk, &path)?)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn read_record(disk: &Disk, path: &Path, our_title: u32) -> SetResult<ArchiveRecord> {
+    if stat_source(disk, path)?.0 {
         return Err(ArchiveError::FolderAsFile.into());
     }
-    let bytes = source
+    let bytes = disk
         .read_bytes(path, MAX_RECORD)
         .map_err(|error| match error {
             Error::Integrity => ArchiveError::BadRecord.into(),
@@ -769,123 +1446,341 @@ fn read_record(source: &Disk, path: &Path, our_title: u32) -> SetResult<ArchiveR
     parse_record(&bytes, our_title)
 }
 
-fn locate_folder(
-    source: &Disk,
-    chosen: &Path,
+fn read_folder_record(
+    disk: &Disk,
+    dirs: &[PathBuf],
     our_title: u32,
-) -> SetResult<(PathBuf, Option<ArchiveRecord>)> {
-    if let Some(found) = find_title(source, chosen, our_title)? {
-        return Ok(found);
+) -> SetResult<Option<ArchiveRecord>> {
+    let mut paths = Vec::new();
+    for dir in dirs {
+        let path = dir.join(RECORD_NAME);
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
     }
-    let our_hex = format!("{our_title:08X}");
-    let entries = visible(list_dir(source, chosen)?);
-    let has_saves = entries.iter().any(|entry| entry.name == "saves");
-    let (title_root, record_path) = if has_saves {
-        if let Some(leaf) = chosen.file_name().and_then(|name| name.to_str())
-            && let Some(other) = title_name(leaf)
-            && !other.eq_ignore_ascii_case(&our_hex)
-        {
-            return Err(ArchiveError::WrongTitle {
-                archive: other,
-                ours: our_hex,
+    let mut record = None;
+    for path in paths {
+        match disk.stat(&path) {
+            Ok(None) => continue,
+            Ok(Some((true, _))) => return Err(ArchiveError::BadRecord.into()),
+            Ok(Some((false, _))) => {
+                let read = read_record(disk, &path, our_title)?;
+                if record.is_some() {
+                    return Err(ArchiveError::Duplicate {
+                        first: RECORD_NAME.to_owned(),
+                        second: RECORD_NAME.to_owned(),
+                    }
+                    .into());
+                }
+                record = Some(read);
             }
-            .into());
+            Err(Error::Unsafe) => return Err(classify_refusal(&path)),
+            Err(Error::File(error)) => return Err(source_io_error(&path, &error)),
+            Err(other) => return Err(other.into()),
         }
-        let record = entries.iter().find(|entry| entry.name == RECORD_NAME);
-        if record.is_some_and(|entry| entry.dir) {
-            return Err(ArchiveError::BadRecord.into());
-        }
-        for entry in &entries {
-            let allowed = match entry.name.as_str() {
-                "saves" | "storage" => entry.dir,
-                name if is_launcher_file(name) || name == RECORD_NAME => !entry.dir,
-                _ => false,
-            };
-            if !allowed {
-                return Err(if entry.name == "saves" || entry.name == "storage" {
-                    ArchiveError::FileAsFolder.into()
-                } else {
-                    ArchiveError::Unexpected.into()
-                });
-            }
-        }
-        (chosen.to_owned(), record.map(|entry| entry.path.clone()))
-    } else {
-        let record = entries.iter().find(|entry| entry.name == RECORD_NAME);
-        if record.is_some_and(|entry| entry.dir) {
-            return Err(ArchiveError::BadRecord.into());
-        }
-        let others: Vec<&DirEntry> = entries
-            .iter()
-            .filter(|entry| entry.name != RECORD_NAME)
-            .collect();
-        let dirs: Vec<&DirEntry> = others.iter().copied().filter(|entry| entry.dir).collect();
-        if dirs.len() != 1 || others.iter().any(|entry| !entry.dir) {
-            return Err(if others.iter().any(|entry| !entry.dir) {
-                ArchiveError::Unexpected.into()
-            } else {
-                ArchiveError::Shape.into()
-            });
-        }
-        let child = dirs[0];
-        if let Some(other) = title_name(&child.name)
-            && !other.eq_ignore_ascii_case(&our_hex)
-        {
-            return Err(ArchiveError::WrongTitle {
-                archive: other,
-                ours: our_hex,
-            }
-            .into());
-        }
-        (child.path.clone(), record.map(|entry| entry.path.clone()))
-    };
-    let record = record_path
-        .map(|path| read_record(source, &path, our_title))
-        .transpose()?;
-    Ok((title_root, record))
+    }
+    Ok(record)
 }
 
-fn plan_folder(source: &Disk, title_root: &Path, record: Option<ArchiveRecord>) -> SetResult<Plan> {
+fn classify_folder(
+    disk: &Disk,
+    dir: &Path,
+    base: &Path,
+    our_title: u32,
+    allow_wrapper: bool,
+) -> SetResult<FolderLayout> {
+    let our_hex = format!("{our_title:08X}");
+    let names = visible_names(disk, dir)?;
+    let leaf = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if xbox::is_slot_name(leaf) {
+        return Ok(FolderLayout {
+            record_dirs: vec![base.to_owned(), dir.to_owned()],
+            kind: FolderKind::BareSlot {
+                folder: leaf.to_owned(),
+                dir: dir.to_owned(),
+            },
+        });
+    }
+    let root_has_saves = holds_saves_dir(disk, dir)?;
+    if root_has_saves && is_title_name(leaf) && !leaf.eq_ignore_ascii_case(&our_hex) {
+        return Err(ArchiveError::WrongTitle {
+            archive: leaf.to_owned(),
+            ours: our_hex,
+        }
+        .into());
+    }
+    let mut ours = Vec::new();
+    for name in &names {
+        if !is_title_name(name) {
+            continue;
+        }
+        let path = dir.join(name);
+        if !is_folder(disk, &path)? {
+            continue;
+        }
+        let holds = holds_saves_dir(disk, &path)?;
+        if name.eq_ignore_ascii_case(&our_hex) {
+            ours.push(name.clone());
+        } else if holds {
+            return Err(ArchiveError::WrongTitle {
+                archive: name.clone(),
+                ours: our_hex,
+            }
+            .into());
+        }
+    }
+    if ours.len() > 1 {
+        return Err(ArchiveError::Duplicate {
+            first: ours[0].clone(),
+            second: ours[1].clone(),
+        }
+        .into());
+    }
+    let root_is_title = is_title_name(leaf)
+        && leaf.eq_ignore_ascii_case(&our_hex)
+        && (root_has_saves
+            || names.iter().any(|name| {
+                name.eq_ignore_ascii_case("saves") || name.eq_ignore_ascii_case("storage")
+            }));
+    if root_is_title {
+        if let Some(extra) = ours.first() {
+            return Err(second_title(extra, &our_hex));
+        }
+        let payload_root = dir.to_owned();
+        return Ok(FolderLayout {
+            record_dirs: vec![base.to_owned(), dir.to_owned(), payload_root.clone()],
+            kind: FolderKind::Larp {
+                root: payload_root.clone(),
+                source_prefix: prefix_of(base, &payload_root)?,
+            },
+        });
+    }
+    if let Some(child) = ours.first() {
+        let payload_root = dir.join(child);
+        return Ok(FolderLayout {
+            record_dirs: vec![base.to_owned(), dir.to_owned(), payload_root.clone()],
+            kind: FolderKind::Larp {
+                source_prefix: prefix_of(base, &payload_root)?,
+                root: payload_root,
+            },
+        });
+    }
+    if root_has_saves {
+        return Ok(FolderLayout {
+            record_dirs: vec![base.to_owned(), dir.to_owned()],
+            kind: FolderKind::Larp {
+                root: dir.to_owned(),
+                source_prefix: prefix_of(base, dir)?,
+            },
+        });
+    }
+    if names.iter().any(|name| name == "saves") {
+        return Err(ArchiveError::FileAsFolder.into());
+    }
+    let mut direct = false;
+    let mut reconstructed = false;
+    for name in &names {
+        if xbox::is_slot_name(name) {
+            if is_folder(disk, &dir.join(name))? {
+                direct = true;
+            }
+        } else if name == "reconstructed" && is_folder(disk, &dir.join(name))? {
+            reconstructed = true;
+        }
+    }
+    if direct {
+        return Ok(FolderLayout {
+            record_dirs: vec![base.to_owned(), dir.to_owned()],
+            kind: FolderKind::Slots {
+                slots_dir: dir.to_owned(),
+            },
+        });
+    }
+    if reconstructed {
+        let slots_dir = dir.join("reconstructed");
+        return Ok(FolderLayout {
+            record_dirs: vec![base.to_owned(), dir.to_owned(), slots_dir.clone()],
+            kind: FolderKind::Slots { slots_dir },
+        });
+    }
+    if allow_wrapper {
+        let mut wrappers = Vec::new();
+        for name in &names {
+            let path = dir.join(name);
+            if !is_folder(disk, &path)? {
+                continue;
+            }
+            if folder_has_payload_marker(disk, &path, &our_hex)? {
+                wrappers.push(name.clone());
+            }
+        }
+        if wrappers.len() == 1 {
+            let wrapper = dir.join(&wrappers[0]);
+            let mut inner = classify_folder(disk, &wrapper, base, our_title, false)?;
+            inner.record_dirs.push(dir.to_owned());
+            inner.record_dirs.push(base.to_owned());
+            return Ok(inner);
+        }
+    }
+    if names.iter().any(|name| name == RECORD_NAME) && is_folder(disk, &dir.join(RECORD_NAME))? {
+        return Err(ArchiveError::BadRecord.into());
+    }
+    let entries = visible(list_dir(disk, dir)?);
+    if entries.iter().any(|entry| !entry.dir) {
+        return Err(ArchiveError::Unexpected.into());
+    }
+    if entries.len() != 1 {
+        return Err(ArchiveError::Shape.into());
+    }
+    if let Some(other) = title_name(&entries[0].name)
+        && !other.eq_ignore_ascii_case(&our_hex)
+    {
+        return Err(ArchiveError::WrongTitle {
+            archive: other,
+            ours: our_hex,
+        }
+        .into());
+    }
+    Err(ArchiveError::Shape.into())
+}
+
+fn walk_larp_folder(
+    disk: &Disk,
+    dir: &Path,
+    parts: &[String],
+    shape: &mut PlanShape,
+    source_prefix: &[String],
+    our_hex: &str,
+) -> SetResult<()> {
+    for entry in visible(list_dir(disk, dir)?) {
+        let mut child = parts.to_vec();
+        child.push(entry.name.clone());
+        if entry.dir {
+            if is_title_name(&entry.name) && holds_saves_dir(disk, &entry.path)? {
+                return Err(second_title(&entry.name, our_hex));
+            }
+            shape.add(&child, true, 0, None)?;
+            walk_larp_folder(disk, &entry.path, &child, shape, source_prefix, our_hex)?;
+        } else {
+            let mut rel = source_prefix.to_vec();
+            rel.extend(child.iter().cloned());
+            shape.add(
+                &child,
+                false,
+                entry.size,
+                Some(Origin::Folder(rel.join("/"))),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn plan_larp_folder(
+    disk: &Disk,
+    payload_root: &Path,
+    source_prefix: &[String],
+    record_dirs: &[PathBuf],
+    our_title: u32,
+) -> SetResult<Plan> {
+    let our_hex = format!("{our_title:08X}");
     let mut shape = PlanShape::new();
-    let mut stack: Vec<(PathBuf, Vec<String>)> = vec![(title_root.to_owned(), Vec::new())];
-    while let Some((dir, relative)) = stack.pop() {
-        for entry in visible(list_dir(source, &dir)?) {
-            if relative.is_empty() {
-                if entry.name == RECORD_NAME {
-                    if entry.dir {
-                        return Err(ArchiveError::BadRecord.into());
-                    }
-                    continue;
-                }
-                if is_launcher_file(&entry.name) && !entry.dir {
-                    continue;
-                }
-                if entry.name != "saves" && entry.name != "storage" {
-                    return Err(ArchiveError::Unexpected.into());
-                }
-                if !entry.dir {
-                    return Err(ArchiveError::FileAsFolder.into());
-                }
+    for entry in visible(list_dir(disk, payload_root)?) {
+        if is_misspelt_part(&entry.name) {
+            return Err(ArchiveError::Unexpected.into());
+        }
+        if !entry.dir {
+            if entry.name == RECORD_NAME || is_launcher_file(&entry.name) {
+                continue;
             }
-            let mut parts = relative.clone();
-            parts.push(entry.name);
-            if entry.dir {
-                shape.add(&parts, true, 0, None)?;
-                stack.push((entry.path, parts));
-            } else {
-                shape.add(&parts, false, entry.size, None)?;
+            if entry.name == "saves" || entry.name == "storage" {
+                return Err(ArchiveError::FileAsFolder.into());
             }
+            continue;
+        }
+        if entry.name == "saves" || entry.name == "storage" {
+            let parts = vec![entry.name.clone()];
+            shape.add(&parts, true, 0, None)?;
+            walk_larp_folder(
+                disk,
+                &entry.path,
+                &parts,
+                &mut shape,
+                source_prefix,
+                &our_hex,
+            )?;
+        } else if is_title_name(&entry.name) && holds_saves_dir(disk, &entry.path)? {
+            return Err(second_title(&entry.name, &our_hex));
         }
     }
     let mut plan = shape.finish(None);
+    let record = read_folder_record(disk, record_dirs, our_title)?;
     if let Some(record) = record {
         check_record_plan(&plan, &record)?;
         plan.record = Some(record);
     }
-    if !has_saves(&plan) {
+    if !has_any_save(&plan) {
         return Err(ArchiveError::NoSaves.into());
     }
+    check_save_title(&plan)?;
+    plan.validate_slots = plan.record.is_none();
     Ok(plan)
+}
+
+fn option_blob(base: &Path, path: &Path, size: Option<u64>) -> SetResult<Option<Blob>> {
+    let Some(size) = size else {
+        return Ok(None);
+    };
+    let relative = path.strip_prefix(base).map_err(|_| Error::Unsafe)?;
+    let rel = slash_path(relative).ok_or(Error::Unsafe)?;
+    Ok(Some(Blob::Folder { rel, size }))
+}
+
+fn plan_slots_folder(
+    disk: &Disk,
+    slots: Vec<(String, PathBuf)>,
+    base: &Path,
+    record_dirs: &[PathBuf],
+    our_title: u32,
+) -> SetResult<Plan> {
+    if slots.is_empty() {
+        return Err(ArchiveError::NoSaves.into());
+    }
+    let mut blobs = Vec::new();
+    for (name, folder) in slots {
+        let data_path = folder.join(xbox::DATA_BLOB);
+        let header_path = folder.join(xbox::HEADER_BLOB);
+        let data_size = folder_source_size(disk, &data_path)?;
+        let header_size = folder_source_size(disk, &header_path)?;
+        let data = option_blob(base, &data_path, data_size)?;
+        let header = option_blob(base, &header_path, header_size)?;
+        blobs.push(SlotBlobs {
+            label: name,
+            data,
+            header,
+        });
+    }
+    let record = read_folder_record(disk, record_dirs, our_title)?;
+    let valid = if record.is_none() {
+        let mut source = SourceRef::Folder { disk, root: base };
+        validate_slot_folders(&mut source, &blobs)?
+    } else {
+        let mut valid = Vec::new();
+        for slot in &blobs {
+            let (Some(data), Some(header)) = (&slot.data, &slot.header) else {
+                return Err(damaged(&slot.label));
+            };
+            valid.push(ValidSlot {
+                slot: slot.label.clone(),
+                data: data.clone(),
+                header: header.clone(),
+            });
+        }
+        valid
+    };
+    build_slot_plan(valid, record)
 }
 
 fn prepare_files(disk: &Disk, files_root: &Path, dirs: &[String]) -> SetResult<Tree> {
@@ -982,29 +1877,43 @@ fn extract_zip(
     let mut total = 0_u64;
     let mut stamps = BTreeMap::new();
     for planned in &plan.files {
-        let index = planned.zip.ok_or(Error::Integrity)?;
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|error| zip_source_error(source, zip_error(error)))?;
         let relative = path_from_slash(&planned.path);
         let target = files_root.join(&relative);
         if let Some(parent) = target.parent() {
             disk.ensure(parent)?;
         }
         let mut output = disk.new_file(&target)?;
-        let stamp = copy_stream(
-            &mut entry,
-            &mut output,
-            &mut total,
-            Some(planned.size),
-            |error| {
-                if error.raw_os_error().is_some() {
-                    source_io_error(source, &error)
-                } else {
-                    SetError::from(ArchiveError::Corrupt)
-                }
-            },
-        )?;
+        let stamp = match &planned.origin {
+            Origin::Zip(index) => {
+                let mut entry = archive
+                    .by_index(*index)
+                    .map_err(|error| zip_source_error(source, zip_error(error)))?;
+                copy_stream(
+                    &mut entry,
+                    &mut output,
+                    &mut total,
+                    Some(planned.size),
+                    |error| {
+                        if error.raw_os_error().is_some() {
+                            source_io_error(source, &error)
+                        } else {
+                            ArchiveError::Corrupt.into()
+                        }
+                    },
+                )?
+            }
+            Origin::Bytes(bytes) => {
+                let mut reader = bytes.as_slice();
+                copy_stream(
+                    &mut reader,
+                    &mut output,
+                    &mut total,
+                    Some(planned.size),
+                    |error| Error::File(error).into(),
+                )?
+            }
+            Origin::Folder(_) => return Err(Error::Integrity.into()),
+        };
         tree.0.insert(relative, Some(stamp.clone()));
         stamps.insert(planned.path.clone(), stamp);
     }
@@ -1014,7 +1923,7 @@ fn extract_zip(
 
 fn extract_folder(
     source: &Disk,
-    title_root: &Path,
+    root: &Path,
     plan: &Plan,
     disk: &Disk,
     files_root: &Path,
@@ -1023,35 +1932,55 @@ fn extract_folder(
     let mut total = 0_u64;
     let mut stamps = BTreeMap::new();
     for planned in &plan.files {
-        let input_path = title_root.join(path_from_slash(&planned.path));
-        let (mut input, size) = source.open_read(&input_path).map_err(|error| match error {
-            Error::Unsafe => classify_refusal(&input_path),
-            Error::Changed | Error::Integrity => SetError::Source {
-                path: input_path.clone(),
-                problem: SourceProblem::Changed,
-            },
-            Error::File(error) => source_io_error(&input_path, &error),
-            other => other.into(),
-        })?;
-        if size != planned.size {
-            return Err(SetError::Source {
-                path: input_path,
-                problem: SourceProblem::Changed,
-            });
-        }
         let relative = path_from_slash(&planned.path);
         let target = files_root.join(&relative);
-        if let Some(parent) = target.parent() {
-            disk.ensure(parent)?;
-        }
-        let mut output = disk.new_file(&target)?;
-        let stamp = copy_stream(
-            &mut input,
-            &mut output,
-            &mut total,
-            Some(planned.size),
-            |error| source_io_error(&input_path, &error),
-        )?;
+        let stamp = match &planned.origin {
+            Origin::Folder(rel) => {
+                let input_path = root.join(path_from_slash(rel));
+                let (mut input, size) =
+                    source.open_read(&input_path).map_err(|error| match error {
+                        Error::Unsafe => classify_refusal(&input_path),
+                        Error::Changed | Error::Integrity => SetError::Source {
+                            path: input_path.clone(),
+                            problem: SourceProblem::Changed,
+                        },
+                        Error::File(error) => source_io_error(&input_path, &error),
+                        other => other.into(),
+                    })?;
+                if size != planned.size {
+                    return Err(SetError::Source {
+                        path: input_path,
+                        problem: SourceProblem::Changed,
+                    });
+                }
+                if let Some(parent) = target.parent() {
+                    disk.ensure(parent)?;
+                }
+                let mut output = disk.new_file(&target)?;
+                copy_stream(
+                    &mut input,
+                    &mut output,
+                    &mut total,
+                    Some(planned.size),
+                    |error| source_io_error(&input_path, &error),
+                )?
+            }
+            Origin::Bytes(bytes) => {
+                if let Some(parent) = target.parent() {
+                    disk.ensure(parent)?;
+                }
+                let mut output = disk.new_file(&target)?;
+                let mut reader = bytes.as_slice();
+                copy_stream(
+                    &mut reader,
+                    &mut output,
+                    &mut total,
+                    Some(planned.size),
+                    |error| Error::File(error).into(),
+                )?
+            }
+            Origin::Zip(_) => return Err(Error::Integrity.into()),
+        };
         tree.0.insert(relative, Some(stamp.clone()));
         stamps.insert(planned.path.clone(), stamp);
     }
@@ -1063,8 +1992,10 @@ fn hash_zip(archive: &mut ZipArchive<fs::File>, plan: &Plan) -> SetResult<BTreeM
     let mut stamps = BTreeMap::new();
     let mut total = 0_u64;
     for planned in &plan.files {
-        let index = planned.zip.ok_or(Error::Integrity)?;
-        let mut entry = archive.by_index(index).map_err(zip_error)?;
+        let Origin::Zip(index) = &planned.origin else {
+            return Err(Error::Integrity.into());
+        };
+        let mut entry = archive.by_index(*index).map_err(zip_error)?;
         let mut hasher = Hasher::new();
         let mut bytes = 0_u64;
         let mut buffer = [0_u8; 16 * 1024];
@@ -1101,6 +2032,187 @@ fn hash_zip(archive: &mut ZipArchive<fs::File>, plan: &Plan) -> SetResult<BTreeM
         );
     }
     Ok(stamps)
+}
+
+fn read_staged_bytes(disk: &Disk, path: &Path, size: u64) -> SetResult<Vec<u8>> {
+    let (mut file, found) = disk.open_read(path)?;
+    if found != size {
+        return Err(Error::Integrity.into());
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+    file.read_to_end(&mut bytes).map_err(Error::File)?;
+    if bytes.len() as u64 != size {
+        return Err(Error::Integrity.into());
+    }
+    Ok(bytes)
+}
+
+struct StagedSlot {
+    folder: String,
+    label: String,
+    larp: bool,
+    chosen: Option<(String, Vec<String>)>,
+}
+
+enum StagedOutcome {
+    Damaged,
+    Good {
+        info: Box<xbox::StoryInfo>,
+        names: Vec<String>,
+        vdir: String,
+    },
+}
+
+fn validate_larp_slots(disk: &Disk, plan: &Plan, staged: &Path) -> SetResult<()> {
+    let sizes: BTreeMap<&str, u64> = plan
+        .files
+        .iter()
+        .map(|planned| (planned.path.as_str(), planned.size))
+        .collect();
+    let mut dirs: Vec<&str> = plan.dirs.iter().map(String::as_str).collect();
+    dirs.sort_unstable();
+    dirs.dedup();
+    let mut slots: Vec<StagedSlot> = Vec::new();
+    for dir in &dirs {
+        let name = dir.rsplit('/').next().unwrap_or(dir);
+        let Some(parsed) = story_slot_of(dir) else {
+            continue;
+        };
+        let mut versions = Vec::new();
+        let prefix = format!("{dir}/");
+        for candidate in &dirs {
+            let Some(rest) = candidate.strip_prefix(&prefix) else {
+                continue;
+            };
+            if rest.contains('/') {
+                continue;
+            }
+            if let Some(number) = xbox::version_number(rest) {
+                versions.push((number, (*candidate).to_owned()));
+            }
+        }
+        versions
+            .sort_unstable_by(|one, other| other.0.cmp(&one.0).then_with(|| one.1.cmp(&other.1)));
+        let mut chosen = None;
+        for (_, vdir) in &versions {
+            let manifest_path = format!("{vdir}/manifest");
+            let Some(&manifest_size) = sizes.get(manifest_path.as_str()) else {
+                continue;
+            };
+            if manifest_size > MAX_MANIFEST {
+                continue;
+            }
+            let bytes = read_staged_bytes(
+                disk,
+                &staged.join(path_from_slash(&manifest_path)),
+                manifest_size,
+            )?;
+            let Some(names) = xbox::parse_manifest(&bytes) else {
+                continue;
+            };
+            let blobs = &names[2..];
+            let count_path = format!("{vdir}/blobs");
+            if let Some(&count_size) = sizes.get(count_path.as_str()) {
+                if count_size != 4 {
+                    continue;
+                }
+                let bytes = read_staged_bytes(
+                    disk,
+                    &staged.join(path_from_slash(&count_path)),
+                    count_size,
+                )?;
+                let mut word = [0_u8; 4];
+                word.copy_from_slice(&bytes);
+                let Ok(count) = u32::try_from(blobs.len()) else {
+                    continue;
+                };
+                if u32::from_le_bytes(word) != count {
+                    continue;
+                }
+            }
+            let mut all_there = true;
+            for index in 0..blobs.len() {
+                let path = format!("{vdir}/{index}");
+                if !sizes.contains_key(path.as_str()) {
+                    all_there = false;
+                    break;
+                }
+            }
+            if all_there {
+                chosen = Some(((*vdir).clone(), names));
+                break;
+            }
+        }
+        slots.push(StagedSlot {
+            folder: name.to_owned(),
+            label: parsed.slot.to_owned(),
+            larp: parsed.larp,
+            chosen,
+        });
+    }
+    let mut outcomes = Vec::with_capacity(slots.len());
+    for slot in &slots {
+        let Some((vdir, names)) = &slot.chosen else {
+            outcomes.push(StagedOutcome::Damaged);
+            continue;
+        };
+        let Some(data_index) = names[2..].iter().position(|name| name == xbox::DATA_BLOB) else {
+            outcomes.push(StagedOutcome::Damaged);
+            continue;
+        };
+        let data_path = format!("{vdir}/{data_index}");
+        let Some(&size) = sizes.get(data_path.as_str()) else {
+            outcomes.push(StagedOutcome::Damaged);
+            continue;
+        };
+        let (mut file, found) = disk.open_read(&staged.join(path_from_slash(&data_path)))?;
+        if found != size {
+            return Err(Error::Integrity.into());
+        }
+        match xbox::read_story(&mut file, found).map_err(Error::File)? {
+            xbox::Story::Ps5 => return Err(ArchiveError::Ps5.into()),
+            xbox::Story::Damaged => outcomes.push(StagedOutcome::Damaged),
+            xbox::Story::Valid(info) => outcomes.push(StagedOutcome::Good {
+                info,
+                names: names.clone(),
+                vdir: vdir.clone(),
+            }),
+        }
+    }
+    for (slot, outcome) in slots.iter().zip(outcomes) {
+        let StagedOutcome::Good { info, names, vdir } = outcome else {
+            return Err(damaged(&slot.label));
+        };
+        if !slot.larp
+            || slot.folder != xbox::container_folder(info.slot())
+            || names.first().map(String::as_str) != Some(info.slot())
+        {
+            return Err(damaged(&slot.label));
+        }
+        let Some(expected) = info.save_game_header() else {
+            return Err(damaged(&slot.label));
+        };
+        let Some(header_index) = names[2..].iter().position(|name| name == xbox::HEADER_BLOB)
+        else {
+            return Err(damaged(&slot.label));
+        };
+        let header_path = format!("{vdir}/{header_index}");
+        let Some(&header_size) = sizes.get(header_path.as_str()) else {
+            return Err(damaged(&slot.label));
+        };
+        if header_size != SGH_SIZE as u64 {
+            return Err(damaged(&slot.label));
+        }
+        let bytes = read_staged_bytes(
+            disk,
+            &staged.join(path_from_slash(&header_path)),
+            header_size,
+        )?;
+        if bytes.as_slice() != expected.as_slice() {
+            return Err(damaged(&slot.label));
+        }
+    }
+    Ok(())
 }
 
 enum SourceRead {
@@ -1173,6 +2285,27 @@ fn zip_source_error(path: &Path, error: SetError) -> SetError {
         SetError::Saves(Error::File(error)) => source_io_error(path, &error),
         other => other,
     }
+}
+
+fn begins_ps5_file(file: &mut fs::File) -> io::Result<bool> {
+    let mut head = [0_u8; 8];
+    let mut len = 0;
+    while len < head.len() {
+        let count = file.read(&mut head[len..])?;
+        if count == 0 {
+            break;
+        }
+        len += count;
+    }
+    let head = &head[..len];
+    if head.len() >= 8 && &head[..4] == b"ASAV" {
+        let mut word = [0_u8; 4];
+        word.copy_from_slice(&head[4..8]);
+        if u32::from_le_bytes(word) == 1 {
+            return Ok(true);
+        }
+    }
+    Ok(head.starts_with(b"JSAV") || head.starts_with(b"SLAYER1"))
 }
 
 fn open_source(source: &Path) -> SetResult<SourceRead> {
@@ -1582,7 +2715,7 @@ impl Place {
         }
         let read = |error| readback_error(&self.folder, error);
         let mut archive = ZipArchive::new(file).map_err(|error| read(zip_error(error)))?;
-        let plan = plan_zip(&mut archive, title).map_err(read)?;
+        let plan = plan_zip(&mut archive, temporary, title).map_err(read)?;
         if plan.record.as_ref().ok_or(ArchiveError::BadRecord)? != record {
             return Err(ArchiveError::BadRecord.into());
         }
@@ -1615,7 +2748,7 @@ impl Contents {
             match stamp {
                 None => shape.add(&parts, true, 0, None)?,
                 Some(stamp) => {
-                    shape.add(&parts, false, stamp.bytes, None)?;
+                    shape.add(&parts, false, stamp.bytes, Some(Origin::Bytes(Vec::new())))?;
                     files.insert(text, stamp.clone());
                 }
             }
@@ -1786,14 +2919,43 @@ impl Saves {
             SourceRead::Folder { leaf, .. } => (true, leaf.clone()),
             SourceRead::File { leaf, .. } => (false, Some(leaf.clone())),
         };
-        let (plan, title_root, mut zip) = match &opened {
+        let (plan, mut zip) = match &opened {
             SourceRead::Folder { disk, root, .. } => {
-                let (title_root, record) = locate_folder(disk, root, our_title)?;
-                let plan = plan_folder(disk, &title_root, record)?;
-                (plan, Some(title_root), None)
+                if folder_has_ps5(disk, root) {
+                    return Err(ArchiveError::Ps5.into());
+                }
+                let layout = classify_folder(disk, root, root, our_title, true)?;
+                let FolderLayout { kind, record_dirs } = layout;
+                let plan = match kind {
+                    FolderKind::Larp {
+                        root: payload_root,
+                        source_prefix,
+                    } => plan_larp_folder(
+                        disk,
+                        &payload_root,
+                        &source_prefix,
+                        &record_dirs,
+                        our_title,
+                    )?,
+                    FolderKind::Slots { slots_dir } => {
+                        let names = visible_names(disk, &slots_dir)?;
+                        let mut slots = Vec::new();
+                        for name in names {
+                            let folder = slots_dir.join(&name);
+                            if xbox::is_slot_name(&name) && is_folder(disk, &folder)? {
+                                slots.push((name, folder));
+                            }
+                        }
+                        plan_slots_folder(disk, slots, root, &record_dirs, our_title)?
+                    }
+                    FolderKind::BareSlot { folder, dir } => {
+                        plan_slots_folder(disk, vec![(folder, dir)], root, &record_dirs, our_title)?
+                    }
+                };
+                (plan, None)
             }
             SourceRead::File { disk, path, .. } => {
-                let (file, size) = disk.open_read(path).map_err(|error| match error {
+                let (mut file, size) = disk.open_read(path).map_err(|error| match error {
                     Error::Unsafe => chosen_source_refusal(path),
                     Error::Changed | Error::Integrity => SetError::Source {
                         path: path.clone(),
@@ -1802,14 +2964,19 @@ impl Saves {
                     Error::File(error) => source_io_error(path, &error),
                     other => other.into(),
                 })?;
+                if begins_ps5_file(&mut file).map_err(|error| source_io_error(path, &error))? {
+                    return Err(ArchiveError::Ps5.into());
+                }
+                file.seek(SeekFrom::Start(0))
+                    .map_err(|error| source_io_error(path, &error))?;
                 if size > MAX_ARCHIVE {
                     return Err(ArchiveError::ArchiveTooLarge.into());
                 }
                 let mut archive = ZipArchive::new(file)
                     .map_err(|error| zip_source_error(path, zip_error(error)))?;
-                let plan = plan_zip(&mut archive, our_title)
+                let plan = plan_zip(&mut archive, path, our_title)
                     .map_err(|error| zip_source_error(path, error))?;
-                (plan, None, Some(archive))
+                (plan, Some(archive))
             }
         };
         let chosen = match name {
@@ -1830,42 +2997,55 @@ impl Saves {
             .map_err(|error| super::at_store(&base, error))?;
         let staged = work.join(STAGED);
         let files = staged.join(FILES);
-        self.disk.create(&staged)?;
-        let extracted = match (&mut zip, &title_root, &opened) {
-            (Some(archive), None, SourceRead::File { path, .. }) => {
-                extract_zip(archive, &plan, &self.disk, &files, path)
-            }
-            (None, Some(root), SourceRead::Folder { disk, .. }) => {
-                extract_folder(disk, root, &plan, &self.disk, &files)
-            }
-            _ => Err(Error::Integrity.into()),
-        };
-        let extracted = match extracted {
-            Ok(tree) => tree,
-            Err(error) => {
-                if matches!(error, SetError::Archive(_)) {
-                    drop(self.clear_work(&work));
-                    self.cleanup_import_dirs(&base, &store, base_existed, store_existed);
+        let result: SetResult<Published> = (|| {
+            self.disk.create(&staged)?;
+            let extracted = match (&mut zip, &opened) {
+                (Some(archive), SourceRead::File { path, .. }) => {
+                    extract_zip(archive, &plan, &self.disk, &files, path)?
                 }
-                return Err(error);
+                (None, SourceRead::Folder { disk, root, .. }) => {
+                    extract_folder(disk, root, &plan, &self.disk, &files)?
+                }
+                _ => return Err(Error::Integrity.into()),
+            };
+            if plan.validate_slots {
+                validate_larp_slots(&self.disk, &plan, &files)?;
             }
-        };
-        let named = base.join(NAMED);
-        self.disk.ensure(&named)?;
-        let number = self.next_number(&named)?;
-        self.set_op(&work, Op::Import { number })?;
-        let next = number.checked_add(1).ok_or(Error::Integrity)?;
-        self.bump_number(&work, &named, next)?;
-        let published = self.publish_named(
-            &staged,
-            number,
-            chosen,
-            NamedSource::Import,
-            None,
-            extracted,
-        )?;
-        self.clear_work(&work)?;
-        Ok(published)
+            let named = base.join(NAMED);
+            self.disk.ensure(&named)?;
+            let number = self.next_number(&named)?;
+            self.set_op(&work, Op::Import { number })?;
+            let next = number.checked_add(1).ok_or(Error::Integrity)?;
+            self.bump_number(&work, &named, next)?;
+            self.publish_named(
+                &staged,
+                number,
+                chosen,
+                NamedSource::Import,
+                None,
+                extracted,
+            )
+        })();
+        match result {
+            Ok(Published::Whole(published)) => {
+                // The set is in its place and whole; a work folder that will not clear waits for
+                // the next look under the job's record instead of turning the success into an
+                // error.
+                drop(self.clear_work(&work));
+                Ok(published)
+            }
+            // The file it came from is still there and the job stays for the next look, so a
+            // person loses nothing.
+            Ok(Published::Held(published, _)) => Ok(published),
+            Err(error) => match self.recover_import(&work) {
+                // The set got its place and is whole: that set is the import's result.
+                Ok(Some(published)) => Ok(published),
+                _ => {
+                    self.cleanup_import_dirs(&base, &store, base_existed, store_existed);
+                    Err(error)
+                }
+            },
+        }
     }
 
     fn cleanup_import_dirs(

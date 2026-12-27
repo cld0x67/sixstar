@@ -207,6 +207,25 @@ pub(super) enum Op {
     },
 }
 
+/// A named set given its place by [`Saves::publish_named`].
+pub(super) enum Published {
+    /// Read back whole from its place.
+    Whole(NamedSet),
+    /// In its place, but another program held what the last look needed, with that refusal: the job
+    /// stays for the next look to judge it.
+    Held(NamedSet, io::Error),
+}
+
+/// What a new set's place holds after its job.
+enum Created {
+    /// The whole set is there.
+    Whole(NamedSet),
+    /// No set is there: it never came, or it was not whole and went to `set-aside/`.
+    None,
+    /// Another program holds it; the next look tries again.
+    Held,
+}
+
 /// The work folder of a new named set, after its job record and number are on the disk.
 pub(super) struct Numbered {
     pub(super) work: PathBuf,
@@ -571,7 +590,7 @@ impl Saves {
         source: NamedSource,
         origin: Option<String>,
         files: Tree,
-    ) -> SetResult<NamedSet> {
+    ) -> SetResult<Published> {
         let record = NamedRecord {
             format: FORMAT,
             title: self.id(),
@@ -590,12 +609,24 @@ impl Saves {
         staged_set.verify(&self.disk, self.id())?;
         let target = self.base().join(NAMED).join(number.to_string());
         self.disk.rename(staged, &target)?;
-        let published = read_named_at(&self.disk, &target, self.id(), number)?;
-        if published.digest != digest {
-            return Err(Error::Integrity.into());
+        let checked = read_named_at(&self.disk, &target, self.id(), number).and_then(|set| {
+            if set.digest != digest {
+                return Err(Error::Integrity);
+            }
+            set.verify(&self.disk, self.id())?;
+            Ok(set)
+        });
+        match checked {
+            Ok(set) => Ok(Published::Whole(set)),
+            // The set is in its place and was judged whole before the move: another program
+            // holding a file leaves the last look to the next one, not a failed import.
+            Err(Error::File(error)) if held(&error) => {
+                let mut set = staged_set;
+                set.directory = target;
+                Ok(Published::Held(set, error))
+            }
+            Err(error) => Err(error.into()),
         }
-        published.verify(&self.disk, self.id())?;
-        Ok(published)
     }
 
     pub(super) fn source_data(&self, from: &Source<'_>) -> SetResult<SourceData> {
@@ -791,22 +822,36 @@ impl Saves {
         Ok(refusal)
     }
 
-    /// Whether a new set's job is over: a set that is there and not whole goes to `set-aside/`.
-    fn recover_created(&self, number: u32) -> super::Result<bool> {
+    /// What a new set's place holds after its job: the whole set, none, or one another program
+    /// holds for the next look. A set that is there and not whole goes to `set-aside/`.
+    fn recover_created(&self, number: u32) -> super::Result<Created> {
         let target = self.base().join(NAMED).join(number.to_string());
         if number == 0 || self.disk.missing(&target)?.is_some() {
-            return Ok(true);
+            return Ok(Created::None);
         }
-        let whole = read_named_at(&self.disk, &target, self.id(), number)
-            .and_then(|set| set.verify(&self.disk, self.id()));
-        match whole {
-            Ok(_) => Ok(true),
-            Err(Error::File(error)) if held(&error) => Ok(false),
+        let set = match read_named_at(&self.disk, &target, self.id(), number) {
+            Ok(set) => set,
+            Err(Error::File(error)) if held(&error) => return Ok(Created::Held),
             Err(Error::Changed | Error::Integrity | Error::Unsafe | Error::File(_)) => {
-                moved(self.set_aside_at(&target, &format!("named-{number}")))
+                return self.set_aside_created(number, &target);
+            }
+            Err(error) => return Err(error),
+        };
+        match set.verify(&self.disk, self.id()) {
+            Ok(_) => Ok(Created::Whole(set)),
+            Err(Error::File(error)) if held(&error) => Ok(Created::Held),
+            Err(Error::Changed | Error::Integrity | Error::Unsafe | Error::File(_)) => {
+                self.set_aside_created(number, &target)
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Puts a new set that is there and not whole in `set-aside/`. `Held` says the move was
+    /// refused by a held or unsafe entry, so the next look tries again.
+    fn set_aside_created(&self, number: u32, target: &Path) -> super::Result<Created> {
+        let aside = moved(self.set_aside_at(target, &format!("named-{number}")))?;
+        Ok(if aside { Created::None } else { Created::Held })
     }
 
     /// Ends a move: the named set goes while the live saves in `to` hold every one of its `files`.
@@ -899,27 +944,38 @@ impl Saves {
         Ok(!left.is_empty())
     }
 
-    fn recover_job(&self, work: &Path) -> super::Result<()> {
+    /// The job record a work folder holds, or `None` when it is another program's to keep or was
+    /// already dealt with. A record cut short with nothing else in the folder clears it; one that
+    /// cannot be read beside other files puts the whole work folder in `set-aside/`.
+    fn load_job(&self, work: &Path) -> super::Result<Option<Job>> {
         let job = match self.disk.load::<Job>(&work.join(JOB)) {
             Ok((job, _)) if job.format == JOB_FORMAT && job.title == self.id() => job,
             Ok(_) => return Err(Error::Recovery),
             // Another program holds the record: the next look tries again.
-            Err(Error::File(error)) if held(&error) => return Ok(()),
+            Err(Error::File(error)) if held(&error) => return Ok(None),
             Err(Error::Changed | Error::Integrity | Error::Unsafe) => {
                 // A stop before the record was whole left nothing beside it. Anything else here
                 // has lost the record that says what it is.
                 let names = self.disk.children(work)?;
-                return if names.iter().all(|path| path.ends_with(JOB)) {
-                    self.clear_work(work)
+                if names.iter().all(|path| path.ends_with(JOB)) {
+                    self.clear_work(work)?;
                 } else {
-                    moved(self.set_aside_at(work, WORK)).map(drop)
-                };
+                    moved(self.set_aside_at(work, WORK))?;
+                }
+                return Ok(None);
             }
             Err(error) => return Err(error),
         };
+        Ok(Some(job))
+    }
+
+    fn recover_job(&self, work: &Path) -> super::Result<()> {
+        let Some(job) = self.load_job(work)? else {
+            return Ok(());
+        };
         match &job.op {
             Op::Copy { number } | Op::Import { number } => {
-                if !self.recover_created(*number)? {
+                if matches!(self.recover_created(*number)?, Created::Held) {
                     return Ok(());
                 }
             }
@@ -940,6 +996,31 @@ impl Saves {
             }
         }
         self.clear_work(work)
+    }
+
+    /// Ends an import's job after it failed at some step: a set that already has its place is
+    /// returned when whole or put in `set-aside/` when not, and `None` says no set is in the list.
+    /// A set another program holds stays with its job for the next look to judge.
+    pub(super) fn recover_import(&self, work: &Path) -> super::Result<Option<NamedSet>> {
+        let Some(job) = self.load_job(work)? else {
+            return Ok(None);
+        };
+        let Op::Import { number } = job.op else {
+            return Err(Error::Recovery);
+        };
+        match self.recover_created(number)? {
+            Created::Whole(set) => {
+                // The set is in its place and whole: the import made it, whatever stopped it
+                // after the move. A work folder that would not clear stays under its job.
+                drop(self.clear_work(work));
+                Ok(Some(set))
+            }
+            Created::None => {
+                drop(self.clear_work(work));
+                Ok(None)
+            }
+            Created::Held => Ok(None),
+        }
     }
 
     /// # Errors
@@ -981,9 +1062,16 @@ impl Saves {
                 SetError::Saves(error) => super::at_store(&base, error),
                 other => other,
             })?;
-        self.clear_work(&new.work)
-            .map_err(|error| super::at_store(&base, error))?;
-        Ok(published)
+        match published {
+            Published::Whole(set) => {
+                self.clear_work(&new.work)
+                    .map_err(|error| super::at_store(&base, error))?;
+                Ok(set)
+            }
+            // Nobody knows yet that the copy is whole, and a person may delete the original after a
+            // success. The job stays for the next look to judge it.
+            Published::Held(_, error) => Err(super::at_store(&base, Error::File(error))),
+        }
     }
 
     /// # Errors

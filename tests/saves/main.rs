@@ -2,6 +2,7 @@
 
 #![cfg(any(target_os = "linux", windows))]
 
+mod console;
 mod sets;
 
 use std::collections::BTreeMap;

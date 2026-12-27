@@ -442,6 +442,7 @@ impl Job {
             | SaveAction::ImportChoose
             | SaveAction::CancelTyping
             | SaveAction::CancelChoosing
+            | SaveAction::OpenSaveGarage
             | SaveAction::Automatic(_) => return Err(Error::Changed.into()),
         }
         Ok(saves)
@@ -653,21 +654,29 @@ impl Worker {
         // A change of the mods holds the game's lock, which every look at the saves takes too.
         #[cfg(target_os = "linux")]
         let busy = busy || self.changing_mod();
+        let was = self.screen.saves.state.clone();
         if playing {
+            if was != SaveState::Playing {
+                self.screen.saves.notice = None;
+            }
             self.screen.saves.state = SaveState::Playing;
-            self.screen.saves.notice = None;
             self.saves.refresh = true;
             self.clear_save_boxes();
             self.rebuild_saves_page();
         } else if busy {
+            if was != SaveState::Busy {
+                self.screen.saves.notice = None;
+            }
             self.screen.saves.state = SaveState::Busy;
-            self.screen.saves.notice = None;
             self.saves.refresh = true;
             self.clear_save_boxes();
             self.rebuild_saves_page();
         } else if let Some(why) = self.folder_refusal() {
-            self.screen.saves.state = SaveState::Unavailable(why);
-            self.screen.saves.notice = None;
+            let unavailable = SaveState::Unavailable(why);
+            if was != unavailable {
+                self.screen.saves.notice = None;
+            }
+            self.screen.saves.state = unavailable;
             self.clear_save_boxes();
             self.rebuild_saves_page();
         } else if self.saves.context.is_none() {
@@ -734,6 +743,10 @@ impl Worker {
 
     pub(super) fn save_action(&mut self, request: u64, action: SaveAction) {
         if self.screen.page != Page::Saves {
+            return;
+        }
+        if action == SaveAction::OpenSaveGarage {
+            self.open_save_garage();
             return;
         }
         if action == SaveAction::CancelChoosing {
@@ -836,6 +849,33 @@ impl Worker {
     fn refuse_saves(&mut self, why: String) {
         self.screen.saves.notice = Some(why);
         self.count_answer();
+    }
+
+    /// A press on the Save Garage link: opens its page in the browser on a thread of its own so
+    /// that nothing waits on it, and says where to go by hand when no browser opened.
+    fn open_save_garage(&mut self) {
+        let open_browser = Arc::clone(&self.parts.open_browser);
+        let log = Arc::clone(&self.parts.log);
+        let sender = self.sender.clone();
+        let started = thread::Builder::new()
+            .name("save garage".into())
+            .spawn(move || {
+                let opened = open_browser(words::SAVE_GARAGE_URL);
+                if let Err(error) = &opened {
+                    log(&format!("opening {}: {error}", words::SAVE_GARAGE_URL));
+                }
+                deliver(&sender, Message::SaveGarageOpened(opened.is_ok()));
+            });
+        if let Err(error) = started {
+            self.log("the Save Garage link thread", &error);
+        }
+    }
+
+    /// The browser's answer to the Save Garage link: says where to go by hand when none opened.
+    pub(super) fn save_garage_opened(&mut self, opened: bool) {
+        if !opened {
+            self.refuse_saves(words::save_garage_failed());
+        }
     }
 
     /// What the person pressed on the page is answered, which brings the answer into view.

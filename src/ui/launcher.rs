@@ -536,6 +536,9 @@ enum Message {
     /// The browser was asked to open a build-request form: the site the form was on, and whether
     /// a browser opened.
     RequestOpened(Site, bool),
+    /// The browser was asked to open the Save Garage page, and whether a browser opened.
+    #[cfg(any(target_os = "linux", windows))]
+    SaveGarageOpened(bool),
     /// What the desktop's window to choose in answered, by its number.
     Chosen(u64, Result<Option<PathBuf>, PortalError>),
     Found(u64, Found),
@@ -1733,6 +1736,8 @@ impl Worker {
                 Message::Front => self.front(),
                 Message::QuestionOpened => self.forget_kept_play(),
                 Message::RequestOpened(site, opened) => self.request_opened(site, opened),
+                #[cfg(any(target_os = "linux", windows))]
+                Message::SaveGarageOpened(opened) => self.save_garage_opened(opened),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Job(number, told) => self.told(number, told),
                 #[cfg(any(target_os = "linux", windows))]

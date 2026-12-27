@@ -2408,6 +2408,75 @@ fn export_and_import_ask_the_desktop_with_their_names_and_choices() {
 }
 
 #[test]
+fn the_save_garage_link_opens_its_page_in_the_browser() {
+    let home = Home::new("saves-save-garage");
+    with_progress(&home);
+    let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = std::sync::Arc::clone(&opened);
+    let mut setup = parts();
+    setup.open_browser = Some(std::sync::Arc::new(move |address: &str| {
+        seen.lock().unwrap().push(address.to_owned());
+        Ok(())
+    }));
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    let url = "https://github.com/NotHGM/save-garage";
+    let count = |opened: &std::sync::Mutex<Vec<String>>, want: usize| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while opened.lock().unwrap().len() < want && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            opened.lock().unwrap().as_slice(),
+            vec![url.to_owned(); want]
+        );
+    };
+    run.handle(Event::Saves(page.saves.request, SaveAction::OpenSaveGarage));
+    count(&opened, 1);
+
+    // A save operation in flight does not hold the link.
+    let lock = lock_game(&home);
+    run.handle(Event::Saves(page.saves.request, SaveAction::Private(true)));
+    let working = run.until("the switch under way", |screen| {
+        screen.saves.state == SaveState::Working
+    });
+    run.handle(Event::Saves(
+        working.saves.request,
+        SaveAction::OpenSaveGarage,
+    ));
+    count(&opened, 2);
+    drop(lock);
+    run.until("the switch done", |screen| {
+        screen.saves.state == SaveState::Ready
+    });
+
+    // A running game does not hold the link either.
+    say(&home, "stand-in.sh", "exec sleep 1000");
+    run.handle(Event::Play);
+    let playing = run.until("the game running on Saves", |screen| {
+        matches!(screen.stage, Stage::Running(_))
+            && screen.page == Page::Saves
+            && screen.saves.state == SaveState::Playing
+    });
+    run.handle(Event::Saves(
+        playing.saves.request,
+        SaveAction::OpenSaveGarage,
+    ));
+    count(&opened, 3);
+    run.handle(Event::Stop);
+    run.until("the game stopped", |screen| {
+        matches!(
+            screen.stage,
+            Stage::Closed | Stage::Stopped | Stage::Crashed(_)
+        )
+    });
+}
+
+#[test]
 fn play_does_not_start_while_a_set_operation_works() {
     let home = Home::new("sets-play-wait");
     let _folder = with_progress(&home);

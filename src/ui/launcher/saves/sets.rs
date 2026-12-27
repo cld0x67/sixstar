@@ -363,6 +363,10 @@ fn archive_refusal(error: &ArchiveError) -> String {
         ArchiveError::Shape => "The folder or archive isn't a save set for this game.".into(),
         ArchiveError::NoSaves => "The save set has no saves in it.".into(),
         ArchiveError::Unexpected => "The save set holds an unexpected file at its top.".into(),
+        ArchiveError::Ps5 => {
+            "This save is still in PS5 format. In Save Garage, export it as a PC port save.".into()
+        }
+        ArchiveError::DamagedSlot { slot } => format!("{slot} is damaged or incomplete."),
     }
 }
 
@@ -1594,8 +1598,27 @@ mod tests {
     use std::path::Path;
 
     use super::refusal;
-    use crate::engine::saves::{Error, Interrupted, SetError, SourceProblem};
+    use crate::engine::saves::{ArchiveError, Error, Interrupted, SetError, SourceProblem};
     use crate::ui::SetTarget;
+
+    #[test]
+    fn console_refusals_say_the_table_sentences() {
+        assert_eq!(
+            refusal(&SetError::Archive(ArchiveError::Ps5), None, None, None),
+            "This save is still in PS5 format. In Save Garage, export it as a PC port save."
+        );
+        assert_eq!(
+            refusal(
+                &SetError::Archive(ArchiveError::DamagedSlot {
+                    slot: "SARC0003".into()
+                }),
+                None,
+                None,
+                None
+            ),
+            "SARC0003 is damaged or incomplete."
+        );
+    }
 
     #[test]
     fn a_decided_restore_keeps_its_sentence_through_a_wrapped_failure() {

@@ -888,7 +888,7 @@ fn an_import_takes_the_title_folder_from_among_other_things() {
     write(&holder.join("notes.txt"), b"mine");
     write(&holder.join("System Volume Information/id"), b"drive");
     write(&holder.join("saves/other-program"), b"theirs");
-    write(&holder.join("0000BEEF/saves/slot"), b"another title's");
+    write(&holder.join("0000BEEF/notes"), b"a folder that is no title");
     let recorded = holder.join("sixstar-saves.json");
     let imports = |beside: &str| {
         let set = store
@@ -897,8 +897,20 @@ fn an_import_takes_the_title_folder_from_among_other_things() {
         assert_eq!(tree(&set.contents()), expected, "beside {beside}");
     };
     imports("other files and folders");
+    write(&holder.join("0000BEEF/saves/slot"), b"another title's");
+    assert!(matches!(
+        store.import(&holder, None),
+        Err(SetError::Archive(ArchiveError::WrongTitle { archive, ours }))
+            if archive == "0000BEEF" && ours == TITLE
+    ));
+    fs::remove_dir_all(holder.join("0000BEEF")).unwrap();
+    write(&holder.join("0000BEEF/notes"), b"a folder that is no title");
     write(&recorded, &record("0000BEEF", "Theirs", &[]));
-    imports("the record of another title");
+    assert!(matches!(
+        store.import(&holder, None),
+        Err(SetError::Archive(ArchiveError::WrongTitle { archive, ours }))
+            if archive == "0000BEEF" && ours == TITLE
+    ));
     write(&recorded, &record(TITLE, "Mine", &[("saves/slot", b"one")]));
     imports("its own record");
     write(&recorded, &record(TITLE, "Mine", &[("saves/slot", b"two")]));
@@ -939,8 +951,12 @@ fn an_import_takes_the_title_folder_from_among_other_things() {
         write(&holder.join("a:b/file"), b"no name Windows allows");
         symlink(&holder, holder.join("around")).unwrap();
         symlink("/nowhere", &recorded).unwrap();
-        imports("links and names of other systems");
+        assert!(matches!(
+            store.import(&holder, None),
+            Err(SetError::Archive(ArchiveError::Link))
+        ));
         fs::remove_file(&recorded).unwrap();
+        imports("links and names of other systems");
 
         // The title's own folder and what it holds stay judged.
         symlink("/nowhere", title.join("saves/link")).unwrap();

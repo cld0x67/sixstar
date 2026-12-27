@@ -1087,6 +1087,14 @@ pub(crate) fn request_failed(site: Site) -> String {
     format!("Couldn't open the browser. Go to {}.", site.page())
 }
 
+/// Why no browser opened for the Save Garage link, and the page where a person opens one by hand.
+pub(crate) fn save_garage_failed() -> String {
+    format!(
+        "Couldn't open the browser. Go to {}.",
+        SAVE_GARAGE_URL.trim_start_matches("https://")
+    )
+}
+
 /// The name of a Sources page row: a download part or the list hosts.
 pub(crate) fn source_part_name(kind: SourceKind) -> &'static str {
     match kind {
@@ -1897,6 +1905,17 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
 
 /// The save set every build plays that has none of its own.
 pub(crate) const SHARED_SAVES: &str = "Shared saves";
+/// The empty place under SAVE SETS: one sentence, split around the link word.
+pub(crate) const SAVES_FROM_CONSOLE: &str =
+    "From a console: export a PC port save in Save Garage, then import it here.";
+/// The sentence before the link to Save Garage.
+pub(crate) const SAVES_FROM_CONSOLE_BEFORE: &str = "From a console: export a PC port save in ";
+/// The link word of that sentence.
+pub(crate) const SAVE_GARAGE: &str = "Save Garage";
+/// The sentence after the link to Save Garage.
+pub(crate) const SAVES_FROM_CONSOLE_AFTER: &str = ", then import it here.";
+/// Where the link word opens.
+pub(crate) const SAVE_GARAGE_URL: &str = "https://github.com/NotHGM/save-garage";
 /// A backup worked.
 pub(crate) const SAVES_BACKED_UP: &str = "Saves backed up.";
 /// A restore worked.

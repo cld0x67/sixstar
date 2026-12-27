@@ -323,6 +323,9 @@ fi
     cat <<-TEXT
 		SixStar is licensed under GPL-3.0-only: see LICENSE beside this file.
 		It is made with Slint (https://slint.dev), used under GPL-3.0-only.
+		Its console save import carries over the save header checks, the checksum and the
+		container-folder hash from Save Garage, used under GPL-3.0-only.
+		Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
 
 		The program holds the fonts and the crates below. It also holds Rust's standard library,
 		whose licences stand in RUST-STANDARD-LIBRARY.html beside this file.

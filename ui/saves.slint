@@ -3,7 +3,7 @@
 
 import { Size, Theme } from "theme.slint";
 import {
-    BoxLeaving, FocusSpot, PathEntry, Press, TextBox
+    BoxLeaving, Control, FocusSpot, PathEntry, Press, TextBox
 } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
 import {
@@ -74,6 +74,10 @@ export global SavesView {
     /// Each stands in its list's place while that one is empty.
     in property <string> no-backups;
     in property <string> no-sets;
+    /// The empty SAVE SETS place, split around a link word; empty except the link.
+    in property <string> no-sets-before;
+    in property <string> no-sets-link;
+    in property <string> no-sets-after;
     /// The lists are empty because nobody can look at the disk now.
     in property <bool> unread;
     /// A window of the desktop was asked for a path and has not answered.
@@ -125,6 +129,7 @@ export global SavesView {
     callback answer-question(string, bool);
     callback import-file(string);
     callback import-folder(string);
+    callback open-save-garage(string);
     callback import-path(string, string);
     callback import-choose(string);
     callback export-path(string, string);
@@ -735,10 +740,42 @@ component SetCard inherits Rectangle {
     }
 }
 
+/// A link word in a sentence: pink and underlined, opened by a pointer, Space or Return.
+component LinkWord inherits Control {
+    in property <string> label;
+
+    name: self.label;
+    tip: "";
+    width: words.preferred-width;
+    height: words.preferred-height;
+    private property <color> tint: root.has-hover ? Theme.white : Theme.pink;
+
+    words := Text {
+        x: 0;
+        y: 0;
+        text: root.label;
+        color: root.tint;
+        font-size: Size.at(13, 14);
+        vertical-alignment: center;
+    }
+
+    Rectangle {
+        x: 0;
+        y: root.height - Size.edge;
+        width: root.width;
+        height: Size.edge;
+        background: root.tint;
+    }
+}
+
 /// A list's place while it holds nothing, or nothing of it can be read.
 component NothingYet inherits Rectangle {
     in property <string> kind;
     in property <string> text;
+    in property <string> before;
+    in property <string> link;
+    in property <string> after;
+    callback open-link();
     private property <string> glyph: !SavesView.unread ? self.kind
         : SavesView.status-calm ? Glyphs.clock : Glyphs.alert;
 
@@ -762,11 +799,41 @@ component NothingYet inherits Rectangle {
             }
         }
 
-        Text {
+        if root.link == "": Text {
             text: root.text;
             color: Theme.body;
             font-size: Size.at(13, 14);
             vertical-alignment: center;
+        }
+
+        if root.link != "": HorizontalLayout {
+            alignment: center;
+            spacing: 0px;
+
+            Text {
+                text: root.before;
+                color: Theme.body;
+                font-size: Size.at(13, 14);
+                vertical-alignment: center;
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                LinkWord {
+                    label: root.link;
+                    activated => {
+                        root.open-link();
+                    }
+                }
+            }
+
+            Text {
+                text: root.after;
+                color: Theme.body;
+                font-size: Size.at(13, 14);
+                vertical-alignment: center;
+            }
         }
     }
 }
@@ -993,7 +1060,7 @@ export component SavesPage inherits Rectangle {
                 import := IconButton {
                     glyph: Glyphs.import;
                     name: "Import";
-                    tip: "Import a .zip";
+                    tip: "Import a .zip, also from Save Garage";
                     tip-room: sets-title.free;
                     tip-group: self.x;
                     enabled: SavesView.can-change;
@@ -1005,6 +1072,7 @@ export component SavesPage inherits Rectangle {
                 IconButton {
                     glyph: Glyphs.open-folder;
                     name: "Import a folder";
+                    tip: "Import a folder, also from Save Garage";
                     tip-room: sets-title.free;
                     tip-group: self.x;
                     enabled: SavesView.can-change;
@@ -1102,6 +1170,12 @@ export component SavesPage inherits Rectangle {
             if !SavesView.has-others && SavesView.no-sets != "": NothingYet {
                 kind: Glyphs.saves;
                 text: SavesView.no-sets;
+                before: SavesView.no-sets-before;
+                link: SavesView.no-sets-link;
+                after: SavesView.no-sets-after;
+                open-link => {
+                    SavesView.open-save-garage(SavesView.request);
+                }
             }
         }
     }

@@ -70,6 +70,8 @@ pub enum SaveAction {
     Answer(bool),
     Import,
     ImportFolder,
+    /// Opens Save Garage's page in the browser.
+    OpenSaveGarage,
     /// A path typed for the import whose desktop window did not open.
     ImportPath(String),
     /// Asks the desktop window for the import once more.
@@ -303,7 +305,32 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
         _ => ("No backups yet", "No other saves"),
     };
     view.set_no_backups(no_backups.into());
-    view.set_no_sets(no_sets.into());
+    let console = no_sets == "No other saves";
+    view.set_no_sets(
+        if console {
+            words::SAVES_FROM_CONSOLE
+        } else {
+            no_sets
+        }
+        .into(),
+    );
+    view.set_no_sets_before(
+        if console {
+            words::SAVES_FROM_CONSOLE_BEFORE
+        } else {
+            ""
+        }
+        .into(),
+    );
+    view.set_no_sets_link(if console { words::SAVE_GARAGE } else { "" }.into());
+    view.set_no_sets_after(
+        if console {
+            words::SAVES_FROM_CONSOLE_AFTER
+        } else {
+            ""
+        }
+        .into(),
+    );
     view.set_unread(!known && !page.seen && page.state != SaveState::ChooseGame);
     view.set_choosing(page.choosing);
     let total = if page.rows.is_empty() {
@@ -628,6 +655,8 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_import_file(move |request| import_file(request, SaveAction::Import));
     let import_folder = send();
     view.on_import_folder(move |request| import_folder(request, SaveAction::ImportFolder));
+    let open_garage = send();
+    view.on_open_save_garage(move |request| open_garage(request, SaveAction::OpenSaveGarage));
     let import_path = send();
     view.on_import_path(move |request, text| {
         import_path(request, SaveAction::ImportPath(text.to_string()));
