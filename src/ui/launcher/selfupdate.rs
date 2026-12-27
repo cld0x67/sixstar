@@ -582,7 +582,7 @@ impl Worker {
                 return;
             }
             Some(Err(error)) => {
-                self.log("the data folder", &error);
+                self.log_data_folder(&error);
                 words::start_error(&error, self.parts.home.as_deref())
             }
             None => words::FAULT.to_owned(),

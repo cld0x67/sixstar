@@ -331,7 +331,7 @@ impl Updates {
 
     /// Starts like [`Updates::start_with_hosts`], also letting the launcher's replacement download
     /// from the local stand-in server at `door`: for the window's own tests of a replacement.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", windows)))]
     pub(crate) fn start_through_door(
         lists: Lists,
         folder: &Path,

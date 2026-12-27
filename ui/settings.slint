@@ -77,6 +77,8 @@ export global SettingsView {
     in property <bool> saves-here;
     in property <bool> storage-here;
     in property <bool> steam-here;
+    /// The window runs on macOS, where no Proton exists.
+    in property <bool> macos;
     /// The tabs before Logs, in their order.
     in property <[PartView]> tabs;
     in property <bool> sandbox-off;
@@ -968,7 +970,9 @@ component SafetySection inherits VerticalLayout {
 
         Switch {
             name: "Unlisted settings";
-            tip: "Allows variables, larp settings and Proton versions that SixStar doesn't know.";
+            tip: SettingsView.macos
+                ? "Allows variables and larp settings that SixStar doesn't know."
+                : "Allows variables, larp settings and Proton versions that SixStar doesn't know.";
             on: SettingsView.lists-off;
             property <bool> asking: Question.asking == Asking.lists-off;
             // The answer gives the keyboard back here, and another question in its place does not.

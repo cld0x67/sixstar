@@ -26,6 +26,10 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use slint::winit_030::winit::event::WindowEvent;
+#[cfg(target_os = "macos")]
+use slint::winit_030::winit::keyboard::ModifiersState;
+#[cfg(any(target_os = "macos", test))]
+use slint::winit_030::winit::keyboard::{Key, KeyCode, PhysicalKey};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, PlatformError, Timer};
 
@@ -205,14 +209,47 @@ fn connect(window: &AppWindow, behind: &Behind) {
     watch_display(window, focused, painted);
 }
 
+/// Whether `key` is W: its own letter is W, or where the layout gives no Latin letter on that
+/// key, the key on the place of W.
+#[cfg(any(target_os = "macos", test))]
+fn is_w(logical: &Key, physical: PhysicalKey) -> bool {
+    match logical {
+        Key::Character(letter) if letter.as_str().eq_ignore_ascii_case("w") => true,
+        Key::Character(letter) if letter.chars().any(|c| c.is_ascii_alphabetic()) => false,
+        _ => matches!(physical, PhysicalKey::Code(KeyCode::KeyW)),
+    }
+}
+
 fn watch_display(
     window: &AppWindow,
     focused: impl Fn(&slint::Window) + 'static,
     painted: impl Fn() + 'static,
 ) {
     let weak = window.as_weak();
+    #[cfg(target_os = "macos")]
+    let mut modifiers = ModifiersState::empty();
     window.window().on_winit_window_event(move |shown, event| {
+        #[cfg(target_os = "macos")]
+        if let WindowEvent::ModifiersChanged(changed) = event {
+            modifiers = changed.state();
+            return EventResult::Propagate;
+        }
+        // Cmd+W closes as the red button does; the macOS menu has no Close item.
         match event {
+            #[cfg(target_os = "macos")]
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == slint::winit_030::winit::event::ElementState::Pressed
+                    && !event.repeat
+                    && modifiers == ModifiersState::SUPER
+                    && is_w(&event.logical_key, event.physical_key) =>
+            {
+                let _closed = weak.upgrade_in_event_loop(|window| {
+                    if window.close_asked() {
+                        let _shown = window.hide();
+                    }
+                });
+                return EventResult::PreventDefault;
+            }
             WindowEvent::RedrawRequested => {
                 painted();
                 return EventResult::Propagate;
@@ -249,4 +286,33 @@ fn desktop_session_is_set() -> bool {
         || ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"]
             .into_iter()
             .any(|name| env::var(name).is_ok_and(|value| !value.is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_w;
+    use slint::winit_030::winit::keyboard::{Key, KeyCode, PhysicalKey};
+
+    /// The key on the place of W closes the window where the layout gives no Latin letter there:
+    /// Cyrillic and Greek letters do, a Latin one from another layout does not, and another key's
+    /// non-Latin letter is not W.
+    #[test]
+    fn the_place_of_w_counts_where_the_layout_gives_no_latin_letter() {
+        let cases = [
+            ("w", KeyCode::KeyW, true),
+            ("W", KeyCode::KeyQ, true),
+            ("ц", KeyCode::KeyW, true),
+            ("ς", KeyCode::KeyW, true),
+            ("z", KeyCode::KeyW, false),
+            ("ц", KeyCode::KeyQ, false),
+        ];
+        for (letter, code, wanted) in cases {
+            let logical: Key = Key::Character(letter.into());
+            assert_eq!(
+                is_w(&logical, PhysicalKey::Code(code)),
+                wanted,
+                "{letter} at {code:?}"
+            );
+        }
+    }
 }

@@ -451,7 +451,7 @@ impl Worker {
         let data = match judged {
             Some(Ok(data)) => data,
             Some(Err(error)) => {
-                self.log("the data folder", &error);
+                self.log_data_folder(&error);
                 let sentence = words::start_error(&error, self.parts.home.as_deref());
                 self.news.launcher_ended = Some((version, Ended::Failed(sentence)));
                 return;

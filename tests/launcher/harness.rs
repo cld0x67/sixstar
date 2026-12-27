@@ -163,7 +163,7 @@ pub(crate) fn leave_download(data: &DataFolder, package: &Package, bytes: u64) {
 /// macOS has no system check yet: the launcher there asks none.
 #[cfg(not(any(target_os = "linux", windows)))]
 #[derive(Clone, Default)]
-pub(crate) struct FakeCheck;
+pub(crate) struct FakeCheck(());
 
 /// The system check a test hands in: it answers with the problems the test set, and keeps what it
 /// was asked.

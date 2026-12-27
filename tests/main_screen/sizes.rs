@@ -850,9 +850,9 @@ fn interface_size_keeps_the_window_on_its_display() {
     // The size kept from a larger display is drawn at 125% too: nothing changes.
     opened.display(&keeping(5));
     assert_eq!(window_size(&opened), (1250, 768));
-    // A fifth smaller.
+    // A fifth smaller: the window is the size it had at 100% again, not the held one scaled down.
     opened.display(&keeping(2));
-    assert_eq!(window_size(&opened), (1000, 614));
+    assert_eq!(window_size(&opened), (1000, 680));
     // On a display with room for no size, the smallest window of 75%: 570 by 420.
     on_display(&opened, (500.0, 400.0));
     opened.display(&keeping(2));
@@ -909,15 +909,16 @@ fn a_maximized_or_full_screen_window_keeps_its_size() {
         );
     }
 
-    // Free again: two thirds of it would be 667 by 453, less than the smallest window of 100%.
+    // Free again: the 100% window is the 1000 by 680 it had before the sizes chosen while
+    // maximized or full-screen.
     window.set_fullscreen(false);
     opened.display(&play_at(2));
-    assert_eq!(window_size(&opened), (760, 560));
+    assert_eq!(window_size(&opened), (1000, 680));
 
     opened.display(&Screen {
         maximize: true,
         ..play_at(4)
     });
-    assert_eq!(window_size(&opened), (950, 700));
+    assert_eq!(window_size(&opened), (1250, 850));
     assert!(window.is_maximized());
 }

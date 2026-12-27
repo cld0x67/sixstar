@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use super::screen::{Event, Screen, Spot};
+use super::screen::{Event, Platform, Screen, Spot};
 use super::view::{path_view, printable, replace};
 use super::words;
 use crate::engine::state::SourceError;
@@ -27,6 +27,7 @@ pub(super) fn display(window: &super::AppWindow, screen: &Screen) {
         lines.join("\n")
     };
     view.set_locked_note(printable(settings.locked.as_deref().unwrap_or("")).into());
+    view.set_larp_here(screen.platform != Platform::MacOs);
     if settings.locked.is_some() {
         view.set_adding(-1);
         view.set_link_text(SharedString::new());

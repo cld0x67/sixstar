@@ -16,14 +16,44 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
     exit 2
 }
 
+command -v python3 >/dev/null || {
+    echo "python3 is missing" >&2
+    exit 1
+}
+
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-# As patterns that also print what stands around a find.
+cat >"$scratch/search.py" <<'PY'
+import re, sys; path, patterns, account, program = sys.argv[1:5]
+a, p = re.escape(account.encode()), re.escape(program.encode())
+needles = [x.lower() for x in open(patterns, "rb").read().split(b"\n") if x]; data = open(path, "rb").read()
+public = re.compile(rb"io[./_]github[./_]" + a + rb"[./_]" + p + rb"|(?:github(?:usercontent)?\.com|codeberg\.org)/(?:(?:api/v1/)?repos/)?" + a + b"/" + p, re.IGNORECASE)
+found = set(); cut = rb"[\x00-\x08\x0a-\x1f\x7f]"
+def scan(text):
+    lower = text.lower()
+    for needle in needles:
+        at = 0
+        while (at := lower.find(needle, at)) >= 0:
+            end = at + len(needle); base = max(0, at - 200); window = lower[base:min(len(lower), end + 200)]
+            hit = (b"github" in window or b"codeberg" in window) and any(
+                base + x < end and at < base + y for x, y in [m.span() for m in public.finditer(window)])
+            if not hit:
+                before = re.split(cut, text[max(0, at - 60):at])[-1]; after = re.split(cut, text[end:end + 60])[0]
+                shown = before + text[at:end] + after
+                found.add(public.sub(b":", shown) if b"github" in shown.lower() else shown)
+            at = end
+scan(data)
+if b"\x00" in data and (wide := [m.group().replace(b"\x00", b"") for m in re.finditer(rb"(?:[\x20-\x7e]\x00){2,}[\x20-\x7e]?", data)]):
+    scan(b"\n".join(wide))
+sys.stdout.buffer.write(b"".join(line + b"\n" for line in sorted(found)[:10]))
+PY
+
+# The folders and names that would tell who built it, one to a line.
 {
     private_folders | cut -f1
     private_names
-} | sort -u | sed -E 's/[][\.*^$+?(){}|]/\\&/g; s/.*/.{0,60}&.{0,60}/' >"$scratch/wanted"
+} | sort -u >"$scratch/literals"
 
 # The account that publishes the program is public, and may be the name of the user as well: only
 # the application id and the address of the repository may hold it.
@@ -31,32 +61,13 @@ desktop_files=("$here"/*.desktop)
 desktop=${desktop_files[0]##*/}
 app_id=${desktop%.desktop}
 IFS=. read -r _ _ account program <<<"$app_id"
-public="s#io[./_]github[./_]${account}[./_]$program#:#gI
-s#(github(usercontent)?\.com|codeberg\.org)/((api/v1/)?repos/)?$account/$program#:#gI"
 
 status=0
-
-# Prints the UTF-16 text of file $1 as plain text. A NUL becomes \001, which a pattern can hold.
-wide_text() {
-    local nul=$'\001'
-    LC_ALL=C tr '\000\001' '\001\002' <"$1" |
-        { LC_ALL=C grep -aoE "([ -~]$nul){2,}[ -~]?" || [[ $? == 1 ]]; } |
-        LC_ALL=C tr -d '\001'
-}
 
 # Searches file $1 and names it as $2.
 search() {
     local found
-    found=$(
-        {
-            LC_ALL=C tr '\000-\010\013-\037\177' '\n' <"$1"
-            echo
-            wide_text "$1"
-        } |
-            LC_ALL=C sed -E "$public" |
-            { LC_ALL=C grep -aoiE -f "$scratch/wanted" || [[ $? == 1 ]]; } |
-            sort -u | sed -n '1,10p'
-    )
+    found=$(python3 -I "$scratch/search.py" "$1" "$scratch/literals" "$account" "$program")
     [[ -n $found ]] || return 0
     printf '%s tells who built it:\n%s\n' "$2" "$found" >&2
     status=1

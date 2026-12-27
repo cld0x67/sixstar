@@ -34,7 +34,7 @@ fn a_cut_download_goes_on_from_where_it_stopped() {
     });
     let package = plain("1.0", &file, &[server.address("file")]);
     let folder = fetch_quick(&data, &package, server.door).expect("fetch over a bad line");
-    assert!(loaded(&folder) == file);
+    assert!(loaded(&folder) == file, "the fetched file");
     assert_eq!(server.starts(), [0, 1, 50_001]);
     let asked: Vec<_> = server.requests().into_iter().map(|r| r.if_range).collect();
     assert_eq!(asked, [None, Some("\"v1\"".into()), Some("\"v1\"".into())]);
@@ -50,7 +50,7 @@ fn a_line_that_drops_again_and_again_still_brings_a_large_file() {
     });
     let package = plain("1.0", &file, &[server.address("file")]);
     let folder = fetch_quick(&data, &package, server.door).expect("fetch over a bad line");
-    assert!(loaded(&folder) == file);
+    assert!(loaded(&folder) == file, "the fetched file");
     let expected: Vec<usize> = (0..15).map(|number| number * 70_000).collect();
     assert_eq!(server.starts(), expected);
 }
@@ -96,7 +96,7 @@ fn the_next_call_goes_on_from_where_the_last_one_stopped() {
         },
     )
     .expect("the next call");
-    assert!(loaded(&folder) == file);
+    assert!(loaded(&folder) == file, "the fetched file");
     assert_eq!(server.starts(), [0, 1000, 2000, 3000]);
     let start = Progress {
         step: Step::Downloading,
@@ -154,7 +154,7 @@ fn what_is_here_is_what_the_fetch_goes_on_from() {
     fs::write(&source, &kept).expect("write the source again");
     assert_eq!(have(&data, &package), 3000);
     let folder = fetch_quick(&data, &package, server.door).expect("fetch the rest");
-    assert!(loaded(&folder) == file);
+    assert!(loaded(&folder) == file, "the fetched file");
     assert_eq!(
         have(&data, &package),
         package.size,
@@ -176,7 +176,7 @@ fn a_server_that_cannot_go_on_sends_the_file_from_the_start() {
     });
     let package = plain("1.0", &file, &[server.address("file")]);
     let folder = fetch_quick(&data, &package, server.door).expect("fetch the file");
-    assert!(loaded(&folder) == file);
+    assert!(loaded(&folder) == file, "the fetched file");
     assert_eq!(server.starts(), [0, 6000]);
 }
 
@@ -537,7 +537,7 @@ fn a_redirect_is_followed_and_goes_on_in_the_middle() {
     });
     let package = plain("1.0", &file, &[server.address("file")]);
     let folder = fetch_quick(&data, &package, server.door).expect("follow the redirect");
-    assert!(loaded(&folder) == file);
+    assert!(loaded(&folder) == file, "the fetched file");
     assert_eq!(server.starts(), [0, 0, 4000, 4000]);
 }
 
@@ -684,7 +684,7 @@ fn bytes_of_two_addresses_make_a_file_only_when_the_sha256_is_right() {
         &[server.address("bad"), server.address("good")],
     );
     let folder = fetch_quick(&data, &package, server.door).expect("fetch the file");
-    assert!(loaded(&folder) == file);
+    assert!(loaded(&folder) == file, "the fetched file");
     let requests = server.requests();
     let of_the_good: Vec<_> = requests.iter().filter(|r| r.path == "/good").collect();
     assert_eq!(of_the_good.len(), 2);

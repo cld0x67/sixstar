@@ -22,8 +22,8 @@ use slint::platform::{
     WindowProperties,
 };
 use slint::{
-    LogicalPosition, LogicalSize, PhysicalSize, PlatformError, Rgba8Pixel, SharedString, Window,
-    WindowSize,
+    LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, PlatformError, Rgba8Pixel,
+    SharedString, Window, WindowPosition, WindowSize,
 };
 
 use tree::Edges;
@@ -137,6 +137,7 @@ pub(crate) struct HeadlessWindow {
     window: Window,
     renderer: SoftwareRenderer,
     size: Cell<PhysicalSize>,
+    position: Cell<PhysicalPosition>,
     request: RefCell<Option<Request>>,
     clock: Cell<Duration>,
     clipboard: RefCell<Option<String>>,
@@ -149,6 +150,7 @@ impl HeadlessWindow {
             window: Window::new(Weak::<Self>::clone(weak)),
             renderer: SoftwareRenderer::new(),
             size: Cell::default(),
+            position: Cell::default(),
             request: RefCell::default(),
             clock: Cell::default(),
             clipboard: RefCell::default(),
@@ -168,6 +170,14 @@ impl HeadlessWindow {
         self.window
             .set_size(PhysicalSize::new(width.into(), height.into()));
         platform::update_timers_and_animations();
+    }
+
+    /// Puts the window at `(x, y)` logical pixels on the desktop.
+    pub(crate) fn move_to(&self, (x, y): (f32, f32)) {
+        self.position.set(PhysicalPosition::from_logical(
+            LogicalPosition::new(x, y),
+            self.window.scale_factor(),
+        ));
     }
 
     pub(crate) fn picture(&self, width: u16, height: u16) -> Picture {
@@ -281,6 +291,15 @@ impl WindowAdapter for HeadlessWindow {
 
     fn size(&self) -> PhysicalSize {
         self.size.get()
+    }
+
+    fn position(&self) -> Option<PhysicalPosition> {
+        Some(self.position.get())
+    }
+
+    fn set_position(&self, position: WindowPosition) {
+        self.position
+            .set(position.to_physical(self.window.scale_factor()));
     }
 
     fn set_size(&self, size: WindowSize) {

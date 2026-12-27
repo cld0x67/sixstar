@@ -3,7 +3,7 @@
 # program and its licence files, with the SHA-256 sums of both. What another build script put
 # there from the same commit and a clean tree stays.
 # Needs Rust with the x86_64-pc-windows-gnu target, its MinGW-w64 compiler, binutils, icoutils,
-# curl, unzip, zip and git. Installs nothing.
+# curl, git, python3, unzip and zip. Installs nothing.
 set -euo pipefail # a step that failed must never end in a release
 shopt -s inherit_errexit
 
@@ -47,7 +47,7 @@ check_rustflags() {
 [[ $(uname -sm) == 'Linux x86_64' ]] || die "only a 64-bit x86 Linux can build these files"
 for tool in awk cargo curl git rustc sha256sum strings tar unzip wrestool zip \
     x86_64-w64-mingw32-ar x86_64-w64-mingw32-gcc x86_64-w64-mingw32-objdump \
-    x86_64-w64-mingw32-windres; do
+    x86_64-w64-mingw32-windres python3; do
     command -v "$tool" >/dev/null || die "$tool is missing"
 done
 

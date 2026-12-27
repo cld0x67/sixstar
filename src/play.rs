@@ -154,8 +154,6 @@ pub(crate) fn play() -> ExitCode {
     return command(true, plan, play_to_end, io::stdout(), io::stderr());
     #[cfg(windows)]
     return finish(windows::run(true));
-    #[cfg(not(any(target_os = "linux", windows)))]
-    finish(Err("the game cannot start on this system yet".to_owned()))
 }
 
 pub(crate) fn print_start() -> ExitCode {
@@ -163,8 +161,6 @@ pub(crate) fn print_start() -> ExitCode {
     return command(false, plan, play_to_end, io::stdout(), io::stderr());
     #[cfg(windows)]
     return finish(windows::run(false));
-    #[cfg(not(any(target_os = "linux", windows)))]
-    finish(Err("the game cannot start on this system yet".to_owned()))
 }
 
 pub(crate) fn finish(result: Result<u8, String>) -> ExitCode {

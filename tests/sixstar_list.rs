@@ -13,9 +13,9 @@ impl Folder {
         let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("sixstar-list-cli-{name}-{}", process::id()));
         if path.exists() {
-            fs::remove_dir_all(&path).unwrap();
+            fs::remove_dir_all(&path).expect("remove the old folder");
         }
-        fs::create_dir_all(&path).unwrap();
+        fs::create_dir_all(&path).expect("make the folder");
         Self(path)
     }
 

@@ -40,10 +40,10 @@ fn nowhere() -> PathBuf {
 
 /// The built-in list with these presets and fixes in place of its own.
 fn list(presets: Value, fixes: Value) -> List {
-    let mut text: Value = serde_json::from_str(BUILT_IN).unwrap();
+    let mut text: Value = serde_json::from_str(BUILT_IN).expect("read the built-in list");
     text["presets"] = presets;
     text["fixes"] = fixes;
-    let lists = Lists::open_from(&nowhere(), KEY, &text.to_string()).unwrap();
+    let lists = Lists::open_from(&nowhere(), KEY, &text.to_string()).expect("open the test list");
     let list = lists.current().clone();
     assert_eq!(list.left_out, []);
     list

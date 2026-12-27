@@ -356,7 +356,7 @@ impl Worker {
         let data = match state.judge() {
             Ok(data) => data,
             Err(error) => {
-                self.log("the data folder", &error);
+                self.log_data_folder(&error);
                 let text = words::start_error(&error, self.parts.home.as_deref());
                 self.screen.storage.lines = vec![StorageLine { text, error: true }];
                 return;

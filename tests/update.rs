@@ -37,9 +37,9 @@ fn scratch(name: &str) -> std::path::PathBuf {
     let root =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("update-{name}-{}", process::id()));
     if root.exists() {
-        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&root).expect("remove the old folder");
     }
-    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&root).expect("make the folder");
     root
 }
 

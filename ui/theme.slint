@@ -63,6 +63,19 @@ export global Size {
     /// The interface size grew the window while nobody knew its display: the window is held to
     /// that display once somebody does.
     in-out property <bool> unbounded;
+    /// The window's own size at interface size 1, the size the window has as SixStar last knew
+    /// it, and the size SixStar asked it for that it has not been seen at yet (0 while none).
+    in-out property <length> base-width: 0px;
+    in-out property <length> base-height: 0px;
+    in-out property <length> shown-width: 0px;
+    in-out property <length> shown-height: 0px;
+    in-out property <length> asked-width: 0px;
+    in-out property <length> asked-height: 0px;
+    /// The interface size the shown size belongs to, the display it was held to, and a deferred size.
+    in-out property <float> sized-at: 1;
+    in-out property <bool> deferred-resize;
+    in-out property <length> sized-display-width: 0px;
+    in-out property <length> sized-display-height: 0px;
     /// The window's own size, which its root keeps up to date.
     in-out property <length> window-width: 1000px;
     in-out property <length> window-height: 680px;

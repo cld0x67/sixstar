@@ -694,6 +694,7 @@ impl Section {
 
 impl Page {
     /// Whether the tab of `section` is in front, on that section or on another of its groups.
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn shows(self, section: Section) -> bool {
         matches!(self, Self::Settings(shown) if shown.tab() == section.tab())
     }
@@ -891,6 +892,24 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
+    /// The parts of the signed list a system downloads, in the Sources page's order, hosts last.
+    #[must_use]
+    pub fn for_platform(platform: Platform) -> &'static [Self] {
+        match platform {
+            Platform::Linux => &[
+                Self::Larp,
+                Self::Proton,
+                Self::Umu,
+                Self::Runtime,
+                Self::Sdl3,
+                Self::D3dCompiler,
+                Self::Hosts,
+            ],
+            Platform::Windows => &[Self::Larp, Self::Sdl3, Self::D3dCompiler, Self::Hosts],
+            Platform::MacOs => &[Self::Hosts],
+        }
+    }
+
     /// The part of the signed list this row adds addresses to, or `None` for the list hosts.
     #[must_use]
     pub fn part(self) -> Option<SourcePart> {

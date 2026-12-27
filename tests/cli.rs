@@ -75,6 +75,7 @@ fn program_name() -> String {
 
 #[test]
 fn help_goes_to_stdout() {
+    #[cfg(any(target_os = "linux", windows))]
     let help = format!(
         "\
 Sets up larp and starts the game, in one window
@@ -88,28 +89,45 @@ Options:
 ",
         program = program_name()
     );
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let help = format!(
+        "\
+Sets up larp and starts the game, in one window
+
+Usage: {program}
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+",
+        program = program_name()
+    );
     assert_eq!(run(&["--help"], &[]), (Some(0), help, String::new()));
 }
 
 #[test]
 fn unknown_option_gets_the_usage_on_stderr() {
-    let usage = format!(
+    #[cfg(any(target_os = "linux", windows))]
+    let usage_line = format!("Usage: {} [OPTIONS]", program_name());
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let usage_line = format!("Usage: {}", program_name());
+    let refused = format!(
         "\
 error: unexpected argument '--no-such-option' found
 
-Usage: {program} [OPTIONS]
+{usage_line}
 
 For more information, try '--help'.
-",
-        program = program_name()
+"
     );
     assert_eq!(
         run(&["--no-such-option"], &[]),
-        (Some(2), String::new(), usage)
+        (Some(2), String::new(), refused)
     );
 }
 
 /// The bench's switches exist on the hidden bench command alone, and it needs a route.
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn bench_switches_reach_no_other_start() {
     let program = program_name();
@@ -164,11 +182,10 @@ For more information, try '--help'.
     }
 }
 
-/// The hidden options exist on every system, however far that system's start is built: `check`
-/// prints and exits, and `print-start` answers as the start there would, never as an unknown
-/// command.
+/// The hidden `check` exists on every system; `print-start` and `--play` exist only where the
+/// game can start, and macOS refuses them as an unknown command and option.
 #[test]
-fn check_and_print_start_exist_on_every_system() {
+fn check_exists_everywhere_and_print_start_only_where_the_game_starts() {
     let (code, stdout, stderr) = run(&["check"], &[]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(
@@ -176,30 +193,41 @@ fn check_and_print_start_exist_on_every_system() {
         "{stdout}"
     );
 
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-{}", std::process::id()));
-    fs::create_dir_all(&root).expect("create the scratch folder");
-    let mut environment = Vec::new();
-    #[cfg(target_os = "linux")]
-    environment.extend([
-        ("XDG_CONFIG_HOME", root.join("config")),
-        ("XDG_DATA_HOME", root.join("data")),
-    ]);
-    #[cfg(target_os = "windows")]
-    environment.extend([
-        ("APPDATA", root.join("AppData/Roaming")),
-        ("LOCALAPPDATA", root.join("AppData/Local")),
-        ("USERPROFILE", root.join("Users/zebra")),
-    ]);
-    #[cfg(target_os = "macos")]
-    environment.extend([("HOME", root.join("home"))]);
-    let environment: Vec<(&str, &str)> = environment
-        .iter()
-        .map(|(name, value)| (*name, value.to_str().expect("a text path")))
-        .collect();
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        let root =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-{}", std::process::id()));
+        fs::create_dir_all(&root).expect("create the scratch folder");
+        let mut environment = Vec::new();
+        #[cfg(target_os = "linux")]
+        environment.extend([
+            ("XDG_CONFIG_HOME", root.join("config")),
+            ("XDG_DATA_HOME", root.join("data")),
+        ]);
+        #[cfg(target_os = "windows")]
+        environment.extend([
+            ("APPDATA", root.join("AppData/Roaming")),
+            ("LOCALAPPDATA", root.join("AppData/Local")),
+            ("USERPROFILE", root.join("Users/zebra")),
+        ]);
+        let environment: Vec<(&str, &str)> = environment
+            .iter()
+            .map(|(name, value)| (*name, value.to_str().expect("a text path")))
+            .collect();
 
-    let (code, stdout, stderr) = run(&["print-start"], &environment);
-    assert!([Some(0), Some(2)].contains(&code), "{stdout}{stderr}");
-    assert!(!stderr.contains("unrecognized subcommand"), "{stderr}");
+        let (code, stdout, stderr) = run(&["print-start"], &environment);
+        assert!([Some(0), Some(2)].contains(&code), "{stdout}{stderr}");
+        assert!(!stderr.contains("unrecognized subcommand"), "{stderr}");
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    for (args, said) in [
+        (["--play"], "unexpected argument '--play' found"),
+        (["print-start"], "unrecognized subcommand 'print-start'"),
+    ] {
+        let (code, stdout, stderr) = run(&args, &[]);
+        assert_eq!((code, stdout.as_str()), (Some(2), ""), "{args:?}: {stderr}");
+        assert!(stderr.contains(said), "{args:?}: {stderr}");
+    }
 }
 
 /// The check knows a Flatpak sandbox by its file alone: variables that name one change nothing it

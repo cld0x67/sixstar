@@ -26,6 +26,8 @@ export struct SourceRowView {
 }
 
 export global SourcesView {
+    /// The page shows the larp repository section: the systems that download larp.
+    in property <bool> larp-here;
     /// Where larp comes from: "Official", or the link's host, owner and repository.
     in property <string> source;
     /// What the shield beside it says.
@@ -376,7 +378,7 @@ export component SourcesSection inherits VerticalLayout {
         }
     }
 
-    Row {
+    if SourcesView.larp-here: Row {
         label: "larp repository";
         controls-width: min(source.preferred-width, 0.6 * self.width) + 40 * Size.px
             + (back.visible ? 40 * Size.px : 0px);
@@ -411,7 +413,7 @@ export component SourcesSection inherits VerticalLayout {
     }
 
     // Under the row, not in it: a long repository leaves its words no room there.
-    if SourcesView.source-line != "" || SourcesView.source-problem != "": VerticalLayout {
+    if SourcesView.larp-here && (SourcesView.source-line != "" || SourcesView.source-problem != ""): VerticalLayout {
         padding-bottom: 8 * Size.px;
         spacing: 2 * Size.px;
 
@@ -427,7 +429,7 @@ export component SourcesSection inherits VerticalLayout {
         }
     }
 
-    HorizontalLayout {
+    if SourcesView.larp-here: HorizontalLayout {
         padding-bottom: 8 * Size.px;
         spacing: 10 * Size.px;
 
@@ -467,7 +469,7 @@ export component SourcesSection inherits VerticalLayout {
     }
 
     // A refusal can stand below what the box shows.
-    if SourcesView.link-refused != "": Line {
+    if SourcesView.larp-here && SourcesView.link-refused != "": Line {
         text: SourcesView.link-refused;
         color: Theme.error;
         init => {
@@ -475,7 +477,7 @@ export component SourcesSection inherits VerticalLayout {
         }
     }
 
-    Hairline { strength: 18%; }
+    if SourcesView.larp-here: Hairline { strength: 18%; }
 
     for row[index] in SourcesView.rows: SourceGroup {
         entry: row;

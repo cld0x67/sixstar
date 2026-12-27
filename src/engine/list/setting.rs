@@ -2693,6 +2693,7 @@ impl Overrides {
     /// # Errors
     ///
     /// As [`Self::setting`].
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn recheck(self, setting: &Setting) -> Result<Setting, Fault> {
         match setting.custom() {
             Some((section, key)) => self.setting(key, setting.value(), Some(section)),

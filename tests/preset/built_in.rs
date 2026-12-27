@@ -119,7 +119,7 @@ fn five_presets_with_their_limits_and_lines() {
 fn started(card: Card, display: (u32, u32)) -> (String, Vec<String>) {
     let list = built_in();
     let computer = computer(Some(card), Some(display));
-    let picked = pick(&list, &computer, None).unwrap();
+    let picked = pick(&list, &computer, None).expect("a picked preset");
     let launch = Launch::new(
         Overrides::strict(),
         Some(picked.preset),
@@ -349,7 +349,7 @@ fn presets_set_what_the_research_gives_for_each_card() {
 fn file(file: &File) -> String {
     let mut text = format!("{} ", file.size);
     for byte in file.sha256 {
-        write!(text, "{byte:02x}").unwrap();
+        write!(text, "{byte:02x}").expect("write the digest");
     }
     let kind = match file.kind {
         Kind::Plain => "plain",
@@ -359,9 +359,9 @@ fn file(file: &File) -> String {
         Kind::TarXz => "tar.xz",
         Kind::TarZst => "tar.zst",
     };
-    write!(text, " {kind}").unwrap();
+    write!(text, " {kind}").expect("write the kind");
     for address in &file.addresses {
-        write!(text, " {address}").unwrap();
+        write!(text, " {address}").expect("write the address");
     }
     text
 }

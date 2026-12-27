@@ -42,7 +42,7 @@ impl Worker {
         let data = match self.state.as_mut().map(state::State::judge) {
             Some(Ok(data)) => Some(data),
             Some(Err(error)) => {
-                self.log("the data folder", &error);
+                self.log_data_folder(&error);
                 self.history = None;
                 None
             }

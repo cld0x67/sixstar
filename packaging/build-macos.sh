@@ -3,7 +3,7 @@
 # processors, with its SHA-256 sum. What another build script put there from the same commit and a
 # clean tree stays.
 # Needs a Mac with an Apple processor and its command line tools (clang, codesign, ditto, iconutil,
-# lipo, plutil), Rust with both apple-darwin targets, curl, unzip and git. Installs nothing.
+# lipo, plutil), Rust with both apple-darwin targets, curl, git, python3 and unzip. Installs nothing.
 set -euo pipefail # a step that failed must never end in a release
 shopt -s inherit_errexit 2>/dev/null || true # bash 4.4+; macOS bash 3.2 lacks it
 shopt -s nullglob
@@ -27,7 +27,7 @@ say() {
 }
 
 [[ $(uname -sm) == 'Darwin arm64' ]] || die "only a Mac with an Apple processor can build these files"
-for tool in awk cargo cc codesign curl ditto git iconutil lipo plutil rustc sed tar unzip; do
+for tool in awk cargo cc codesign curl ditto git iconutil lipo plutil python3 rustc sed tar unzip; do
     command -v "$tool" >/dev/null || die "$tool is missing"
 done
 command -v sha256sum >/dev/null || command -v shasum >/dev/null ||

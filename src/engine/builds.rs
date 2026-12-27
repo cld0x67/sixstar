@@ -190,6 +190,7 @@ pub(crate) fn repository_larp_id(source: Sha256) -> String {
 
 /// Whether `installed` is the larp of a person's repository: larp's own program with no maker
 /// rule.
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn is_repository_larp(installed: &Installed) -> bool {
     installed.id == LARP && installed.executable == Path::new(LARP_EXECUTABLE)
 }
@@ -262,6 +263,7 @@ pub enum Fit {
     OtherCards(OtherCards),
 }
 
+#[cfg(any(target_os = "linux", windows))]
 impl Fit {
     /// Whether the list offers the build for this computer.
     pub fn fits(&self) -> bool {
@@ -281,6 +283,7 @@ pub enum Standing {
     Tried(Fit),
 }
 
+#[cfg(any(target_os = "linux", windows))]
 impl Standing {
     /// The list offers the build for this computer.
     pub fn fits(&self) -> bool {
@@ -1009,6 +1012,7 @@ pub(crate) fn repository_of(data_folder: &Path, installed: &Installed) -> Option
 
 /// Whether `folder` has a record of an installed version, readable or not: a folder whose record
 /// cannot be read stays whole in Storage.
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn has_record(folder: &Path) -> bool {
     fs::symlink_metadata(folder.join(INSTALLED)).is_ok()
 }
@@ -1377,6 +1381,7 @@ pub(crate) fn remove_in(data_folder: &Path, build: &Build) -> Result<(), Install
 }
 
 /// Removes the installation a person was shown, and refuses when another one is published by now.
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn remove_confirmed(
     data_folder: &DataFolder,
     build: &Build,

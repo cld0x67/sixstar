@@ -52,9 +52,11 @@ use crate::engine::update::{
 use crate::engine::watch;
 #[cfg(target_os = "linux")]
 use crate::engine::{audio, sandbox};
+#[cfg(any(target_os = "linux", windows))]
+use crate::ui::screen::SteamLine;
 use crate::ui::screen::{
     Access, BuildOffer, BuildWork, Fence, Given, Offered, Platform, Progress, Section, Source,
-    SourceKind, SteamLine, StorageClear, StorageKind, UntestedCard, Which,
+    SourceKind, StorageClear, StorageKind, UntestedCard, Which,
 };
 use crate::ui::view::printable;
 

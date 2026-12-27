@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::saves::Build;
 use sixstar::engine::state::history::{
     self, BuildInfo, Ending, HistoryError, Played, PresetInfo, Record,
@@ -4588,6 +4589,25 @@ fn the_record_keeps_each_run_what_was_played_and_how_it_ended() {
         name: "larp".to_owned(),
         version: "v1.3.1".to_owned(),
     };
+    // A larp from a person's own repository keeps its name and id, never its link.
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        let repository_larp = Build {
+            id: Some("larp-abc".to_owned()),
+            name: "larp".to_owned(),
+            version: "v1.3.1".to_owned(),
+            repository: Some("https://user@host.invalid/owner/repo".to_owned()),
+        };
+        let info = BuildInfo::of(&repository_larp);
+        assert_eq!(info, build);
+        let json = serde_json::to_string(&info).expect("the build as JSON");
+        assert!(
+            !json.contains("host.invalid")
+                && !json.contains("user")
+                && !json.contains("repository"),
+            "{json}"
+        );
+    }
     let preset = Some(PresetInfo {
         id: Some("high".to_owned()),
         name: "High".to_owned(),
@@ -4681,7 +4701,7 @@ fn the_record_keeps_each_run_what_was_played_and_how_it_ended() {
     let (run, error) = history::begin(
         &data,
         Played {
-            build: build.clone(),
+            build,
             preset,
             log: Some("sixstar-run-000004.log".to_owned()),
         },
@@ -4726,21 +4746,6 @@ fn the_record_keeps_each_run_what_was_played_and_how_it_ended() {
     assert!(
         !text.contains("repository"),
         "the record names a repository"
-    );
-
-    // A larp from a person's own repository keeps its name and id, never its link.
-    let repository_larp = Build {
-        id: Some("larp-abc".to_owned()),
-        name: "larp".to_owned(),
-        version: "v1.3.1".to_owned(),
-        repository: Some("https://user@host.invalid/owner/repo".to_owned()),
-    };
-    let info = BuildInfo::of(&repository_larp);
-    assert_eq!(info, build);
-    let json = serde_json::to_string(&info).expect("the build as JSON");
-    assert!(
-        !json.contains("host.invalid") && !json.contains("user") && !json.contains("repository"),
-        "{json}"
     );
 }
 

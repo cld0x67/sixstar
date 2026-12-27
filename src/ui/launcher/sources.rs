@@ -11,8 +11,7 @@ use crate::engine::state::{Section as SettingsPart, SourcePart};
 #[cfg(target_os = "linux")]
 use crate::ui::screen::BuildWork;
 use crate::ui::screen::{
-    self, BuildOffer, Event, Offered, Platform, Section, SourceKind, SourceRow, SourceSettings,
-    Spot,
+    self, Event, Offered, Section, SourceKind, SourceRow, SourceSettings, Spot,
 };
 use crate::ui::words;
 
@@ -298,7 +297,7 @@ impl Worker {
             let answer = builds::larp_update(&target, &build, super::SYSTEM, maker, &cancel);
             deliver(
                 &sender,
-                Message::SourceLooked(number, repository, target, answer),
+                Message::SourceLooked(number, repository, target, Box::new(answer)),
             );
         });
     }
@@ -428,16 +427,17 @@ impl Worker {
 
     /// What the larp card of the link's build offers, when the repository offered a release for
     /// the link in use.
+    #[cfg(any(target_os = "linux", windows))]
     pub(super) fn source_card_offer(
         &self,
         build: &crate::engine::list::Build,
-    ) -> Option<BuildOffer> {
+    ) -> Option<screen::BuildOffer> {
         let repository = self.larp_source_repository()?;
         if build.repository != repository {
             return None;
         }
         let update = self.source_offer_update()?;
-        Some(BuildOffer {
+        Some(screen::BuildOffer {
             version: update.to.clone(),
             size: update.size,
             repair: self
@@ -602,23 +602,7 @@ impl Worker {
     }
 
     fn source_rows(&self) -> Vec<SourceRow> {
-        let kinds: &[SourceKind] = match Platform::THIS {
-            Platform::Linux => &[
-                SourceKind::Larp,
-                SourceKind::Proton,
-                SourceKind::Umu,
-                SourceKind::Runtime,
-                SourceKind::Sdl3,
-                SourceKind::D3dCompiler,
-                SourceKind::Hosts,
-            ],
-            Platform::Windows | Platform::MacOs => &[
-                SourceKind::Larp,
-                SourceKind::Sdl3,
-                SourceKind::D3dCompiler,
-                SourceKind::Hosts,
-            ],
-        };
+        let kinds = SourceKind::for_platform(self.screen.platform);
         #[cfg(any(target_os = "linux", windows))]
         let maker = self
             .known_card
@@ -805,7 +789,7 @@ impl Worker {
             let data = match state.judge() {
                 Ok(data) => data,
                 Err(error) => {
-                    self.log("the data folder", &error);
+                    self.log_data_folder(&error);
                     let sentence = words::start_error(&error, self.parts.home.as_deref());
                     self.link_refuse(&build, sentence);
                     return;
@@ -929,6 +913,7 @@ impl Worker {
         let Ok(build) = builds::larp_build(link) else {
             return;
         };
+        #[cfg(any(target_os = "linux", windows))]
         let previous = self.larp_source_repository();
         if self
             .more
@@ -964,6 +949,7 @@ impl Worker {
     }
 
     fn clear_larp_source(&mut self) {
+        #[cfg(any(target_os = "linux", windows))]
         let previous = self.larp_source_repository();
         if self.more.choose_larp_source(None).is_err() {
             return;
@@ -995,6 +981,7 @@ impl Worker {
         if self.state.is_none() {
             return;
         }
+        #[cfg(any(target_os = "linux", windows))]
         let previous = self.larp_source_repository();
         self.more.reset(SettingsPart::Sources);
         #[cfg(any(target_os = "linux", windows))]

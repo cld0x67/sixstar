@@ -23,7 +23,11 @@ fn three() -> sixstar::engine::list::List {
 
 fn picked_for(list: &sixstar::engine::list::List, mib: Option<u64>) -> String {
     let computer = computer(Some(card("Card", Some(CardMaker::Amd), mib)), None);
-    pick(list, &computer, None).unwrap().preset.id.clone()
+    pick(list, &computer, None)
+        .expect("a picked preset")
+        .preset
+        .id
+        .clone()
 }
 
 #[test]

@@ -187,7 +187,10 @@ impl State {
             path: config.clone(),
             source,
         })?;
+        #[cfg(any(target_os = "linux", windows))]
         let mut loaded = Settings::load(&config);
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let loaded = Settings::load(&config);
         let custom_data = loaded.settings.data_folder.is_some();
         let chosen = loaded
             .settings

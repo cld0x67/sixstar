@@ -26,6 +26,7 @@ const LONGEST_LINK: u64 = 4096;
 
 /// Folds a name as Windows compares file names: compatibility-composed, lowercased then
 /// uppercased, and composed again.
+#[cfg(any(target_os = "linux", windows))]
 pub(in crate::engine) fn folded(name: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
 
@@ -37,6 +38,7 @@ pub(in crate::engine) fn folded(name: &str) -> String {
 }
 
 /// Whether `stem`, a folded name's part before its first dot, is a Windows device name.
+#[cfg(any(target_os = "linux", windows))]
 pub(in crate::engine) fn device_name(stem: &str) -> bool {
     matches!(
         stem,

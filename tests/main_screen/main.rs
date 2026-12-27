@@ -15,6 +15,7 @@ mod connected;
 mod controls;
 #[cfg(target_os = "linux")]
 mod finished;
+mod fit;
 #[cfg(target_os = "linux")]
 mod graphics;
 #[cfg(target_os = "linux")]

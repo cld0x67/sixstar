@@ -11,12 +11,17 @@ use zip::write::SimpleFileOptions;
 
 use super::tests::{Answer, Forge};
 use super::*;
-use crate::engine::list::{CardMaker, Lists, System};
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::list::Lists;
+use crate::engine::list::{CardMaker, System};
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::state::{Folders, Section, State};
 use crate::engine::test_server::{Request, Server, head};
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::update::Updates;
 
 /// A well-formed public key for lists the tests read as the built-in one.
+#[cfg(any(target_os = "linux", windows))]
 const KEY: &str = "RWSZwDJk0FKRKeOBNYzU5v6BJ5kQqff5l7X8W8pV6bH9y5nfC7BLWVby";
 const GITHUB: &str = "https://github.com/maker/larp";
 const FORGE: &str = "https://forge.example/maker/larp";
@@ -28,6 +33,7 @@ fn maker_folder(key: &str) -> String {
     format!("maker-{}", &key[..digits])
 }
 
+#[cfg(any(target_os = "linux", windows))]
 fn built_in(folder: &Path) -> Updates {
     fs::create_dir_all(folder).expect("the updates folder");
     let list: Value = serde_json::from_str(include_str!("../../src/engine/list/built-in.json"))
@@ -143,6 +149,7 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 /// A graphics card of the test's own, of the maker NVIDIA.
+#[cfg(any(target_os = "linux", windows))]
 fn nvidia_card() -> Card {
     Card {
         name: "A card".to_owned(),
@@ -162,6 +169,7 @@ fn nvidia_card() -> Card {
 }
 
 /// A judged data folder of the test's own.
+#[cfg(any(target_os = "linux", windows))]
 fn claimed(root: &Path) -> DataFolder {
     let game = root.join("game-folder");
     fs::create_dir_all(&game).expect("the game folder");
@@ -1291,6 +1299,7 @@ fn other_bytes_under_the_same_tag_are_offered_and_the_old_larp_keeps_starting() 
     );
 }
 
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn two_links_keep_their_files_records_and_consents_apart() {
     let dir = tempfile::tempdir().expect("a test folder");

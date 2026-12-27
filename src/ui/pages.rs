@@ -80,6 +80,7 @@ fn show_places(view: &SettingsView<'_>, screen: &Screen) {
     view.set_mods_here(linux);
     // macOS starts no game yet, so there are no saves to look after.
     view.set_saves_here(!macos);
+    view.set_macos(macos);
     // Their engines are made for Linux and Windows alone.
     view.set_storage_here(!macos);
     view.set_steam_here(!macos);

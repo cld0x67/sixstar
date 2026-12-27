@@ -54,7 +54,6 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
-#[cfg(any(target_os = "linux", windows))]
 use std::time::Instant;
 use std::time::{Duration, SystemTime};
 
@@ -74,7 +73,9 @@ use crate::engine::hardware::{HeapError, Raised};
 use crate::engine::launch::Desktop;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::launch::{self, Game, Holder, Start};
-use crate::engine::list::{ALLOWED, Build as ListBuild, Larp, Lists, Overrides, Setting, System};
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::list::Setting;
+use crate::engine::list::{ALLOWED, Build as ListBuild, Larp, Lists, Overrides, System};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::list::{CardMaker, Recompile, Size};
 use crate::engine::preset;
@@ -602,7 +603,7 @@ enum Message {
         u64,
         String,
         PathBuf,
-        Result<Option<engine_builds::Update>, engine_builds::LookupError>,
+        Box<Result<Option<engine_builds::Update>, engine_builds::LookupError>>,
     ),
     #[cfg(any(target_os = "linux", windows))]
     Saves(u64, Box<saves::Answer>),
@@ -1778,7 +1779,7 @@ impl Worker {
                 #[cfg(any(target_os = "linux", windows))]
                 Message::BuildWorked(number, worked) => self.build_worked(number, worked),
                 Message::SourceLooked(number, repository, target, answer) => {
-                    self.source_looked(number, repository, target, answer);
+                    self.source_looked(number, repository, target, *answer);
                 }
                 #[cfg(windows)]
                 Message::HeapProved(fix, proved) => self.heap_proved(fix, proved),
@@ -1966,6 +1967,13 @@ impl Worker {
 
     fn log(&self, what: &str, error: &dyn Display) {
         (self.parts.log)(&format!("{what}: {error}"));
+    }
+
+    /// Logs why the data folder cannot be used now; a game not chosen yet is no error.
+    fn log_data_folder(&self, error: &StartError) {
+        if !matches!(error, StartError::GameNotChosen) {
+            self.log("the data folder", error);
+        }
     }
 
     /// Claims the folders and reads the settings. A start that could not open them still shows
@@ -2934,7 +2942,7 @@ impl Worker {
         let data = match state.judge() {
             Ok(data) => data,
             Err(error) => {
-                (self.parts.log)(&format!("the data folder: {error}"));
+                self.log_data_folder(&error);
                 let sentence = words::start_error(&error, self.parts.home.as_deref());
                 self.judged = None;
                 self.refused(kind, sentence, Cause::DataFolder);
@@ -4203,12 +4211,10 @@ impl Worker {
             let chosen = chosen.filter(|chosen| self.is_settled(chosen));
             rows_of(chosen.map(preset::Chosen::preset), computer, &own)
         });
-        #[cfg(not(any(target_os = "linux", windows)))]
-        let built: Option<preset::Graphics> = None;
         #[cfg(any(target_os = "linux", windows))]
         let built = built.unwrap_or_else(|| rows_of(None, &preset::Computer::default(), &own));
         #[cfg(not(any(target_os = "linux", windows)))]
-        let built = built.unwrap_or_else(|| rows_of(None, &preset::Computer::default(), &[]));
+        let built = rows_of(None, &preset::Computer::default(), &[]);
         let mut graphics = shown::GraphicsSettings::from_settings(&built, &self.more);
         graphics.changed = !matches!(self.more.profile, Profile::Automatic { .. })
             || !self.more.profile_switches.is_empty();
@@ -4270,14 +4276,11 @@ impl Worker {
             let chosen = chosen.filter(|chosen| self.is_settled(chosen));
             rows_of(chosen.map(preset::Chosen::preset), computer, &own)
         });
-        #[cfg(not(any(target_os = "linux", windows)))]
-        let without_changes: Option<preset::Graphics> = None;
         #[cfg(any(target_os = "linux", windows))]
         let without_changes =
             without_changes.unwrap_or_else(|| rows_of(None, &preset::Computer::default(), &own));
         #[cfg(not(any(target_os = "linux", windows)))]
-        let without_changes =
-            without_changes.unwrap_or_else(|| rows_of(None, &preset::Computer::default(), &[]));
+        let without_changes = rows_of(None, &preset::Computer::default(), &[]);
         let is_recommended = without_changes
             .rows
             .iter()
@@ -5253,7 +5256,9 @@ impl Worker {
             return;
         };
         let verdict = state.judge().map(drop).map_err(|error| {
-            (self.parts.log)(&format!("the data folder: {error}"));
+            if !matches!(error, StartError::GameNotChosen) {
+                (self.parts.log)(&format!("the data folder: {error}"));
+            }
             #[cfg(any(target_os = "linux", windows))]
             if matches!(error, StartError::DataInUse { .. }) {
                 self.refused_at = Some((self.parts.clock)());

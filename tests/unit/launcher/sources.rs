@@ -259,7 +259,7 @@ impl Direct {
             match message {
                 Message::SourceLooked(number, repository, target, answer) => {
                     self.worker
-                        .source_looked(number, repository, target, answer);
+                        .source_looked(number, repository, target, *answer);
                 }
                 Message::BuildWorked(number, worked) => self.worker.build_worked(number, worked),
                 Message::BuildsSeen(look, seen) => self.worker.builds_seen(look, seen),

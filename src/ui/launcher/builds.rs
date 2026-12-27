@@ -727,7 +727,7 @@ impl Worker {
         match judged {
             Ok(data) => Some(data),
             Err(error) => {
-                self.log("the data folder", &error);
+                self.log_data_folder(&error);
                 let sentence = words::start_error(&error, self.parts.home.as_deref());
                 self.shelf.problems.insert(
                     card_key(build),

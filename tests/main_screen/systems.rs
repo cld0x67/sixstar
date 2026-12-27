@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{
     BuildCard, BuildRef, BuildSource, Elevate, Event, Origin, Page, Platform, Screen, Section,
-    Slot, Stage, UntestedCard,
+    Slot, SourceKind, Stage, UntestedCard,
 };
 use slint::platform::Key;
 
@@ -455,5 +455,107 @@ fn pictures_of_the_windows_and_macos_window_hold_their_layout() {
                 }
             }
         }
+    }
+}
+
+/// The tip of Unlisted settings names Proton only where a Proton exists: on macOS it speaks of
+/// variables and larp settings alone.
+#[test]
+fn unlisted_settings_tip_names_proton_only_where_proton_exists() {
+    let opened = Opened::new(
+        &on(Platform::Linux, screens::settings(Section::Safety)),
+        SIZES[0],
+    );
+    let without_proton = "Allows variables and larp settings that SixStar doesn't know.";
+    let with_proton = "Allows variables, larp settings and Proton versions that SixStar doesn't \
+                       know.";
+    for (platform, names_proton) in [
+        (Platform::Linux, true),
+        (Platform::Windows, true),
+        (Platform::MacOs, false),
+    ] {
+        let mut screen = on(platform, screens::settings(Section::Safety));
+        screen.more.advanced.lists_off = false;
+        opened.display(&screen);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        opened.tab_to("Unlisted settings");
+        opened.settle();
+        let words = opened.words();
+        assert_eq!(
+            words.iter().any(|word| word.contains(with_proton)),
+            names_proton,
+            "{platform:?}: {words:?}"
+        );
+        assert_eq!(
+            words.iter().any(|word| word.contains(without_proton)),
+            !names_proton,
+            "{platform:?}: {words:?}"
+        );
+    }
+}
+
+/// Each system lists only the parts of the signed list it downloads.
+#[test]
+fn each_system_lists_only_the_parts_it_downloads() {
+    assert_eq!(
+        SourceKind::for_platform(Platform::Linux),
+        [
+            SourceKind::Larp,
+            SourceKind::Proton,
+            SourceKind::Umu,
+            SourceKind::Runtime,
+            SourceKind::Sdl3,
+            SourceKind::D3dCompiler,
+            SourceKind::Hosts,
+        ]
+    );
+    assert_eq!(
+        SourceKind::for_platform(Platform::Windows),
+        [
+            SourceKind::Larp,
+            SourceKind::Sdl3,
+            SourceKind::D3dCompiler,
+            SourceKind::Hosts,
+        ]
+    );
+    assert_eq!(
+        SourceKind::for_platform(Platform::MacOs),
+        [SourceKind::Hosts]
+    );
+}
+
+/// Sources shows only the parts each system downloads, and only where larp is downloaded does
+/// the larp repository stand there.
+#[test]
+fn sources_show_only_the_parts_each_system_downloads() {
+    // Tall enough for every part of Linux, the longest list, to stand in view.
+    let opened = Opened::new(&on(Platform::Linux, screens::found()), (1000, 1800));
+    for (platform, larp) in [
+        (Platform::Linux, true),
+        (Platform::Windows, true),
+        (Platform::MacOs, false),
+    ] {
+        let mut screen = on(platform, screens::settings(Section::Sources));
+        screen.more.sources = screens::sources_sample();
+        screen
+            .more
+            .sources
+            .rows
+            .retain(|row| SourceKind::for_platform(platform).contains(&row.kind));
+        opened.display(&screen);
+        let words = opened.words();
+        let shown = |word: &str| words.iter().any(|text| text == word);
+        assert!(shown("Update hosts"), "{platform:?}: {words:?}");
+        assert_eq!(shown("larp repository"), larp, "{platform:?}: {words:?}");
+        assert_eq!(shown("larp (official)"), larp, "{platform:?}: {words:?}");
+        assert_eq!(shown("SDL3.dll"), larp, "{platform:?}: {words:?}");
+        assert_eq!(shown("d3dcompiler_47.dll"), larp, "{platform:?}: {words:?}");
+        let link = opened
+            .controls()
+            .iter()
+            .any(|node| node.name == "Use this larp source");
+        assert_eq!(link, larp, "{platform:?}: {:?}", opened.controls());
     }
 }

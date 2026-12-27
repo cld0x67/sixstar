@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use slint::winit_030::WinitWindowAccessor;
 use slint::{
-    CloseRequestResponse, ComponentHandle, LogicalSize, Model, ModelRc, PhysicalSize, SharedString,
-    VecModel,
+    CloseRequestResponse, ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc,
+    PhysicalPosition, PhysicalSize, SharedString, VecModel,
 };
 
 use crate::engine::watch;
@@ -274,6 +274,18 @@ impl AppWindow {
         }
     }
 
+    /// Whether closing may go on now: asks first while the game runs, and tells the launcher.
+    pub(super) fn close_asked(&self) -> bool {
+        if self.global::<MainView<'_>>().get_running() {
+            self.global::<Question<'_>>().invoke_ask(Asking::Close);
+            return false;
+        }
+        // The launcher hears of the close once the window is gone, behind what it is told.
+        self.invoke_question_opened();
+        self.leave_for_close();
+        true
+    }
+
     /// What the window does before it goes, closed by hand or by Relaunch: an open box leaves
     /// and takes what was typed, and a selection is dropped.
     pub(super) fn leave_for_close(&self) {
@@ -355,17 +367,8 @@ impl AppWindow {
         self.window().on_close_requested({
             let window = self.as_weak();
             move || match window.upgrade() {
-                Some(window) if window.global::<MainView<'_>>().get_running() => {
-                    window.global::<Question<'_>>().invoke_ask(Asking::Close);
-                    CloseRequestResponse::KeepWindowShown
-                }
-                Some(window) => {
-                    // The launcher hears of the close itself only once the window is gone, behind
-                    // whatever it is told in between.
-                    window.invoke_question_opened();
-                    window.leave_for_close();
-                    CloseRequestResponse::HideWindow
-                }
+                Some(window) if window.close_asked() => CloseRequestResponse::HideWindow,
+                Some(_) => CloseRequestResponse::KeepWindowShown,
                 None => CloseRequestResponse::HideWindow,
             }
         });
@@ -417,73 +420,137 @@ impl AppWindow {
     }
 
     /// Draws the interface at the size of [`INTERFACE_SIZES`] the person keeps, or at the largest
-    /// one the window's display has room for, and offers the sizes that fit that display. The
-    /// window follows its interface: it grows or shrinks by as much, no further than the display
-    /// and no smaller than the size's smallest window.
+    /// one the display has room for, keeping each size's window unless the person resized between.
     fn show_interface_size(&self, kept: usize) {
         let size = self.global::<Size<'_>>();
         let kept = kept.min(INTERFACE_SIZES.len().saturating_sub(1));
         size.set_kept(i32::try_from(kept).unwrap_or(0));
         let smallest = LogicalSize::new(size.get_smallest_width(), size.get_smallest_height());
         let display = self.display_size();
-        let offered = sizes_that_fit(smallest, display);
+        let moved = display.is_some_and(|at| {
+            let (w, h) = (
+                size.get_sized_display_width(),
+                size.get_sized_display_height(),
+            );
+            w > 0.0 && ((at.size.width - w).abs() > 0.5 || (at.size.height - h).abs() > 0.5)
+        });
+        let window = self.window();
+        let scale = window.scale_factor();
+        let now = window.size().to_logical(scale);
+        let place = window.position().to_logical(scale);
+        // The frame is measured before the window is asked for another size, while its outer size
+        // and its content still belong to one another.
+        let frame = window
+            .with_winit_window(|shown| {
+                let outer = shown.outer_size();
+                let inner = shown.inner_size();
+                frame_between(
+                    PhysicalSize::new(outer.width, outer.height).to_logical(scale),
+                    PhysicalSize::new(inner.width, inner.height).to_logical(scale),
+                )
+            })
+            .unwrap_or_default();
+        let offered = sizes_that_fit(smallest, display, frame);
         let drawn = kept.min(offered.saturating_sub(1));
         let settings = self.global::<SettingsView<'_>>();
         let sizes = settings.get_interface_sizes();
-        // A drag can send many moves on one display. The choices are always a
-        // prefix of INTERFACE_SIZES, but an initial resize may still be pending.
-        if !size.get_unbounded()
-            && sizes.row_count() == offered
-            && usize::try_from(settings.get_interface_size()) == Ok(drawn)
-        {
-            return;
-        }
-        replace(
-            &sizes,
-            INTERFACE_SIZES
-                .iter()
-                .take(offered)
-                .map(|percent| slint::format!("{percent}%"))
-                .collect(),
-            |model| settings.set_interface_sizes(model),
-        );
-        settings.set_interface_size(i32::try_from(drawn).unwrap_or(0));
-
+        let same_rows = sizes.row_count() == offered
+            && usize::try_from(settings.get_interface_size()) == Ok(drawn);
         let factor = INTERFACE_SIZES
             .get(drawn)
             .map_or(1.0, |&percent| f32::from(percent) / 100.0);
-        let grown = factor / size.get_interface();
-        size.set_interface(factor);
+        let previous = size.get_interface();
+        let changed = (factor - previous).abs() > f32::EPSILON;
+        let deferred = size.get_deferred_resize();
+        let unbounded = size.get_unbounded();
+        // A drag can send many moves on one display. The choices are always a
+        // prefix of INTERFACE_SIZES, but an initial resize may still be pending.
+        let early = !unbounded && !deferred && !moved && same_rows && !changed;
+        let acts = changed || deferred || moved || unbounded;
 
-        // A maximized or full-screen window keeps its size, and lays the page out anew in it.
-        let window = self.window();
+        // A maximized or full-screen window keeps its size, and lays the page out anew in it; its
+        // size is never the person's own.
         if window.is_maximized() || window.is_fullscreen() {
+            if !early {
+                show_sizes(&settings, &sizes, offered, drawn);
+                size.set_interface(factor);
+            }
+            if changed {
+                size.set_deferred_resize(true);
+            }
             return;
         }
-        let changed = (grown - 1.0).abs() > f32::EPSILON;
-        if !changed && !size.get_unbounded() {
-            return;
+        if !early {
+            show_sizes(&settings, &sizes, offered, drawn);
+            size.set_interface(factor);
         }
-        let now = window.size().to_logical(window.scale_factor());
         // A window that is not on the desktop yet opens at the size its interface asks for.
         if now.width <= 0.0 || now.height <= 0.0 {
-            size.set_unbounded(true);
+            if acts {
+                size.set_sized_at(factor);
+                size.set_unbounded(true);
+            }
             return;
         }
-        if changed || display.is_some() {
-            let wanted = if changed {
-                LogicalSize::new((now.width * grown).round(), (now.height * grown).round())
-            } else {
-                now
-            };
-            let least = LogicalSize::new(smallest.width * factor, smallest.height * factor);
-            let sized = bounded(wanted, display, least);
-            if sized != now {
-                window.set_size(sized);
-            }
+        // A person's resize sets the base size; a size the window has because SixStar asked for
+        // it, or because the display held it smaller, is not the person's.
+        let mut known = Known {
+            base: LogicalSize::new(size.get_base_width(), size.get_base_height()),
+            shown: LogicalSize::new(size.get_shown_width(), size.get_shown_height()),
+            asked: LogicalSize::new(size.get_asked_width(), size.get_asked_height()),
+        };
+        known.took(now, size.get_sized_at());
+        remember(&size, known);
+        if !acts {
+            return;
+        }
+        let wanted = if changed || deferred {
+            LogicalSize::new(
+                (known.base.width * factor).round(),
+                (known.base.height * factor).round(),
+            )
+        } else {
+            now
+        };
+        let least = LogicalSize::new(smallest.width * factor, smallest.height * factor);
+        let sized = bounded(wanted, display, frame, least);
+        if sized != now || !absent(known.asked) {
+            window.set_size(sized);
+            known.asked_for(sized, window.size().to_logical(scale));
+        } else {
+            known.shown = sized;
+            known.asked = LogicalSize::default();
+        }
+        remember(&size, known);
+        size.set_sized_at(factor);
+        size.set_deferred_resize(false);
+        size.set_sized_display_width(display.map_or(0.0, |at| at.size.width));
+        size.set_sized_display_height(display.map_or(0.0, |at| at.size.height));
+        if changed || deferred || moved || sized != now {
+            self.keep_on_display(display, place, sized, frame);
         }
         // Held to its display once: from then on the person sizes the window as they like.
         size.set_unbounded(display.is_none());
+    }
+
+    /// Keeps the window's whole frame, including the frame around it, on `display`; the frame
+    /// was measured before the window was asked for its new `sized` content.
+    fn keep_on_display(
+        &self,
+        display: Option<Display>,
+        place: LogicalPosition,
+        sized: LogicalSize,
+        frame: LogicalSize,
+    ) {
+        let Some(display) = display else {
+            return;
+        };
+        let at = kept_at(place, sized, frame, display);
+        if (at.x - place.x).abs() > 0.5 || (at.y - place.y).abs() > 0.5 {
+            let scale = self.window().scale_factor();
+            let (x, y) = ((at.x * scale).round() as i32, (at.y * scale).round() as i32);
+            self.window().set_position(PhysicalPosition::new(x, y));
+        }
     }
 
     /// Shows the interface size again for the display the window stands on now: the sizes on
@@ -495,55 +562,197 @@ impl AppWindow {
 
     /// The display the window is on, in the window's own pixels: what the window system says
     /// now, else what it said last, and `None` while it has said nothing.
-    fn display_size(&self) -> Option<LogicalSize> {
+    fn display_size(&self) -> Option<Display> {
         let window = self.window();
         let scale = window.scale_factor();
         let told = window
             .with_winit_window(|shown| {
                 shown.current_monitor().map(|monitor| {
                     let size = monitor.size();
-                    PhysicalSize::new(size.width, size.height).to_logical(scale)
+                    let at = monitor.position();
+                    Display {
+                        at: LogicalPosition::new(at.x as f32 / scale, at.y as f32 / scale),
+                        size: PhysicalSize::new(size.width, size.height).to_logical(scale),
+                    }
                 })
             })
             .flatten();
-        if let Some(told) = told {
-            self.set_display_width(told.width.floor());
-            self.set_display_height(told.height.floor());
+        if let Some(display) = told {
+            self.set_display_x(display.at.x.floor());
+            self.set_display_y(display.at.y.floor());
+            self.set_display_width(display.size.width.floor());
+            self.set_display_height(display.size.height.floor());
         }
         let (width, height) = (self.get_display_width(), self.get_display_height());
-        (width > 0.0 && height > 0.0).then_some(LogicalSize::new(width, height))
+        (width > 0.0 && height > 0.0).then(|| Display {
+            at: LogicalPosition::new(self.get_display_x(), self.get_display_y()),
+            size: LogicalSize::new(width, height),
+        })
     }
 }
 
-/// How many of [`INTERFACE_SIZES`], from the smallest up, draw their smallest window on a display
-/// of this size: all of them while nobody knows the display, and never none.
-fn sizes_that_fit(smallest: LogicalSize, display: Option<LogicalSize>) -> usize {
+/// A display's corner and size, in the window's own pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Display {
+    at: LogicalPosition,
+    size: LogicalSize,
+}
+
+/// What SixStar knows of the window's content size: the person's own size at interface size 1,
+/// the size the window has as SixStar last knew it, and the size SixStar asked it for that the
+/// window has not been seen at yet (zero while none).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Known {
+    base: LogicalSize,
+    shown: LogicalSize,
+    asked: LogicalSize,
+}
+
+/// What the window's content size is: SixStar's own, or the person's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Whose {
+    Ours,
+    Person,
+}
+
+impl Known {
+    /// Takes the window's content size `now` at interface size `sized_at`. A size SixStar asked
+    /// for, or a smaller one the display held it to, is SixStar's; every other size of a window
+    /// that is neither maximized nor in full screen is the person's, and sets the base size.
+    fn took(&mut self, now: LogicalSize, sized_at: f32) -> Whose {
+        if !absent(self.shown) && same(now, self.shown) {
+            return Whose::Ours;
+        }
+        if !absent(self.asked) && within(now, self.asked) {
+            self.shown = now;
+            self.asked = LogicalSize::default();
+            return Whose::Ours;
+        }
+        self.base = LogicalSize::new(now.width / sized_at, now.height / sized_at);
+        self.shown = now;
+        self.asked = LogicalSize::default();
+        Whose::Person
+    }
+
+    /// Records the window's content size right after SixStar asked for `sized`: a window that
+    /// already has it, as Wayland gives it at once, has settled; one that still keeps its old
+    /// size waits for the desktop's answer.
+    fn asked_for(&mut self, sized: LogicalSize, after: LogicalSize) {
+        if same(after, sized) {
+            self.shown = sized;
+            self.asked = LogicalSize::default();
+        } else {
+            self.asked = sized;
+        }
+    }
+}
+
+/// Writes `known` into the window's [`Size`] global.
+fn remember(size: &Size<'_>, known: Known) {
+    size.set_base_width(known.base.width);
+    size.set_base_height(known.base.height);
+    size.set_shown_width(known.shown.width);
+    size.set_shown_height(known.shown.height);
+    size.set_asked_width(known.asked.width);
+    size.set_asked_height(known.asked.height);
+}
+
+/// Lists the interface sizes on offer and chooses `drawn` among them.
+fn show_sizes(
+    settings: &SettingsView<'_>,
+    sizes: &ModelRc<SharedString>,
+    offered: usize,
+    drawn: usize,
+) {
+    replace(
+        sizes,
+        INTERFACE_SIZES
+            .iter()
+            .take(offered)
+            .map(|percent| slint::format!("{percent}%"))
+            .collect(),
+        |model| settings.set_interface_sizes(model),
+    );
+    settings.set_interface_size(i32::try_from(drawn).unwrap_or(0));
+}
+
+/// Whether `one` and `other` name the same size to the subpixel.
+fn same(one: LogicalSize, other: LogicalSize) -> bool {
+    (one.width - other.width).abs() <= 0.5 && (one.height - other.height).abs() <= 0.5
+}
+
+/// Whether `now` is no larger than `asked` in either direction: the window has the size asked
+/// for, or the display held it smaller.
+fn within(now: LogicalSize, asked: LogicalSize) -> bool {
+    now.width <= asked.width + 0.5 && now.height <= asked.height + 0.5
+}
+
+/// Whether a size is unset: a window always has a positive content size.
+fn absent(size: LogicalSize) -> bool {
+    size.width <= 0.0 || size.height <= 0.0
+}
+
+/// The frame around a window: its outer size less its content's, both read before the window is
+/// asked for another size.
+fn frame_between(outer: LogicalSize, content: LogicalSize) -> LogicalSize {
+    LogicalSize::new(
+        (outer.width - content.width).max(0.0),
+        (outer.height - content.height).max(0.0),
+    )
+}
+
+/// How many of [`INTERFACE_SIZES`], from the smallest up, draw their smallest window with its
+/// frame on a display of this size: all of them while nobody knows the display, and never none.
+fn sizes_that_fit(smallest: LogicalSize, display: Option<Display>, frame: LogicalSize) -> usize {
     let Some(display) = display else {
         return INTERFACE_SIZES.len();
     };
     INTERFACE_SIZES
         .iter()
         .take_while(|&&percent| {
-            let percent = f32::from(percent);
-            smallest.width * percent / 100.0 <= display.width
-                && smallest.height * percent / 100.0 <= display.height
+            let factor = f32::from(percent) / 100.0;
+            smallest.width.mul_add(factor, frame.width) <= display.size.width
+                && smallest.height.mul_add(factor, frame.height) <= display.size.height
         })
         .count()
         .max(1)
 }
 
-/// `wanted`, no larger than the display where somebody knows it and no smaller than `least`,
-/// which wins where both cannot hold.
-fn bounded(wanted: LogicalSize, display: Option<LogicalSize>, least: LogicalSize) -> LogicalSize {
-    let within = display.map_or(wanted, |display| {
+/// `wanted`, with its frame no larger than the display where somebody knows it and no smaller
+/// than `least`, which wins where both cannot hold.
+fn bounded(
+    wanted: LogicalSize,
+    display: Option<Display>,
+    frame: LogicalSize,
+    least: LogicalSize,
+) -> LogicalSize {
+    let inner = display.map_or(wanted, |display| {
         LogicalSize::new(
-            wanted.width.min(display.width),
-            wanted.height.min(display.height),
+            wanted.width.min(display.size.width - frame.width),
+            wanted.height.min(display.size.height - frame.height),
         )
     });
-    LogicalSize::new(
-        within.width.max(least.width),
-        within.height.max(least.height),
+    LogicalSize::new(inner.width.max(least.width), inner.height.max(least.height))
+}
+
+/// Where the window stands so its content `sized` with `frame` around it stays whole on `display`,
+/// and never left of or above the display's corner.
+fn kept_at(
+    place: LogicalPosition,
+    sized: LogicalSize,
+    frame: LogicalSize,
+    display: Display,
+) -> LogicalPosition {
+    let outer = LogicalSize::new(sized.width + frame.width, sized.height + frame.height);
+    LogicalPosition::new(
+        place
+            .x
+            .min(display.at.x + display.size.width - outer.width)
+            .max(display.at.x),
+        place
+            .y
+            .min(display.at.y + display.size.height - outer.height)
+            .max(display.at.y),
     )
 }
 
@@ -1046,4 +1255,158 @@ fn share(done: u64, total: u64) -> f32 {
         .checked_div(total.into())
         .unwrap_or(0);
     u16::try_from(thousandths).map_or(1.0, f32::from) / 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn size(width: f32, height: f32) -> LogicalSize {
+        LogicalSize::new(width, height)
+    }
+
+    fn at(x: f32, y: f32) -> LogicalPosition {
+        LogicalPosition::new(x, y)
+    }
+
+    fn display(width: f32, height: f32) -> Display {
+        Display {
+            at: at(0.0, 0.0),
+            size: size(width, height),
+        }
+    }
+
+    /// The readers' numbers: on a 1920 by 1080 display, a 1000 by 680 window with a 32 px title
+    /// bar stands at (460, 96). The frame is read before the window is asked to grow; 150% puts
+    /// the whole 1500 by 1052 frame on the display, 125% fits where it stands, and 100% keeps
+    /// the corner the clamp gave it.
+    #[test]
+    fn a_window_grows_and_shrinks_with_the_frame_before_the_ask() {
+        let screen = display(1920.0, 1080.0);
+        let frame = frame_between(size(1000.0, 712.0), size(1000.0, 680.0));
+        assert_eq!(frame, size(0.0, 32.0));
+        let smallest = size(760.0, 560.0);
+        let place = at(460.0, 96.0);
+        let now = size(1000.0, 680.0);
+        // 150%: 1500 by 1020 content, 1500 by 1052 with the title bar.
+        assert_eq!(sizes_that_fit(smallest, Some(screen), frame), 6);
+        let sized = bounded(
+            size(1500.0, 1020.0),
+            Some(screen),
+            frame,
+            size(1140.0, 840.0),
+        );
+        assert_eq!(sized, size(1500.0, 1020.0));
+        assert_eq!(kept_at(place, sized, frame, screen), at(420.0, 28.0));
+        // 125%: 1250 by 850 content, 1250 by 882 with the title bar, whole where it stands, also
+        // once the clamp moved it.
+        let sized = bounded(size(1250.0, 850.0), Some(screen), frame, size(950.0, 700.0));
+        assert_eq!(sized, size(1250.0, 850.0));
+        assert_eq!(kept_at(place, sized, frame, screen), place);
+        assert_eq!(
+            kept_at(at(420.0, 28.0), sized, frame, screen),
+            at(420.0, 28.0)
+        );
+        // Back at 100% the window keeps the 420, 28 corner; the clamp never pushes it out again.
+        let sized = bounded(now, Some(screen), frame, smallest);
+        assert_eq!(sized, now);
+        assert_eq!(
+            kept_at(at(420.0, 28.0), sized, frame, screen),
+            at(420.0, 28.0)
+        );
+    }
+
+    /// The frame counts in the sizes that fit and in the size chosen: on a 1366 by 768 display
+    /// at 125% the window is 1250 by 736 content and its 1250 by 768 frame is whole there; the
+    /// 150% smallest window, 872 high with its title bar, does not fit.
+    #[test]
+    fn the_frame_counts_in_the_sizes_that_fit_and_the_size_chosen() {
+        let screen = display(1366.0, 768.0);
+        let frame = size(0.0, 32.0);
+        let smallest = size(760.0, 560.0);
+        assert_eq!(sizes_that_fit(smallest, Some(screen), frame), 5);
+        let sized = bounded(size(1250.0, 850.0), Some(screen), frame, size(950.0, 700.0));
+        assert_eq!(sized, size(1250.0, 736.0));
+        let outer = size(sized.width + frame.width, sized.height + frame.height);
+        assert_eq!(outer, size(1250.0, 768.0));
+        assert_eq!(kept_at(at(0.0, 0.0), sized, frame, screen), at(0.0, 0.0));
+        // A display 860 high has room for the 150% smallest window without the frame (840) and
+        // not with it (872).
+        let tall = display(1140.0, 860.0);
+        assert_eq!(sizes_that_fit(smallest, Some(tall), frame), 5);
+        assert_eq!(sizes_that_fit(smallest, Some(tall), size(0.0, 0.0)), 6);
+    }
+
+    /// Start at 150% with the window maximized: the display holds its 1500 by 1020 content to
+    /// 941 high (1500 by 973 with the title bar). Unmaximized it is still SixStar's size, so the
+    /// 100% window is still 1000 by 680.
+    #[test]
+    fn a_size_given_after_a_maximize_is_still_sixstars() {
+        let mut known = Known {
+            base: size(1000.0, 680.0),
+            shown: size(1000.0, 680.0),
+            asked: LogicalSize::default(),
+        };
+        known.asked_for(size(1500.0, 1020.0), size(1000.0, 680.0));
+        assert_eq!(known.asked, size(1500.0, 1020.0));
+        // The old size seen before the desktop's answer is not a person's resize.
+        assert_eq!(known.took(size(1000.0, 680.0), 1.5), Whose::Ours);
+        assert_eq!(known.asked, size(1500.0, 1020.0));
+        // Maximized, the window is 1920 by 941, which show_interface_size does not read.
+        // Unmaximized it comes back held to the display: 1500 by 941 content.
+        assert_eq!(known.took(size(1500.0, 941.0), 1.5), Whose::Ours);
+        assert_eq!(known.base, size(1000.0, 680.0));
+        assert_eq!(known.shown, size(1500.0, 941.0));
+        assert_eq!(known.asked, LogicalSize::default());
+        // Choosing 100% from there: the 1500 by 941 window is still SixStar's size.
+        assert_eq!(known.took(size(1500.0, 941.0), 1.5), Whose::Ours);
+        let sized = bounded(
+            known.base,
+            Some(display(1920.0, 1080.0)),
+            size(0.0, 32.0),
+            size(760.0, 560.0),
+        );
+        assert_eq!(sized, size(1000.0, 680.0));
+    }
+
+    /// An answer the display holds smaller in both directions is still the answer to what
+    /// SixStar asked for.
+    #[test]
+    fn a_smaller_answer_held_by_the_display_is_sixstars() {
+        let mut known = Known {
+            base: size(1000.0, 680.0),
+            shown: size(1000.0, 680.0),
+            asked: LogicalSize::default(),
+        };
+        known.asked_for(size(1500.0, 1020.0), size(1000.0, 680.0));
+        assert_eq!(known.took(size(1200.0, 941.0), 1.5), Whose::Ours);
+        assert_eq!(known.base, size(1000.0, 680.0));
+        assert_eq!(known.shown, size(1200.0, 941.0));
+    }
+
+    /// On Wayland the window has the asked size at once and no answer event comes. A later drag
+    /// is the person's: 1200 by 900 at 150% leaves an 800 by 600 window at 100%.
+    #[test]
+    fn a_size_wayland_takes_at_once_stays_sixstars_until_a_person_resizes() {
+        let mut known = Known {
+            base: size(1000.0, 680.0),
+            shown: size(1000.0, 680.0),
+            asked: LogicalSize::default(),
+        };
+        known.asked_for(size(1500.0, 1020.0), size(1500.0, 1020.0));
+        assert_eq!(known.shown, size(1500.0, 1020.0));
+        assert_eq!(known.asked, LogicalSize::default());
+        // The person drags the window to 1200 by 900 while at 150%.
+        assert_eq!(known.took(size(1200.0, 900.0), 1.5), Whose::Person);
+        assert_eq!(known.base, size(800.0, 600.0));
+        // Choosing 100%: the window still has the person's 1200 by 900.
+        assert_eq!(known.took(size(1200.0, 900.0), 1.5), Whose::Ours);
+        let sized = bounded(
+            known.base,
+            Some(display(1920.0, 1080.0)),
+            size(0.0, 32.0),
+            size(760.0, 560.0),
+        );
+        assert_eq!(sized, size(800.0, 600.0));
+    }
 }

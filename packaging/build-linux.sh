@@ -2,7 +2,7 @@
 # Builds the files for Linux into target/package/release: an AppImage, an archive with the same
 # program, and their SHA-256 sums. What another build script put there from the same commit and a
 # clean tree stays.
-# Needs Rust, a C compiler, binutils, curl, desktop-file-utils, git, tar and xz. Installs nothing.
+# Needs Rust, a C compiler, binutils, curl, desktop-file-utils, git, python3, tar and xz. Installs nothing.
 set -euo pipefail # a step that failed must never end in a release
 shopt -s inherit_errexit
 
@@ -43,7 +43,7 @@ unpack() {
 }
 
 [[ $(uname -sm) == 'Linux x86_64' ]] || die "only a 64-bit x86 Linux can build these files"
-for tool in awk cargo cc curl desktop-file-validate git readelf rustc sha256sum tar xz; do
+for tool in awk cargo cc curl desktop-file-validate git python3 readelf rustc sha256sum tar xz; do
     command -v "$tool" >/dev/null || die "$tool is missing"
 done
 desktop-file-validate "${desktop_files[0]}" || die "${desktop_files[0]} is not a valid desktop file"

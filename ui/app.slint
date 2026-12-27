@@ -69,6 +69,8 @@ export component AppWindow inherits Window {
     /// The display the window is on, in the window's own pixels, and nothing while nobody knows
     /// it. A larger interface size grows the window no further, and the sizes on offer are those
     /// whose smallest window it has room for.
+    in property <length> display-x;
+    in property <length> display-y;
     in property <length> display-width;
     in property <length> display-height;
     /// The system check has answered: the first screen after it is the new program's first usable

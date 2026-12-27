@@ -31,9 +31,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use super::DataFolder;
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::launch::{self, Holder};
 use crate::engine::list::Preset;
 use crate::engine::preset;
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::saves::Build;
 use crate::engine::watch::{Summary, Verdict};
 
@@ -124,6 +126,7 @@ pub struct BuildInfo {
 
 impl BuildInfo {
     /// The build `build` names, without any repository link.
+    #[cfg(any(target_os = "linux", windows))]
     #[must_use]
     pub fn of(build: &Build) -> Self {
         Self {
@@ -708,11 +711,18 @@ fn still_ours(data_folder: &DataFolder) -> Result<(), HistoryError> {
 
 /// Whether a game of `data_folder` holds its locks. A lock that cannot be opened counts as held:
 /// a run is never called cut off while its game may still be going.
+#[cfg(any(target_os = "linux", windows))]
 fn game_runs(data_folder: &Path) -> bool {
     match launch::holder(data_folder) {
         Ok(Some(Holder::Game)) | Err(_) => true,
         Ok(_) => false,
     }
+}
+
+/// macOS starts no game yet, so nothing holds a game's lock there.
+#[cfg(not(any(target_os = "linux", windows)))]
+fn game_runs(_data_folder: &Path) -> bool {
+    false
 }
 
 fn lock_saves() -> MutexGuard<'static, ()> {

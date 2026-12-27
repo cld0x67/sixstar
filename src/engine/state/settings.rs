@@ -241,6 +241,7 @@ impl Settings {
 
     /// The titles and builds `folder` chose private saves for, or chose before a delete ended
     /// them in memory while the settings file may still name them.
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn private_saves_in(&self, folder: &Path) -> Vec<(u32, Option<String>)> {
         let folder = super::resolve(folder);
         let mut choices: Vec<(u32, Option<String>)> = Vec::new();
@@ -455,6 +456,7 @@ impl Settings {
     }
 
     /// How often the person has decided about the option `name`, alone or with every other.
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn decisions_on(&self, name: &str) -> u64 {
         [name, EVERY_OPTION]
             .into_iter()

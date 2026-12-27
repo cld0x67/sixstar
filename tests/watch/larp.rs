@@ -22,8 +22,8 @@ fn line(level: &str, target: &str, message: &str, fields: &[(&str, String)]) -> 
     );
     let mut plain = format!("{TIME} {level:>5} {target}: {message}");
     for (key, value) in fields {
-        write!(raw, " \x1b[3m{key}\x1b[0m\x1b[2m=\x1b[0m{value}").unwrap();
-        write!(plain, " {key}={value}").unwrap();
+        write!(raw, " \x1b[3m{key}\x1b[0m\x1b[2m=\x1b[0m{value}").expect("write the log line");
+        write!(plain, " {key}={value}").expect("write the log line");
     }
     raw.push('\n');
     Line { raw, plain }

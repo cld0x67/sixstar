@@ -7,6 +7,7 @@
 
 #[cfg(target_os = "linux")]
 mod bench;
+#[cfg(any(target_os = "linux", windows))]
 mod play;
 #[cfg(any(target_os = "linux", windows))]
 mod tester;
@@ -24,6 +25,7 @@ use sixstar::ui;
 #[command(version, about, disable_help_subcommand = true)]
 struct Cli {
     /// Start the game without a window, for Lutris and Steam
+    #[cfg(any(target_os = "linux", windows))]
     #[arg(long)]
     play: bool,
     #[command(subcommand)]
@@ -36,6 +38,7 @@ enum Command {
     #[command(hide = true)]
     Check,
     /// Print what larp would be started with, and start nothing
+    #[cfg(any(target_os = "linux", windows))]
     #[command(hide = true)]
     PrintStart,
     /// Start the game with larp following a route, and sum up its frames in the world
@@ -57,6 +60,7 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     match cli.command {
+        #[cfg(any(target_os = "linux", windows))]
         None if cli.play => play::play(),
         None => match run_window() {
             Ok(()) => ExitCode::SUCCESS,
@@ -71,6 +75,7 @@ fn main() -> ExitCode {
             }
         },
         Some(Command::Check) => print(&check()),
+        #[cfg(any(target_os = "linux", windows))]
         Some(Command::PrintStart) => play::print_start(),
         #[cfg(target_os = "linux")]
         Some(Command::Bench(options)) => bench::bench(options),

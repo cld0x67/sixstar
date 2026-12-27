@@ -33,7 +33,9 @@ pub use setting::{
     ALLOWED, Allowed, Control, DefaultValue, Destination, F10, Heading, LetThrough, Overrides,
     Place, Setting, Values, Variable,
 };
-pub(crate) use setting::{Typed, custom_text, custom_valid, escaped, split_custom};
+pub(crate) use setting::{Typed, split_custom};
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) use setting::{custom_text, custom_valid, escaped};
 
 const FILE: &str = "list.json";
 const TEMP_FILE: &str = "list.json.tmp";

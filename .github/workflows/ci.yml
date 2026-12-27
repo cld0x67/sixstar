@@ -243,6 +243,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The darwin target turns on macOS's cfg gates; aws-lc-sys's system-library path uses its own macOS bindings instead of compiling C, and cargo check links nothing. All targets: the program and its tests compile for the Mac too.
+      - name: macOS target check (aarch64-apple-darwin)
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo fetch --locked --target aarch64-apple-darwin
+          awslc="$RUNNER_TEMP/aws-lc"; mkdir -p "$awslc/include/openssl" "$awslc/lib" "$awslc/share/rust"
+          printf '#define OPENSSL_IS_AWSLC 1\n' > "$awslc/include/openssl/base.h"; : > "$awslc/lib/libcrypto.a"
+          version=$(awk -F'"' '/^name = "aws-lc-sys"$/ { getline; print $2; exit }' Cargo.lock)
+          shopt -s nullglob; archives=("${CARGO_HOME:-$HOME/.cargo}"/registry/cache/*/aws-lc-sys-"$version".crate)
+          test ${#archives[@]} -ge 1
+          tar -xzf "${archives[0]}" -O "aws-lc-sys-$version/src/aarch64_apple_darwin_crypto.rs" |
+            sed '1,/^)]$/d' > "$awslc/share/rust/aws_lc_bindings.rs"
+          AWS_LC_SYS_SYSTEM_DIR="$awslc" AWS_LC_SYS_SYSTEM_SKIP_VERSION_CHECK=1 \
+            cargo check --locked --all-targets --target aarch64-apple-darwin
       # nextest's own installer, not the taiki-e action: the shared
       # install-action hygiene guard bails on the mac/windows images' bash
       # startup (the same 2026-09-22 regression as the toolchain action above).

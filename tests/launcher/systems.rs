@@ -82,6 +82,22 @@ mod every {
         );
     }
 
+    /// A first start with no game chosen yet takes that for what it is: not an error to log, on
+    /// the window and on its Logs page.
+    #[test]
+    fn a_fresh_start_and_its_logs_page_log_no_data_folder_error() {
+        let home = Home::new("systems-fresh-log");
+        let mut run = Run::start(&home, &FakeCheck::default());
+        run.until("the first screen", |_| true);
+        run.handle(Event::OpenLogs);
+        run.until("Logs", |screen| screen.page == Page::Logs);
+        let log = run.log.lock().expect("the log").clone();
+        assert!(
+            !log.iter().any(|line| line.contains("the data folder:")),
+            "{log:?}"
+        );
+    }
+
     static ASLEEP: AtomicBool = AtomicBool::new(true);
 
     /// A search on a drive that does not answer until the test lets it.
