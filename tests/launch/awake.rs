@@ -11,10 +11,9 @@ use std::time::Duration;
 use rustix::process::{Pid, Signal, kill_process};
 use sixstar::engine::launch::{self, KeptAwake};
 use sixstar::engine::watch::Verdict;
-use zbus::blocking::Connection;
-use zbus::blocking::connection::Builder;
+use zbus::connection::Builder;
 use zbus::message::Header;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
+use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant};
 
 use crate::fixture::{Fixture, wait_until};
 
@@ -59,24 +58,28 @@ impl Bus {
         }
     }
 
-    fn connect(&self) -> Connection {
+    async fn connect(&self) -> Connection {
         Builder::address(self.address.as_str())
-            .expect("an address")
             .build()
+            .await
             .expect("connect to the test's bus")
     }
 
     fn has_owner(&self, name: &str) -> bool {
-        self.connect()
-            .call_method(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                Some("org.freedesktop.DBus"),
-                "NameHasOwner",
-                &(name,),
-            )
-            .and_then(|reply| reply.body().deserialize::<bool>())
-            .expect("ask the bus")
+        zbus::block_on(async {
+            self.connect()
+                .await
+                .call_method(
+                    Some("org.freedesktop.DBus"),
+                    "/org/freedesktop/DBus",
+                    Some("org.freedesktop.DBus"),
+                    "NameHasOwner",
+                    &(name,),
+                )
+                .await
+                .and_then(|reply| reply.body().deserialize::<bool>())
+                .expect("ask the bus")
+        })
     }
 }
 
@@ -110,7 +113,7 @@ impl Portal {
         &self,
         window: &str,
         flags: u32,
-        options: HashMap<String, OwnedValue>,
+        options: HashMap<String, OwnedVariant>,
         #[zbus(header)] header: Header<'_>,
     ) -> OwnedObjectPath {
         let reason = options
@@ -159,17 +162,16 @@ fn portal_keeps_the_desktop_awake_while_the_game_runs_and_lets_go_after() {
     let fixture = Fixture::new();
     let bus = Bus::start(&fixture);
     let asked_portal = Asked::default();
-    let _portal = Builder::address(bus.address.as_str())
-        .expect("an address")
-        .name("org.freedesktop.portal.Desktop")
-        .expect("a name")
-        .serve_at(
-            "/org/freedesktop/portal/desktop",
-            Portal(Arc::clone(&asked_portal)),
-        )
-        .expect("an object")
-        .build()
-        .expect("the portal");
+    let _portal = zbus::block_on(
+        Builder::address(bus.address.as_str())
+            .name("org.freedesktop.portal.Desktop")
+            .serve_at(
+                "/org/freedesktop/portal/desktop",
+                Portal(Arc::clone(&asked_portal)),
+            )
+            .build(),
+    )
+    .expect("the portal");
     fixture.umu("sleep 1000");
     let game =
         launch::start(&fixture.silent(), &with_bus(&fixture, &bus), |_| {}).expect("the start");
@@ -197,17 +199,16 @@ fn screensaver_keeps_the_desktop_awake_where_there_is_no_portal() {
     let fixture = Fixture::new();
     let bus = Bus::start(&fixture);
     let asked_screensaver = Asked::default();
-    let _screensaver = Builder::address(bus.address.as_str())
-        .expect("an address")
-        .name("org.freedesktop.ScreenSaver")
-        .expect("a name")
-        .serve_at(
-            "/org/freedesktop/ScreenSaver",
-            ScreenSaver(Arc::clone(&asked_screensaver)),
-        )
-        .expect("an object")
-        .build()
-        .expect("the screensaver");
+    let _screensaver = zbus::block_on(
+        Builder::address(bus.address.as_str())
+            .name("org.freedesktop.ScreenSaver")
+            .serve_at(
+                "/org/freedesktop/ScreenSaver",
+                ScreenSaver(Arc::clone(&asked_screensaver)),
+            )
+            .build(),
+    )
+    .expect("the screensaver");
     fixture.umu("sleep 1000");
     let game =
         launch::start(&fixture.silent(), &with_bus(&fixture, &bus), |_| {}).expect("the start");

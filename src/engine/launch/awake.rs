@@ -10,9 +10,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use zbus::blocking::Connection;
-use zbus::blocking::connection::Builder;
-use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::connection::Builder;
+use zbus::{Connection, OwnedObjectPath, Variant};
 
 /// A desktop that answers at all answers within this.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -74,12 +73,16 @@ impl Awake {
 }
 
 fn ask_on(address: &str) -> Option<(KeptAwake, Connection)> {
+    zbus::block_on(ask_on_async(address))
+}
+
+async fn ask_on_async(address: &str) -> Option<(KeptAwake, Connection)> {
     let connection = Builder::address(address)
-        .ok()?
         .method_timeout(PATIENCE)
         .build()
+        .await
         .ok()?;
-    let options: HashMap<&str, Value<'_>> = HashMap::from([("reason", Value::from(REASON))]);
+    let options: HashMap<&str, Variant<'_>> = HashMap::from([("reason", Variant::from(REASON))]);
     let portal = connection
         .call_method(
             Some("org.freedesktop.portal.Desktop"),
@@ -88,6 +91,7 @@ fn ask_on(address: &str) -> Option<(KeptAwake, Connection)> {
             "Inhibit",
             &("", SLEEP_AND_IDLE, options),
         )
+        .await
         .and_then(|reply| reply.body().deserialize::<OwnedObjectPath>());
     if portal.is_ok() {
         return Some((KeptAwake::Portal, connection));
@@ -100,6 +104,7 @@ fn ask_on(address: &str) -> Option<(KeptAwake, Connection)> {
             "Inhibit",
             &(APPLICATION, REASON),
         )
+        .await
         .and_then(|reply| reply.body().deserialize::<u32>());
     screensaver
         .is_ok()

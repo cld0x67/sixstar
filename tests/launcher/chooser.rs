@@ -12,18 +12,17 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use rustix::process::{Pid, Signal, kill_process};
 use sixstar::engine::hardware::Problem;
 use sixstar::engine::mods::Store;
 use sixstar::ui::{
     Choice, Event, ModAction, Origin, Page, Portal, PortalError, Slot, Stage, Which,
 };
-use zbus::Message;
-use zbus::blocking::connection::Builder;
-use zbus::blocking::{Connection, MessageIterator};
+use zbus::connection::Builder;
 use zbus::message::Type;
 use zbus::names::{InterfaceName, MemberName};
-use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+use zbus::{Connection, Message, MessageStream, ObjectPath, OwnedVariant, Variant};
 
 use crate::{FakeCheck, Home, Run, Setup};
 
@@ -109,36 +108,42 @@ pub(crate) struct Asked {
 
 /// Owns the portal's name on `bus` and answers every choice with `answer`.
 pub(crate) fn portal(bus: &Bus, answer: Answer) -> mpsc::Receiver<Asked> {
-    let connection = Builder::address(bus.address.as_str())
-        .expect("the bus's address")
-        .build()
-        .expect("connect the test's portal");
-    // Listening starts before the name is taken: a call that comes before the thread runs waits
-    // in the stream instead of being dropped.
-    let messages = MessageIterator::from(&connection);
-    connection
-        .request_name("org.freedesktop.portal.Desktop")
-        .expect("the portal's name");
+    let (connection, messages) = zbus::block_on(async {
+        // Listening starts before the name is taken: a call that comes before the thread runs
+        // waits in the stream instead of being dropped.
+        let messages = Builder::address(bus.address.as_str())
+            .build_message_stream()
+            .await
+            .expect("connect the test's portal");
+        let connection = Connection::from(&messages);
+        connection
+            .request_name("org.freedesktop.portal.Desktop")
+            .await
+            .expect("the portal's name");
+        (connection, messages)
+    });
     let (sender, asked) = mpsc::channel();
-    thread::spawn(move || serve(&connection, messages, &answer, &sender));
+    thread::spawn(move || {
+        zbus::block_on(serve(&connection, messages, &answer, &sender));
+    });
     asked
 }
 
-fn serve(
+async fn serve(
     connection: &Connection,
-    messages: MessageIterator,
+    mut messages: MessageStream,
     answer: &Answer,
     asked: &mpsc::Sender<Asked>,
 ) {
     let mut turn = 0;
-    for message in messages {
+    while let Some(message) = messages.next().await {
         let Ok(message) = message else { return };
         let header = message.header();
         let method = header.member().map_or_default(MemberName::as_str);
         if header.message_type() != Type::MethodCall || !matches!(method, "OpenFile" | "SaveFile") {
             continue;
         }
-        let (_parent, title, options): (String, String, HashMap<String, OwnedValue>) =
+        let (_parent, title, options): (String, String, HashMap<String, OwnedVariant>) =
             message.body().deserialize().expect("OpenFile's arguments");
         let text = |name: &str| -> Option<String> {
             String::try_from(options.get(name)?.try_clone().ok()?).ok()
@@ -154,6 +159,7 @@ fn serve(
                 &header,
                 &ObjectPath::try_from(handle.as_str()).expect("a path"),
             )
+            .await
             .expect("answer OpenFile");
         let directory = options
             .get("directory")
@@ -170,8 +176,13 @@ fn serve(
             current_folder,
             current_name,
         }));
-        let chosen = |uri: &String| (0, HashMap::from([("uris", Value::from(vec![uri.clone()]))]));
-        let (code, results): (u32, HashMap<&str, Value<'_>>) = match answer {
+        let chosen = |uri: &String| {
+            (
+                0,
+                HashMap::from([("uris", Variant::from(vec![uri.clone()]))]),
+            )
+        };
+        let (code, results): (u32, HashMap<&str, Variant<'_>>) = match answer {
             Answer::Chosen(uri) => chosen(uri),
             Answer::InTurn(uris) => {
                 let this = uris.get(turn);
@@ -191,6 +202,7 @@ fn serve(
                 "Response",
                 &(code, results),
             )
+            .await
             .expect("send the answer");
     }
 }
@@ -198,56 +210,65 @@ fn serve(
 /// A desktop portal that answers `OpenURI.OpenURI` with `code`, and reports each address it was
 /// asked to open.
 fn uri_portal(bus: &Bus, code: u32) -> mpsc::Receiver<String> {
-    let connection = Builder::address(bus.address.as_str())
-        .expect("the bus's address")
-        .build()
-        .expect("connect the test's portal");
-    let messages = MessageIterator::from(&connection);
-    connection
-        .request_name("org.freedesktop.portal.Desktop")
-        .expect("the portal's name");
+    let (connection, messages) = zbus::block_on(async {
+        let messages = Builder::address(bus.address.as_str())
+            .build_message_stream()
+            .await
+            .expect("connect the test's portal");
+        let connection = Connection::from(&messages);
+        connection
+            .request_name("org.freedesktop.portal.Desktop")
+            .await
+            .expect("the portal's name");
+        (connection, messages)
+    });
     let (sender, asked) = mpsc::channel();
     thread::spawn(move || {
-        for message in messages {
-            let Ok(message) = message else { return };
-            let header = message.header();
-            let method = header.member().map_or_default(MemberName::as_str);
-            let interface = header.interface().map(InterfaceName::as_str);
-            if header.message_type() != Type::MethodCall
-                || method != "OpenURI"
-                || interface != Some("org.freedesktop.portal.OpenURI")
-            {
-                continue;
+        zbus::block_on(async {
+            let mut messages = messages;
+            while let Some(message) = messages.next().await {
+                let Ok(message) = message else { return };
+                let header = message.header();
+                let method = header.member().map_or_default(MemberName::as_str);
+                let interface = header.interface().map(InterfaceName::as_str);
+                if header.message_type() != Type::MethodCall
+                    || method != "OpenURI"
+                    || interface != Some("org.freedesktop.portal.OpenURI")
+                {
+                    continue;
+                }
+                let (_parent, uri, options): (String, String, HashMap<String, OwnedVariant>) =
+                    message.body().deserialize().expect("OpenURI's arguments");
+                let token = options
+                    .get("handle_token")
+                    .and_then(|value| String::try_from(value.try_clone().ok()?).ok())
+                    .expect("a handle token");
+                let caller = header.sender().expect("a caller").to_string();
+                let handle = format!(
+                    "/org/freedesktop/portal/desktop/request/{}/{token}",
+                    caller.trim_start_matches(':').replace('.', "_")
+                );
+                connection
+                    .reply(
+                        &header,
+                        &ObjectPath::try_from(handle.as_str()).expect("a path"),
+                    )
+                    .await
+                    .expect("answer OpenURI");
+                drop(sender.send(uri));
+                let none: HashMap<&str, Variant<'_>> = HashMap::new();
+                connection
+                    .emit_signal(
+                        Some(caller.as_str()),
+                        handle.as_str(),
+                        "org.freedesktop.portal.Request",
+                        "Response",
+                        &(code, none),
+                    )
+                    .await
+                    .expect("send the answer");
             }
-            let (_parent, uri, options): (String, String, HashMap<String, OwnedValue>) =
-                message.body().deserialize().expect("OpenURI's arguments");
-            let token = options
-                .get("handle_token")
-                .and_then(|value| String::try_from(value.try_clone().ok()?).ok())
-                .expect("a handle token");
-            let caller = header.sender().expect("a caller").to_string();
-            let handle = format!(
-                "/org/freedesktop/portal/desktop/request/{}/{token}",
-                caller.trim_start_matches(':').replace('.', "_")
-            );
-            connection
-                .reply(
-                    &header,
-                    &ObjectPath::try_from(handle.as_str()).expect("a path"),
-                )
-                .expect("answer OpenURI");
-            drop(sender.send(uri));
-            let none: HashMap<&str, Value<'_>> = HashMap::new();
-            connection
-                .emit_signal(
-                    Some(caller.as_str()),
-                    handle.as_str(),
-                    "org.freedesktop.portal.Request",
-                    "Response",
-                    &(code, none),
-                )
-                .expect("send the answer");
-        }
+        });
     });
     asked
 }
@@ -269,60 +290,71 @@ impl Desktop {
     /// Owns the portal's name on `bus`. A slow one opens its first window only once it is asked for
     /// the second.
     pub(crate) fn on(bus: &Bus, is_slow: bool) -> Self {
-        let connection = Builder::address(bus.address.as_str())
-            .expect("the bus's address")
-            .build()
-            .expect("connect the test's desktop");
-        let messages = MessageIterator::from(&connection);
-        connection
-            .request_name("org.freedesktop.portal.Desktop")
-            .expect("the portal's name");
+        let (connection, messages) = zbus::block_on(async {
+            let messages = Builder::address(bus.address.as_str())
+                .build_message_stream()
+                .await
+                .expect("connect the test's desktop");
+            let connection = Connection::from(&messages);
+            connection
+                .request_name("org.freedesktop.portal.Desktop")
+                .await
+                .expect("the portal's name");
+            (connection, messages)
+        });
         let desktop = Self {
             connection,
             windows: Arc::default(),
         };
         let (connection, windows) = (desktop.connection.clone(), Arc::clone(&desktop.windows));
         thread::spawn(move || {
-            let open_window = |call: Message| {
-                let window = request_of(&call);
-                connection
-                    .reply(
-                        &call.header(),
-                        &ObjectPath::try_from(window.0.as_str()).expect("a path"),
-                    )
-                    .expect("open the window");
-                window
-            };
-            let mut unopened = Vec::new();
-            for message in messages {
-                let Ok(message) = message else { return };
-                let header = message.header();
-                if header.message_type() != Type::MethodCall {
-                    continue;
-                }
-                let (windows, changed) = &*windows;
-                let mut windows = windows.lock().expect("the windows");
-                match header.member().map_or_default(MemberName::as_str) {
-                    "OpenFile" | "SaveFile" => {
-                        windows.asked += 1;
-                        unopened.push(message.clone());
-                        let wanted = if is_slow { 2 } else { 1 };
-                        if windows.asked >= wanted {
-                            let unopened = std::mem::take(&mut unopened);
-                            windows.open.extend(unopened.into_iter().map(open_window));
+            zbus::block_on(async move {
+                let mut unopened = Vec::new();
+                let mut messages = messages;
+                while let Some(message) = messages.next().await {
+                    let Ok(message) = message else { return };
+                    let header = message.header();
+                    if header.message_type() != Type::MethodCall {
+                        continue;
+                    }
+                    let member = header.member().map_or_default(MemberName::as_str);
+                    match member {
+                        "OpenFile" | "SaveFile" => {
+                            let opening = {
+                                let (windows, _) = &*windows;
+                                let mut open = windows.lock().expect("the windows");
+                                open.asked += 1;
+                                unopened.push(message.clone());
+                                let wanted = if is_slow { 2 } else { 1 };
+                                if open.asked >= wanted {
+                                    std::mem::take(&mut unopened)
+                                } else {
+                                    Vec::new()
+                                }
+                            };
+                            let mut opened = Vec::with_capacity(opening.len());
+                            for call in opening {
+                                opened.push(open_window(&connection, &call).await);
+                            }
+                            if !opened.is_empty() {
+                                let (windows, _) = &*windows;
+                                let mut open = windows.lock().expect("the windows");
+                                open.open.extend(opened);
+                            }
                         }
+                        "Close" => {
+                            let closed = header.path().map(ToString::to_string);
+                            let (windows, _) = &*windows;
+                            let mut open = windows.lock().expect("the windows");
+                            open.open
+                                .retain(|(request, _)| Some(request) != closed.as_ref());
+                        }
+                        _ => {}
                     }
-                    "Close" => {
-                        let closed = header.path().map(ToString::to_string);
-                        windows
-                            .open
-                            .retain(|(request, _)| Some(request) != closed.as_ref());
-                    }
-                    _ => {}
+                    let (_, changed) = &*windows;
+                    changed.notify_all();
                 }
-                drop(windows);
-                changed.notify_all();
-            }
+            });
         });
         desktop
     }
@@ -347,22 +379,33 @@ impl Desktop {
         let (windows, _) = &*self.windows;
         let standing = windows.lock().expect("the windows").open.pop();
         let (request, caller) = standing.expect("a window that stands");
-        let uris = Value::from(vec![format!("file://{}", path.display())]);
-        self.connection
-            .emit_signal(
-                Some(caller.as_str()),
-                request.as_str(),
-                "org.freedesktop.portal.Request",
-                "Response",
-                &(0_u32, HashMap::from([("uris", uris)])),
-            )
-            .expect("send the answer");
+        let uris = Variant::from(vec![format!("file://{}", path.display())]);
+        zbus::block_on(self.connection.emit_signal(
+            Some(caller.as_str()),
+            request.as_str(),
+            "org.freedesktop.portal.Request",
+            "Response",
+            &(0_u32, HashMap::from([("uris", uris)])),
+        ))
+        .expect("send the answer");
     }
+}
+
+async fn open_window(connection: &Connection, call: &Message) -> (String, String) {
+    let window = request_of(call);
+    connection
+        .reply(
+            &call.header(),
+            &ObjectPath::try_from(window.0.as_str()).expect("a path"),
+        )
+        .await
+        .expect("open the window");
+    window
 }
 
 /// The request a call for a file window makes, by its path, and its caller.
 fn request_of(call: &Message) -> (String, String) {
-    let (_parent, _title, options): (String, String, HashMap<String, OwnedValue>) =
+    let (_parent, _title, options): (String, String, HashMap<String, OwnedVariant>) =
         call.body().deserialize().expect("the window's arguments");
     let token = options["handle_token"].try_clone().expect("a token");
     let token = String::try_from(token).expect("a token");

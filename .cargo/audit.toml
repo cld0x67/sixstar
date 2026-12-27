@@ -1,0 +1,5 @@
+# RUSTSEC-2026-0724: only Slint and AccessKit hold zbus 5.19 (i-slint-backend-winit,
+# accesskit_unix, atspi-common, atspi-proxies), which they ask for until they move to zbus 6.9;
+# SixStar itself asks for zbus 6.9.0. Goes when Slint and AccessKit ask for zbus 6.9.
+[advisories]
+ignore = ["RUSTSEC-2026-0724"]

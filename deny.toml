@@ -8,7 +8,11 @@ targets = ["x86_64-unknown-linux-gnu"]  # the only system the launcher is built 
 # as below; silence specific ids via `ignore`.
 yanked       = "deny"
 unmaintained = "workspace"  # direct deps only, not deep transitives we can't control
-ignore       = []
+ignore       = [
+  # Only Slint's and AccessKit's four crates hold zbus 5.19 (i-slint-backend-winit,
+  # accesskit_unix, atspi-common, atspi-proxies); goes when Slint and AccessKit ask for zbus 6.9.
+  { id = "RUSTSEC-2026-0724", reason = "only Slint and AccessKit hold zbus 5.19; goes when Slint and AccessKit ask for zbus 6.9" },
+]
 
 [licenses]
 confidence-threshold = 0.8  # cargo-deny's default, stated for clarity
@@ -33,7 +37,10 @@ allow = [
 [bans]
 multiple-versions = "warn"
 wildcards         = "deny"
-deny              = []
+deny              = [
+  # SixStar asks for zbus 6.9 itself: only Slint's and AccessKit's four crates may still reach 5.19.
+  { crate = "zbus:<6.9.0", wrappers = ["i-slint-backend-winit", "accesskit_unix", "atspi-common", "atspi-proxies"] },
+]
 skip              = []  # accepted duplicates `multiple-versions` stops reporting: { crate = "<name>@<version>", reason = "..." }
 
 [sources]

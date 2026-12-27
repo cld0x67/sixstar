@@ -14,8 +14,9 @@ use sixstar::engine::storage::{self, Context};
 use sixstar::engine::update::Updates;
 use sixstar::ui::{Event, Page, Portal, Screen, Section, Stage, StorageClear, StorageKind};
 
-use zbus::blocking::MessageIterator;
-use zbus::blocking::connection::Builder;
+use futures_util::StreamExt;
+use zbus::Connection;
+use zbus::connection::Builder;
 use zbus::message::Type;
 
 use crate::chooser::Bus;
@@ -531,41 +532,48 @@ struct FileManager {
 }
 
 fn file_manager(address: &str, delay: Duration) -> FileManager {
-    let connection = Builder::address(address)
-        .expect("the bus's address")
-        .build()
-        .expect("connect the file manager");
-    let messages = MessageIterator::from(&connection);
-    connection
-        .request_name("org.freedesktop.FileManager1")
-        .expect("the file manager's name");
+    let (connection, messages) = zbus::block_on(async {
+        let messages = Builder::address(address)
+            .build_message_stream()
+            .await
+            .expect("connect the file manager");
+        let connection = Connection::from(&messages);
+        connection
+            .request_name("org.freedesktop.FileManager1")
+            .await
+            .expect("the file manager's name");
+        (connection, messages)
+    });
     let (sender, calls) = mpsc::channel();
     let replied = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&replied);
     thread::spawn(move || {
-        for message in messages {
-            let Ok(message) = message else { return };
-            let header = message.header();
-            if header.message_type() != Type::MethodCall
-                || header
-                    .member()
-                    .is_none_or(|member| member.as_str() != "ShowFolders")
-            {
-                continue;
+        zbus::block_on(async {
+            let mut messages = messages;
+            while let Some(message) = messages.next().await {
+                let Ok(message) = message else { return };
+                let header = message.header();
+                if header.message_type() != Type::MethodCall
+                    || header
+                        .member()
+                        .is_none_or(|member| member.as_str() != "ShowFolders")
+                {
+                    continue;
+                }
+                let (uris, _startup): (Vec<String>, String) = message
+                    .body()
+                    .deserialize()
+                    .expect("ShowFolders' arguments");
+                drop(sender.send(uris));
+                if !delay.is_zero() {
+                    thread::sleep(delay);
+                }
+                if let Err(error) = connection.reply(&header, &()).await {
+                    panic!("answering ShowFolders: {error}");
+                }
+                flag.store(true, Ordering::SeqCst);
             }
-            let (uris, _startup): (Vec<String>, String) = message
-                .body()
-                .deserialize()
-                .expect("ShowFolders' arguments");
-            drop(sender.send(uris));
-            if !delay.is_zero() {
-                thread::sleep(delay);
-            }
-            if let Err(error) = connection.reply(&header, &()) {
-                panic!("answering ShowFolders: {error}");
-            }
-            flag.store(true, Ordering::SeqCst);
-        }
+        });
     });
     FileManager { calls, replied }
 }

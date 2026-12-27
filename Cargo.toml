@@ -63,6 +63,7 @@ close_fds = "0.3.2"
 command-fds = "0.3.4"
 # Slint's own font finder. Linked, a system without fontconfig could not even start the program.
 fontique = { version = "0.12.0", default-features = false, features = ["fontconfig-dlopen"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 keyutils = "0.4.0"
 pulseaudio = "0.3.2"
 rubato = { version = "5.1", default-features = false }
@@ -70,8 +71,8 @@ tempfile = "3.27"
 vulkano = { version = "0.35.2", default-features = false }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
-# Asks the desktop to stay awake while the game runs; Slint's screen reader support brings it already.
-zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+# Asks the desktop for its file chooser and to stay awake while the game runs. Slint brings version 5 beside it.
+zbus = { version = "6.9", default-features = false, features = ["default-rt", "service"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["event", "fs", "net", "pipe", "process", "system"] }

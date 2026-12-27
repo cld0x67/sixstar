@@ -2507,74 +2507,84 @@ struct HeldPortal {
 }
 
 fn held_portal(bus: &crate::chooser::Bus) -> HeldPortal {
+    use futures_util::StreamExt;
     use std::collections::HashMap;
     use std::sync::mpsc;
     use std::thread;
-    use zbus::blocking::MessageIterator;
-    use zbus::blocking::connection::Builder;
+    use zbus::connection::Builder;
     use zbus::message::Type;
     use zbus::names::MemberName;
-    use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+    use zbus::{Connection, ObjectPath, OwnedVariant, Variant};
 
-    let connection = Builder::address(bus.address.as_str())
-        .expect("the bus's address")
-        .build()
-        .expect("connect the held portal");
-    let messages = MessageIterator::from(&connection);
-    connection
-        .request_name("org.freedesktop.portal.Desktop")
-        .expect("the portal's name");
+    let (connection, messages) = zbus::block_on(async {
+        let messages = Builder::address(bus.address.as_str())
+            .build_message_stream()
+            .await
+            .expect("connect the held portal");
+        let connection = Connection::from(&messages);
+        connection
+            .request_name("org.freedesktop.portal.Desktop")
+            .await
+            .expect("the portal's name");
+        (connection, messages)
+    });
     let (release, release_answers) = mpsc::channel::<Option<String>>();
     let (asked, asked_requests) = mpsc::channel::<()>();
     thread::spawn(move || {
-        for message in messages {
-            let Ok(message) = message else { return };
-            let header = message.header();
-            let method = header.member().map_or_default(MemberName::as_str);
-            if header.message_type() != Type::MethodCall
-                || !matches!(method, "OpenFile" | "SaveFile")
-            {
-                continue;
+        zbus::block_on(async {
+            let mut messages = messages;
+            while let Some(message) = messages.next().await {
+                let Ok(message) = message else { return };
+                let header = message.header();
+                let method = header.member().map_or_default(MemberName::as_str);
+                if header.message_type() != Type::MethodCall
+                    || !matches!(method, "OpenFile" | "SaveFile")
+                {
+                    continue;
+                }
+                let (_parent, _title, options): (String, String, HashMap<String, OwnedVariant>) =
+                    message
+                        .body()
+                        .deserialize()
+                        .expect("the window's arguments");
+                let token = String::try_from(
+                    options
+                        .get("handle_token")
+                        .expect("a handle token")
+                        .try_clone()
+                        .expect("a copy of the token"),
+                )
+                .expect("a string token");
+                let sender = header.sender().expect("a caller").to_string();
+                let handle = format!(
+                    "/org/freedesktop/portal/desktop/request/{}/{token}",
+                    sender.trim_start_matches(':').replace('.', "_")
+                );
+                connection
+                    .reply(
+                        &header,
+                        &ObjectPath::try_from(handle.as_str()).expect("a path"),
+                    )
+                    .await
+                    .expect("open the window");
+                let _ = asked.send(());
+                let answer = release_answers.recv().ok().flatten();
+                let (code, results): (u32, HashMap<&str, Variant<'_>>) = match answer {
+                    Some(uri) => (0, HashMap::from([("uris", Variant::from(vec![uri]))])),
+                    None => (1, HashMap::new()),
+                };
+                connection
+                    .emit_signal(
+                        Some(sender.as_str()),
+                        handle.as_str(),
+                        "org.freedesktop.portal.Request",
+                        "Response",
+                        &(code, results),
+                    )
+                    .await
+                    .expect("send the answer");
             }
-            let (_parent, _title, options): (String, String, HashMap<String, OwnedValue>) = message
-                .body()
-                .deserialize()
-                .expect("the window's arguments");
-            let token = String::try_from(
-                options
-                    .get("handle_token")
-                    .expect("a handle token")
-                    .try_clone()
-                    .expect("a copy of the token"),
-            )
-            .expect("a string token");
-            let sender = header.sender().expect("a caller").to_string();
-            let handle = format!(
-                "/org/freedesktop/portal/desktop/request/{}/{token}",
-                sender.trim_start_matches(':').replace('.', "_")
-            );
-            connection
-                .reply(
-                    &header,
-                    &ObjectPath::try_from(handle.as_str()).expect("a path"),
-                )
-                .expect("open the window");
-            let _ = asked.send(());
-            let answer = release_answers.recv().ok().flatten();
-            let (code, results): (u32, HashMap<&str, Value<'_>>) = match answer {
-                Some(uri) => (0, HashMap::from([("uris", Value::from(vec![uri]))])),
-                None => (1, HashMap::new()),
-            };
-            connection
-                .emit_signal(
-                    Some(sender.as_str()),
-                    handle.as_str(),
-                    "org.freedesktop.portal.Request",
-                    "Response",
-                    &(code, results),
-                )
-                .expect("send the answer");
-        }
+        });
     });
     HeldPortal {
         release,

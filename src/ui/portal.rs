@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
+use std::num::NonZeroUsize;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,12 +14,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use zbus::blocking::connection::Builder;
-use zbus::blocking::{Connection, MessageIterator};
+use futures_util::StreamExt;
+use zbus::connection::Builder;
 use zbus::message::{Flags, Type};
 use zbus::names::{InterfaceName, MemberName};
-use zbus::zvariant::{Fd, ObjectPath, OwnedObjectPath, OwnedValue, Value};
-use zbus::{MatchRule, Message, OwnedMatchRule};
+use zbus::{
+    Connection, Fd, MatchRule, Message, MessageStream, ObjectPath, OwnedMatchRule, OwnedObjectPath,
+    OwnedVariant, Variant,
+};
 
 use crate::engine::host_environment;
 use crate::ui::screen::{Choice, Which};
@@ -35,6 +38,8 @@ const OPEN_PATIENCE: Duration = Duration::from_secs(25);
 /// How long an opener may stay in the foreground without an error before the browser counts as
 /// opened: some `xdg-open` wrappers wait for the browser to end.
 const OPENER_PATIENCE: Duration = Duration::from_secs(3);
+/// How many messages each match rule's stream queues before the bus's traffic waits for it.
+const MATCH_QUEUE: NonZeroUsize = NonZeroUsize::new(4).expect("four is not zero");
 
 static TOKENS: AtomicU32 = AtomicU32::new(0);
 
@@ -103,11 +108,20 @@ impl Portal {
         choice: &Choice,
         start_in: Option<&Path>,
     ) -> Result<Option<PathBuf>, PortalError> {
+        zbus::block_on(self.choose_in_async(window, choice, start_in))
+    }
+
+    async fn choose_in_async(
+        &self,
+        window: &Window,
+        choice: &Choice,
+        start_in: Option<&Path>,
+    ) -> Result<Option<PathBuf>, PortalError> {
         let builder = match &self.address {
-            None => Builder::session()?,
-            Some(address) => Builder::address(address.as_str())?,
+            None => Builder::session(),
+            Some(address) => Builder::address(address.as_str()),
         };
-        let connection = builder.method_timeout(OPEN_PATIENCE).build()?;
+        let connection = builder.method_timeout(OPEN_PATIENCE).build().await?;
         let token = format!(
             "sixstar{}_{}",
             std::process::id(),
@@ -121,8 +135,11 @@ impl Portal {
         let expected = format!("{OBJECT}/request/{sender}/{token}");
         // Every message that reaches this connection, read in one place; the rules below only
         // ask the bus to send the two kinds this waits for.
-        let all = MessageIterator::from(&connection);
-        let mut rules = vec![listen(&connection, &expected)?, owner_changes(&connection)?];
+        let mut all = MessageStream::from(&connection);
+        let mut rules = vec![
+            listen(&connection, &expected).await?,
+            owner_changes(&connection).await?,
+        ];
 
         // The names of the rows the choice is for.
         let (title, directory, save, suggested) = match choice {
@@ -149,37 +166,39 @@ impl Portal {
             Choice::SaveArchive => ("Import save set", false, false, None),
             Choice::SaveFolder => ("Import save set folder", true, false, None),
         };
-        let mut options: HashMap<&str, Value<'_>> = HashMap::from([
-            ("handle_token", Value::from(token.as_str())),
-            ("modal", Value::from(true)),
+        let mut options: HashMap<&str, Variant<'_>> = HashMap::from([
+            ("handle_token", Variant::from(token.as_str())),
+            ("modal", Variant::from(true)),
         ]);
         if save {
             options.insert(
                 "current_name",
-                Value::from(suggested.unwrap_or(crate::engine::list::export::FILE_NAME)),
+                Variant::from(suggested.unwrap_or(crate::engine::list::export::FILE_NAME)),
             );
         } else {
-            options.insert("directory", Value::from(directory));
+            options.insert("directory", Variant::from(directory));
         }
         if let Some(folder) = start_in {
             let mut bytes = folder.as_os_str().as_bytes().to_vec();
             bytes.push(0);
-            options.insert("current_folder", Value::from(bytes));
+            options.insert("current_folder", Variant::from(bytes));
         }
-        let reply = connection.call_method(
-            Some(DESTINATION),
-            OBJECT,
-            Some("org.freedesktop.portal.FileChooser"),
-            if save { "SaveFile" } else { "OpenFile" },
-            &("", title, options),
-        )?;
+        let reply = connection
+            .call_method(
+                Some(DESTINATION),
+                OBJECT,
+                Some("org.freedesktop.portal.FileChooser"),
+                if save { "SaveFile" } else { "OpenFile" },
+                &("", title, options),
+            )
+            .await?;
         let handle: OwnedObjectPath = reply.body().deserialize()?;
         if handle.as_str() != expected {
             // A portal older than the handle token names its own object.
-            rules.push(listen(&connection, handle.as_str())?);
+            rules.push(listen(&connection, handle.as_str()).await?);
         }
-        window.opened(&connection, &handle)?;
-        for message in all {
+        window.opened(&connection, &handle).await?;
+        while let Some(message) = all.next().await {
             let message = message?;
             let header = message.header();
             if header.message_type() != Type::Signal {
@@ -191,7 +210,7 @@ impl Portal {
                 (Some(REQUEST), Some("Response"))
                     if header.path().map(ObjectPath::as_str) == Some(handle.as_str()) =>
                 {
-                    let (code, results): (u32, HashMap<String, OwnedValue>) =
+                    let (code, results): (u32, HashMap<String, OwnedVariant>) =
                         message.body().deserialize()?;
                     return match code {
                         0 => first_path(&results).map(Some),
@@ -223,18 +242,24 @@ impl Portal {
     ///
     /// A [`PortalError`] when no file manager answered or opened the folder.
     pub fn open_folder(&self, folder: &Path) -> Result<(), PortalError> {
+        zbus::block_on(self.open_folder_async(folder))
+    }
+
+    async fn open_folder_async(&self, folder: &Path) -> Result<(), PortalError> {
         let builder = match &self.address {
-            None => Builder::session()?,
-            Some(address) => Builder::address(address.as_str())?,
+            None => Builder::session(),
+            Some(address) => Builder::address(address.as_str()),
         };
-        let connection = builder.method_timeout(OPEN_PATIENCE).build()?;
-        let shown = connection.call_method(
-            Some(FILE_MANAGER),
-            FILE_MANAGER_OBJECT,
-            Some(FILE_MANAGER),
-            "ShowFolders",
-            &(vec![file_uri(folder)], String::new()),
-        );
+        let connection = builder.method_timeout(OPEN_PATIENCE).build().await?;
+        let shown = connection
+            .call_method(
+                Some(FILE_MANAGER),
+                FILE_MANAGER_OBJECT,
+                Some(FILE_MANAGER),
+                "ShowFolders",
+                &(vec![file_uri(folder)], String::new()),
+            )
+            .await;
         if shown.is_ok() {
             return Ok(());
         }
@@ -250,22 +275,27 @@ impl Portal {
             name.trim_start_matches(':').replace('.', "_")
         });
         let expected = format!("{OBJECT}/request/{sender}/{token}");
-        let all = MessageIterator::from(&connection);
-        let mut rules = vec![listen(&connection, &expected)?, owner_changes(&connection)?];
-        let options: HashMap<&str, Value<'_>> =
-            HashMap::from([("handle_token", Value::from(token.as_str()))]);
-        let reply = connection.call_method(
-            Some(DESTINATION),
-            OBJECT,
-            Some(OPEN_URI),
-            "OpenDirectory",
-            &("", Fd::from(&file), options),
-        )?;
+        let all = MessageStream::from(&connection);
+        let mut rules = vec![
+            listen(&connection, &expected).await?,
+            owner_changes(&connection).await?,
+        ];
+        let options: HashMap<&str, Variant<'_>> =
+            HashMap::from([("handle_token", Variant::from(token.as_str()))]);
+        let reply = connection
+            .call_method(
+                Some(DESTINATION),
+                OBJECT,
+                Some(OPEN_URI),
+                "OpenDirectory",
+                &("", Fd::from(&file), options),
+            )
+            .await?;
         let handle: OwnedObjectPath = reply.body().deserialize()?;
         if handle.as_str() != expected {
-            rules.push(listen(&connection, handle.as_str())?);
+            rules.push(listen(&connection, handle.as_str()).await?);
         }
-        await_opened(&handle, all, rules, folder_opened)
+        await_opened(&handle, all, rules, folder_opened).await
     }
 
     /// Opens `address` in the person's browser: the desktop's portal where it opened it, else
@@ -281,11 +311,15 @@ impl Portal {
 
     /// Asks the desktop's portal to open `address` through its `OpenURI.OpenURI`.
     fn open_uri(&self, address: &str) -> Result<(), PortalError> {
+        zbus::block_on(self.open_uri_async(address))
+    }
+
+    async fn open_uri_async(&self, address: &str) -> Result<(), PortalError> {
         let builder = match &self.address {
-            None => Builder::session()?,
-            Some(address) => Builder::address(address.as_str())?,
+            None => Builder::session(),
+            Some(address) => Builder::address(address.as_str()),
         };
-        let connection = builder.method_timeout(OPEN_PATIENCE).build()?;
+        let connection = builder.method_timeout(OPEN_PATIENCE).build().await?;
         let token = format!(
             "sixstar{}_{}",
             std::process::id(),
@@ -295,22 +329,27 @@ impl Portal {
             name.trim_start_matches(':').replace('.', "_")
         });
         let expected = format!("{OBJECT}/request/{sender}/{token}");
-        let all = MessageIterator::from(&connection);
-        let mut rules = vec![listen(&connection, &expected)?, owner_changes(&connection)?];
-        let options: HashMap<&str, Value<'_>> =
-            HashMap::from([("handle_token", Value::from(token.as_str()))]);
-        let reply = connection.call_method(
-            Some(DESTINATION),
-            OBJECT,
-            Some(OPEN_URI),
-            "OpenURI",
-            &("", address, options),
-        )?;
+        let all = MessageStream::from(&connection);
+        let mut rules = vec![
+            listen(&connection, &expected).await?,
+            owner_changes(&connection).await?,
+        ];
+        let options: HashMap<&str, Variant<'_>> =
+            HashMap::from([("handle_token", Variant::from(token.as_str()))]);
+        let reply = connection
+            .call_method(
+                Some(DESTINATION),
+                OBJECT,
+                Some(OPEN_URI),
+                "OpenURI",
+                &("", address, options),
+            )
+            .await?;
         let handle: OwnedObjectPath = reply.body().deserialize()?;
         if handle.as_str() != expected {
-            rules.push(listen(&connection, handle.as_str())?);
+            rules.push(listen(&connection, handle.as_str()).await?);
         }
-        await_opened(&handle, all, rules, browser_opened)
+        await_opened(&handle, all, rules, browser_opened).await
     }
 }
 
@@ -401,13 +440,13 @@ fn browser_opened(code: u32) -> Result<(), PortalError> {
 
 /// Waits for the portal's answer to the request at `handle`, keeping `rules` alive meanwhile:
 /// `answered` turns its response code into the answer, and the portal's end is an error.
-fn await_opened(
+async fn await_opened(
     handle: &OwnedObjectPath,
-    all: MessageIterator,
-    rules: Vec<MessageIterator>,
+    mut all: MessageStream,
+    rules: Vec<MessageStream>,
     answered: fn(u32) -> Result<(), PortalError>,
 ) -> Result<(), PortalError> {
-    for message in all {
+    while let Some(message) = all.next().await {
         let message = message?;
         let header = message.header();
         if header.message_type() != Type::Signal {
@@ -419,7 +458,7 @@ fn await_opened(
             (Some(REQUEST), Some("Response"))
                 if header.path().map(ObjectPath::as_str) == Some(handle.as_str()) =>
             {
-                let (code, _results): (u32, HashMap<String, OwnedValue>) =
+                let (code, _results): (u32, HashMap<String, OwnedVariant>) =
                     message.body().deserialize()?;
                 return answered(code);
             }
@@ -453,28 +492,32 @@ enum Shown {
 impl Window {
     /// Closes the window, one that has yet to open once it does.
     pub(crate) fn close(&self) -> Result<(), zbus::Error> {
+        zbus::block_on(self.close_async())
+    }
+
+    async fn close_async(&self) -> Result<(), zbus::Error> {
         let Shown::Open(connection, request) = self.put(Shown::GivenUp) else {
             return Ok(());
         };
         // The launcher's own thread calls this, and a portal that hangs would keep it waiting for
         // a reply.
-        let close = Message::method_call(request.as_str(), "Close")?
-            .destination(DESTINATION)?
-            .interface(REQUEST)?
-            .with_flags(Flags::NoReplyExpected)?
+        let close = Message::method_call(request.as_str(), "Close")
+            .destination(DESTINATION)
+            .interface(REQUEST)
+            .with_flags(Flags::NO_REPLY_EXPECTED)
             .build(&())?;
-        connection.send(&close)?;
+        connection.send(&close).await?;
         // No answer comes from a closed window: this ends the wait for one.
-        connection.close()
+        connection.close().await
     }
 
-    fn opened(
+    async fn opened(
         &self,
         connection: &Connection,
         request: &OwnedObjectPath,
     ) -> Result<(), zbus::Error> {
         match self.put(Shown::Open(connection.clone(), request.clone())) {
-            Shown::GivenUp => self.close(),
+            Shown::GivenUp => self.close_async().await,
             Shown::NotYet | Shown::Open(..) => Ok(()),
         }
     }
@@ -503,30 +546,30 @@ fn file_uri(path: &Path) -> String {
 }
 
 /// The bus's signal that the portal's name changed hands, or was given up.
-fn owner_changes(connection: &Connection) -> Result<MessageIterator, zbus::Error> {
+async fn owner_changes(connection: &Connection) -> Result<MessageStream, zbus::Error> {
     let rule: OwnedMatchRule = MatchRule::builder()
         .msg_type(Type::Signal)
-        .sender(BUS)?
-        .interface(BUS)?
-        .member("NameOwnerChanged")?
-        .arg(0, DESTINATION)?
-        .build()
+        .sender(BUS)
+        .interface(BUS)
+        .member("NameOwnerChanged")
+        .arg(0, DESTINATION)
+        .build()?
         .into();
-    MessageIterator::for_match_rule(rule, connection, Some(4))
+    MessageStream::for_match_rule(rule, connection, Some(MATCH_QUEUE)).await
 }
 
-fn listen(connection: &Connection, object: &str) -> Result<MessageIterator, zbus::Error> {
+async fn listen(connection: &Connection, object: &str) -> Result<MessageStream, zbus::Error> {
     let rule: OwnedMatchRule = MatchRule::builder()
         .msg_type(Type::Signal)
-        .interface(REQUEST)?
-        .member("Response")?
-        .path(object.to_owned())?
-        .build()
+        .interface(REQUEST)
+        .member("Response")
+        .path(object.to_owned())
+        .build()?
         .into();
-    MessageIterator::for_match_rule(rule, connection, Some(4))
+    MessageStream::for_match_rule(rule, connection, Some(MATCH_QUEUE)).await
 }
 
-fn first_path(results: &HashMap<String, OwnedValue>) -> Result<PathBuf, PortalError> {
+fn first_path(results: &HashMap<String, OwnedVariant>) -> Result<PathBuf, PortalError> {
     let uris: Vec<String> = results
         .get("uris")
         .and_then(|uris| Vec::<String>::try_from(uris.try_clone().ok()?).ok())
