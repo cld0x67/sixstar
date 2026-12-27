@@ -13,9 +13,10 @@ use crate::opened::Opened;
 #[test]
 fn parts_stand_where_the_design_puts_them() {
     let opened = Opened::new(&screens::found(), (1000, 680));
-    // The rail of 190, the left column of 438 from 216, the right one of 292 from 684.
+    // The rail of 190, the left column of 438 from 216, the right one of 292 from 684. Play ends
+    // with its white, at 96 % of the column.
     let play = opened.control("Play").edges;
-    assert_eq!((play.left, play.right), (216.0, 654.0));
+    assert_eq!((play.left, play.right), (216.0, 636.0));
     for aligned in ["Change game folder", "Change game exe"] {
         let field = opened.control(aligned).edges;
         assert_eq!((field.left, field.right), (216.0, 654.0), "{aligned}");
@@ -33,8 +34,11 @@ fn parts_stand_where_the_design_puts_them() {
 
     // The rail of 148, the left column of 330 from 168, the right one of 224 from 520.
     opened.headless.resize(760, 560);
+    // Here the chevron with its step needs a pixel more than the white.
     let play = opened.control("Play").edges;
-    assert_eq!((play.left, play.right), (168.0, 498.0));
+    assert_eq!((play.left, play.right), (168.0, 486.0));
+    let field = opened.control("Change game exe").edges;
+    assert_eq!((field.left, field.right), (168.0, 498.0));
     let tiles: Vec<Edges> = ["Sound", "Controller", "Microphone"]
         .map(|name| opened.control(name).edges)
         .to_vec();

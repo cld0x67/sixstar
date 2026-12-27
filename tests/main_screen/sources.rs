@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
 
+use i_slint_core::items::AccessibleRole;
 use sixstar::engine::state::SourcePart;
 use sixstar::ui::{
     BuildCard, BuildOffer, BuildRef, BuildSource, Builds, Event, Offered, Page, Platform,
@@ -37,6 +38,8 @@ const CANCEL_LINK: &str = "Cancel the download of larp";
 const LINK_SOURCE: &str = "forge.example/maker/larp";
 const LINK_NAME: &str = "larp (forge.example/maker)";
 const LINK_LINE: &str = "Not checked against SixStar's signed list.";
+/// What the shield beside a link says in its tip.
+const SHIELD_LINK: &str = "Not checked by SixStar.";
 const DAMAGED: &str = "v1.3.1 · files missing or changed";
 const ERROR: [u8; 3] = [0xFE, 0xC4, 0xD7];
 const BODY: [u8; 3] = [0xE1, 0xDE, 0xE0];
@@ -331,7 +334,7 @@ fn the_page_shows_its_sources_and_every_control_reports() {
         save(&picture, "sources-added", (width, height));
         opened.text(LINK_SOURCE);
         assert!(
-            opened.has_glyph(LINK_LINE),
+            opened.has_glyph(SHIELD_LINK),
             "{what}: nothing marks the link"
         );
         opened.text("v1.3.1 installed");
@@ -733,9 +736,15 @@ fn the_page_locks_while_another_window_or_a_game_holds_the_settings() {
     );
 }
 
-/// A long address keeps to one line, cut in its middle with its end kept, shows whole under the
-/// pointer and with the keyboard on its row, and breaks no layout with 400 characters or letters
-/// outside ASCII.
+/// A tip's words as a person reads them: the marks that give a path its line breaks take no room.
+fn plain(text: &str) -> String {
+    text.replace(['\u{200b}', '\u{2060}'], "")
+        .replace('\u{a0}', " ")
+}
+
+/// A long address keeps to one line, cut in its middle with its end joined to its kept end, shows
+/// whole under the pointer and with the keyboard on its line, its bin still says Remove, and
+/// breaks no layout with 400 characters or letters outside ASCII.
 #[test]
 fn a_long_address_is_cut_in_the_middle_and_can_be_read_whole() {
     let long = format!(
@@ -753,12 +762,17 @@ fn a_long_address_is_cut_in_the_middle_and_can_be_read_whole() {
         .expect("the Proton row");
     proton.added = vec![long.clone(), unicode.to_owned()];
     let opened = Opened::new(&screen, SIZES[0]);
+    let remove_name = format!("Remove {long} from Proton");
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
-        let words = opened.words();
+        let words: Vec<String> = opened
+            .words()
+            .into_iter()
+            .map(|word| plain(&word))
+            .collect();
         assert!(
             !words.iter().any(|word| word == &long),
             "{what}: the long address stands whole"
@@ -768,29 +782,43 @@ fn a_long_address_is_cut_in_the_middle_and_can_be_read_whole() {
             "{what}: the end of the address is gone: {words:?}"
         );
         assert!(
-            opened
-                .nodes()
+            words
                 .iter()
-                .any(|node| node.name == format!("Remove {long} from Proton")),
+                .any(|word| word.contains("\u{2026}/larp-extra.tar.gz")),
+            "{what}: the kept end does not follow the dots without a gap: {words:?}"
+        );
+        assert!(
+            opened.nodes().iter().any(|node| node.name == remove_name),
             "{what}: a screen reader cannot read the whole address"
         );
         opened.assert_tidy_in_view_cutting(&what, |text| text.text.starts_with("https://"));
-        // With the keyboard on REMOVE, the whole address stands under the shortened line.
+        // With the keyboard on REMOVE, its own tip shows and its name holds the whole address.
         opened.clear_focus();
-        opened.tab_to(&format!("Remove {long} from Proton"));
+        opened.tab_to(&remove_name);
+        opened.settle();
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some(remove_name.as_str()),
+            "{what}"
+        );
         assert!(
-            opened.words().iter().any(|word| word == &long),
-            "{what}: the whole address is not shown with the keyboard on its row"
+            opened.words().iter().any(|word| word == "Remove"),
+            "{what}: the bin of a shortened address has no tip: {:?}",
+            opened.words()
         );
         opened.assert_tidy_in_view_cutting(&what, |text| text.text.starts_with("https://"));
         opened.clear_focus();
         opened.settle();
         assert!(
-            !opened.words().iter().any(|word| word == &long),
+            !opened
+                .words()
+                .into_iter()
+                .map(|word| plain(&word))
+                .any(|word| word == long),
             "{what}: the whole address stays after the keyboard left"
         );
     }
-    // Under the pointer it stands whole too.
+    // Under the pointer on the shortened line it stands whole in the tip.
     opened.headless.resize(SIZES[0].0, SIZES[0].1);
     opened.headless.point_at((1.0, 1.0));
     opened.settle();
@@ -801,10 +829,22 @@ fn a_long_address_is_cut_in_the_middle_and_can_be_read_whole() {
         .expect("the shortened start of the long address");
     opened.headless.point_at(piece.edges.centre());
     opened.settle();
-    assert!(opened.words().iter().any(|word| word == &long));
+    assert!(
+        opened
+            .words()
+            .into_iter()
+            .map(|word| plain(&word))
+            .any(|word| word == long)
+    );
     opened.headless.point_at((1.0, 1.0));
     opened.settle();
-    assert!(!opened.words().iter().any(|word| word == &long));
+    assert!(
+        !opened
+            .words()
+            .into_iter()
+            .map(|word| plain(&word))
+            .any(|word| word == long)
+    );
 
     // An official address too long for its row is read whole with the keyboard on its line.
     let mut official = official_screen();
@@ -823,22 +863,96 @@ fn a_long_address_is_cut_in_the_middle_and_can_be_read_whole() {
         opened.headless.point_at((1.0, 1.0));
         opened.clear_focus();
         opened.settle();
+        let words = || -> Vec<String> {
+            opened
+                .words()
+                .into_iter()
+                .map(|word| plain(&word))
+                .collect()
+        };
         assert!(
-            !opened.words().iter().any(|word| word == &long),
+            !words().iter().any(|word| word == &long),
             "{what}: the official address stands whole"
         );
         opened.tab_to(&long);
+        opened.settle();
         assert!(
-            opened.words().iter().any(|word| word == &long),
+            words().iter().any(|word| word == &long),
             "{what}: the keyboard cannot read the official address whole"
         );
         opened.assert_tidy_in_view_cutting(&what, |text| text.text.starts_with("https://"));
         opened.clear_focus();
         opened.settle();
         assert!(
-            !opened.words().iter().any(|word| word == &long),
+            !words().iter().any(|word| word == &long),
             "{what}: the whole official address stays after the keyboard left"
         );
+    }
+}
+
+/// The shield's tip stands left of the source in the row's free ground, clear of the field, the
+/// USE button and the lines under the row; the undo glyph's tip does too.
+#[test]
+fn the_shields_and_the_undos_tip_leave_the_field_button_and_lines_visible() {
+    let opened = Opened::new(&official_screen(), SIZES[0]);
+    let glyph = |opened: &Opened, name: &str| {
+        opened
+            .nodes()
+            .into_iter()
+            .find(|node| node.role == AccessibleRole::Image && node.name == name)
+            .unwrap_or_else(|| panic!("no glyph {name:?}"))
+    };
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let field = opened.field("Larp repository link").edges;
+        let use_button = opened.control("Use this larp source").edges;
+        let shield = glyph(&opened, OFFICIAL_LINE);
+        opened.headless.point_at(shield.edges.centre());
+        opened.settle();
+        let tip = opened.tip().expect("the shield's tip");
+        assert!(
+            !tip.overlaps(field) && !tip.overlaps(use_button),
+            "{what}: {tip:?} over {field:?} or {use_button:?}"
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+    }
+
+    opened.display(&link_screen());
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let field = opened.field("Larp repository link").edges;
+        let use_button = opened.control("Use this larp source").edges;
+        let line = opened.text("v1.3.1 installed").edges;
+        let source = opened.text(LINK_SOURCE).edges;
+        let shield = glyph(&opened, SHIELD_LINK);
+        opened.headless.point_at(shield.edges.centre());
+        opened.settle();
+        let tip = opened.tip().expect("the shield's tip");
+        assert!(
+            !tip.overlaps(field) && !tip.overlaps(use_button) && !tip.overlaps(line),
+            "{what}: {tip:?} over the field, the button or the line"
+        );
+        assert!(
+            !tip.overlaps(source),
+            "{what}: {tip:?} over the source name {source:?}"
+        );
+        let back = opened.control("Use the official larp");
+        opened.headless.point_at(back.edges.centre());
+        opened.settle();
+        let tip = opened.tip().expect("the undo glyph's tip");
+        assert!(
+            !tip.overlaps(field) && !tip.overlaps(use_button) && !tip.overlaps(line),
+            "{what}: {tip:?} over the field, the button or the line"
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
     }
 }
 

@@ -595,6 +595,23 @@ fn stale_restore_does_not_follow_a_row_to_its_new_position() {
     fs::write(&slot, b"two").unwrap();
     run.handle(Event::Saves(first.saves.request, SaveAction::Backup));
     let second = run.until("second receipt", |screen| screen.saves.rows.len() == 2);
+    // One form of time for every row: "Just now" or a single unit, never seconds or an exact time.
+    let one_form = |ago: &str| {
+        ago == "Just now" || {
+            let words: Vec<&str> = ago.split(' ').collect();
+            words.len() == 3
+                && words[2] == "ago"
+                && words[0].chars().all(|character| character.is_ascii_digit())
+                && matches!(
+                    words[1],
+                    "minute" | "minutes" | "hour" | "hours" | "day" | "days"
+                )
+        }
+    };
+    for row in &second.saves.rows {
+        assert!(one_form(&row.ago), "one form of time: {row:?}");
+        assert_ne!(row.ago, row.date, "the exact time is the tip: {row:?}");
+    }
     fs::write(&slot, b"three").unwrap();
     run.handle(Event::Saves(
         first.saves.request,

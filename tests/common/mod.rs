@@ -51,8 +51,79 @@ impl Picture {
         }
     }
 
+    /// A picture whose every point `pixel` chooses.
+    pub(crate) fn from_pixel(
+        width: usize,
+        height: usize,
+        pixel: impl Fn(usize, usize) -> Rgb,
+    ) -> Self {
+        let mut pixels = Vec::with_capacity(width * height);
+        for y in 0..height {
+            for x in 0..width {
+                pixels.push(pixel(x, y));
+            }
+        }
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
     pub(crate) fn pixel(&self, x: usize, y: usize) -> Rgb {
         self.pixels[y * self.width + x]
+    }
+
+    /// Writes one point of the picture, inside its bounds.
+    pub(crate) fn set(&mut self, x: usize, y: usize, color: Rgb) {
+        self.pixels[y * self.width + x] = color;
+    }
+
+    /// Whether every point of this row in `from..to` equals the other picture's.
+    pub(crate) fn same_span(&self, other: &Self, y: usize, from: usize, to: usize) -> bool {
+        if self.width != other.width || y >= self.height || y >= other.height {
+            return false;
+        }
+        let from = from.min(self.width);
+        let to = to.min(self.width);
+        let start = y * self.width + from;
+        let end = y * self.width + to;
+        self.pixels.get(start..end) == other.pixels.get(start..end)
+    }
+
+    /// Whether the whole row equals the other picture's.
+    pub(crate) fn same_row(&self, other: &Self, y: usize) -> bool {
+        self.same_span(other, y, 0, self.width)
+    }
+
+    /// The part of the picture inside `area`, clamped to it.
+    pub(crate) fn crop(&self, area: Edges) -> Self {
+        let left = (area.left.floor().max(0.0) as usize).min(self.width);
+        let top = (area.top.floor().max(0.0) as usize).min(self.height);
+        let right = (area.right.ceil().max(0.0) as usize)
+            .min(self.width)
+            .max(left + 1);
+        let bottom = (area.bottom.ceil().max(0.0) as usize)
+            .min(self.height)
+            .max(top + 1);
+        Self::from_pixel(right - left, bottom - top, |x, y| {
+            self.pixel(
+                (x + left).min(self.width - 1),
+                (y + top).min(self.height - 1),
+            )
+        })
+    }
+
+    /// Copies `other` onto this picture with its top left corner at `x` and `y`.
+    pub(crate) fn blit(&mut self, other: &Self, x: usize, y: usize) {
+        for row in 0..other.height {
+            for column in 0..other.width {
+                let (at_x, at_y) = (x + column, y + row);
+                if at_x < self.width && at_y < self.height {
+                    self.set(at_x, at_y, other.pixel(column, row));
+                }
+            }
+        }
     }
 
     /// First column, last column, first row and last row that hold a near-white pixel, among the

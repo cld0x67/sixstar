@@ -1,19 +1,21 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use sixstar::ui::{Event, Match, Origin, Readiness, Screen, Slot, Which};
+use sixstar::ui::{Event, Match, Origin, Screen, Slot, Which};
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES, filled};
-use crate::common::tree::{DrawnText, Edges, drawn_over, painted, scroll_boxes};
+use crate::common::tree::{DrawnText, Edges};
 use crate::opened::Opened;
 
 const SHORT: &str = "/mnt/games/my-game-exe/game.exe";
-
-/// The keyboard's ring.
-const WHITE: [u8; 3] = [0xF9; 3];
+/// Where a line of a tip may break, and where it may not; neither takes room.
+const BREAK: char = '\u{200b}';
+const HOLD: char = '\u{2060}';
 
 fn with_exe(path: impl Into<PathBuf>) -> Screen {
     Screen {
@@ -32,14 +34,53 @@ pub(crate) fn long_path() -> String {
     path
 }
 
-/// The texts that show the exe's path: one, or the shortened parts of it, inside its field.
-fn path_texts(opened: &Opened) -> Vec<DrawnText> {
+/// The text that shows the exe's path inside its field.
+fn path_text(opened: &Opened) -> DrawnText {
     let field = opened.control("Change game exe").edges;
-    opened
+    let texts: Vec<DrawnText> = opened
         .texts()
         .into_iter()
         .filter(|text| !text.text.is_empty() && field.contains(text.edges))
-        .collect()
+        .collect();
+    let [text] = texts
+        .try_into()
+        .unwrap_or_else(|texts| panic!("not one text: {texts:?}"));
+    text
+}
+
+/// The words of the tip that shows, without the marks for its line breaks, and its box.
+fn tip(opened: &Opened) -> Option<(String, Edges)> {
+    let edges = opened.tip()?;
+    let words = opened.words().pop()?;
+    let plain = words.replace([BREAK, HOLD], "").replace('\u{a0}', " ");
+    Some((plain, edges))
+}
+
+/// The tip says `path` whole, right under `part`, from its left edge and no wider than it, inside
+/// the window.
+fn assert_whole_under(
+    opened: &Opened,
+    path: &str,
+    part: Edges,
+    (width, height): (u16, u16),
+    what: &str,
+) {
+    let (words, edges) = tip(opened).unwrap_or_else(|| panic!("{what}: no tip"));
+    assert_eq!(words, path, "{what}");
+    let drawn = opened.texts().pop().expect("the tip's words");
+    assert!(!drawn.is_cut && !drawn.is_clipped, "{what}: {drawn:?}");
+    assert!(
+        part.bottom < edges.top || edges.bottom < part.top,
+        "{what}: {edges:?} over its own {part:?}"
+    );
+    assert_eq!(edges.left, part.left.round(), "{what}");
+    assert!(
+        edges.right <= part.right.max(part.left + 280.0) + 1.0
+            && edges.right <= f32::from(width)
+            && edges.top >= 0.0
+            && edges.bottom <= f32::from(height),
+        "{what}: {edges:?} for {part:?}"
+    );
 }
 
 #[test]
@@ -75,31 +116,34 @@ fn long_path_loses_its_middle_and_keeps_its_last_part() {
     for (width, height) in SIZES {
         opened.display(&with_exe(SHORT));
         opened.headless.resize(width, height);
-        let [row] = path_texts(&opened).try_into().expect("one text");
+        let row = path_text(&opened);
         let field = opened.control("Change game exe").edges;
         let others = opened.texts().len();
 
         for (what, path, last_part) in &cases {
             opened.display(&with_exe(path));
             let what = format!("{what} at {width}x{height}");
-            let [start, end] = path_texts(&opened)
-                .try_into()
-                .unwrap_or_else(|texts| panic!("{what}: not two texts: {texts:?}"));
-            assert_eq!(end.text, *last_part, "{what}");
-            assert!(!end.is_cut, "{what}: {end:?}");
+            let drawn = path_text(&opened);
+            let (start, end) = drawn
+                .text
+                .split_once('\u{2026}')
+                .unwrap_or_else(|| panic!("{what}: nothing left out: {drawn:?}"));
+            assert_eq!(end, *last_part, "{what}");
             assert!(
-                path.starts_with(&start.text) && start.edges.right - start.edges.left >= 39.0,
-                "{what}: {start:?}"
+                path.starts_with(start) && !start.is_empty(),
+                "{what}: {drawn:?}"
             );
-            assert_eq!(start.edges.right, end.edges.left, "{what}");
-            assert_eq!(start.edges.left, row.edges.left, "{what}");
+            assert!(!drawn.is_cut && !drawn.is_clipped, "{what}: {drawn:?}");
+            assert_eq!(drawn.edges.left, row.edges.left, "{what}");
             assert_eq!(
-                (start.edges.top, start.edges.bottom),
+                (drawn.edges.top, drawn.edges.bottom),
                 (row.edges.top, row.edges.bottom),
                 "{what}"
             );
-            assert!(end.edges.right <= field.right - 19.0, "{what}: {end:?}");
-            assert_eq!(opened.texts().len(), others + 1, "{what}");
+            // The next letter would not have had room: 24 px are kept for the widest one here.
+            let unused = field.right - 52.0 - drawn.ink.right;
+            assert!((0.0..=24.0).contains(&unused), "{what}: {unused} px unused");
+            assert_eq!(opened.texts().len(), others, "{what}");
         }
     }
 }
@@ -119,10 +163,10 @@ fn path_with_unprintable_bytes_stays_on_its_line() {
         (b"game.exe".to_vec(), "game.exe"),
     ];
     let opened = Opened::new(&with_exe(SHORT), SIZES[0]);
-    let [row] = path_texts(&opened).try_into().expect("one text");
+    let row = path_text(&opened);
     for (bytes, shown) in cases {
         opened.display(&with_exe(OsString::from_vec(bytes)));
-        let [drawn] = path_texts(&opened).try_into().expect("one text");
+        let drawn = path_text(&opened);
         assert_eq!(drawn.text, shown);
         assert_eq!(
             (drawn.edges.left, drawn.edges.top, drawn.edges.bottom),
@@ -133,145 +177,90 @@ fn path_with_unprintable_bytes_stays_on_its_line() {
     }
 }
 
+/// A path that its field cuts is whole in the tip under the field: once the pointer rested there,
+/// at once for the keyboard, and gone the moment the pointer leaves.
 #[test]
-fn whole_path_shows_under_the_pointer_and_for_the_keyboard() {
+fn a_cut_path_is_whole_in_the_tip_under_its_field() {
     let path = long_path();
     let opened = Opened::new(&with_exe(&path), SIZES[0]);
-    let is_shown = || opened.words().contains(&path);
     for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
-        assert!(!is_shown(), "shown without being asked for");
-
-        let [start, end] = path_texts(&opened).try_into().expect("two texts");
-        let pointer = start.edges.centre();
-        opened.headless.point_at(pointer);
-        opened.settle();
-        let whole = opened.text(&path);
-        assert!(!whole.is_cut, "{width}x{height}: {whole:?}");
-        // The long form starts at the first letter and ends where the shortened form ends.
-        assert_eq!(
-            (whole.edges.left, whole.edges.top, whole.edges.right),
-            (start.edges.left, start.edges.top, end.edges.right),
-            "{width}x{height}"
-        );
-        let field = opened.control("Change game exe").edges;
-        assert!(
-            whole.edges.bottom >= field.bottom,
-            "{width}x{height}: {whole:?} above the field {field:?}"
-        );
-        assert_eq!(drawn_over(&opened.window, &whole), []);
-        assert!(whole.edges.bottom <= f32::from(height));
-        opened.headless.point_at((pointer.0 + 1.0, pointer.1));
-        opened.settle();
-        assert!(is_shown(), "gone while the pointer is still on the path");
-
         opened.headless.point_at((1.0, 1.0));
-        opened.settle();
-        assert!(!is_shown(), "still shown after the pointer left");
-
         opened.clear_focus();
-        opened.tab_to("Change game folder");
-        assert!(!is_shown(), "shown for the other row");
-        opened.headless.press(Key::Tab);
-        assert!(is_shown(), "not shown for the keyboard");
-        let play = opened.control("Play").edges;
-        assert!(opened.text(&path).edges.overlaps(play), "nothing to cover");
-        opened.headless.click((play.left + 30.0, play.top + 5.0));
-        assert_eq!(opened.events(), [], "pressed a control it covers");
-        opened.headless.press(Key::Tab);
-        assert!(!is_shown(), "still shown after the keyboard left");
-    }
+        opened.settle();
+        let field = opened.control("Change game exe").edges;
+        let shown = path_text(&opened);
 
-    // A screen reader gets it without asking.
-    assert!(opened.nodes().iter().any(|node| node.name == path));
+        // The check beside the chevron has words of its own, at the field's place.
+        let found = "Found automatically.";
+        for (at, words) in [
+            (shown.edges.centre(), path.as_str()),
+            ((field.right - 40.0, field.centre().1), found),
+            ((field.left + 3.0, field.top + 3.0), path.as_str()),
+        ] {
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+            opened.headless.point_at(at);
+            opened.headless.advance(Duration::from_millis(300));
+            assert_eq!(tip(&opened), None, "{what}: a tip after 300 ms at {at:?}");
+            opened.headless.advance(Duration::from_millis(200));
+            let (said, edges) = tip(&opened).unwrap_or_else(|| panic!("{what}: no tip"));
+            assert_eq!(said, words, "{what}");
+            assert!(edges.top > field.bottom, "{what}: {edges:?} for {field:?}");
+            assert_eq!(
+                path_text(&opened).text,
+                shown.text,
+                "{what}: the field changed"
+            );
+        }
+        opened.headless.point_at((1.0, 1.0));
+        assert_eq!(tip(&opened), None, "{what}: a tip after the pointer left");
+
+        opened.tab_to("Change game folder");
+        assert_eq!(tip(&opened), None, "{what}: a tip for a path that fits");
+        opened.headless.press(Key::Tab);
+        assert_whole_under(&opened, &path, field, (width, height), &what);
+        opened.headless.press(Key::Tab);
+        assert_eq!(tip(&opened), None, "{what}: a tip after the keyboard left");
+    }
+    // A screen reader gets the path itself, without marks for the lines.
+    let field = opened.control("Change game exe");
+    assert_eq!(field.description, path);
 }
 
+/// The longest path Linux opens has 4095 bytes. Its tip ends in dots inside the smallest window.
 #[test]
-fn whole_path_never_leaves_the_window() {
-    // The longest path Linux opens has 4095 bytes.
+fn the_longest_path_stays_in_the_window() {
     let path = "/0123456789/abcde".repeat(240) + "/game-01234.exe";
     assert_eq!(path.len(), 4095);
     let opened = Opened::new(&with_exe(&path), (760, 560));
-    opened
-        .headless
-        .point_at(path_texts(&opened)[0].edges.centre());
+    opened.headless.point_at(path_text(&opened).edges.centre());
+    opened.settle();
     let window = Edges {
         left: 0.0,
         top: 0.0,
         right: 760.0,
         bottom: 560.0,
     };
+    let (_, edges) = tip(&opened).expect("the tip");
+    assert!(window.contains(edges), "{edges:?}");
     for text in opened.texts() {
         assert!(window.contains(text.edges), "{text:?}");
-    }
-}
-
-#[test]
-fn whole_path_with_no_room_below_its_row_moves_up_instead_of_losing_its_end() {
-    // 24 lines at the small size, where 22 fit below the row and 25 under the title.
-    let path = format!("/mnt{}/game.exe", "/0123456789/abcdefgh".repeat(41));
-    let opened = Opened::new(&with_exe(&path), SIZES[0]);
-    for (width, height) in SIZES {
-        opened.headless.resize(width, height);
-        opened.headless.point_at((1.0, 1.0));
-        opened.settle();
-        let [start, _] = path_texts(&opened).try_into().expect("two texts");
-        opened.headless.point_at(start.edges.centre());
-        opened.settle();
-        let what = format!("{width}x{height}");
-        let whole = assert_drawn_whole(&opened, &path, (width, height), &what);
-        // At the small size the window ends before the box would.
-        if (width, height) == SIZES[1] {
-            assert!(whole.edges.top < start.edges.top, "{what}: {whole:?}");
-        }
-    }
-}
-
-/// The whole path is read over the stars at the page's bottom, which never paint across it.
-#[test]
-fn whole_path_reads_over_the_stars() {
-    let path = format!("/mnt{}/game.exe", "/0123456789/abcdefgh".repeat(45));
-    let mut screen = with_exe(&path);
-    screen.ready = Readiness {
-        checked: true,
-        have: 100,
-        total: 100,
-    };
-    let opened = Opened::new(&screen, (760, 560));
-    let [start, _] = path_texts(&opened).try_into().expect("two texts");
-    opened.headless.point_at(start.edges.centre());
-    opened.settle();
-    let whole = opened.text(&path);
-    let box_of_path = box_of(&opened, &whole);
-    let stars = opened.stars().edges;
-    assert!(
-        box_of_path.overlaps(stars),
-        "the path's box {box_of_path:?} does not reach the stars {stars:?}"
-    );
-    let picture = opened.headless.picture(760, 560);
-    for y in box_of_path.top as usize..(box_of_path.bottom as usize).min(stars.bottom as usize) {
-        for x in box_of_path.left as usize..box_of_path.right as usize {
-            assert_ne!(
-                picture.pixel(x, y),
-                [0xFD, 0x8A, 0xB4],
-                "a filled star is drawn over the whole path at {x},{y}"
-            );
-        }
     }
 }
 
 /// Where a list's paths start: long enough that no row of either size shows past it.
 const DRIVE: &str = "/run/media/someone/Games Drive/Collected Copies Sorted By Date Of Copying";
 
-/// Paths of a list, each with the part that tells it from the others: three that differ only in
-/// their middle, one of non-ASCII letters and bytes that are not UTF-8, one of 400 characters, and
-/// last one too long to unfold below its row at the small size.
-fn far_apart(which: Which) -> Vec<(OsString, String, String)> {
+/// Paths of a list, each with how it is shown: three that differ only in their middle, one of
+/// non-ASCII letters and bytes that are not UTF-8, and one of 400 characters.
+fn far_apart(which: Which) -> Vec<(OsString, String)> {
     let end = match which {
         Which::Folder => "/Game Folder",
         Which::Exe => "/Game Folder/game.exe",
     };
-    let mut paths: Vec<(OsString, String, String)> = [
+    let mut paths: Vec<(OsString, String)> = [
         "old copy from last year",
         "new copy from this week",
         "a copy on the backup disk",
@@ -279,7 +268,7 @@ fn far_apart(which: Which) -> Vec<(OsString, String, String)> {
     .into_iter()
     .map(|part| {
         let path = format!("{DRIVE}/{part}{end}");
-        (path.clone().into(), path, part.to_owned())
+        (path.clone().into(), path)
     })
     .collect();
     let mut bytes = format!("{DRIVE}/Übungsstücke ").into_bytes();
@@ -288,26 +277,23 @@ fn far_apart(which: Which) -> Vec<(OsString, String, String)> {
     paths.push((
         OsString::from_vec(bytes),
         format!("{DRIVE}/Übungsstücke \u{fffd} Žluťoučký kůň{end}"),
-        "Übungsstücke \u{fffd} Žluťoučký kůň".to_owned(),
     ));
-    for length in [400, 700] {
-        let filler: String = "0123456789/abcdefgh/"
-            .chars()
-            .cycle()
-            .take(length - "/mnt/".len() - end.len())
-            .collect();
-        let long = format!("/mnt/{filler}{end}");
-        assert_eq!(long.chars().count(), length);
-        assert!(!long.contains("//"), "{long}");
-        paths.push((long.clone().into(), long.clone(), long));
-    }
+    let filler: String = "0123456789/abcdefgh/"
+        .chars()
+        .cycle()
+        .take(400 - "/mnt/".len() - end.len())
+        .collect();
+    let long = format!("/mnt/{filler}{end}");
+    assert_eq!(long.chars().count(), 400);
+    assert!(!long.contains("//"), "{long}");
+    paths.push((long.clone().into(), long));
     paths
 }
 
-fn list_of(which: Which, paths: &[(OsString, String, String)]) -> (Screen, &'static str) {
+fn list_of(which: Which, paths: &[(OsString, String)]) -> (Screen, &'static str) {
     let matches = paths
         .iter()
-        .map(|(path, _, _)| Match {
+        .map(|(path, _)| Match {
             path: PathBuf::from(path),
             origin: match which {
                 Which::Folder => None,
@@ -319,7 +305,7 @@ fn list_of(which: Which, paths: &[(OsString, String, String)]) -> (Screen, &'sta
         Which::Folder => (
             Screen {
                 folder: Slot::Several {
-                    path: Some(PathBuf::from(DRIVE)),
+                    path: Some(PathBuf::from("/mnt/games")),
                     sentence: "Multiple game folders found.".to_owned(),
                     matches,
                 },
@@ -329,7 +315,7 @@ fn list_of(which: Which, paths: &[(OsString, String, String)]) -> (Screen, &'sta
         ),
         Which::Exe => (
             Screen {
-                folder: filled(DRIVE, Origin::Chosen),
+                folder: filled("/mnt/games", Origin::Chosen),
                 exe: Slot::Several {
                     path: None,
                     sentence: "Multiple exes found.".to_owned(),
@@ -342,45 +328,10 @@ fn list_of(which: Which, paths: &[(OsString, String, String)]) -> (Screen, &'sta
     }
 }
 
-/// The whole path is drawn in one text on top of everything else, inside the window, and nothing
-/// cuts any of it off.
-fn assert_drawn_whole(
-    opened: &Opened,
-    path: &str,
-    (width, height): (u16, u16),
-    what: &str,
-) -> DrawnText {
-    let whole = opened.text(path);
-    assert!(!whole.is_cut && !whole.is_clipped, "{what}: cut: {whole:?}");
-    let window = Edges {
-        left: 0.0,
-        top: 0.0,
-        right: f32::from(width),
-        bottom: f32::from(height),
-    };
-    assert!(
-        window.contains(whole.edges),
-        "{what}: leaves the window: {whole:?}"
-    );
-    assert_eq!(
-        drawn_over(&opened.window, &whole),
-        [],
-        "{what}: drawn over {whole:?}"
-    );
-    whole
-}
-
-/// The box the whole path is drawn in: the last shape that paints all around it.
-fn box_of(opened: &Opened, whole: &DrawnText) -> Edges {
-    painted(&opened.window)
-        .into_iter()
-        .rev()
-        .find(|shape| shape.contains(whole.edges))
-        .unwrap_or_else(|| panic!("{whole:?}: in no box"))
-}
-
+/// Paths that end alike are told apart in their list without a second look, and each is whole in
+/// the tip under its row, for the pointer and for the keyboard.
 #[test]
-fn each_listed_path_unfolds_whole_under_the_pointer_and_for_the_keyboard() {
+fn listed_paths_that_end_alike_are_told_apart_and_whole_in_a_tip() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("paths");
     fs::create_dir_all(&dir).expect("create the picture folder");
     let opened = Opened::new(&Screen::default(), SIZES[0]);
@@ -393,213 +344,113 @@ fn each_listed_path_unfolds_whole_under_the_pointer_and_for_the_keyboard() {
             opened.display(&Screen::default());
             opened.display(&screen);
 
-            // Each row shows its path shortened, which leaves out the part that tells it from the
-            // others, and none loses the end of its path.
-            for (_, shown, part) in &paths {
+            let short_forms: Vec<String> = opened
+                .words()
+                .into_iter()
+                .filter(|words| words.contains('\u{2026}'))
+                .collect();
+            let different: BTreeSet<&String> = short_forms.iter().collect();
+            assert!(
+                short_forms.len() >= 3 && different.len() == short_forms.len(),
+                "{size}: {short_forms:?}"
+            );
+            for part in ["old copy from last year", "new copy from this week"] {
                 assert!(
-                    !opened.words().contains(shown),
-                    "{size}: {shown} not shortened"
+                    short_forms.iter().any(|words| words.contains(part)),
+                    "{size}: {part} left out: {short_forms:?}"
                 );
-                for text in opened.texts() {
-                    assert!(
-                        !text.text.contains(part.as_str()) || text.is_cut,
-                        "{size}: {part} shown unasked: {text:?}"
-                    );
-                }
             }
 
-            // A short turn of the wheel leaves the first row half in the list's box, which cuts
-            // its letters off: the reading of cut texts sees it.
-            let row = opened.control(&paths[0].1).edges;
-            let list = scroll_boxes(&opened.window)
-                .into_iter()
-                .find(|list| list.contains(row))
-                .unwrap_or_else(|| panic!("{size}: in no list"));
-            opened.headless.scroll(list.centre(), -20.0);
-            opened.headless.point_at((1.0, 1.0));
-            opened.settle();
-            let half: Vec<DrawnText> = opened
-                .texts()
-                .into_iter()
-                .filter(|text| text.edges.overlaps(list) && text.edges.top < list.top)
-                .collect();
-            assert!(
-                !half.is_empty() && half.iter().all(|text| text.is_clipped),
-                "{size}: {half:?}"
-            );
-            opened.display(&Screen::default());
-            opened.display(&screen);
-
-            for (index, (_, shown, part)) in paths.iter().enumerate() {
+            for (index, (_, shown)) in paths.iter().enumerate() {
                 let what = format!("{size}, row {index}");
-
-                // The keyboard: the row unfolds in the white ring, over the rows it covers.
+                opened.headless.point_at((1.0, 1.0));
                 opened.clear_focus();
                 opened.tab_to(before);
-                // A frame after each key, as a person's presses get.
                 for _ in 0..=index {
                     opened.headless.press(Key::Tab);
                     opened.settle();
                 }
                 assert_eq!(opened.focused().as_deref(), Some(shown.as_str()), "{what}");
                 let row = opened.control(shown).edges;
-                let whole = assert_drawn_whole(&opened, shown, (width, height), &what);
-                assert!(whole.text.contains(part.as_str()), "{what}");
-                let unfolded = box_of(&opened, &whole);
-                let picture = opened.headless.picture(width, height);
-                let name = format!("unfolded-{which:?}-{index}-{width}x{height}.ppm");
-                picture.write(&dir.join(name.to_lowercase()));
-                let (middle, _) = unfolded.centre();
-                for y in [unfolded.top + 1.0, (unfolded.bottom - 2.0).ceil()] {
-                    assert_eq!(
-                        picture.pixel(middle as usize, y as usize),
-                        WHITE,
-                        "{what}: no ring at {y} around {unfolded:?}"
-                    );
-                }
-                // The last row near the window's bottom: the window ends before the box would.
-                if index == paths.len() - 1 && which == Which::Exe && (width, height) == SIZES[1] {
-                    assert!(unfolded.top < row.top, "{what}: {unfolded:?} at {row:?}");
-                }
-                // A click on what it covers presses nothing; Enter still takes the row.
-                let x = row.centre().0;
-                let covered = if unfolded.bottom > row.bottom + 4.0 {
-                    (x, row.bottom + 3.0)
-                } else {
-                    (x, row.top - 3.0)
-                };
-                let point = Edges {
-                    left: covered.0,
-                    top: covered.1,
-                    right: covered.0,
-                    bottom: covered.1,
-                };
-                assert!(
-                    unfolded.contains(point),
-                    "{what}: {covered:?} outside {unfolded:?}"
+                assert_whole_under(&opened, shown, row, (width, height), &what);
+                opened.headless.picture(width, height).write(
+                    &dir.join(
+                        format!("listed-{which:?}-{index}-{width}x{height}.ppm").to_lowercase(),
+                    ),
                 );
-                opened.headless.click(covered);
-                assert_eq!(opened.events(), [], "{what}: pressed a row it covers");
-                opened.headless.press(Key::Return);
-                assert_eq!(opened.events(), [Event::PickMatch(which, index)], "{what}");
 
-                // The pointer: the row unfolds while the pointer is anywhere on it, without the
-                // ring, and folds when the pointer leaves.
                 opened.clear_focus();
-                opened.headless.point_at((1.0, 1.0));
+                opened.headless.point_at(row.centre());
                 opened.settle();
-                assert!(!opened.words().contains(shown), "{what}: still unfolded");
-                let on_row: Vec<DrawnText> = opened
-                    .texts()
-                    .into_iter()
-                    .filter(|text| text.edges.overlaps(row))
-                    .collect();
-                for text in &on_row {
-                    assert!(row.contains(text.edges), "{what}: leaves its row: {text:?}");
-                }
-                assert!(
-                    on_row.iter().any(|text| {
-                        !text.is_cut && text.text.len() > 4 && shown.ends_with(&text.text)
-                    }),
-                    "{what}: lost its end: {on_row:?}"
-                );
-                for at in [
-                    row.centre(),
-                    (row.centre().0 + 1.0, row.centre().1),
-                    (row.left + 4.0, row.bottom - 2.0),
-                ] {
-                    opened.headless.point_at(at);
-                    opened.settle();
-                    let pointed = format!("{what}, pointer at {at:?}");
-                    let whole = assert_drawn_whole(&opened, shown, (width, height), &pointed);
-                    let unfolded = box_of(&opened, &whole);
-                    let picture = opened.headless.picture(width, height);
-                    let name = format!("pointed-{which:?}-{index}-{width}x{height}.ppm");
-                    picture.write(&dir.join(name.to_lowercase()));
-                    let (middle, _) = unfolded.centre();
-                    assert_ne!(
-                        picture.pixel(middle as usize, (unfolded.top + 1.0) as usize),
-                        WHITE,
-                        "{pointed}: a ring for the pointer"
-                    );
-                }
+                assert_whole_under(&opened, shown, row, (width, height), &what);
                 opened.headless.click(row.centre());
                 assert_eq!(opened.events(), [Event::PickMatch(which, index)], "{what}");
-                opened.headless.point_at((1.0, 1.0));
-                opened.settle();
-                assert!(
-                    !opened.words().contains(shown),
-                    "{what}: unfolded after the pointer left"
-                );
             }
         }
     }
 }
 
+/// The newest tip shows, and once it goes, the one the pointer or the keyboard still stands on. One
+/// whose row the list's box leaves out goes with the row while the window keeps its size.
 #[test]
-fn a_still_pointer_gives_way_to_the_keyboard_and_to_a_lower_window() {
+fn the_newest_tip_shows_and_gives_way_to_the_one_before() {
     let paths = far_apart(Which::Folder);
     let (screen, before) = list_of(Which::Folder, &paths);
     let row = |index: usize| paths[index].1.as_str();
     let opened = Opened::new(&screen, SIZES[0]);
-    let shown = || -> Vec<&str> {
-        let words = opened.words();
-        paths
-            .iter()
-            .map(|(_, shown, _)| shown.as_str())
-            .filter(|shown| words.iter().any(|word| word == shown))
-            .collect()
-    };
+    let shown = || tip(&opened).map(|(words, _)| words);
 
-    // The keyboard came last: its row unfolds, the pointer's folds.
     opened
         .headless
         .point_at(opened.control(row(0)).edges.centre());
     opened.settle();
-    assert_eq!(shown(), [row(0)], "under the pointer");
-    opened.clear_focus();
+    assert_eq!(shown().as_deref(), Some(row(0)), "under the pointer");
     opened.tab_to(before);
     for _ in 0..2 {
         opened.headless.press(Key::Tab);
         opened.settle();
     }
     assert_eq!(opened.focused().as_deref(), Some(row(1)));
-    assert_eq!(shown(), [row(1)], "the keyboard after the pointer");
-
-    // The pointer came last.
-    opened.headless.point_at((1.0, 1.0));
-    opened.settle();
-    assert_eq!(shown(), [row(1)], "the pointer gone");
+    assert_eq!(
+        shown().as_deref(),
+        Some(row(1)),
+        "the keyboard came after the pointer"
+    );
     opened
         .headless
-        .point_at(opened.control(row(0)).edges.centre());
-    opened.settle();
-    assert_eq!(shown(), [row(0)], "the pointer after the keyboard");
-
-    // A lower window leaves the fourth row out of the list's box: a pointer that stood on it
-    // unfolds nothing there.
-    opened.clear_focus();
-    opened
-        .headless
-        .point_at(opened.control(row(3)).edges.centre());
-    opened.settle();
-    assert_eq!(shown(), [row(3)], "under the pointer at 680 high");
-    opened.headless.resize(1000, 560);
+        .point_at(opened.control(row(2)).edges.centre());
     opened.settle();
     assert_eq!(
-        shown(),
-        Vec::<&str>::new(),
-        "a row out of the box at 560 high"
+        shown().as_deref(),
+        Some(row(2)),
+        "the pointer came after the keyboard"
     );
-}
+    opened.headless.point_at((1.0, 1.0));
+    assert_eq!(shown().as_deref(), Some(row(1)), "the pointer left");
 
-#[test]
-fn short_path_needs_no_second_look() {
-    let opened = Opened::new(&with_exe(SHORT), SIZES[0]);
+    // The list scrolls under a standing tip while the window keeps its size: the row the pointer
+    // still stands on leaves the box, and a row still in the box keeps its tip.
+    opened.clear_focus();
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
+    let top_row = opened.control(row(0)).edges;
+    let near_top = (top_row.centre().0, top_row.top + 0.5);
+    opened.headless.point_at(near_top);
+    opened.settle();
+    assert_eq!(shown().as_deref(), Some(row(0)), "on the row's top");
+    opened.headless.scroll(near_top, -35.0);
+    assert_eq!(
+        shown(),
+        None,
+        "the row the pointer still stands on left the box"
+    );
     opened
         .headless
-        .point_at(path_texts(&opened)[0].edges.centre());
-    opened.headless.press(Key::Tab);
-    opened.headless.press(Key::Tab);
-    opened.text(SHORT);
+        .point_at(opened.control(row(1)).edges.centre());
+    opened.settle();
+    assert_eq!(
+        shown().as_deref(),
+        Some(row(1)),
+        "a row still in the box keeps its tip"
+    );
 }

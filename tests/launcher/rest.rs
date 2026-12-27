@@ -452,6 +452,17 @@ fn the_window_says_one_preset_for_one_computer() {
             },
             recommended: Some(recommended.clone()),
             line: Some("1080p, textures much softer. Made for 6 GB cards.".into()),
+            lines: [
+                "720p, textures much softer. Made for cards under 6 GB.",
+                "1080p, textures much softer. Made for 6 GB cards.",
+                "1080p, textures a bit softer. Made for 8 GB cards.",
+                "1440p on a 16:9 screen of 1440p or more, full textures. Made for 10 to 12 GB \
+                 cards.",
+                "1440p on a 16:9 screen of 1440p or more, 4K on a 4K screen from 20 GB, full \
+                 textures. Made for cards with 16 GB and more.",
+            ]
+            .map(String::from)
+            .to_vec(),
             short: None,
             frames: None,
             advice: vec![few_threads.clone()],
@@ -624,6 +635,50 @@ fn the_window_follows_the_presets_of_the_list() {
     assert_eq!(
         home.settings().profile,
         Profile::named("extra-high".to_owned())
+    );
+}
+
+/// G1, P7: the reset button on the Graphics card shows only while the values differ from what
+/// SixStar recommends: stepping the preset away and back to the automatic pick leaves nothing to
+/// reset.
+#[test]
+fn choosing_the_automatic_picks_own_preset_by_name_shows_no_reset_button() {
+    let home = Home::new("rest-reset-glyph");
+    let mut settings = picked(&home);
+    settings.sandbox_off = false;
+    settings.hdr = false;
+    keep(&home, &settings);
+    let mut run = Run::start_with(&home, &FakeCheck::four_k(Maker::Amd, 24 << 10), parts());
+    let shown = run.until("the settings", |screen| {
+        !screen.picture.profiles.is_empty()
+            && screen.more.graphics.rows.iter().any(|row| {
+                row.name == "LARP_RESOLUTION"
+                    && row.value == "3840x2160"
+                    && row.source == Some(Source::Measured)
+            })
+    });
+    assert!(!shown.more.graphics.changed);
+    // One step away from the automatic pick shows the glyph.
+    run.handle(Event::PickProfile(3));
+    run.until("another preset", |screen| screen.more.graphics.changed);
+    assert_eq!(home.settings().profile, Profile::named("high".to_owned()));
+    // One step back chooses the automatic pick's own preset by name: nothing differs, so the
+    // glyph goes.
+    run.handle(Event::PickProfile(4));
+    let shown = run.until("the automatic pick again", |screen| {
+        screen.picture.chosen == 4 && !screen.more.graphics.changed
+    });
+    assert_eq!(
+        home.settings().profile,
+        Profile::named("very-high".to_owned())
+    );
+    assert!(
+        shown
+            .more
+            .graphics
+            .rows
+            .iter()
+            .all(|row| row.source != Some(Source::Person))
     );
 }
 
@@ -1014,11 +1069,8 @@ fn graphics_rows_come_from_the_list_the_card_and_the_persons_changes() {
         .expect("the frame-rate row");
     assert_eq!(rate.value, "75");
     assert_eq!(rate.source, Some(Source::Person));
-    assert!(
-        rate.tip.contains("Preset: 60."),
-        "the preset's value: {}",
-        rate.tip
-    );
+    assert_eq!(rate.tip, "");
+    assert_eq!(rate.source_tip, "Yours. Preset: 60.");
     assert!(rate.choices.iter().any(|choice| choice == "75"));
     assert_eq!(
         home.settings()

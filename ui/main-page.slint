@@ -3,11 +3,13 @@
 
 import { Size, Theme } from "theme.slint";
 import {
-    BalancedLine, Control, FilledButton, FittedText, FocusSpot, Heading, Motion, PathEntry, StepDot,
+    BalancedLine, Control, FilledButton, FittedText, Heading, Motion, PathEntry, ScrollBar, StepDot,
     TextButton
 } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
-import { Badge, IconButton, ShareNotice, StateGlyph, TipSpot, ToggleTile } from "pieces.slint";
+import {
+    Badge, IconButton, MiddleLine, NameLine, RowGround, ShareNotice, StateGlyph, TipSpot, ToggleTile
+} from "pieces.slint";
 import { Stars } from "stars.slint";
 import { BuildSheet, BuildsView, PlayedBuild, Scroller } from "builds.slint";
 import {
@@ -16,26 +18,7 @@ import {
 } from "main-view.slint";
 import { PlayBar } from "play-bar.slint";
 import { PresetStepper, PresetWarning } from "preset.slint";
-
-/// A shortened path that is asked to be read whole, and where its short form stands.
-export struct Unfolding {
-    /// Holds nothing while nobody asks.
-    path: string,
-    /// The pointer asks, not the keyboard.
-    by-pointer: bool,
-    /// The keyboard is on the row the path stands in, so the box takes the row's ring.
-    ring: bool,
-    /// The short form's first letter, and the width of its line.
-    x: length,
-    y: length,
-    width: length,
-    /// How far the box reaches left of the first letter and above it.
-    pad-x: length,
-    pad-y: length,
-    /// What the pointer may stand on without folding the path: the short form's own place.
-    keep-top: length,
-    keep-bottom: length,
-}
+import { TipBox, TipPlace } from "tips.slint";
 
 /// The letters of a path and the line they stand on.
 global PathSize {
@@ -43,53 +26,44 @@ global PathSize {
     out property <length> line: Size.at3(19, 19, 30);
 }
 
-component Line inherits Text {
-    height: PathSize.line;
-    font-size: PathSize.letters;
-    line-height-factor: 19 / 16.8;
-    letter-spacing: Theme.dashes(self.text);
-}
-
 /// A path on one line. One that is too long loses its middle, never its last part.
 component PathLine inherits Rectangle {
     in property <PathView> path;
     in property <color> text-color: Theme.body;
-    out property <bool> shortened: whole.preferred-width > self.width;
-    private property <bool> name-fits: name.preferred-width + 40 * Size.px <= self.width;
+    out property <bool> shortened: whole.preferred-width > self.width + 0.5px;
+    /// Beside the dots and a first letter: a whole name says more than the way to a cut one.
+    private property <bool> name-fits: name.preferred-width + 24 * Size.px <= self.width;
 
     height: PathSize.line;
     accessible-role: text;
     accessible-label: root.path.whole;
 
-    whole := Line {
+    whole := Text {
         x: 0;
-        visible: !root.shortened;
+        visible: false;
         text: root.path.whole;
-        color: root.text-color;
+        font-size: PathSize.letters;
+        letter-spacing: Theme.dashes(self.text);
         accessible-role: none;
     }
 
-    name := Line {
+    name := Text {
+        x: 0;
         visible: false;
         text: root.path.name;
+        font-size: PathSize.letters;
+        letter-spacing: Theme.dashes(self.text);
         accessible-role: none;
     }
 
-    if root.shortened: HorizontalLayout {
-        Line {
-            horizontal-stretch: 1;
-            text: root.name-fits ? root.path.folder : root.path.folder + root.path.name-start;
-            color: root.text-color;
-            overflow: elide;
-            accessible-role: none;
-        }
-
-        Line {
-            horizontal-stretch: 0;
-            text: root.name-fits ? root.path.name : root.path.name-end;
-            color: root.text-color;
-            accessible-role: none;
-        }
+    MiddleLine {
+        head: !root.shortened ? root.path.whole
+            : root.name-fits ? root.path.folder
+            : root.path.told-by != "" ? root.path.told-by
+            : root.path.folder + root.path.name-start;
+        tail: !root.shortened ? "" : root.name-fits ? root.path.name : root.path.name-end;
+        font-size: PathSize.letters;
+        tint: root.text-color;
     }
 }
 
@@ -97,7 +71,6 @@ component PathLine inherits Rectangle {
 component MatchRow inherits Control {
     in property <MatchView> match;
     in property <length> inset;
-    out property <bool> shortened: path.shortened;
 
     // Inside the row, which the list's box cuts off at its edges.
     ring-gap: 1 * Size.px;
@@ -106,11 +79,18 @@ component MatchRow inherits Control {
     ring-y: 3 * Size.px;
     ring-width: self.width - 6 * Size.px;
     ring-height: self.height - 6 * Size.px;
+    tip: path.shortened ? root.match.path.whole : "";
+    tip-place: TipPlace.whole;
+    tip-path: true;
+    tip-x: 0px;
+    tip-y: 0px;
+    tip-width: self.width;
+    tip-height: self.height;
 
-    Rectangle {
-        background: root.has-hover ? Theme.white.with-alpha(8%) : Theme.white.with-alpha(0%);
-
-        animate background { duration: Motion.duration; easing: Motion.easing; }
+    RowGround {
+        border-radius: 0px;
+        hover: root.has-hover;
+        pressed: root.pressed;
     }
 
     path := PathLine {
@@ -125,15 +105,14 @@ component MatchRow inherits Control {
 /// The paths a search found where it may take none of them: the person picks one. A list longer
 /// than its box scrolls, shows a bar for the part in view, and keeps the keyboard on a row all in
 /// view: Tab scrolls to the row it reaches, and a row the box stops showing all of, after a scroll
-/// or a lower window, hands the keyboard to the nearest row the box shows. A row whose path is
-/// shortened asks for it to be read whole while the pointer or the keyboard is on it; the box
-/// would cut that off, so the page draws it.
+/// or a lower window, hands the keyboard to the nearest row the box shows.
 component MatchList inherits Rectangle {
     in property <[MatchView]> matches;
     in property <int> rows-shown;
+    /// Play is in front.
+    in property <bool> in-front;
     private property <length> row-height: Size.at3(32, 36, 56);
     private property <length> inset: 12 * Size.px;
-    private property <length> path-y: (self.row-height - PathSize.line) / 2;
     private property <bool> overflows: self.matches.length > self.rows-shown;
     private property <length> bar-room: self.overflows ? 10 * Size.px : 0px;
     private property <length> hidden-height: max(0px, flick.content-height - flick.height);
@@ -142,32 +121,6 @@ component MatchList inherits Rectangle {
         floor((flick.height - flick.content-y) / root.row-height) - 1;
     /// The row that is to take the keyboard from one that left the box.
     private property <int> handed-to: -1;
-    /// The rows with a shortened path that the pointer and the keyboard are on, and which of the
-    /// two came last. A row moved away under a still pointer keeps its hover: only one the box
-    /// shows counts.
-    private property <int> pointed: -1;
-    private property <int> ringed: -1;
-    private property <bool> pointer-last;
-    private property <bool> pointed-in-box: self.pointed >= 0
-        && (self.pointed + 1) * self.row-height + flick.content-y > 0
-        && self.pointed * self.row-height + flick.content-y < flick.height;
-    private property <int> unfolded:
-        self.pointed-in-box && (self.pointer-last || self.ringed < 0) ? self.pointed : self.ringed;
-    private property <length> unfolded-top:
-        flick.y + flick.content-y + self.unfolded * self.row-height;
-    out property <Unfolding> unfolding: {
-        path: self.unfolded >= 0 && self.unfolded < self.matches.length
-            ? self.matches[self.unfolded].path.whole : "",
-        by-pointer: self.unfolded == self.pointed,
-        ring: self.unfolded == self.ringed,
-        x: flick.x + self.inset,
-        y: self.unfolded-top + self.path-y,
-        width: flick.width - 2 * self.inset,
-        pad-x: self.inset,
-        pad-y: self.path-y,
-        keep-top: max(self.unfolded-top, flick.y),
-        keep-bottom: min(self.unfolded-top + self.row-height, flick.y + flick.height),
-    };
 
     callback picked(index: int);
 
@@ -178,8 +131,6 @@ component MatchList inherits Rectangle {
 
     changed matches => {
         flick.content-y = 0;
-        root.pointed = -1;
-        root.ringed = -1;
     }
 
     /// Scrolls just far enough that the row at `index` is all in view.
@@ -212,24 +163,6 @@ component MatchList inherits Rectangle {
             activated => {
                 root.picked(index);
             }
-            property <bool> unfolds-for-pointer: self.shortened && self.has-hover;
-            property <bool> unfolds-for-keyboard: self.shortened && self.has-ring;
-            changed unfolds-for-pointer => {
-                if (self.unfolds-for-pointer) {
-                    root.pointed = index;
-                    root.pointer-last = true;
-                } else if (root.pointed == index) {
-                    root.pointed = -1;
-                }
-            }
-            changed unfolds-for-keyboard => {
-                if (self.unfolds-for-keyboard) {
-                    root.ringed = index;
-                    root.pointer-last = false;
-                } else if (root.ringed == index) {
-                    root.ringed = -1;
-                }
-            }
             property <bool> in-view: root.first-in-view <= index && index <= root.last-in-view;
             property <bool> handed: root.handed-to == index;
             changed has-ring => {
@@ -252,37 +185,24 @@ component MatchList inherits Rectangle {
         }
     }
 
-    if root.overflows: Rectangle {
-        x: flick.x + flick.width + 3 * Size.px;
-        y: flick.y + flick.height * (-flick.content-y) / flick.content-height;
-        width: 4 * Size.px;
-        height: flick.height * flick.height / flick.content-height;
-        border-radius: 2 * Size.px;
-        background: Theme.white.with-alpha(46%);
+    TipBox {
+        x: flick.x;
+        y: flick.y;
+        width: flick.width;
+        height: flick.height;
+        active: root.in-front;
     }
 
-    // The bar's column: dragging along it moves the list as far as the bar moves.
-    if root.overflows: TouchArea {
+    if root.overflows: ScrollBar {
         x: flick.x + flick.width;
         y: flick.y;
         width: root.bar-room;
-        height: flick.height;
-        property <length> hidden-at-press;
-
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down) {
-                self.hidden-at-press = -flick.content-y;
-            }
-        }
-        moved => {
-            if (self.pressed) {
-                root.scroll-to(self.hidden-at-press
-                    + (self.mouse-y - self.pressed-y) * flick.content-height / flick.height);
-            }
-        }
-        scroll-event(event) => {
-            root.scroll-to(-flick.content-y - event.delta-y);
-            accept
+        thumb-x: 3 * Size.px;
+        content: flick.content-height;
+        view: flick.height;
+        hidden-above: -flick.content-y;
+        scroll-to(hidden-above) => {
+            root.scroll-to(hidden-above);
         }
     }
 }
@@ -297,21 +217,8 @@ component SlotRow inherits Rectangle {
     in property <SlotView> slot;
     /// Play is in front.
     in property <bool> in-front;
-    out property <Unfolding> unfolding: {
-        path: self.filled && path.shortened && (field.has-hover || field.has-ring)
-            ? self.slot.path.whole : "",
-        by-pointer: field.has-hover,
-        ring: field.has-ring,
-        x: field.x + path.x,
-        y: field.y + path.y,
-        width: path.width,
-        pad-x: path.x,
-        pad-y: path.y,
-        keep-top: field.y,
-        keep-bottom: field.y + field.height,
-    };
     private property <bool> filled: self.slot.path.whole != "";
-    private property <string> said: self.slot.empty || self.slot.typing ? "" : self.slot.note;
+    private property <string> said: self.slot.typing ? "" : self.slot.note;
 
     callback choose();
     callback typed(text: string);
@@ -336,7 +243,16 @@ component SlotRow inherits Rectangle {
         // A refused path is searched again.
         takes-again: !MainView.game-stands || self.problem;
         in-front: root.in-front;
-        accessible-description: root.filled ? root.slot.path.whole : root.slot.note;
+        tip: root.filled && path.shortened ? root.slot.path.whole : "";
+        tip-place: TipPlace.whole;
+        tip-path: true;
+        tip-x: 0px;
+        tip-width: self.width;
+        // Under the sentence, which says what is wrong with the path, and close to it.
+        tip-height: self.height
+            + (root.said == "" ? 0px : note.preferred-height - 1 * Size.px);
+        accessible-description: root.filled ? root.slot.path.whole
+            : root.slot.note != "" ? root.slot.note : root.slot.hint;
         choose => { root.choose(); }
         typed(text) => { root.typed(text); }
         stop-typing => { root.stop-typing(); }
@@ -350,14 +266,15 @@ component SlotRow inherits Rectangle {
             text-color: root.slot.is-problem ? Theme.body : Theme.white;
         }
 
-        if root.slot.empty: FittedText {
+        if root.slot.hint != "": FittedText {
             x: path.x;
             width: path.width;
             height: self.preferred-height;
-            text: root.slot.note;
+            text: root.slot.hint;
             color: Theme.body;
             full-size: PathSize.letters;
-            least-size: 12 * Size.px;
+            // The alert takes room from it.
+            least-size: (root.slot.state == SlotState.quiet ? 12 : 11) * Size.px;
         }
 
         if root.slot.state == SlotState.good || root.slot.state == SlotState.found: StateGlyph {
@@ -365,7 +282,7 @@ component SlotRow inherits Rectangle {
             glyph: Glyphs.check;
             name: root.slot.state == SlotState.found ? "Found automatically." : "Found";
             tip: root.slot.state == SlotState.found ? self.name : "";
-            clicked => { field.activated(); }
+            lies-on: field.pointing;
         }
 
         if root.slot.state == SlotState.searching: Spinner {
@@ -378,7 +295,8 @@ component SlotRow inherits Rectangle {
             glyph: Glyphs.alert;
             tint: Theme.error;
             name: "Problem";
-            clicked => { field.activated(); }
+            tip: "";
+            lies-on: field.pointing;
         }
     }
 
@@ -397,25 +315,42 @@ component SlotRow inherits Rectangle {
     }
 }
 
-/// The list of the work's parts as a row of small segments, each with its name as its tip.
+/// The list of the work's parts as a row of small segments. The line under them names the one the
+/// pointer is on.
 component Segments inherits Rectangle {
     in property <[StepView]> steps;
+    /// The name of the part the pointer is on; empty for none.
+    out property <string> pointed: self.at >= 0 && self.at < self.steps.length
+        ? self.steps[self.at].name : "";
+    private property <int> at: -1;
     private property <length> gap: 4 * Size.px;
     private property <length> part: (self.width - (self.steps.length - 1) * self.gap)
         / max(1, self.steps.length);
 
     height: 18 * Size.px;
 
+    // Each takes half of the gaps beside it, or the line would flash between two of them.
     for step[index] in root.steps: TipSpot {
-        x: index * (root.part + root.gap);
-        width: root.part;
+        property <bool> hovered: self.has-hover;
+
+        x: index * (root.part + root.gap) - root.gap / 2;
+        width: root.part + root.gap;
         height: parent.height;
-        tip: step.name;
+        tip: "";
         name: step.name;
         accessible-description: step.state == StepState.done ? "Done"
             : step.state == StepState.active ? "Under way" : "Waiting";
+        changed hovered => {
+            if (self.hovered) {
+                root.at = index;
+            } else if (root.at == index) {
+                root.at = -1;
+            }
+        }
 
         Rectangle {
+            x: root.gap / 2;
+            width: root.part;
             height: Size.at3(4, 5, 8);
             border-radius: self.height / 2;
             background: step.state == StepState.done ? Theme.pink
@@ -426,15 +361,17 @@ component Segments inherits Rectangle {
     }
 }
 
-/// The work under way in one line: the part it is at, and how far that is.
+/// The work under way in one line: the part it is at, and how far that is; or the name alone of the
+/// part somebody points at.
 component WorkLine inherits HorizontalLayout {
+    in property <string> pointed;
     private property <length> letters: Size.at3(14, 16, 24);
 
     spacing: 10 * Size.px;
 
-    if MainView.work-part != "": Text {
+    if root.pointed != "" || MainView.work-part != "": Text {
         horizontal-stretch: 0;
-        text: MainView.work-part;
+        text: root.pointed != "" ? root.pointed : MainView.work-part;
         color: Theme.white;
         font-size: root.letters;
         font-weight: 600;
@@ -447,7 +384,7 @@ component WorkLine inherits HorizontalLayout {
     Text {
         horizontal-stretch: 1;
         min-width: self.preferred-width;
-        text: MainView.work-amount;
+        text: root.pointed != "" ? "" : MainView.work-amount;
         color: Theme.body;
         font-size: root.letters;
         letter-spacing: Theme.dashes(self.text);
@@ -517,6 +454,8 @@ component CrashLine inherits Text {
 component CrashPanel inherits Rectangle {
     /// The room from its top down to what lies under it.
     in property <length> room;
+    /// Play is in front.
+    in property <bool> in-front;
     private property <length> pad: Size.at(8, 10);
     private property <length> line-pad: 4 * Size.px;
     private property <length> line: 17 * Size.px;
@@ -527,6 +466,9 @@ component CrashPanel inherits Rectangle {
     private property <length> head: notice.y + notice.height + 4 * Size.px - self.pad / 2;
     private property <length> around: self.pad / 2 + self.head + self.pad;
     private property <length> content: copied.y + copied.height;
+    /// The free ground between the title and its two buttons.
+    private property <length> title-room:
+        max(1px, copy.x - title.x - min(title.width, title-measure.preferred-width));
 
     /// The button of the fix was pressed, which goes with the panel.
     callback fixed();
@@ -581,11 +523,22 @@ component CrashPanel inherits Rectangle {
         wrap: word-wrap;
     }
 
+    title-measure := Text {
+        x: 0;
+        visible: false;
+        text: title.text;
+        font-size: title.font-size;
+        font-weight: title.font-weight;
+        letter-spacing: title.letter-spacing;
+        accessible-role: none;
+    }
+
     copy := IconButton {
         x: log-button.x - self.width - 2 * Size.px;
         y: root.pad / 2;
         glyph: Glyphs.copy;
         name: "Copy report";
+        tip-room: root.title-room;
         activated => {
             MainView.copy-report();
         }
@@ -596,6 +549,9 @@ component CrashPanel inherits Rectangle {
         y: root.pad / 2;
         glyph: Glyphs.logs;
         name: "Open full log";
+        tip-room: root.title-room;
+        tip-group: self.x - copy.x;
+        tip-under: true;
         activated => {
             MainView.open-full-log();
         }
@@ -604,7 +560,7 @@ component CrashPanel inherits Rectangle {
     notice := ShareNotice {
         x: root.left;
         y: root.pad / 2 + max(32 * Size.px, title.preferred-height + 10 * Size.px);
-        // Clear of the tips that open under the two buttons.
+        // Short of the two buttons over its end.
         width: copy.x - self.x - 30 * Size.px;
     }
 
@@ -613,7 +569,7 @@ component CrashPanel inherits Rectangle {
         y: root.pad / 2 + root.head;
         width: parent.width - self.x - root.pad;
         height: parent.height - self.y - root.pad;
-        active: root.visible;
+        active: root.in-front;
         ring-room: 6 * Size.px;
         content-height: root.content;
 
@@ -680,17 +636,20 @@ component CrashPanel inherits Rectangle {
             border-color: Theme.white.with-alpha(14%);
             border-radius: 2 * Size.px;
 
-            for line[index] in MainView.log: Text {
+            for line[index] in MainView.log: NameLine {
                 x: 10 * Size.px;
                 y: root.line-pad + index * root.line;
                 width: parent.width - 2 * self.x;
                 height: root.line;
                 text: line;
-                color: Theme.body;
+                tint: Theme.body;
                 font-family: Theme.log-font;
                 font-size: Size.at(12, 13);
-                overflow: elide;
-                vertical-alignment: center;
+                font-weight: 400;
+                tip-x: -self.x;
+                tip-width: parent.width;
+                // Right under it: the next line is covered whole, not cut.
+                tip-height: self.height - 7 * Size.px;
             }
         }
 
@@ -710,85 +669,32 @@ component CrashPanel inherits Rectangle {
     }
 }
 
-/// A path, unfolded over the short form: the first letter stays where it was, unless the window
-/// ends below before the box does. Then the box moves up as far as it needs.
-export component WholePath inherits Rectangle {
-    in property <Unfolding> unfolding;
-    /// The part of the window, from top to bottom, that the box stays in.
-    in property <length> room-top;
-    in property <length> room-bottom;
-    /// The path breaks only between its names where that still fits below its first letter, and
-    /// anywhere else, so that a longer one keeps its place or at least shows whole.
-    private property <bool> names-fit:
-        self.unfolding.y + names.preferred-height + 6 * Size.px <= self.room-bottom;
-
-    x: self.unfolding.x - self.unfolding.pad-x;
-    width: self.unfolding.width + 2 * self.unfolding.pad-x;
-    height: min(path.y + path.preferred-height + 6 * Size.px, self.room-bottom - self.room-top);
-    y: max(self.room-top,
-        min(self.unfolding.y - self.unfolding.pad-y, self.room-bottom - self.height));
-    background: Theme.arrow;
-    border-width: self.unfolding.ring ? 2 * Size.px : Size.edge;
-    border-color: self.unfolding.ring ? Theme.white : Theme.white.with-alpha(30%);
-    border-radius: self.unfolding.ring ? 3 * Size.px : 2 * Size.px;
-
-    // Keep clicks off the controls it covers, and leave the pointer to the short form: the box
-    // goes away when the pointer leaves that.
-    TouchArea {
-        y: 0;
-        height: clamp(root.unfolding.keep-top - root.y, 0px, root.height);
-    }
-
-    TouchArea {
-        y: clamp(root.unfolding.keep-bottom - root.y, 0px, root.height);
-        height: root.height - self.y;
-    }
-
-    path := Text {
-        x: root.unfolding.pad-x;
-        y: root.unfolding.pad-y;
-        width: root.unfolding.width;
-        height: parent.height - self.y - 6 * Size.px;
-        text: root.unfolding.path;
-        color: Theme.white;
-        font-size: PathSize.letters;
-        line-height-factor: 19 / 16.8;
-        letter-spacing: Theme.dashes(self.text);
-        wrap: root.names-fit ? TextWrap.word-wrap : TextWrap.char-wrap;
-        overflow: elide;
-        accessible-role: none;
-    }
-
-    // The path broken only between its names: measured, never drawn.
-    names := Text {
-        visible: false;
-        width: root.unfolding.width;
-        text: root.unfolding.path;
-        font-size: PathSize.letters;
-        line-height-factor: 19 / 16.8;
-        letter-spacing: path.letter-spacing;
-        wrap: word-wrap;
-        accessible-role: none;
-    }
-}
-
 /// The preset between its arrows, the one line that says what it looks like, its dots, and what
 /// could go wrong with it.
 component PresetPicker inherits Rectangle {
     private property <int> count: MainView.profiles.length;
     private property <length> dot-width: min(20 * Size.px, self.width / max(1, self.count));
+    private property <length> line-letters: Size.at3(12, 13.5, 21);
     out property <length> arrow-size: Size.at3(30, 40, 74);
 
     height: parts.preferred-height;
 
-    // The line under the name as the layout draws it: its height says how far the star's tip
-    // stands below the stepper.
-    measure-line := BalancedLine {
+    // The lines of all presets, whose tallest one says how far down the dots stand: they keep their
+    // place while somebody steps through the presets.
+    lines := HorizontalLayout {
+        x: 0;
+        y: 0;
         visible: false;
-        room: root.width;
-        text: MainView.profile-line;
-        font-size: Size.at3(12, 13.5, 21);
-        horizontal-alignment: center;
+
+        for line in MainView.profile-lines: VerticalLayout {
+            alignment: start;
+
+            BalancedLine {
+                room: root.width;
+                text: line;
+                font-size: root.line-letters;
+            }
+        }
     }
 
     parts := VerticalLayout {
@@ -802,22 +708,23 @@ component PresetPicker inherits Rectangle {
             arrow-size: root.arrow-size;
             full-size: Size.at3(19, 24, 40);
             least-size: Size.at3(14, 16, 24);
-            line-room: MainView.profile-line != ""
-                ? 6 * Size.px + measure-line.height : 0px;
+            // Down to the last of the picker's parts.
+            line-room: root.height - self.height;
         }
 
-        if MainView.profile-line != "": Rectangle {
-            height: line.height;
+        if MainView.profile-line != "" || lines.preferred-height > 0px: Rectangle {
+            height: max(lines.preferred-height, line.height);
 
             line := BalancedLine {
+                y: 0;
                 room: parent.width;
                 text: MainView.profile-line;
-                font-size: Size.at3(12, 13.5, 21);
+                font-size: root.line-letters;
                 horizontal-alignment: center;
             }
         }
 
-        if root.count > 1: Rectangle {
+        if root.count > 1: dots := Rectangle {
             height: 24 * Size.px;
 
             HorizontalLayout {
@@ -829,8 +736,14 @@ component PresetPicker inherits Rectangle {
                     horizontal-stretch: 0;
                     width: root.dot-width;
                     name: profile;
+                    // The shown preset's name stands above in large letters.
                     tip: index == MainView.profile && MainView.recommended-for != ""
-                        ? profile + ". " + MainView.recommended-for : profile;
+                        ? MainView.recommended-for : profile;
+                    tip-x: -self.x;
+                    tip-width: root.width;
+                    // Under the warnings, where there are some.
+                    tip-height: root.height - dots.y - self.tip-y;
+                    tip-aim: self.x + self.width / 2;
                     chosen: index == MainView.profile;
                     activated => {
                         MainView.pick-profile(index);
@@ -880,6 +793,16 @@ export component MainPage inherits Rectangle {
     private property <length> figures-y: Size.at3(6, 8, 14)
         + (elevate.visible ? elevate.y + elevate.height : status.y + status.height);
     private property <length> figures-height: Size.at3(40, 52, 104);
+    /// A line under the bar that is longer than this reaches under the bar's cross and its tip.
+    private property <length> clear-of-cross: self.left-width - 78 * Size.px;
+    /// How far below the bar the last of what the cross's tip would cover reaches.
+    private property <length> cross-room: max(0px, (left.visible
+            && left-words.preferred-width > self.clear-of-cross ? left.y + left.height
+        : work.visible && work.preferred-width > self.clear-of-cross ? work.y + work.height
+        : segments.visible ? segments.y + segments.height
+        : !left.visible && !work.visible && status.text != ""
+            && status.preferred-width + status.indent > self.clear-of-cross
+            ? status.y + status.height : 0px) - play.y - play.height);
 
     folder := SlotRow {
         x: root.left-x;
@@ -900,6 +823,7 @@ export component MainPage inherits Rectangle {
         x: root.left-x;
         y: folder.y + folder.height + (self.matches.length > 0 ? 4 * Size.px : 0px);
         width: root.left-width;
+        in-front: root.visible;
         matches: MainView.folder.matches;
         rows-shown: Size.short ? 3 : 4;
         picked(index) => { MainView.pick-match(0, index); }
@@ -924,6 +848,7 @@ export component MainPage inherits Rectangle {
         x: root.left-x;
         y: exe.y + exe.height + (self.matches.length > 0 ? 4 * Size.px : 0px);
         width: root.left-width;
+        in-front: root.visible;
         matches: MainView.exe.matches;
         rows-shown: Size.short ? 3 : 4;
         picked(index) => { MainView.pick-match(1, index); }
@@ -942,6 +867,7 @@ export component MainPage inherits Rectangle {
         percent: MainView.bar-percent;
         busy: MainView.bar-busy;
         since: MainView.running-since;
+        tip-below: root.cross-room;
         activated => {
             if (MainView.running) {
                 MainView.stop();
@@ -977,20 +903,28 @@ export component MainPage inherits Rectangle {
             : play.y + play.height + Size.at(6, 9);
         width: root.left-width;
         height: self.visible ? Size.at3(20, 23, 34) : 0px;
+        pointed: segments.pointed;
     }
 
     // Not among the status' lines: a screen reader would read each new minute.
-    left := Text {
-        visible: root.working && self.text != "";
+    left := Rectangle {
+        visible: root.working && MainView.work-left != "";
         x: root.left-x;
         y: work.y + work.height + 2 * Size.px;
         width: root.left-width;
-        height: self.visible ? self.preferred-height : 0px;
-        text: MainView.work-left;
-        color: Theme.body;
-        font-size: Size.at3(13, 15, 22);
-        letter-spacing: Theme.dashes(self.text);
-        wrap: word-wrap;
+        height: self.visible ? left-words.preferred-height : 0px;
+
+        // Its place stays while the line above names the part under the pointer alone.
+        left-words := Text {
+            visible: segments.pointed == "";
+            width: parent.width;
+            height: parent.height;
+            text: MainView.work-left;
+            color: Theme.body;
+            font-size: Size.at3(13, 15, 22);
+            letter-spacing: Theme.dashes(self.text);
+            wrap: word-wrap;
+        }
     }
 
     // A panel below has room for two lines above it, whatever the status says, or for three while
@@ -1036,6 +970,7 @@ export component MainPage inherits Rectangle {
         text: "FIX";
         name: "Fix";
         tip: "Windows asks for administrator rights.";
+        tip-place: TipPlace.beside;
         enabled: MainView.elevation == Elevation.offered;
         activated => {
             MainView.elevate();
@@ -1049,6 +984,7 @@ export component MainPage inherits Rectangle {
         y: root.panel-top;
         width: root.left-width;
         room: root.panel-room;
+        in-front: root.visible;
         fixed => {
             play.take-focus();
         }
@@ -1132,6 +1068,12 @@ export component MainPage inherits Rectangle {
                     : switch.access == AccessView.controller ? Glyphs.controller : Glyphs.microphone;
                 name: switch.name;
                 tip: switch.tip;
+                // Between the tiles and the preset there is room for one line: the heading's.
+                tip-place: TipPlace.across;
+                tip-x: -self.x;
+                tip-y: picture.y - tiles.y;
+                tip-width: tiles.width;
+                tip-height: picture.height;
                 on: switch.on;
                 enabled: !switch.fixed;
                 next-start: switch.next-start;
@@ -1151,8 +1093,8 @@ export component MainPage inherits Rectangle {
         }
 
         // The card the game runs on, where nobody played the game with its maker's cards: beside
-        // the picture that is picked for it.
-        Badge {
+        // the picture that is picked for it. Its tip stands where those of the preset's marks do.
+        untested := Badge {
             visible: MainView.untested-card != "" && picture.visible;
             x: picture.x + picture.preferred-width + 10 * Size.px;
             y: picture.y + (picture.height - self.height) / 2;
@@ -1160,6 +1102,10 @@ export component MainPage inherits Rectangle {
             tint: Theme.error;
             text: MainView.untested-card;
             tip: "SixStar wasn't tested with this card.";
+            tip-x: root.right-x - self.x;
+            tip-width: root.right-width;
+            tip-height: presets.y + presets.ring-room + profile.height - self.y;
+            tip-aim: root.right-width / 2;
         }
 
         IconButton {
@@ -1169,6 +1115,8 @@ export component MainPage inherits Rectangle {
             y: picture.y;
             glyph: Glyphs.settings;
             name: "Graphics settings";
+            tip-room: self.x - (untested.visible ? untested.x + untested.width
+                : picture.x + picture.preferred-width);
             activated => {
                 MainView.open-graphics();
             }
@@ -1199,38 +1147,5 @@ export component MainPage inherits Rectangle {
         y: root.content-top;
         width: root.right-width;
         most-height: root.height - self.y - root.bottom-edge;
-    }
-
-    // Above the page's own parts; the window draws it over the stars too, outside the lists whose
-    // boxes would cut it off.
-    /// The path to read whole: the pointer's before the keyboard's.
-    out property <Unfolding> unfolding: root.first(
-        root.first(root.placed(folder.unfolding, folder.x, folder.y),
-            root.placed(exe.unfolding, exe.x, exe.y)),
-        root.first(root.placed(folder-matches.unfolding, folder-matches.x, folder-matches.y),
-            root.placed(exe-matches.unfolding, exe-matches.x, exe-matches.y)));
-
-    pure function first(one: Unfolding, other: Unfolding) -> Unfolding {
-        root.rank(other) > root.rank(one) ? other : one
-    }
-
-    pure function rank(unfolding: Unfolding) -> int {
-        unfolding.path == "" ? 0 : unfolding.by-pointer ? 2 : 1
-    }
-
-    /// The same, measured from the page instead of from the part at `x` and `y`.
-    pure function placed(unfolding: Unfolding, x: length, y: length) -> Unfolding {
-        {
-            path: unfolding.path,
-            by-pointer: unfolding.by-pointer,
-            ring: unfolding.ring,
-            x: unfolding.x + x,
-            y: unfolding.y + y,
-            width: unfolding.width,
-            pad-x: unfolding.pad-x,
-            pad-y: unfolding.pad-y,
-            keep-top: unfolding.keep-top + y,
-            keep-bottom: unfolding.keep-bottom + y,
-        }
     }
 }

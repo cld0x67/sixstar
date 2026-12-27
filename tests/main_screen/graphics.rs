@@ -1,15 +1,18 @@
 //! The Graphics page: the preset card, the 144 rows in larp's order, their controls, and the
 //! keyboard and wheel that move through them.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use i_slint_core::items::AccessibleRole;
 use sixstar::engine::list::{CardMaker, Overrides, Preset, Size};
 use sixstar::engine::preset::{Card, Computer, PresetRef, graphics as preset_graphics};
+use sixstar::engine::state::Settings;
 use sixstar::ui::{
-    Event, GraphicsControl, GraphicsKind, GraphicsRow, GraphicsSettings, INTERFACE_SIZES, Screen,
-    Section, Source, Spot,
+    Event, GraphicsControl, GraphicsForm, GraphicsKind, GraphicsRow, GraphicsSettings,
+    INTERFACE_SIZES, Screen, Section, Source, Spot,
 };
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition};
@@ -56,7 +59,7 @@ fn list_box(opened: &Opened) -> Edges {
 
 /// Scrolls the page's list down until the control of this name lies wholly in view.
 fn scroll_control_until(opened: &Opened, name: &str) {
-    for _ in 0..40 {
+    for _ in 0..80 {
         let list = list_box(opened);
         if opened
             .controls()
@@ -210,9 +213,23 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
     );
     for row in rows {
         match row.kind {
-            GraphicsKind::Option | GraphicsKind::Custom => {
+            GraphicsKind::Option => {
                 assert!(row.source.is_some(), "{row:?}");
-                assert!(!row.tip.is_empty(), "{row:?}");
+                let default = row.source == Some(Source::Default);
+                assert_eq!(row.source_tip.is_empty(), default, "{row:?}");
+                assert!(
+                    row.tip.is_empty() || row.description.starts_with(&row.tip),
+                    "the description starts with what it does: {row:?}"
+                );
+                assert!(
+                    row.description.is_empty() == (row.tip.is_empty() && default),
+                    "the description holds a sentence or a source: {row:?}"
+                );
+                assert!(!row.tip.contains("larp's default"), "{row:?}");
+            }
+            GraphicsKind::Custom => {
+                assert!(row.source.is_some(), "{row:?}");
+                assert!(!row.tip.is_empty() && !row.source_tip.is_empty(), "{row:?}");
             }
             GraphicsKind::Heading | GraphicsKind::CustomAdd => {
                 assert!(row.source.is_none(), "{row:?}");
@@ -231,16 +248,22 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
         "the person's single change shows the undo button"
     );
     assert!(rate.choices.iter().any(|choice| choice == "75"));
-    assert!(
-        rate.tip.contains("Changed by you") && rate.tip.contains("60"),
-        "{}",
-        rate.tip
-    );
+    assert!(rate.tip.is_empty(), "no sentence of its own: {}", rate.tip);
+    assert_eq!(rate.source_tip, "Yours. Preset: 60.");
+    assert_eq!(rate.description, "Yours. Preset: 60.");
 
     // A row the preset does not set shows larp's default.
     let vignette = option(rows, "Vignette");
     assert_eq!(vignette.source, Some(Source::Default));
-    assert!(vignette.tip.contains("larp's default"), "{}", vignette.tip);
+    assert_eq!(vignette.tip, "Dark corners and edges of the picture.");
+    assert!(
+        vignette.source_tip.is_empty(),
+        "a default has no source tip"
+    );
+    assert_eq!(
+        vignette.description,
+        "Dark corners and edges of the picture. larp's default."
+    );
     assert!(!vignette.changed && !vignette.undo);
 
     // The row the Proton page's HDR switch owns: its value, no control, a way there.
@@ -250,7 +273,12 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
     assert_eq!(hdr.control, GraphicsControl::None);
     assert_eq!(hdr.source, Some(Source::Proton));
     assert_eq!(hdr.value, "off");
-    assert!(hdr.tip.contains("Proton"), "{}", hdr.tip);
+    assert_eq!(hdr.tip, "Needs a screen in HDR mode.");
+    assert_eq!(hdr.source_tip, "Set in Settings > Proton.");
+    assert_eq!(
+        hdr.description,
+        "Needs a screen in HDR mode. Set in Settings > Proton."
+    );
     assert!(hdr.next_start);
 }
 
@@ -296,16 +324,57 @@ fn with_no_preset_and_no_change_rows_show_larps_default_as_default() {
     assert_eq!(rate.source, Some(Source::Sixstar));
     assert_eq!(rate.value, "60");
     assert!(!rate.changed);
-    assert!(rate.tip.contains("SixStar's default"), "{}", rate.tip);
+    assert!(rate.tip.is_empty(), "no sentence of its own: {}", rate.tip);
+    assert_eq!(rate.source_tip, "SixStar's default.");
+    assert_eq!(rate.description, "SixStar's default.");
     let stretch = option(rows, "Stretch to the window");
     assert_eq!(stretch.source, Some(Source::Default));
     assert_eq!(stretch.value, "0");
+    assert_eq!(
+        stretch.tip,
+        "Fills the window, whatever shape the picture has."
+    );
+    assert!(stretch.source_tip.is_empty(), "a default has no source tip");
+    assert_eq!(
+        stretch.description,
+        "Fills the window, whatever shape the picture has. larp's default."
+    );
     let console = option(rows, "Console");
     assert_eq!(console.source, Some(Source::Default));
     assert_eq!(console.value, "series-x");
+    assert_eq!(console.tip, "");
+    assert_eq!(console.source_tip, "");
+    assert_eq!(console.description, "");
     let hdr = option(rows, "HDR10 output");
     assert_eq!(hdr.source, Some(Source::Proton));
     assert_eq!(hdr.value, "off");
+    assert_eq!(hdr.tip, "Needs a screen in HDR mode.");
+    assert_eq!(hdr.source_tip, "Set in Settings > Proton.");
+    // A row larp's default sets, with no sentence of its own, says nothing in a tip.
+    let tessellation = option(rows, "Water tessellation");
+    assert_eq!(tessellation.source, Some(Source::Default));
+    assert!(
+        tessellation.tip.is_empty(),
+        "a sentence-less row at larp's default has no tip: {}",
+        tessellation.tip
+    );
+    assert_eq!(tessellation.source_tip, "");
+    assert_eq!(tessellation.description, "");
+    // A changed row without a sentence of its own shows its source alone; with a sentence its
+    // tip holds what it does and the description holds both.
+    let changed = without_preset(&[("water_quality", "ultra")]);
+    let water = option(&changed.rows, "Water quality");
+    assert_eq!(water.source, Some(Source::Person));
+    assert_eq!(water.tip, "");
+    assert_eq!(water.source_tip, "Yours.");
+    assert_eq!(water.description, "Yours.");
+    let film = option(&changed.rows, "Vignette");
+    assert_eq!(film.tip, "Dark corners and edges of the picture.");
+    assert_eq!(film.source_tip, "");
+    assert_eq!(
+        film.description,
+        "Dark corners and edges of the picture. larp's default."
+    );
 }
 
 /// W7-b, W7-f: the page draws its preset title, its group chips and the first rows of larp's
@@ -336,6 +405,11 @@ fn the_page_shows_the_card_and_the_display_output_rows() {
         assert!(
             !tip.edges.overlaps(line),
             "{what}: the star's tip {tip:?} covers the line {line:?}"
+        );
+        let heading = opened.text("SETTINGS").edges;
+        assert!(
+            !tip.edges.overlaps(heading),
+            "{what}: the star's tip {tip:?} covers the page title {heading:?}"
         );
         assert!(!tip.is_cut && !tip.is_clipped, "{what}: {tip:?}");
         opened.headless.point_at((1.0, 1.0));
@@ -1434,15 +1508,19 @@ fn untested_groups_the_proton_row_and_the_bottom_of_the_list() {
             "{what}: heading at {heading:?}, above {above:?}, below {below:?}"
         );
 
-        // The Proton page's row: no control, its value, a way there, and a tip with the source.
+        // The Proton page's row: no control, its value, a way there; its tip says what it does
+        // and a screen reader hears what it does and its source.
         scroll_until(&opened, "HDR10 output");
         let proton_row = opened.text("HDR10 output").edges;
         opened.headless.point_at(proton_row.centre());
         opened.settle();
-        let tip = opened.words().join(" ");
+        let tip = opened.hover_drawn().tip.expect("the HDR row's tip");
+        assert_eq!(tip.words, "Needs a screen in HDR mode.", "{what}");
         assert!(
-            tip.contains("Needs a screen in HDR mode.") && tip.contains("Proton"),
-            "{what}: the HDR row's tip: {tip}"
+            opened.nodes().into_iter().any(|node| {
+                node.description == "Needs a screen in HDR mode. Set in Settings > Proton."
+            }),
+            "{what}: the HDR row's description lacks what it does or its source"
         );
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
@@ -2042,4 +2120,586 @@ fn a_long_label_wraps_inside_its_row() {
     let control =
         opened.control("NVAPI CPU-Visible VRAM (CVV) and a much longer label that has to wrap");
     assert!(control.edges.right > 0.0);
+}
+
+/// The Graphics page with one setting of the person's own under Unlisted settings: the last row
+/// opens the form that adds another.
+fn own_settings() -> Screen {
+    let mut settings = Settings::default();
+    settings.lists_off = true;
+    settings.profile_switches =
+        BTreeMap::from([("picture/bloom_scale".to_owned(), "7".to_owned())]);
+    let mut screen = screens::settings(Section::Graphics);
+    screen.more.advanced.lists_off = true;
+    let built = preset_graphics(
+        Overrides::of(&settings),
+        None,
+        &Computer::default(),
+        &settings.profile_switches,
+        &[],
+    );
+    *screen.more.graphics = GraphicsSettings::from_settings(&built, &settings);
+    screen
+}
+
+/// H1, H2, H3, H7, G5, G6, G7: every point of a row's control shows the row's tip beside its
+/// name, clear of the control: a picker's arrows, a slider's track, a switch row's fill, the
+/// Proton value; a source glyph shows where the value comes from at the same place; a row with
+/// no sentence shows no tip on its name; an undo button says "Put back" and the row's name.
+#[test]
+fn every_point_of_a_row_shows_its_tip_beside_the_name() {
+    let screen = screens::settings(Section::Graphics);
+    let opened = Opened::new(&screen, SIZES[0]);
+    let row_of = |name: &str| {
+        screen
+            .more
+            .graphics
+            .rows
+            .iter()
+            .find(|row| row.name == name)
+            .expect("the row")
+    };
+    let tip_of = |name: &str| row_of(name).tip.clone();
+    let source_tip_of = |name: &str| row_of(name).source_tip.clone();
+    let glyph_of = |name: &str| {
+        let wanted = match row_of(name).source {
+            Some(Source::Larp) => "Recommended by larp",
+            Some(Source::Measured) => "Measured by SixStar",
+            Some(Source::Person) => "Changed by you",
+            Some(Source::Own) => "From your preset",
+            other => panic!("{name}: no source glyph for {other:?}"),
+        };
+        let line = opened.text(&row_of(name).label).edges;
+        opened
+            .nodes()
+            .into_iter()
+            .find(|node| {
+                node.role == AccessibleRole::Image
+                    && node.name == wanted
+                    && node.edges.top < line.bottom
+                    && node.edges.bottom > line.top
+            })
+            .unwrap_or_else(|| panic!("{name}: no source glyph {wanted:?}"))
+    };
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shows = |tip: &str| {
+        let wanted = flat(tip);
+        assert!(
+            opened
+                .texts()
+                .iter()
+                .any(|drawn| flat(&drawn.text) == wanted),
+            "no tip {tip:?} in {:?}",
+            opened.words()
+        );
+    };
+    let leaves = || {
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+    };
+    let beside = |label: &str, control: Edges| {
+        let box_ = opened.tip().expect("a tip box");
+        let name = opened.text(label).edges;
+        assert!(
+            box_.left > name.right && box_.left <= name.right + 80.0,
+            "{label}: tip {box_:?} not beside {name:?} in {:?}",
+            opened.hover_drawn().tip
+        );
+        assert!(
+            box_.top < name.bottom && box_.bottom > name.top,
+            "{label}: tip {box_:?} not on the name's line {name:?} in {:?}",
+            opened.hover_drawn().tip
+        );
+        assert!(
+            !box_.overlaps(control),
+            "{label}: tip {box_:?} covers {control:?}"
+        );
+    };
+
+    // A row without a sentence of its own shows no tip on its picker or name.
+    let empty = opened.control("Window mode").edges;
+    assert!(
+        tip_of("LARP_DISPLAY_MODE").is_empty(),
+        "Window mode has a sentence: {}",
+        tip_of("LARP_DISPLAY_MODE")
+    );
+    opened.headless.point_at(empty.centre());
+    opened.settle();
+    assert_eq!(opened.tip(), None, "Window mode shows no tip on its picker");
+    opened
+        .headless
+        .point_at(opened.text("Window mode").edges.centre());
+    opened.settle();
+    assert_eq!(opened.tip(), None, "Window mode shows no tip on its name");
+    leaves();
+
+    // A picker: its enabled right arrow, and its value, both show the row's tip beside the name;
+    // its source glyph shows where the value comes from at that same place.
+    let picker = opened.control("Resolution").edges;
+    let tip = tip_of("LARP_RESOLUTION");
+    assert_eq!(
+        opened.control("Resolution").description,
+        format!("{tip} {}", source_tip_of("LARP_RESOLUTION")),
+        "a screen reader hears what it does, then its source"
+    );
+    opened
+        .headless
+        .point_at((picker.right - 14.0, picker.centre().1));
+    opened.settle();
+    shows(&tip);
+    beside("Resolution", picker);
+    opened.headless.point_at(picker.centre());
+    opened.settle();
+    shows(&tip);
+    leaves();
+    let glyph = glyph_of("LARP_RESOLUTION");
+    opened.headless.point_at(glyph.edges.centre());
+    opened.settle();
+    shows(&source_tip_of("LARP_RESOLUTION"));
+    beside("Resolution", picker);
+    leaves();
+
+    // A changed row's undo button says "Put back" and the row's name.
+    let undo = opened.control("Put back Frame-rate cap").edges;
+    opened.headless.point_at(undo.centre());
+    opened.settle();
+    assert!(
+        opened
+            .texts()
+            .iter()
+            .any(|drawn| flat(&drawn.text) == "Put back Frame-rate cap"),
+        "the undo button's tip: {:?}",
+        opened.words()
+    );
+    leaves();
+
+    // A switch row's empty middle shows the row's tip.
+    scroll_until(&opened, "Stretch to the window");
+    let row = opened.text("Stretch to the window").edges;
+    let switch = opened.control("Stretch to the window").edges;
+    let tip = tip_of("stretch");
+    opened
+        .headless
+        .point_at((f32::midpoint(row.right, switch.left), row.centre().1));
+    opened.settle();
+    shows(&tip);
+    opened.headless.point_at(switch.centre());
+    opened.settle();
+    shows(&tip);
+    beside("Stretch to the window", switch);
+    leaves();
+
+    // A slider's track shows the row's tip beside the name.
+    scroll_control_until(&opened, "HDR paper white (nits)");
+    let slider = opened.control("HDR paper white (nits)").edges;
+    let tip = tip_of("LARP_HDR_PAPER_WHITE");
+    opened
+        .headless
+        .point_at((slider.left + 40.0, slider.centre().1));
+    opened.settle();
+    shows(&tip);
+    beside("HDR paper white (nits)", slider);
+    leaves();
+
+    // The Proton row's value shows the row's tip.
+    scroll_until(&opened, "HDR10 output");
+    let label = opened.text("HDR10 output").edges.centre().1;
+    let value = opened
+        .texts()
+        .into_iter()
+        .find(|drawn| drawn.text == "off" && (drawn.edges.centre().1 - label).abs() < 2.0)
+        .expect("the Proton row's value");
+    let tip = tip_of("LARP_HDR");
+    opened.headless.point_at(value.edges.centre());
+    opened.settle();
+    shows(&tip);
+    leaves();
+
+    // A changed switch row's glyph shows where the value comes from, beside the name.
+    let changed = changed_frame(&[("stretch", "1")]);
+    let source_tip = changed
+        .more
+        .graphics
+        .rows
+        .iter()
+        .find(|row| row.name == "stretch")
+        .expect("the changed stretch row")
+        .source_tip
+        .clone();
+    opened.display(&changed);
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
+    scroll_until(&opened, "Stretch to the window");
+    let line = opened.text("Stretch to the window").edges;
+    let switch = opened.control("Stretch to the window").edges;
+    let glyph = opened
+        .nodes()
+        .into_iter()
+        .find(|node| {
+            node.role == AccessibleRole::Image
+                && node.name == "Changed by you"
+                && node.edges.top < line.bottom
+                && node.edges.bottom > line.top
+        })
+        .expect("the changed switch row's source glyph");
+    opened.headless.point_at(glyph.edges.centre());
+    opened.settle();
+    shows(&source_tip);
+    beside("Stretch to the window", switch);
+}
+
+/// H6: an on switch lights under the pointer as an off one does, on its box and on the row's
+/// fill.
+#[test]
+fn an_on_switch_answers_the_pointer_as_an_off_one_does() {
+    let mut on = screens::settings(Section::Graphics);
+    {
+        let row = on
+            .more
+            .graphics
+            .rows
+            .iter_mut()
+            .find(|row| row.name == "stretch")
+            .expect("the stretch row");
+        row.value = "1".into();
+        row.on = true;
+        row.changed = false;
+        row.undo = false;
+        row.source = Some(Source::Larp);
+        row.tip = "Fills the window, whatever shape the picture has.".into();
+        row.source_tip = "Recommended by larp.".into();
+        row.description =
+            "Fills the window, whatever shape the picture has. Recommended by larp.".into();
+    }
+    let opened = Opened::new(&on, SIZES[0]);
+    scroll_until(&opened, "Stretch to the window");
+    opened.headless.point_at((1.0, 1.0));
+    opened.clear_focus();
+    opened.settle();
+    let rest = opened.headless.picture(1000, 680);
+    let box_ = opened.control("Stretch to the window").edges;
+    let name = opened.text("Stretch to the window").edges;
+    let changed = |area: Edges| {
+        let picture = opened.headless.picture(1000, 680);
+        let left = area.left.max(0.0) as usize;
+        let top = area.top.max(0.0) as usize;
+        let right = (area.right.ceil() as usize).min(picture.width);
+        let bottom = (area.bottom.ceil() as usize).min(picture.height);
+        let mut count = 0;
+        for y in top..bottom {
+            for x in left..right {
+                if picture.pixel(x, y) != rest.pixel(x, y) {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
+    opened.headless.point_at(box_.centre());
+    opened.settle();
+    assert!(
+        changed(box_) >= 200,
+        "an on switch showed {} px",
+        changed(box_)
+    );
+    opened
+        .headless
+        .point_at((f32::midpoint(name.right, box_.left), name.centre().1));
+    opened.settle();
+    assert!(
+        changed(box_) >= 200,
+        "the row's fill lit {} px",
+        changed(box_)
+    );
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
+    assert!(
+        opened.headless.picture(1000, 680) == rest,
+        "the row at rest again"
+    );
+}
+
+/// H-chips: a chip pressed with the mouse takes the keyboard without a ring on the chip chosen
+/// before.
+#[test]
+fn a_pressed_chip_takes_the_keyboard_without_a_ring_on_the_one_before() {
+    let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[1]);
+    opened.tab_to("Previous preset");
+    for _ in 0..10 {
+        opened.headless.press(Key::Tab);
+        if opened.focused().as_deref() == Some("Display") {
+            break;
+        }
+    }
+    assert_eq!(opened.focused().as_deref(), Some("Display"));
+    opened.settle();
+    let controls = opened
+        .places()
+        .into_iter()
+        .find(|node| node.name == "Controls")
+        .expect("the Controls chip");
+    opened.headless.click(controls.edges.centre());
+    opened.settle();
+    let chosen: Vec<String> = opened
+        .nodes()
+        .into_iter()
+        .filter(|node| node.role == AccessibleRole::Tab && node.selected == Some(true))
+        .map(|node| node.name)
+        .collect();
+    assert!(chosen.contains(&"Controls".to_owned()), "{chosen:?}");
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Controls"),
+        "the keyboard stayed on the chip chosen before"
+    );
+}
+
+/// G8: a chip cut by the row's box fades into the ground at its edge instead of ending on a hard
+/// cut beside the arrow.
+#[test]
+fn a_chip_cut_by_the_row_fades_into_the_ground() {
+    let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[1]);
+    let rows = tree::sideways_boxes(&opened.window);
+    assert_eq!(rows.len(), 1, "the chips row: {rows:?}");
+    let box_ = rows[0];
+    let y = box_.centre().1;
+    let right = |x: f32| x.clamp(0.0, 759.0) as usize;
+    let rest = opened.headless.picture(760, 560);
+    let left_ground = rest.pixel(right(box_.left - 5.0), y as usize);
+    let right_ground = rest.pixel(right(box_.right + 4.0), y as usize);
+    let gap = |ground: [u8; 3], pixel: [u8; 3]| -> u8 {
+        (0..3)
+            .map(|c| pixel[c].abs_diff(ground[c]))
+            .max()
+            .expect("three channels")
+    };
+    // At rest the shown chip stands at the box's left, with no fade over it.
+    assert!(
+        gap(left_ground, rest.pixel(right(box_.left.ceil()), y as usize)) > 30,
+        "at rest the box's left edge is no chip"
+    );
+    opened.headless.scroll((box_.left + 100.0, y), -60.0);
+    let scrolled = opened.headless.picture(760, 560);
+    assert!(rest != scrolled, "the chip row did not scroll");
+    assert!(
+        gap(
+            left_ground,
+            scrolled.pixel(right(box_.left.ceil()), y as usize)
+        ) <= 10,
+        "the chip cut at the left ends on a hard edge"
+    );
+    assert!(
+        gap(
+            right_ground,
+            scrolled.pixel(right(box_.right.floor() - 1.0), y as usize)
+        ) <= 10,
+        "the chip cut at the right ends on a hard edge"
+    );
+}
+
+/// G9: the list never stands with a strip of a heading under the chips: a heading that the list's
+/// top edge cuts is gone wholly.
+#[test]
+fn a_heading_cut_by_the_list_top_goes_wholly() {
+    let screen = screens::settings(Section::Graphics);
+    let opened = Opened::new(&screen, SIZES[0]);
+    let headings: Vec<String> = screen
+        .more
+        .graphics
+        .rows
+        .iter()
+        .filter(|row| row.kind == GraphicsKind::Heading)
+        .map(|row| row.label.clone())
+        .collect();
+    let list = list_box(&opened);
+    opened.display(&screen);
+    opened.text("DISPLAY - OUTPUT");
+    for step in (10..=320).step_by(10) {
+        opened.display(&screen);
+        opened.headless.scroll(list.centre(), -step as f32);
+        opened.settle();
+        for heading in &headings {
+            if let Some(drawn) = opened
+                .texts()
+                .into_iter()
+                .find(|drawn| &drawn.text == heading)
+            {
+                assert!(
+                    drawn.edges.top >= list.top - 0.5 || drawn.edges.bottom <= list.top,
+                    "{heading} cut at step {step}: {drawn:?} under {list:?}"
+                );
+            }
+        }
+    }
+}
+
+/// G15: the group whose rows stand at the top is the chosen chip, from the first moment and
+/// after a change of size.
+#[test]
+fn the_chip_of_the_group_at_the_top_is_chosen_from_the_start() {
+    let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[0]);
+    for (width, height) in [(1000, 680), (760, 560), (2560, 1440)] {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.display(&screens::found());
+        opened.display(&screens::settings(Section::Graphics));
+        opened.settle();
+        opened.settle();
+        let chosen: Vec<String> = opened
+            .nodes()
+            .into_iter()
+            .filter(|node| {
+                node.role == AccessibleRole::Tab
+                    && node.selected == Some(true)
+                    && node.name != "Settings"
+            })
+            .map(|node| node.name)
+            .collect();
+        assert_eq!(
+            chosen,
+            ["Display".to_owned()],
+            "{what}: chosen chips {chosen:?}"
+        );
+    }
+}
+
+/// H13: the longest label of the camera group stands on one line in the smallest window.
+#[test]
+fn the_camera_label_stands_on_one_line_in_the_smallest_window() {
+    let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[1]);
+    scroll_until(&opened, "Auto-center when driving");
+    assert!(
+        !opened
+            .words()
+            .iter()
+            .any(|word| word == "Auto-center the camera when driving"),
+        "the long label stands on the page"
+    );
+    let row = opened.text("Auto-center when driving");
+    assert!(
+        row.edges.bottom - row.edges.top < 24.0,
+        "the label wrapped: {row:?}"
+    );
+    assert!(!row.is_cut && !row.is_clipped, "{row:?}");
+    opened.assert_tidy_in_view("the camera row at 760x560");
+}
+
+/// H11: the add form's boxes keep their place when its refusal line comes and goes.
+#[test]
+fn the_add_form_boxes_keep_their_place_when_its_refusal_line_comes_and_goes() {
+    let opened = Opened::new(&own_settings(), SIZES[0]);
+    scroll_control_until(&opened, "Add setting");
+    opened
+        .headless
+        .click(opened.control("Add setting").edges.centre());
+    opened.settle();
+    let name = opened.field("Setting name").edges;
+    let value = opened.field("Setting value").edges;
+    opened
+        .headless
+        .click(opened.control("Add setting to the page").edges.centre());
+    opened.settle();
+    opened.text("larp's file can't hold that setting name.");
+    assert_eq!(
+        opened.field("Setting name").edges,
+        name,
+        "the name box moved"
+    );
+    assert_eq!(
+        opened.field("Setting value").edges,
+        value,
+        "the value box moved"
+    );
+    opened.headless.click(name.centre());
+    opened.headless.type_text("n");
+    opened.settle();
+    assert!(
+        opened
+            .words()
+            .iter()
+            .all(|word| word != "larp's file can't hold that setting name."),
+        "the refusal line stayed"
+    );
+    assert_eq!(
+        opened.field("Setting name").edges,
+        name,
+        "the name box moved when the line left"
+    );
+    assert_eq!(
+        opened.field("Setting value").edges,
+        value,
+        "the value box moved when the line left"
+    );
+}
+
+/// L6: the empty path box of the import form shows its hint until something is typed.
+#[test]
+fn the_import_path_box_shows_its_hint_until_something_is_typed() {
+    let mut screen = screens::settings(Section::Graphics);
+    screen.more.graphics.form = Some(GraphicsForm::ImportPath {
+        why: "The file chooser needs xdg-desktop-portal. Until it's installed, type the path."
+            .into(),
+    });
+    let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let hint = opened.text("Settings file path");
+        assert!(!hint.is_cut, "{what}: the hint is cut: {hint:?}");
+    }
+    opened.display(&screen);
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
+    opened.settle();
+    opened.headless.type_text("/mnt/in.ini");
+    opened.settle();
+    assert!(
+        !opened
+            .words()
+            .iter()
+            .any(|word| word == "Settings file path"),
+        "the hint stays under the typed path"
+    );
+}
+
+/// L7: the add form's file picker tips above the form's line, clear of the Value field.
+#[test]
+fn the_add_forms_file_picker_tips_above_the_forms_line() {
+    let opened = Opened::new(&own_settings(), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&own_settings());
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        scroll_control_until(&opened, "Add setting");
+        opened
+            .headless
+            .click(opened.control("Add setting").edges.centre());
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let arrow = opened.control("Next setting file");
+        let value = opened.field("Setting value").edges;
+        opened.headless.point_at(arrow.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        opened.text("The file of larp's the setting goes into.");
+        let tip = opened
+            .tip()
+            .unwrap_or_else(|| panic!("{what}: no picker tip"));
+        assert!(
+            !tip.overlaps(value),
+            "{what}: the tip covers the Value field: {tip:?} over {value:?}"
+        );
+        assert!(
+            tip.bottom <= arrow.edges.top + 2.0,
+            "{what}: the tip is not above the picker: {tip:?} beside {arrow:?}"
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        opened
+            .headless
+            .click(opened.control("Cancel").edges.centre());
+        opened.settle();
+    }
 }

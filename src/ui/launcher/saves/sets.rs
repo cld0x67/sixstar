@@ -235,7 +235,9 @@ pub(super) fn refusal(
 fn source_refusal(path: &Path, problem: SourceProblem, home: Option<&Path>) -> String {
     let shown = shown_path(path, home);
     match problem {
-        SourceProblem::Missing => format!("The file or folder {shown} wasn't found."),
+        SourceProblem::Missing => {
+            format!("The file or folder {shown} wasn't found. Choose another one.")
+        }
         SourceProblem::Unreadable => format!("Couldn't read {shown}. Check its permissions."),
         SourceProblem::Changed => {
             format!("The file or folder {shown} changed while it was read. Try again.")
@@ -1400,18 +1402,11 @@ impl Worker {
     /// The backups as their rows show them now.
     pub(super) fn backup_rows(&self) -> Vec<BackupRow> {
         let now = (self.parts.clock)();
-        let made: Vec<_> = self
-            .saves
-            .backups
-            .iter()
-            .map(|backup| (made_at(backup), backup.date()))
-            .collect();
         self.saves
             .backups
             .iter()
-            .zip(words::told_apart(&made, now))
-            .map(|(backup, ago)| {
-                let mut row = row(backup, ago);
+            .map(|backup| {
+                let mut row = row(backup, words::ago(made_at(backup), now));
                 let key = format!("backup:{}", row.id);
                 if let Some(running) = &self.saves.work
                     && running.card.as_deref() == Some(key.as_str())

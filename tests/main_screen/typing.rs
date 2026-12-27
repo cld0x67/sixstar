@@ -690,7 +690,7 @@ fn a_refused_typed_game_path_keeps_the_saved_game() {
             refused.folder,
             Slot::Refused {
                 path: Some("/mnt/games/absent".into()),
-                sentence: "folder not found.".to_owned(),
+                sentence: "Folder not found.".to_owned(),
                 kept: Some(saved.clone()),
             }
         );
@@ -699,10 +699,7 @@ fn a_refused_typed_game_path_keeps_the_saved_game() {
         assert_eq!(refused.stage, Stage::Ready);
         opened.display(&refused);
         assert_eq!(opened.text("/mnt/games/absent").text, "/mnt/games/absent");
-        let note = opened.text(&format!(
-            "folder not found. Play still uses {}.",
-            saved.display()
-        ));
+        let note = opened.text("Folder not found. Play still uses game.");
         assert!(!note.is_cut && !note.is_clipped, "{note:?}");
         assert!(
             opened.control("Play").enabled,
@@ -877,7 +874,7 @@ fn a_refused_config_keeps_the_saved_game_shown() {
         };
         opened.headless.resize(width, height);
         opened.display(&screen);
-        let note = opened.text(&format!("{sentence} Play still uses {}.", saved.display()));
+        let note = opened.text(&format!("{sentence} Play still uses my-game."));
         assert!(!note.is_cut && !note.is_clipped, "{note:?}");
         assert!(opened.control("Play").enabled);
         opened.headless.point_at((1.0, 1.0));

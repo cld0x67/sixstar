@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use i_slint_core::items::AccessibleRole;
 use sixstar::engine::state::Settings;
@@ -543,7 +544,7 @@ fn a_mod_path_problem_names_what_is_wrong_and_gives_the_keyboard_back() {
     let mut failed_box = page(vec![]);
     failed_box.mods.typing = Some(ModTyping {
         folder: false,
-        why: "The file chooser failed.".to_owned(),
+        why: "The file chooser failed. Type the path instead.".to_owned(),
     });
     opened.display(&failed_box);
     capture(&opened, "path-box-failed");
@@ -586,4 +587,131 @@ fn mod_page_pictures_cover_the_empty_list_actions_and_each_question() {
     opened.invoke("Remove Night lights, Local");
     opened.settle();
     capture(&opened, "removal");
+}
+
+/// E1, E2: a badge's tip stands beside the name line, clear of the card's second line and the
+/// card below; a cut name's tip stands under its card, from the card's left edge; and the pointer
+/// on either lights the whole card as its name does.
+#[test]
+fn a_mod_badges_tip_stands_beside_its_name_and_a_cut_name_under_its_card() {
+    let mut card = local();
+    card.line = "Adds a softer glow to street lights.".into();
+    let opened = Opened::new(&page(vec![card.clone()]), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&page(vec![card.clone()]));
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let row = opened.control("Night lights, Local");
+        let name = opened.text("Night lights");
+        let line = opened.text("Adds a softer glow to street lights.");
+        let badge = opened
+            .nodes()
+            .into_iter()
+            .find(|node| node.role == AccessibleRole::Image && node.name == "Local")
+            .unwrap_or_else(|| panic!("{what}: no badge"));
+        let rest = opened.headless.picture(width, height);
+        let edge = captured_edge(&rest, row.edges);
+        opened.headless.point_at(badge.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        let tip = opened
+            .tip()
+            .unwrap_or_else(|| panic!("{what}: no tip on the badge"));
+        opened.text("Your own file. SixStar doesn't check it.");
+        assert!(
+            tip.left >= badge.edges.right + 10.0,
+            "{what}: the badge's tip is not beside the name line: {tip:?} beside {badge:?}"
+        );
+        assert!(
+            tip.top < name.edges.bottom && tip.bottom > name.edges.top,
+            "{what}: the badge's tip stands off the name line: {tip:?} beside {name:?}"
+        );
+        assert!(
+            !tip.overlaps(line.edges),
+            "{what}: the badge's tip covers the second line: {tip:?} over {line:?}"
+        );
+        let hovered = opened.headless.picture(width, height);
+        assert_ne!(
+            captured_edge(&hovered, row.edges),
+            edge,
+            "{what}: the badge does not light its card"
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+    }
+
+    let long = "A Very Long Mod Name With Wide Letters WWWW MMMM WWWW MMMM WWWW MMMM WWWW MMMM \
+                WWWW MMMM";
+    for (width, height) in SIZES {
+        let mut named = card.clone();
+        named.name = long.into();
+        opened.display(&page(vec![named]));
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let row = opened.control(&format!("{long}, Local"));
+        let cut = opened
+            .texts()
+            .into_iter()
+            .find(|text| text.text == long && text.is_cut)
+            .unwrap_or_else(|| panic!("{what}: the long name is not cut"));
+        opened.headless.point_at(cut.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        let tip = opened
+            .tip()
+            .unwrap_or_else(|| panic!("{what}: no tip on the cut name"));
+        let whole = opened
+            .texts()
+            .into_iter()
+            .find(|text| text.text == long && !text.is_cut)
+            .unwrap_or_else(|| panic!("{what}: the whole name is not in a tip"));
+        assert!(!whole.is_clipped, "{what}: {whole:?}");
+        assert!(
+            (tip.left - row.edges.left).abs() <= 1.5,
+            "{what}: the tip does not start at the card's left edge: {tip:?} beside {row:?}"
+        );
+        assert!(
+            tip.top >= row.edges.bottom + 6.0,
+            "{what}: the tip is not under the card: {tip:?} beside {row:?}"
+        );
+    }
+}
+
+/// L2: a mod's Remove tips under its own glyph, centred, and never over the switch.
+#[test]
+fn a_mods_remove_tips_under_its_own_glyph_and_never_over_the_switch() {
+    let opened = Opened::new(&page(vec![local()]), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&page(vec![local()]));
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let remove = opened.control("Remove Night lights, Local");
+        opened.headless.point_at(remove.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        opened.text("Remove");
+        let tip = opened
+            .tip()
+            .unwrap_or_else(|| panic!("{what}: no tip on Remove"));
+        assert!(
+            tip.top >= remove.edges.bottom - 0.5,
+            "{what}: the tip is not under the glyph: {tip:?} beside {remove:?}"
+        );
+        assert!(
+            (tip.centre().0 - remove.edges.centre().0).abs() <= 1.5,
+            "{what}: the tip is not centred on the glyph: {tip:?} on {remove:?}"
+        );
+    }
+}
+
+/// The colour of the card's top border halfway along: its light when the pointer rests on it.
+fn captured_edge(picture: &crate::common::Picture, card: crate::common::tree::Edges) -> [u8; 3] {
+    let (middle, _) = card.centre();
+    picture.pixel(middle.round() as usize, card.top.round() as usize)
 }

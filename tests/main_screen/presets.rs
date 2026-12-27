@@ -524,7 +524,7 @@ fn the_typed_path_box_opens_where_no_dialog_answers() {
 fn the_export_and_import_lines_stand_under_the_card() {
     let mut export = screens::settings(Section::Graphics);
     export.more.graphics.notice = Some(GraphicsNotice {
-        text: "Saved to ~/Downloads.".into(),
+        text: "Saved to ~/Downloads/larp-settings-export.ini.".into(),
         failed: false,
     });
     let opened = Opened::new(&export, SIZES[0]);
@@ -539,7 +539,7 @@ fn the_export_and_import_lines_stand_under_the_card() {
             .headless
             .picture(width, height)
             .write(&pictures().join(format!("graphics-export-saved-{what}.ppm")));
-        let notice = opened.text("Saved to ~/Downloads.");
+        let notice = opened.text("Saved to ~/Downloads/larp-settings-export.ini.");
         let card = card_edges(&opened);
         // Above the list, which scrolls under it.
         let list = opened.text("DISPLAY - OUTPUT").edges;
@@ -634,7 +634,12 @@ fn own_preset_rows_and_an_unusable_setting_show_on_the_page() {
     let stretch = option("Stretch to the window");
     assert_eq!(stretch.value, "1");
     assert_eq!(stretch.source, Some(Source::Own));
-    assert!(stretch.tip.contains("From your preset"), "{}", stretch.tip);
+    assert_eq!(stretch.source_tip, "From your preset.");
+    assert!(
+        stretch.tip.starts_with("Fills the window"),
+        "{}",
+        stretch.tip
+    );
     let gamma = option("Gamma");
     assert_eq!(
         gamma.problem.as_deref(),
@@ -670,16 +675,18 @@ fn own_preset_rows_and_an_unusable_setting_show_on_the_page() {
         .expect("the stretch row");
     assert_eq!(stretch.value, "0");
     assert_eq!(stretch.source, Some(Source::Person));
+    assert_eq!(stretch.source_tip, "Yours. Preset: 1.");
     assert!(
-        stretch.tip.contains("Changed by you") && stretch.tip.contains("Preset: 1"),
+        stretch.tip.starts_with("Fills the window"),
         "{}",
         stretch.tip
     );
 }
 
 /// W8-a, W8-f: Play's picker lists SixStar's presets then the person's own, marks each own one
-/// with its glyph, keeps twelve dots inside the picker, cuts a 64-character name in its middle
-/// and reaches every preset by its arrows.
+/// with its glyph, keeps twelve dots inside the picker, shortens a 64-character name in its middle
+/// with its start and end in view, shows it whole in its tip and hears it whole, and reaches
+/// every preset by its arrows.
 #[test]
 fn the_play_picker_marks_own_presets_and_holds_twelve() {
     let long = "A preset name that is exactly sixty-four characters long right!!";
@@ -797,8 +804,8 @@ fn the_play_picker_marks_own_presets_and_holds_twelve() {
         assert_eq!(opened.events(), [Event::PickProfile(index)], "dot {index}");
     }
 
-    // A 64-character own name is shortened in its middle between the arrows and its mark,
-    // keeping its end whole.
+    // A 64-character own name is shortened in its middle between the arrows and its mark, with
+    // its start and end in view, shows whole in its tip and is heard whole.
     screen.picture.profiles = vec!["Very Low".into(), long.into()];
     screen.picture.own = vec![false, true];
     screen.picture.chosen = 1;
@@ -812,43 +819,53 @@ fn the_play_picker_marks_own_presets_and_holds_twelve() {
         opened.headless.point_at((1.0, 1.0));
         opened.clear_focus();
         opened.settle();
-        let first = opened.text(head);
-        let last = opened.text(tail);
         assert!(
-            first.is_cut,
-            "{what}: the 64-character name's beginning is not elided"
+            !opened.words().iter().any(|word| word == long),
+            "{what}: the whole name shows at rest"
         );
-        assert!(
-            !last.is_cut && !last.is_clipped,
-            "{what}: the 64-character name's end is not whole: {last:?}"
-        );
+        let shown = crate::picture::shortened(&opened, head, tail);
+        let heard: Vec<_> = opened
+            .nodes()
+            .into_iter()
+            .filter(|node| node.name == long && node.role == AccessibleRole::Text)
+            .collect();
+        assert_eq!(heard.len(), 1, "{what}: the whole name heard: {heard:?}");
         let mark = own_mark(&opened);
         let previous = opened.control("Previous preset").edges;
         let next = opened.control("Next preset").edges;
         assert!(
             previous.right <= mark.left + 0.5
-                && mark.right <= first.edges.left + 0.5
-                && last.edges.right <= next.left + 0.5,
-            "{what}: {first:?} and {last:?}, mark {mark:?}, arrows {previous:?} {next:?}"
+                && mark.right <= shown.edges.left + 0.5
+                && shown.edges.right <= next.left + 0.5,
+            "{what}: {shown:?}, mark {mark:?}, arrows {previous:?} {next:?}"
         );
-        opened.assert_tidy_in_view_cutting(&format!("long own name at {what}"), |text| {
-            text.text == head || text.text == tail
-        });
-        // The whole name shows while the pointer is on the name.
-        opened.headless.point_at(first.edges.centre());
+        opened.assert_tidy_in_view(&format!("long own name at {what}"));
+        // The whole name shows inside the window while the pointer is on the name.
+        opened.headless.point_at(shown.edges.centre());
         opened.settle();
         let whole = opened.text(long);
         assert!(
             !whole.is_cut && !whole.is_clipped,
             "{what}: hover: {whole:?}"
         );
+        assert!(
+            whole.edges.left >= 0.0
+                && whole.edges.top >= 0.0
+                && whole.edges.right <= f32::from(width)
+                && whole.edges.bottom <= f32::from(height),
+            "{what}: hover leaves the window: {whole:?}"
+        );
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
+        assert!(
+            !opened.words().iter().any(|word| word == long),
+            "{what}: the whole name stayed after the pointer left"
+        );
     }
 }
 
 /// F5: a long own preset's name on the Graphics title is shortened in its middle and reads whole
-/// in a tip under the title while the pointer is on the name; the arrows keep their names and
+/// in a tip above the title while the pointer is on the name; the arrows keep their names and
 /// carry no tip of the preset's.
 #[test]
 fn a_long_own_preset_name_on_the_card_shortens_in_the_middle_and_reads_whole() {
@@ -871,30 +888,19 @@ fn a_long_own_preset_name_on_the_card_shortens_in_the_middle_and_reads_whole() {
         opened.clear_focus();
         opened.settle();
         let card = card_edges(&opened);
-        let first = opened.text(head);
-        let last = opened.text(tail);
+        let shown = crate::picture::shortened(&opened, head, tail);
         assert!(
-            first.is_cut,
-            "{what}: the card's name beginning is not elided: {first:?}"
-        );
-        assert!(
-            !last.is_cut && !last.is_clipped,
-            "{what}: the card's name end is not whole: {last:?}"
-        );
-        assert!(
-            first.edges.left >= card.left && last.edges.right <= card.right,
-            "{what}: {first:?} and {last:?} inside the card {card:?}"
+            shown.edges.left >= card.left && shown.edges.right <= card.right,
+            "{what}: {shown:?} inside the card {card:?}"
         );
         assert!(
             !opened.words().iter().any(|word| word == long),
             "{what}: the whole name shows at rest"
         );
-        opened.assert_tidy_in_view_cutting(&format!("card long name at {what}"), |text| {
-            text.text == head || text.text == tail
-        });
+        opened.assert_tidy_in_view(&format!("card long name at {what}"));
 
-        // The pointer on the name shows the whole name in a tip under the title, inside the window.
-        opened.headless.point_at(first.edges.centre());
+        // The pointer on the name shows the whole name in a tip above the title, inside the window.
+        opened.headless.point_at(shown.edges.centre());
         opened.settle();
         let whole = opened.text(long);
         assert!(
@@ -902,8 +908,8 @@ fn a_long_own_preset_name_on_the_card_shortens_in_the_middle_and_reads_whole() {
             "{what}: hover: {whole:?}"
         );
         assert!(
-            whole.edges.top >= card.bottom - 0.5
-                && whole.edges.bottom <= f32::from(height)
+            whole.edges.bottom <= card.top + 0.5
+                && whole.edges.top >= 0.0
                 && whole.edges.left >= 0.0
                 && whole.edges.right <= f32::from(width),
             "{what}: hover: {whole:?} against the card {card:?}"

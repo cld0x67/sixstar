@@ -3,11 +3,11 @@
 import { Size, Theme } from "theme.slint";
 import { ArrowButton } from "controls.slint";
 import { Glyph, Glyphs } from "glyphs.slint";
-import { StateGlyph, TipSpot } from "pieces.slint";
+import { MiddleLine, StateGlyph, TipSpot } from "pieces.slint";
 import { MainView } from "main-view.slint";
+import { TipPlace } from "tips.slint";
 
-/// One line of the name, cut in its middle where it has to be: its beginning gives way and its
-/// end stays whole.
+/// The name where it stands whole.
 component NameText inherits Text {
     color: Theme.white;
     font-weight: 500;
@@ -56,15 +56,29 @@ export component PresetWarning inherits Rectangle {
     }
 }
 
+/// A glyph beside the preset's name, whose tip stands under all that belongs to the preset.
+component PresetMark inherits StateGlyph {
+    in property <length> room-width;
+    in property <length> room-height;
+
+    tip-x: -self.x;
+    tip-y: -self.y;
+    tip-width: self.room-width;
+    tip-height: self.room-height;
+    tip-aim: self.room-width / 2;
+}
+
 /// The shown preset. A star left of its name marks the one SixStar recommends and a bookmark one
 /// the person saved; a pencil right of it says that single settings were changed.
 export component PresetStepper inherits Rectangle {
     in property <length> arrow-size: Size.at(30, 36);
     in property <length> full-size: Size.at(19, 21);
     in property <length> least-size: Size.at(14, 15);
-    /// How far the line under the preset's name reaches below the stepper: the star's tip stands
-    /// clear of it.
+    /// How far what stands under the preset's name reaches below the stepper: every tip of the
+    /// stepper stands under that.
     in property <length> line-room: 0px;
+    /// `above` for a stepper that stands in a title, with free ground over it.
+    in property <TipPlace> marks-place;
     private property <bool> several: MainView.profiles.length > 1;
     private property <bool> own: MainView.profile-own-at(MainView.profile);
     private property <string> whole: MainView.profile-start + MainView.profile-end;
@@ -110,6 +124,11 @@ export component PresetStepper inherits Rectangle {
         x: root.name-x;
         width: root.name-width;
         height: parent.height;
+        tip-place: root.marks-place;
+        tip-x: -self.x;
+        tip-width: root.width;
+        tip-height: root.height + root.line-room;
+        tip-aim: root.width / 2;
         accessible-role: text;
         name: root.whole;
         tip: root.split && MainView.profile-frames != ""
@@ -125,36 +144,30 @@ export component PresetStepper inherits Rectangle {
             overflow: elide;
         }
 
-        if root.split: HorizontalLayout {
-            width: parent.width;
-            height: parent.height;
-
-            NameText {
-                horizontal-stretch: 1;
-                text: MainView.profile-start;
-                font-size: root.text-size;
-                overflow: elide;
-            }
-
-            NameText {
-                horizontal-stretch: 0;
-                text: MainView.profile-end;
-                font-size: root.text-size;
-            }
+        if root.split: MiddleLine {
+            head: MainView.profile-start;
+            tail: MainView.profile-end;
+            font-size: root.text-size;
+            font-weight: 500;
         }
     }
 
-    if MainView.recommended-for != "" || root.own: StateGlyph {
+    if MainView.recommended-for != "" || root.own: PresetMark {
+        tip-place: root.marks-place;
+        room-width: root.width;
+        room-height: root.height + root.line-room;
         x: (root.width - root.shown-width) / 2 - self.width - 7 * Size.px;
         glyph: root.own ? Glyphs.saves : Glyphs.star;
         filled: !root.own;
         tint: root.own ? Theme.body : Theme.pink;
         name: root.own ? "Your preset" : "Recommended";
         tip: root.own ? self.name : MainView.recommended-for;
-        tip-below: max(0px, root.line-room + root.height - self.y - self.height);
     }
 
-    if MainView.profile-edited: StateGlyph {
+    if MainView.profile-edited: PresetMark {
+        tip-place: root.marks-place;
+        room-width: root.width;
+        room-height: root.height + root.line-room;
         x: (root.width + root.shown-width) / 2 + 7 * Size.px;
         glyph: Glyphs.edit;
         tint: Theme.pink;

@@ -7,10 +7,11 @@ import {
 } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
 import {
-    GlyphTextButton, IconButton, MarkTile, NameLine, ProblemLine, SectionTitle, TipSpot, WorkLine
+    GlyphTextButton, IconButton, MarkTile, NameLine, ProblemLine, SectionTitle, WorkLine
 } from "pieces.slint";
 import { Scroller } from "builds.slint";
 import { Row, Switch } from "rows.slint";
+import { TipPlace, Tips } from "tips.slint";
 import { QuestionBox } from "question-box.slint";
 
 export struct BackupView {
@@ -191,6 +192,11 @@ component NameBox inherits FocusScope {
         name: root.name;
         enabled: root.enabled;
         text <=> SavesView.naming-draft;
+        escaped => {
+            Press.by-pointer = false;
+            root.cancelled();
+            accept
+        }
         accepted => {
             Press.by-pointer = false;
             root.accepted();
@@ -201,6 +207,8 @@ component NameBox inherits FocusScope {
     }
 
     init => {
+        // No tip of the glyph that opened the box stands over it, to take the first Escape.
+        Tips.hide();
         input.take-typing();
         FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y, self.height);
     }
@@ -249,6 +257,41 @@ component BackupRow inherits Rectangle {
     private property <string> what: self.receipt.set + " from " + self.receipt.date;
     private property <length> pad: 10 * Size.px;
     private property <length> band: 34 * Size.px;
+    /// Where the first line's content ends: the time and the size beside it.
+    private property <length> head-end: body.x + ago.full-width + 14 * Size.px
+        + size-text.preferred-width;
+    /// The free ground between that line and the acts.
+    private property <length> head-free: max(1px, acts.x - self.head-end);
+    /// The second line's text, as the body draws it under the first.
+    private property <string> under-said:
+        root.receipt.work != "" ? root.receipt.work
+        : root.receipt.detail != "" || root.receipt.set != SavesView.current.title
+        ? (root.receipt.set == SavesView.current.title ? root.receipt.detail
+            : root.receipt.detail + "  /  " + root.receipt.set)
+        : root.receipt.problem != "" ? root.receipt.problem : root.receipt.done;
+    /// The exact time's tip keeps to the first line while the second line reaches under it.
+    private property <bool> date-under: body.x
+        + min(body.width, under-measure.preferred-width
+            + (root.receipt.work != "" ? 22 * Size.px : 0px))
+        > acts.x - 28 * Size.px - date-measure.preferred-width;
+
+    under-measure := Text {
+        x: 0;
+        visible: false;
+        text: root.under-said;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    date-measure := Text {
+        x: 0;
+        visible: false;
+        text: root.receipt.date;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
 
     height: max(2 * self.pad + self.band, body.y + body.height + self.pad);
     background: Theme.card.with-alpha(62%);
@@ -266,14 +309,17 @@ component BackupRow inherits Rectangle {
         HorizontalLayout {
             spacing: 14 * Size.px;
 
-            NameLine {
+            ago := NameLine {
                 width: self.full-width;
                 text: root.receipt.ago;
-                tip: root.receipt.date;
+                tip: root.receipt.ago == root.receipt.date ? "" : root.receipt.date;
+                tip-lined: true;
+                tip-width: self.full-width + 14 * Size.px + size-text.preferred-width;
+                tip-room: root.head-free;
                 name: root.receipt.ago + ", " + root.receipt.date;
             }
 
-            Text {
+            size-text := Text {
                 horizontal-stretch: 1;
                 text: root.receipt.size;
                 color: Theme.body;
@@ -317,6 +363,12 @@ component BackupRow inherits Rectangle {
             name: "Restore " + root.what;
             // The keyboard reaches the exact time here.
             tip: root.receipt.date;
+            tip-place: TipPlace.left;
+            tip-room: root.head-free;
+            tip-group: self.x;
+            tip-y: root.date-under ? body.y - acts.y : 0px;
+            tip-height: root.date-under ? Size.at(19, 20) : 32 * Size.px;
+            tip-lined: root.date-under;
             enabled: SavesView.ready || SavesView.missing;
             activated => {
                 SavesView.chosen = root.receipt;
@@ -341,6 +393,8 @@ component BackupRow inherits Rectangle {
             glyph: Glyphs.copy;
             name: "Copy " + root.what;
             tip: "Copy to save sets";
+            tip-room: root.head-free;
+            tip-group: self.x;
             enabled: root.can;
             activated => {
                 SavesView.card-action(SavesView.request, "copy", root.key);
@@ -353,6 +407,8 @@ component BackupRow inherits Rectangle {
             glyph: Glyphs.export;
             name: "Export " + root.what;
             tip: "Export";
+            tip-room: root.head-free;
+            tip-group: self.x;
             enabled: root.can;
             activated => {
                 SavesView.card-action(SavesView.request, "export", root.key);
@@ -370,6 +426,8 @@ component BackupRow inherits Rectangle {
             glyph: Glyphs.remove;
             name: "Delete " + root.what;
             tip: "Delete";
+            tip-room: root.head-free;
+            tip-group: self.x;
             enabled: root.can;
             activated => {
                 SavesView.ask("delete", root.key, root.key);
@@ -393,6 +451,54 @@ component SetCard inherits Rectangle {
     private property <bool> name-cut: whole-name.full-width > body.width + 0.5px;
     private property <length> pad: 12 * Size.px;
     private property <length> band: 36 * Size.px;
+    /// The height of the card's first line: the name box while it replaces the name.
+    private property <length> first-line: root.naming ? 32 * Size.px : Size.at(19, 20);
+    private property <bool> second-line: root.naming || root.card.second != ""
+        || root.card.rename-problem != "" || root.card.work != "" || root.card.problem != ""
+        || root.card.done != "";
+    /// Where the first line's content ends: the name, or the box that holds it.
+    private property <length> head-end: body.x
+        + (root.naming ? body.width : min(body.width, whole-name.full-width));
+    /// The free ground between that line and the acts.
+    private property <length> head-free: max(1px, acts.x - self.head-end);
+    /// The first act of the group is only the copy of a set of the person's own, with nothing
+    /// before it.
+    private property <bool> copy-first: !root.in-use && !root.card.use-right;
+    /// The second line's text, as the body draws it under the first.
+    private property <string> under-said:
+        root.card.work != "" ? root.card.work
+        : root.card.second != "" ? root.card.second
+        : root.card.rename-problem != "" ? root.card.rename-problem
+        : root.card.problem != "" ? root.card.problem : root.card.done;
+    /// The first act's tip keeps to the first line while the second line reaches under it, and
+    /// stands on the button's middle where the line does not reach.
+    private property <bool> first-under: body.x
+        + min(body.width, under-measure.preferred-width)
+        > acts.x - 6 * Size.px - tip-measure.preferred-width - 20 * Size.px;
+    /// The free ground left of the acts, for a button the page passes into them.
+    out property <length> act-room: self.head-free;
+    /// How far the first line stands above the acts, and its height.
+    out property <length> act-top: self.first-under ? body.y - acts.y : 0px;
+    out property <length> act-line: self.first-under ? self.first-line : 32 * Size.px;
+    out property <bool> act-lined: self.first-under && self.second-line;
+
+    under-measure := Text {
+        x: 0;
+        visible: false;
+        text: root.under-said;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    tip-measure := Text {
+        x: 0;
+        visible: false;
+        text: "Save in the game first.";
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
 
     height: max(2 * self.pad + self.band, body.y + body.height + self.pad);
     background: Theme.card.with-alpha(self.in-use ? 86% : 62%);
@@ -436,6 +542,10 @@ component SetCard inherits Rectangle {
         if !root.naming: NameLine {
             text: root.card.title;
             name: root.in-use ? self.text + ", in use" : self.text;
+            tip-x: -body.x;
+            tip-y: -body.y;
+            tip-width: root.width;
+            tip-height: root.height;
         }
 
         if root.naming: NameBox {
@@ -491,6 +601,12 @@ component SetCard inherits Rectangle {
             glyph: Glyphs.check;
             name: "Save set name";
             tip: "Save";
+            tip-room: root.head-free;
+            tip-group: self.x;
+            tip-under: true;
+            tip-y: body.y - acts.y;
+            tip-height: root.first-line;
+            tip-lined: root.second-line;
             enabled: root.can;
             activated => {
                 SavesView.card-rename(SavesView.request, root.card.receipt, SavesView.naming-draft);
@@ -501,6 +617,12 @@ component SetCard inherits Rectangle {
             glyph: Glyphs.close;
             name: "Cancel rename";
             tip: "Cancel";
+            tip-room: root.head-free;
+            tip-group: self.x;
+            tip-under: true;
+            tip-y: body.y - acts.y;
+            tip-height: root.first-line;
+            tip-lined: root.second-line;
             enabled: root.can;
             activated => {
                 SavesView.card-cancel(SavesView.request, root.card.receipt);
@@ -515,6 +637,11 @@ component SetCard inherits Rectangle {
             name: "Use " + root.card.title;
             // The keyboard reaches the whole name here.
             tip: root.name-cut ? root.card.title : "";
+            tip-place: TipPlace.whole;
+            tip-x: -(acts.x + self.x);
+            tip-y: -acts.y;
+            tip-width: root.width;
+            tip-height: root.height;
             enabled: root.can && root.card.progress;
             activated => {
                 SavesView.ask("use", root.card.key, root.card.receipt);
@@ -547,6 +674,11 @@ component SetCard inherits Rectangle {
             glyph: Glyphs.copy;
             name: "Copy " + root.card.title;
             tip: "Copy";
+            tip-room: root.head-free;
+            tip-group: self.x;
+            tip-y: root.copy-first && root.first-under ? body.y - acts.y : 0px;
+            tip-height: root.copy-first && root.first-under ? root.first-line : 32 * Size.px;
+            tip-lined: root.copy-first && root.first-under && root.second-line;
             enabled: root.can && root.card.progress;
             activated => {
                 SavesView.card-action(SavesView.request, "copy", root.card.receipt);
@@ -557,6 +689,8 @@ component SetCard inherits Rectangle {
             glyph: Glyphs.edit;
             name: "Rename " + root.card.title;
             tip: "Rename";
+            tip-room: root.head-free;
+            tip-group: self.x;
             enabled: root.can;
             wanted: root.returning && root.can;
             came => {
@@ -573,6 +707,8 @@ component SetCard inherits Rectangle {
             glyph: Glyphs.export;
             name: "Export " + root.card.title;
             tip: "Export";
+            tip-room: root.head-free;
+            tip-group: self.x;
             enabled: root.can && root.card.progress;
             activated => {
                 SavesView.card-action(SavesView.request, "export", root.card.receipt);
@@ -589,6 +725,8 @@ component SetCard inherits Rectangle {
             glyph: Glyphs.remove;
             name: "Delete " + root.card.title;
             tip: "Delete";
+            tip-room: root.head-free;
+            tip-group: self.x;
             enabled: root.can;
             activated => {
                 SavesView.ask("delete", root.card.key, root.card.receipt);
@@ -640,6 +778,15 @@ export component SavesPage inherits Rectangle {
     /// The controls the keyboard had come to when the last question closed.
     private property <int> arrivals-then;
     private property <bool> asked-gone: SavesView.asked-gone;
+    /// The words of the wait for a file window, as wide as the line that says them.
+    wait-word := Text {
+        visible: false;
+        x: 0;
+        text: "Waiting for the file window…";
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
 
     changed visible => {
         if (!self.visible) {
@@ -690,11 +837,11 @@ export component SavesPage inherits Rectangle {
             y: 0;
             width: root.width;
             height: self.preferred-height;
-            padding-top: Size.at(8, 12);
             padding-bottom: 8 * Size.px;
 
             status := Rectangle {
-                height: status-line.height == 0px ? 0px : status-line.height + root.gap;
+                // Its place stays while it is empty, so nothing under it moves when it comes.
+                height: max(status-line.height, Size.at(17, 18)) + root.gap;
 
                 status-line := ProblemLine {
                     x: 0;
@@ -725,28 +872,28 @@ export component SavesPage inherits Rectangle {
                     glyph: Glyphs.close;
                     name: "Stop waiting for the file window";
                     tip: "Cancel";
+                    tip-room: max(1px, self.x - 22 * Size.px - wait-word.preferred-width);
                     activated => {
                         SavesView.cancel-choosing(SavesView.request);
                     }
                 }
             }
 
-            SetCard {
+            card-view := SetCard {
                 card: SavesView.current;
                 in-use: true;
                 page-shown: root.visible;
 
                 back-up := GlyphTextButton {
                     property <bool> asking: SavesView.asking;
-
-                    // A control that is off takes no pointer, and so has no tip of its own.
-                    if SavesView.ready && !SavesView.can-back-up: TipSpot {
-                        x: 0;
-                        y: 0;
-                        width: parent.width;
-                        height: parent.height;
-                        tip: "Save in the game first.";
-                    }
+                    tip: SavesView.ready && !SavesView.can-back-up ? "Save in the game first."
+                        : "";
+                    tip-place: TipPlace.left;
+                    tip-room: card-view.act-room;
+                    tip-group: self.x;
+                    tip-y: card-view.act-top;
+                    tip-height: card-view.act-line;
+                    tip-lined: card-view.act-lined;
 
                     changed asking => {
                         if (!self.asking && root.visible
@@ -772,13 +919,14 @@ export component SavesPage inherits Rectangle {
                 }
             }
 
-            Row {
+            automatic-row := Row {
                 glyph: Glyphs.clock;
                 label: "Back up after each game";
                 controls-width: 56 * Size.px;
 
                 automatic := Switch {
                     name: "Back up after each game";
+                    spot: automatic-row.spot;
                     on: SavesView.automatic;
                     enabled: SavesView.available;
                     opacity: self.usable ? 1 : 0.55;
@@ -788,7 +936,7 @@ export component SavesPage inherits Rectangle {
                 }
             }
 
-            Row {
+            separate-row := Row {
                 glyph: Glyphs.builds;
                 label: "Separate saves for " + SavesView.build;
                 controls-width: 56 * Size.px;
@@ -798,6 +946,7 @@ export component SavesPage inherits Rectangle {
                     name: "Separate saves for " + SavesView.build;
                     tip: self.on ? "This build plays its own saves, apart from the shared ones."
                         : "This build plays the shared saves.";
+                    spot: separate-row.spot;
                     on: SavesView.private-set;
                     enabled: SavesView.ready || SavesView.missing;
                     opacity: self.usable ? 1 : 0.55;
@@ -837,7 +986,7 @@ export component SavesPage inherits Rectangle {
                 text: SavesView.no-backups;
             }
 
-            SectionTitle {
+            sets-title := SectionTitle {
                 text: "SAVE SETS";
                 end-room: 12 * Size.px;
 
@@ -845,6 +994,8 @@ export component SavesPage inherits Rectangle {
                     glyph: Glyphs.import;
                     name: "Import";
                     tip: "Import a .zip";
+                    tip-room: sets-title.free;
+                    tip-group: self.x;
                     enabled: SavesView.can-change;
                     activated => {
                         SavesView.import-file(SavesView.request);
@@ -854,6 +1005,8 @@ export component SavesPage inherits Rectangle {
                 IconButton {
                     glyph: Glyphs.open-folder;
                     name: "Import a folder";
+                    tip-room: sets-title.free;
+                    tip-group: self.x;
                     enabled: SavesView.can-change;
                     activated => {
                         SavesView.import-folder(SavesView.request);

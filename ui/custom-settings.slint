@@ -5,7 +5,7 @@ import { Size, Theme } from "theme.slint";
 import { Field, Hairline, Motion, Press, TextBox, TextButton } from "controls.slint";
 import { Glyphs } from "glyphs.slint";
 import { IconButton, StateGlyph } from "pieces.slint";
-import { TipAsk } from "tips.slint";
+import { TipAsk, TipPlace } from "tips.slint";
 import { Label, Line, Picker } from "rows.slint";
 
 /// Where a setting's value comes from; `none` for a default, which says nothing.
@@ -31,6 +31,8 @@ export component SourceGlyph inherits StateGlyph {
 export component CustomSettingRow inherits Rectangle {
     in property <string> label;
     in property <string> tip;
+    /// Where the value comes from, in the tip of the glyph beside the name.
+    in property <string> source-tip;
     in property <SourceView> source;
     /// Why the entry is left out of the start; empty while it is used.
     in property <string> left-out;
@@ -64,6 +66,10 @@ export component CustomSettingRow inherits Rectangle {
     private property <length> controls-width: root.box-width + 32 * Size.px;
     private property <length> base-height: max(root.row-height, words.preferred-height + 2 * root.pad);
     private property <bool> field-focus: field.has-focus;
+    /// The row's name with its source glyph, and the free ground right of it up to the value box:
+    /// every tip of the row stands beside the name.
+    private property <length> row-name-width: min(name.preferred-width, words.width) + 20 * Size.px;
+    private property <length> spot-room: max(1px, box.x - root.row-name-width);
 
     height: root.base-height
         + (root.refusal == "" ? 0px : 2 * Size.px + refusal-text.preferred-height);
@@ -95,7 +101,15 @@ export component CustomSettingRow inherits Rectangle {
         x: min(name.preferred-width, words.width) + 7 * Size.px;
         y: words.y + 2 * Size.px;
         source: root.source;
-        tip: root.tip;
+        tip: root.source-tip;
+        // Its tip stands where the row's does: beside the name.
+        tip-place: TipPlace.beside;
+        tip-x: -self.x;
+        tip-y: words.y + name.y - self.y;
+        tip-width: root.row-name-width;
+        tip-height: name.height;
+        tip-room: root.spot-room;
+        tip-lined: root.left-out != "";
     }
 
     words-touch := TouchArea {
@@ -104,7 +118,14 @@ export component CustomSettingRow inherits Rectangle {
         height: root.base-height;
 
         TipAsk {
+            x: 0;
+            y: words.y + name.y;
+            width: root.row-name-width;
+            height: name.height;
             text: root.tip;
+            place: TipPlace.beside;
+            room: root.spot-room;
+            lined: root.left-out != "";
             pointed: words-touch.has-hover;
             pressed: words-touch.pressed;
         }
@@ -117,37 +138,57 @@ export component CustomSettingRow inherits Rectangle {
         height: 26 * Size.px;
         border-width: Size.edge;
         border-radius: 2 * Size.px;
-        border-color: field.has-focus ? Theme.white : Theme.white.with-alpha(30%);
+        border-color: field.has-focus ? Theme.white
+            : box-hover.has-hover ? Theme.white.with-alpha(56%) : Theme.white.with-alpha(30%);
         background: Theme.field;
 
         animate border-color { duration: Motion.duration; easing: Motion.easing; }
 
-        field := TextBox {
-            x: 8 * Size.px;
-            width: parent.width - 2 * self.x;
-            height: parent.height;
-            name: "Value of " + root.label;
-            enabled: !root.locked && !root.dimmed;
-            opacity: root.locked || root.dimmed ? 0.55 : 1;
-            accepted => {
-                root.submit(self.text);
-            }
-            edited => {
-                root.edited();
-                if (self.text == root.value) {
+        // Around the box to type in, so that it sees the pointer over it too, and lights as the
+        // form's fields do.
+        box-hover := TouchArea {
+            mouse-cursor: MouseCursor.text;
+
+            field := TextBox {
+                x: 8 * Size.px;
+                width: parent.width - 2 * self.x;
+                height: parent.height;
+                name: "Value of " + root.label;
+                enabled: !root.locked && !root.dimmed;
+                opacity: root.locked || root.dimmed ? 0.55 : 1;
+                accepted => {
+                    root.submit(self.text);
+                }
+                edited => {
+                    root.edited();
+                    if (self.text == root.value) {
+                        root.untyped();
+                    } else {
+                        root.typed(self.text);
+                    }
+                }
+                escaped => {
+                    if (self.text == root.value) {
+                        return reject;
+                    }
+                    self.text = root.value;
                     root.untyped();
-                } else {
-                    root.typed(self.text);
+                    root.edited();
+                    accept
                 }
             }
-            escaped => {
-                if (self.text == root.value) {
-                    return reject;
-                }
-                self.text = root.value;
-                root.untyped();
-                root.edited();
-                accept
+
+            TipAsk {
+                x: -box.x;
+                y: words.y + name.y - box.y;
+                width: root.row-name-width;
+                height: name.height;
+                text: root.tip;
+                place: TipPlace.beside;
+                room: root.spot-room;
+                lined: root.left-out != "";
+                pointed: box-hover.has-hover;
+                pressed: box-hover.pressed;
             }
         }
     }
@@ -180,9 +221,11 @@ export component CustomSettingRow inherits Rectangle {
     }
 
     IconButton {
-        x: parent.width - self.width + 8 * Size.px;
+        x: parent.width - self.width;
         y: round((root.base-height - self.height) / (2 * Size.px)) * Size.px;
         height: 28 * Size.px;
+        // No free ground stands left of the bin: its tip goes above it, then under it.
+        tip-room: 1px;
         glyph: Glyphs.remove;
         name: "Remove " + root.label;
         tip: "Remove";
@@ -245,8 +288,10 @@ export component AddSettingForm inherits FocusScope {
         reject
     }
 
+    // One refusal line's room is kept whether a refusal stands there or not, so the boxes keep
+    // their place as it comes and goes.
     height: 10 * Size.px + 26 * Size.px + 8 * Size.px + 26 * Size.px + 10 * Size.px
-        + (root.problem != "" ? 4 * Size.px + problems.preferred-height : 0px);
+        + 4 * Size.px + refusal-measure.preferred-height;
 
     function add() {
         root.submit(root.file, name.text, value.text);
@@ -272,6 +317,7 @@ export component AddSettingForm inherits FocusScope {
                 previous-name: "Previous setting file";
                 next-name: "Next setting file";
                 tip: "The file of larp's the setting goes into.";
+                tip-place: TipPlace.above;
                 pick(index) => {
                     root.file = index;
                     root.edited();
@@ -327,6 +373,15 @@ export component AddSettingForm inherits FocusScope {
                 root.closed();
             }
         }
+    }
+
+    // The longest refusal the form can hold, measured so that its one line sets the room kept
+    // under the boxes.
+    refusal-measure := Line {
+        x: 0;
+        visible: false;
+        width: parent.width;
+        text: "The setting value has a hidden character. Take it out.";
     }
 
     problems := VerticalLayout {

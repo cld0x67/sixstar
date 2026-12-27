@@ -3,11 +3,15 @@
 // the one Settings scrolls in.
 
 import { Size, Theme } from "theme.slint";
-import { Asking, Control, FocusSpot, Heading, Motion, Press, Question, TextButton } from "controls.slint";
+import {
+    Asking, Control, ControlPointer, FocusSpot, Heading, Motion, Question, ScrollBar, TextButton
+} from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
 import {
-    Badge, GlyphTextButton, IconButton, MarkTile, ProblemLine, StateGlyph, WorkLine
+    Badge, Cut, GlyphTextButton, IconButton, MarkTile, MiddleLine, ProblemLine, RowGround,
+    StateGlyph, TipSpot, WorkLine
 } from "pieces.slint";
+import { TipBox, TipLevel, TipPlace } from "tips.slint";
 
 /// A box whose content scrolls when it is taller: a bar right of the box shows the part in view,
 /// the wheel and a drag along the bar move it, and the keyboard's control is brought into view.
@@ -24,9 +28,6 @@ export component Scroller inherits Rectangle {
     out property <length> inner-width: self.width;
     private property <bool> overflows: self.content-height > self.height + 0.5px;
     private property <length> hidden-height: max(0px, self.content-height - self.height);
-    /// The share of the box that the part in view is, but never too short to see or to take.
-    private property <length> bar-height:
-        min(self.height, max(24 * Size.px, self.height * self.height / self.content-height));
     private property <int> spot: FocusSpot.serial;
 
     changed spot => {
@@ -90,34 +91,21 @@ export component Scroller inherits Rectangle {
         }
     }
 
-    if root.overflows: Rectangle {
-        x: root.width + 8 * Size.px;
-        y: (root.height - root.bar-height) * (-flick.content-y) / root.hidden-height;
-        width: 4 * Size.px;
-        height: root.bar-height;
-        border-radius: 2 * Size.px;
-        background: Theme.white.with-alpha(46%);
+    TipBox {
+        x: 0;
+        active: root.active;
     }
 
-    if root.overflows: TouchArea {
+    if root.overflows: ScrollBar {
         x: root.width;
+        y: 0;
         width: 16 * Size.px;
-        property <length> hidden-at-press;
-
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down) {
-                self.hidden-at-press = -flick.content-y;
-            }
-        }
-        moved => {
-            if (self.pressed) {
-                root.scroll-to(self.hidden-at-press + (self.mouse-y - self.pressed-y)
-                    * root.hidden-height / (root.height - root.bar-height));
-            }
-        }
-        scroll-event(event) => {
-            root.scroll-to(-flick.content-y - event.delta-y);
-            accept
+        thumb-x: 8 * Size.px;
+        content: root.content-height;
+        view: root.height;
+        hidden-above: -flick.content-y;
+        scroll-to(hidden-above) => {
+            root.scroll-to(hidden-above);
         }
     }
 }
@@ -222,13 +210,15 @@ export global BuildsView {
 }
 
 /// The look a card of a build has: the chosen one with the pink edge and bar of a selected
-/// control, the others plain; a gray card's ground is weaker than either.
+/// control, the others plain; a gray card's ground is weaker than either. Held, it darkens.
 component CardGround inherits Rectangle {
     in property <bool> chosen;
     in property <bool> hover;
+    in property <bool> pressed;
     in property <bool> gray;
 
     background: root.gray ? Theme.rail.with-alpha(70%)
+        : root.pressed ? Theme.field.with-alpha(86%)
         : Theme.card.with-alpha(root.chosen ? 86% : 62%);
     border-width: Size.edge;
     border-color: root.chosen ? Theme.pink.with-alpha(70%)
@@ -248,8 +238,7 @@ export component BuildShield inherits StateGlyph {
 
     glyph: self.checked ? Glyphs.shield-check : Glyphs.shield-alert;
     tint: self.checked ? Theme.white : Theme.error;
-    tip: self.checked ? "Checked against SixStar's signed list."
-        : "Comes straight from its maker. SixStar doesn't check it.";
+    tip: self.checked ? "Checked by SixStar." : "From its maker, unchecked.";
     name: self.checked ? "Checked" : "Unchecked";
 }
 
@@ -262,9 +251,22 @@ export component PlayedBuild inherits Control {
     name: "Build: " + self.card.name;
     accessible-description: root.under;
     ring-gap: 2 * Size.px;
+    tip: name-measure.preferred-width > words.width + 0.5px ? self.card.name : "";
+    tip-place: TipPlace.above;
+
+    name-measure := Text {
+        x: 0;
+        visible: false;
+        text: root.card.name;
+        font-size: Size.at(14, 15);
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
 
     CardGround {
         hover: root.has-hover;
+        pressed: root.pressed;
     }
 
     Glyph {
@@ -273,7 +275,7 @@ export component PlayedBuild inherits Control {
         path: Glyphs.builds;
     }
 
-    VerticalLayout {
+    words := VerticalLayout {
         x: Size.at(40, 44);
         width: shield.x - self.x - 8 * Size.px;
         height: parent.height;
@@ -303,10 +305,13 @@ export component PlayedBuild inherits Control {
         x: parent.width - 58 * Size.px;
         size: Size.at(17, 18);
         checked: root.card.checked;
-        clicked => {
-            root.take-focus();
-            root.activated();
-        }
+        lies-on: root.pointing;
+        // Over the card, as the card's own tip does.
+        tip-place: TipPlace.above;
+        tip-x: -self.x;
+        tip-y: -self.y;
+        tip-width: parent.width;
+        tip-height: parent.height;
     }
 
     Glyph {
@@ -332,6 +337,18 @@ component BuildButton inherits Control {
     accessible-description: root.card.can-choose ? root.card.version : root.card.state;
     height: Size.at(38, 42);
     ring-gap: 0px;
+    tip: (words.name-cut ? root.card.name : "")
+        + (words.name-cut && words.version-cut ? "\n" : "")
+        + (words.version-cut ? root.version : "");
+    tip-place: words.name-cut || words.version-cut ? TipPlace.whole : TipPlace.beside;
+    tip-x: words.name-cut || words.version-cut ? 0px : 14 * Size.px;
+    tip-y: 0px;
+    tip-width: words.name-cut || words.version-cut ? root.width : shown-name.preferred-width;
+    tip-height: root.height;
+    tip-room: words.name-cut || words.version-cut ? 0px
+        : max(1px, shown-version.x - shown-name.preferred-width);
+    private property <string> version:
+        self.card.can-choose ? self.card.version : self.card.state;
 
     /// Asks the box it scrolls in to show it whole, with its ring.
     public function reveal() {
@@ -341,17 +358,25 @@ component BuildButton inherits Control {
 
     CardGround {
         chosen: root.chosen;
-        hover: root.has-hover && root.usable;
+        hover: root.has-hover;
+        pressed: root.pressed;
     }
 
-    HorizontalLayout {
+    // The name keeps its room, and the version gives way: first its beginning, then all of it.
+    words := Rectangle {
+        property <bool> name-cut: shown-name.preferred-width > shown-name.width + 0.5px;
+        property <bool> version-cut: shown-version.cut || !shown-version.visible;
+        /// The version's own number, at its end.
+        property <int> number-at: max(0, root.version.character-count - 6);
+        property <length> version-room: self.width - shown-name.preferred-width - 8 * Size.px;
+
         x: 14 * Size.px;
         width: shield.x - self.x - 10 * Size.px;
-        height: parent.height;
-        spacing: 8 * Size.px;
 
-        Text {
-            horizontal-stretch: 1;
+        shown-name := Text {
+            x: 0;
+            width: min(self.preferred-width, parent.width);
+            height: parent.height;
             text: root.card.name;
             color: root.usable ? Theme.white : Theme.body;
             font-size: Size.at(13, 14);
@@ -362,26 +387,22 @@ component BuildButton inherits Control {
             accessible-role: none;
         }
 
-        Text {
-            horizontal-stretch: 0;
-            text: root.card.can-choose ? root.card.version : root.card.state;
-            color: root.card.can-choose ? Theme.body : Theme.error;
+        shown-version := MiddleLine {
+            visible: self.full-width <= parent.version-room
+                || parent.version-room >= 44 * Size.px;
+            x: parent.width - self.width;
+            width: min(ceil(self.full-width / 1px) * 1px, max(0px, parent.version-room));
+            head: Cut.start(root.version, parent.number-at);
+            tail: Cut.rest(root.version, parent.number-at);
             font-size: Size.at(11, 12);
-            letter-spacing: Theme.dashes(self.text);
-            vertical-alignment: center;
-            accessible-role: none;
+            tint: root.card.can-choose ? Theme.body : Theme.error;
         }
     }
 
     shield := BuildShield {
         x: parent.width - self.width - 12 * Size.px;
         checked: root.card.checked;
-        clicked => {
-            if (root.usable) {
-                root.take-focus();
-                root.activated();
-            }
-        }
+        lies-on: root.pointing;
     }
 }
 
@@ -434,11 +455,9 @@ component AllBuilds inherits Control {
     ring-gap: 0px;
     name: "All builds";
 
-    Rectangle {
-        border-radius: 2 * Size.px;
-        background: Theme.white.with-alpha(root.has-hover ? 8% : 0%);
-
-        animate background { duration: Motion.duration; easing: Motion.easing; }
+    RowGround {
+        hover: root.has-hover;
+        pressed: root.pressed;
     }
 
     Text {
@@ -461,7 +480,7 @@ component AllBuilds inherits Control {
 }
 
 /// The builds on this computer over Play's right column, to pick the one Play starts; its last row
-/// leads to the Builds page. Escape closes it, as its cross does.
+/// leads to the Builds page. Escape closes it, as its cross does, wherever the keyboard is.
 export component BuildSheet inherits Rectangle {
     /// The room it may take: it is as high as its rows, and scrolls them where they need more.
     in property <length> most-height;
@@ -472,92 +491,81 @@ export component BuildSheet inherits Rectangle {
     border-color: Theme.white.with-alpha(14%);
     border-radius: 2 * Size.px;
 
-    FocusScope {
-        enabled: false;
-        key-pressed(event) => {
-            if (event.text == Key.Escape) {
-                Press.by-pointer = false;
-                BuildsView.close-sheet();
-                return accept;
-            }
-            reject
+    heading := Heading {
+        x: 14 * Size.px;
+        y: 6 * Size.px;
+        height: 32 * Size.px;
+        text: "BUILD";
+        font-size: Size.at(13, 14);
+    }
+
+    IconButton {
+        x: parent.width - self.width - 8 * Size.px;
+        y: heading.y;
+        glyph: Glyphs.close;
+        name: "Close";
+        tip-room: self.x - heading.x - heading.preferred-width;
+        activated => {
+            BuildsView.close-sheet();
+        }
+    }
+
+    // Its top as far above the first card as the ring of that card reaches.
+    list := Scroller {
+        /// Counts the times the chosen card was made, which is before the box can be scrolled
+        /// to it; `greeted` follows once every card is there.
+        property <int> made;
+        property <int> greeted;
+        /// Counts the changes that can move the keyboard's card out of view.
+        property <int> moved;
+
+        x: 12 * Size.px;
+        y: heading.y + heading.height + 6 * Size.px - self.ring-room;
+        width: parent.width - 24 * Size.px;
+        height: min(self.content-height,
+            root.most-height - self.y - self.ring-room - manage.height - 8 * Size.px);
+        active: true;
+        ring-room: 5 * Size.px;
+        content-height: self.ring-room + rows.preferred-height;
+
+        changed made => {
+            self.greeted = self.made;
+        }
+        changed height => {
+            self.moved += 1;
+        }
+        changed content-height => {
+            self.moved += 1;
         }
 
-        heading := Heading {
-            x: 14 * Size.px;
-            y: 6 * Size.px;
-            height: 32 * Size.px;
-            text: "BUILD";
-            font-size: Size.at(13, 14);
-        }
+        rows := VerticalLayout {
+            x: 0;
+            y: list.ring-room;
+            width: list.inner-width;
+            height: self.preferred-height;
+            spacing: 0px;
 
-        IconButton {
-            x: parent.width - self.width - 8 * Size.px;
-            y: heading.y;
-            glyph: Glyphs.close;
-            name: "Close";
-            activated => {
-                BuildsView.close-sheet();
-            }
-        }
-
-        // Its top as far above the first card as the ring of that card reaches.
-        list := Scroller {
-            /// Counts the times the chosen card was made, which is before the box can be scrolled
-            /// to it; `greeted` follows once every card is there.
-            property <int> made;
-            property <int> greeted;
-            /// Counts the changes that can move the keyboard's card out of view.
-            property <int> moved;
-
-            x: 12 * Size.px;
-            y: heading.y + heading.height + 6 * Size.px - self.ring-room;
-            width: parent.width - 24 * Size.px;
-            height: min(self.content-height,
-                root.most-height - self.y - self.ring-room - manage.height - 8 * Size.px);
-            active: true;
-            ring-room: 5 * Size.px;
-            content-height: self.ring-room + rows.preferred-height;
-
-            changed made => {
-                self.greeted = self.made;
-            }
-            changed height => {
-                self.moved += 1;
-            }
-            changed content-height => {
-                self.moved += 1;
-            }
-
-            rows := VerticalLayout {
-                x: 0;
-                y: list.ring-room;
-                width: list.inner-width;
-                height: self.preferred-height;
-                spacing: 0px;
-
-                // One that is not on this computer stands on the Builds page alone.
-                for entry[index] in BuildsView.cards: BuildSlot {
-                    card: entry;
-                    shown: entry.can-choose || index == BuildsView.chosen;
-                    chosen: index == BuildsView.chosen;
-                    greeted: list.greeted;
-                    moved: list.moved;
-                    made => {
-                        list.made += 1;
-                    }
+            // One that is not on this computer stands on the Builds page alone.
+            for entry[index] in BuildsView.cards: BuildSlot {
+                card: entry;
+                shown: entry.can-choose || index == BuildsView.chosen;
+                chosen: index == BuildsView.chosen;
+                greeted: list.greeted;
+                moved: list.moved;
+                made => {
+                    list.made += 1;
                 }
             }
         }
+    }
 
-        manage := AllBuilds {
-            x: 12 * Size.px;
-            // The list shows a card's ring that far past its own bottom.
-            y: list.y + list.height + list.ring-room;
-            width: parent.width - 24 * Size.px;
-            activated => {
-                BuildsView.manage();
-            }
+    manage := AllBuilds {
+        x: 12 * Size.px;
+        // The list shows a card's ring that far past its own bottom.
+        y: list.y + list.height + list.ring-room;
+        width: parent.width - 24 * Size.px;
+        activated => {
+            BuildsView.manage();
         }
     }
 }
@@ -667,22 +675,40 @@ component BuildRow inherits Rectangle {
     private property <length> pad: 12 * Size.px;
     private property <length> band: 36 * Size.px;
     private property <bool> pickable: root.card.can-choose && !root.chosen;
-    private property <bool> pointed: root.pickable && (pick.has-hover || shield.has-hover);
+    private property <bool> pointed: root.pickable && pick.has-hover;
+    private property <ControlPointer> no-pointer: {
+        given: false, over: false, x: 0px, y: 0px,
+    };
+    private property <ControlPointer> pick-pointing: root.card.can-choose
+        ? pick.pointing : self.no-pointer;
     /// What the row says under its line: the chosen card's sentence in place of the reason while
     /// the build does not fit and is not tried, else the reason where it does not fit.
     private property <string> why: root.card.sentence != "" ? root.card.sentence : root.card.reason;
     /// A gray card shows its `TRY ANYWAY` act.
     private property <bool> has-try: root.card.gray && !root.card.soon && root.why != ""
         && root.card.work == "";
+    /// Where the first thing the row draws at its right end begins.
+    private property <length> right-x:
+        in-use.visible ? in-use.x : word.visible ? word.x : acts.x;
     /// What the words of the row have, left of its acts or its badge.
-    private property <length> room:
-        (in-use.visible ? in-use.x : word.visible ? word.x : acts.x) - body.x - 12 * Size.px;
+    private property <length> room: self.right-x - body.x - 12 * Size.px;
     // A name gives way to a version, down to this much; then the versions get a line of their own.
     private property <length> least-name: min(whole-name.preferred-width, 110 * Size.px);
     private property <bool> versions-below: versions.full-width > self.room - self.least-name
         - shield.width - 32 * Size.px - (self.card.looking ? 24 * Size.px : 0px);
     private property <bool> name-cut:
         whole-name.preferred-width > shown-name.width + 0.5px;
+    /// Where the name line's content ends, measured from its left edge: its versions and shield,
+    /// and the spinner while the card looks.
+    private property <length> head-end: shield.x + shield.width
+        + (root.card.looking ? 24 * Size.px : 0px);
+    /// The free ground between the name line and the row's right end.
+    private property <length> head-free: max(1px,
+        root.room + 12 * Size.px - self.head-end);
+    /// Another line stands under the name.
+    private property <bool> head-lined: root.versions-below || root.card.work != ""
+        || root.card.line != "" || root.why != "" || root.card.note != ""
+        || root.card.problem != "";
 
     /// The keyboard is on the act that brings files, on the one that stops it, or on a gray
     /// card's `TRY ANYWAY`. An act that comes takes the keyboard over from the one that goes,
@@ -729,6 +755,7 @@ component BuildRow inherits Rectangle {
     CardGround {
         chosen: root.chosen;
         hover: root.pointed;
+        pressed: root.pickable && pick.pressed;
         gray: root.card.gray;
     }
 
@@ -742,11 +769,17 @@ component BuildRow inherits Rectangle {
         ring-width: root.width;
         ring-gap: 0px;
         name: root.card.name;
+        // With the name line too full for a tip beside it (the chosen card's "In use" badge, a
+        // lookup's spinner), the badge's words stand over the card's name line.
         tip: root.name-cut ? root.card.name : "";
-        tip-x: body.x;
-        tip-y: body.y;
-        tip-width: root.room;
-        tip-height: 20 * Size.px;
+        tip-place: root.name-cut ? TipPlace.whole
+            : root.head-free < 100 * Size.px ? TipPlace.above : TipPlace.beside;
+        tip-x: root.name-cut ? 0px : body.x;
+        tip-y: root.name-cut ? 0px : body.y;
+        tip-width: root.name-cut ? root.width : root.head-end;
+        tip-height: root.name-cut ? root.height : 20 * Size.px;
+        tip-room: root.name-cut ? 0px : root.head-free;
+        tip-lined: root.head-lined;
         accessible-role: radio-button;
         accessible-checkable: true;
         accessible-checked: root.chosen;
@@ -754,6 +787,22 @@ component BuildRow inherits Rectangle {
         activated => {
             root.choose();
         }
+    }
+
+    // A card that cannot be picked has no control to lie on: the whole name of a cut one still
+    // shows under the card.
+    if !root.card.can-choose && root.name-cut: TipSpot {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        accessible-role: none;
+        tip: root.card.name;
+        tip-place: TipPlace.whole;
+        tip-width: root.width;
+        tip-height: root.height;
+        // The card's own name gives way to a badge's own words.
+        tip-level: TipLevel.row;
     }
 
     // A check and "In use" on the build Play starts, at the end where the other rows say USE.
@@ -768,7 +817,7 @@ component BuildRow inherits Rectangle {
     MarkTile {
         x: root.pad;
         y: root.pad;
-        lit: false;
+        lit: root.chosen;
         offered: root.pointed;
         glyph: root.pointed ? Glyphs.check : Glyphs.builds;
         absent: !root.card.can-choose;
@@ -804,9 +853,6 @@ component BuildRow inherits Rectangle {
 
             // Its place keeps the shield's width whichever it is; a "Soon" entry has none.
             shield := Rectangle {
-                property <bool> has-hover: checked.has-hover || unchecked.has-hover
-                    || soon.has-hover;
-
                 width: root.card.soon ? soon.width
                     : root.card.checked ? checked.width : unchecked.width;
 
@@ -816,14 +862,27 @@ component BuildRow inherits Rectangle {
                     glyph: Glyphs.clock;
                     text: "Soon";
                     tip: root.name-cut ? root.card.name : "";
+                    lies-on: root.pick-pointing;
+                    tip-place: TipPlace.beside;
+                    tip-x: -(shield.x + self.x);
+                    tip-y: -(shield.y + self.y);
+                    tip-width: root.head-end;
+                    tip-height: 20 * Size.px;
+                    tip-room: root.head-free;
+                    tip-lined: root.head-lined;
                 }
 
                 checked := BuildShield {
                     visible: !root.card.soon && root.card.checked;
                     checked: true;
-                    clicked => {
-                        root.press();
-                    }
+                    lies-on: root.pick-pointing;
+                    tip-place: TipPlace.beside;
+                    tip-x: -(shield.x + self.x);
+                    tip-y: -(shield.y + self.y);
+                    tip-width: root.head-end;
+                    tip-height: 20 * Size.px;
+                    tip-room: root.head-free;
+                    tip-lined: root.head-lined;
                 }
 
                 unchecked := Badge {
@@ -832,10 +891,15 @@ component BuildRow inherits Rectangle {
                     glyph: Glyphs.shield-alert;
                     text: "Unchecked";
                     tint: Theme.error;
-                    tip: "Comes straight from its maker. SixStar doesn't check it.";
-                    clicked => {
-                        root.press();
-                    }
+                    tip: "From its maker, unchecked.";
+                    lies-on: root.pick-pointing;
+                    tip-place: TipPlace.beside;
+                    tip-x: -(shield.x + self.x);
+                    tip-y: -(shield.y + self.y);
+                    tip-width: root.head-end;
+                    tip-height: 20 * Size.px;
+                    tip-room: root.head-free;
+                    tip-lined: root.head-lined;
                 }
             }
 
@@ -898,18 +962,10 @@ component BuildRow inherits Rectangle {
         }
     }
 
-    // A click on the shield is one on the row under it.
-    function press() {
-        if (root.pickable) {
-            pick.take-focus();
-            root.choose();
-        }
-    }
-
     // It belongs to the row, whose press it names.
     word := Rectangle {
         // Play refuses a build whose files are missing or changed: its repair stands alone.
-        visible: root.pickable && !root.card.damaged && root.card.work == "";
+        visible: root.pickable && !root.card.damaged && root.card.work == "" && !root.has-act;
         x: acts.x - self.width - 10 * Size.px;
         y: root.pad + (root.band - self.height) / 2;
         width: word-text.preferred-width + 24 * Size.px;
@@ -949,6 +1005,11 @@ component BuildRow inherits Rectangle {
             height: 32 * Size.px;
             // A row that cannot be picked has no other control to say its whole name.
             tip: root.name-cut && !root.card.can-choose ? root.card.name : "";
+            tip-place: TipPlace.whole;
+            tip-x: -(acts.x + self.x);
+            tip-y: -acts.y;
+            tip-width: root.width;
+            tip-height: root.height;
             enabled: root.card.changeable;
             init => {
                 if (root.act-keyed) {
@@ -1001,6 +1062,11 @@ component BuildRow inherits Rectangle {
             }
             // A row that cannot be picked has no other control to say its whole name.
             tip: root.name-cut && !root.card.can-choose ? root.card.name : "";
+            tip-place: TipPlace.whole;
+            tip-x: -(acts.x + self.x);
+            tip-y: -acts.y;
+            tip-width: root.width;
+            tip-height: root.height;
             enabled: root.card.changeable;
             // The answer gives the keyboard back here, while this card is still its build.
             changed asking => {
@@ -1022,10 +1088,17 @@ component BuildRow inherits Rectangle {
         }
 
         if root.card.can-cancel: RowGlyph {
+            property <bool> lead: acts.x + self.x <= root.right-x + 0.5px;
             moved: root.moved;
             glyph: Glyphs.close;
             name: "Cancel the install of " + root.card.name;
             tip: "Cancel";
+            tip-room: root.head-free;
+            tip-group: acts.x + self.x - root.right-x;
+            tip-under: true;
+            tip-y: self.lead ? body.y - acts.y : 2 * Size.px;
+            tip-height: self.lead ? 20 * Size.px : 28 * Size.px;
+            tip-lined: self.lead && root.head-lined;
             init => {
                 if (root.act-keyed) {
                     self.take-focus();
@@ -1043,13 +1116,20 @@ component BuildRow inherits Rectangle {
         }
 
         if root.card.removable: RowGlyph {
-            moved: root.moved;
             property <bool> asking: Question.asking == Asking.remove-build
                 && Question.build-official == root.card.official
                 && Question.build-id == root.card.id;
+            property <bool> lead: acts.x + self.x <= root.right-x + 0.5px;
+            moved: root.moved;
             glyph: Glyphs.remove;
             name: "Remove " + root.card.name;
             tip: "Remove";
+            tip-room: root.head-free;
+            tip-group: acts.x + self.x - root.right-x;
+            tip-under: true;
+            tip-y: self.lead ? body.y - acts.y : 2 * Size.px;
+            tip-height: self.lead ? 20 * Size.px : 28 * Size.px;
+            tip-lined: self.lead && root.head-lined;
             enabled: root.card.changeable;
             changed asking => {
                 if (!self.asking && root.in-view && Question.asking == Asking.nothing) {
@@ -1114,6 +1194,12 @@ component RequestRow inherits Rectangle {
         ring-gap: 0px;
         name: "Request a build";
         tip: root.asking ? "Opening the request in the browser." : "";
+        tip-place: TipPlace.beside;
+        tip-x: 34 * Size.px;
+        tip-width: words.preferred-width;
+        tip-height: self.height;
+        tip-room: max(1px, root.width - 34 * Size.px - words.preferred-width);
+        enabled: !root.asking;
         // A failure line under the row comes into view with the keyboard on the button.
         came => {
             if (root.failed) {
@@ -1153,7 +1239,7 @@ component RequestRow inherits Rectangle {
             tint: root.ink;
         }
 
-        Text {
+        words := Text {
             x: 34 * Size.px;
             height: parent.height;
             text: "Request a build";
@@ -1186,6 +1272,28 @@ export component BuildsPage inherits Rectangle {
     private property <length> rows-width: self.right-end - self.left-x;
     private property <length> gap: Size.at(8, 12);
 
+    /// The page title's text, as wide as the title over the page draws it: the free ground left of
+    /// the check glyph.
+    title-word := Text {
+        visible: false;
+        x: 0;
+        text: "BUILDS";
+        font-family: Theme.display-font;
+        font-size: Size.at3(28, 34, 50);
+        font-weight: 600;
+        letter-spacing: 0.015 * self.font-size;
+        accessible-role: none;
+    }
+    /// The sentence that stands beside the cancel glyph, for the free ground left of it.
+    unavailable-word := Text {
+        visible: false;
+        x: 0;
+        text: BuildsView.unavailable;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
     // Without a maker to ask it is not there; off, it has its reason under the title or on a row.
     check := IconButton {
         visible: BuildsView.checkable;
@@ -1193,6 +1301,7 @@ export component BuildsPage inherits Rectangle {
         y: root.top - self.height - 4 * Size.px;
         glyph: Glyphs.refresh;
         name: "Check for updates";
+        tip-room: max(1px, self.x - root.left-x - title-word.preferred-width);
         enabled: BuildsView.checkable && BuildsView.unavailable == ""
             && !BuildsView.checking && !BuildsView.busy;
         activated => {
@@ -1216,6 +1325,8 @@ export component BuildsPage inherits Rectangle {
         y: root.top + root.gap;
         glyph: Glyphs.close;
         name: "Cancel the install";
+        tip-room: max(1px, root.rows-width - self.width - 22 * Size.px
+            - unavailable-word.preferred-width);
         activated => {
             BuildsView.cancel();
         }

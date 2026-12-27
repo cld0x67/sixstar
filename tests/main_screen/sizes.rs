@@ -83,9 +83,12 @@ fn the_page_fills_the_window_as_the_measures_say() {
         opened.headless.resize(width, height);
         opened.settle();
         let play = opened.control("Play").edges;
+        let field = opened.control("Change game exe").edges;
         assert!(
-            is_near(play.left, left) && is_near(play.right - play.left, left_width),
-            "{what}: the left column at {play:?}"
+            is_near(play.left, left)
+                && is_near(field.left, left)
+                && is_near(field.right - field.left, left_width),
+            "{what}: the left column at {field:?}, Play at {play:?}"
         );
         let build = opened.control(RIGHT_COLUMN).edges;
         assert!(
@@ -138,11 +141,12 @@ fn the_measures_grow_evenly_between_the_measured_windows() {
         opened.headless.resize(width, height);
         opened.settle();
         let play = opened.control("Play").edges;
+        let field = opened.control("Change game exe").edges;
         let build = opened.control(RIGHT_COLUMN).edges;
         let stars = opened.stars().edges;
         [
-            play.left,
-            play.right - play.left,
+            field.left,
+            field.right - field.left,
             build.left,
             build.right - build.left,
             play.bottom - play.top,
@@ -213,7 +217,8 @@ fn the_whole_page_grows_with_the_shorter_ratio_and_tracks_the_pointer() {
             (rail.left, 15.36),
             (rail.right, 230.08),
             (play.left, 304.0),
-            (play.right, 1604.0),
+            // The bar of 1300 less the 48 its chevron stands in from the end, and room for its step.
+            (play.right, 1563.68),
             (play.bottom - play.top, 208.0),
             (sound.left, 1660.0),
             (sound.right, 1904.0),
@@ -232,8 +237,11 @@ fn the_whole_page_grows_with_the_shorter_ratio_and_tracks_the_pointer() {
         assert!(is_near(exe.right / multiple, 1604.0));
         opened.headless.click((1600.0 * multiple, exe.centre().1));
         assert_eq!(opened.events(), [Event::ChooseExe]);
-        opened.headless.click((1600.0 * multiple, play.centre().1));
+        opened.headless.click((1560.0 * multiple, play.centre().1));
         assert_eq!(opened.events(), [Event::Play]);
+        // Right of the bar's white.
+        opened.headless.click((1600.0 * multiple, play.centre().1));
+        assert_eq!(opened.events(), []);
         opened.headless.click((1900.0 * multiple, sound.centre().1));
         assert_eq!(
             opened.events(),

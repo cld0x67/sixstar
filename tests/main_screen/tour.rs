@@ -30,7 +30,7 @@ const WINDOWS: [(u16, u16); 3] = [(1000, 680), (760, 560), (2560, 1440)];
 /// The one text of the walk that no window has room for: it ends in dots, and its tip says it.
 const LONG_NAME: &str = "Alpine for older cards, with every speedup its maker ever found";
 
-fn play() -> Vec<(&'static str, Screen)> {
+pub(crate) fn play() -> Vec<(&'static str, Screen)> {
     let now = SystemTime::now();
     let with = |stage: Stage| Screen {
         stage,
@@ -132,7 +132,7 @@ fn maker(name: &str, version: &str) -> BuildCard {
     }
 }
 
-fn settings() -> Vec<(&'static str, Screen)> {
+pub(crate) fn settings() -> Vec<(&'static str, Screen)> {
     let now = SystemTime::now();
     let mut clean = screens::settings(Section::Proton);
     clean.more.proton.changed = false;
@@ -161,7 +161,7 @@ fn settings() -> Vec<(&'static str, Screen)> {
     ]
 }
 
-fn proton() -> Vec<(&'static str, Screen)> {
+pub(crate) fn proton() -> Vec<(&'static str, Screen)> {
     let variable = |name: &str, value: &str, line: &str, dimmed| VariableRow {
         name: name.into(),
         value: value.into(),
@@ -214,7 +214,7 @@ fn proton() -> Vec<(&'static str, Screen)> {
     ]
 }
 
-fn storage() -> Vec<(&'static str, Screen)> {
+pub(crate) fn storage() -> Vec<(&'static str, Screen)> {
     let with = |page: StoragePage| {
         let mut screen = screens::settings(Section::Storage);
         screen.storage = Box::new(page);
@@ -280,7 +280,7 @@ fn updates_tab() -> Screen {
     screen
 }
 
-fn updates() -> Vec<(&'static str, Screen)> {
+pub(crate) fn updates() -> Vec<(&'static str, Screen)> {
     let newer = |line: Option<&str>, failed, action| NewLauncher {
         version: Some("0.2.0".into()),
         news: "Save sets, a shorter first start and three crash fixes.".into(),
@@ -386,7 +386,7 @@ fn updates() -> Vec<(&'static str, Screen)> {
     ]
 }
 
-fn sources() -> Vec<(&'static str, Screen)> {
+pub(crate) fn sources() -> Vec<(&'static str, Screen)> {
     let mut link = screens::settings(Section::Sources);
     let sources = &mut link.more.sources;
     sources.repository = Some("https://forge.example/somebody/larp-fast".into());
@@ -412,7 +412,7 @@ fn sources() -> Vec<(&'static str, Screen)> {
     ]
 }
 
-fn logs() -> Vec<(&'static str, Screen)> {
+pub(crate) fn logs() -> Vec<(&'static str, Screen)> {
     let now = SystemTime::now();
     vec![
         ("many", screens::logs_games(now, 12)),
@@ -423,7 +423,7 @@ fn logs() -> Vec<(&'static str, Screen)> {
     ]
 }
 
-fn places() -> Vec<(&'static str, Screen)> {
+pub(crate) fn places() -> Vec<(&'static str, Screen)> {
     let mut all = builds();
     all.extend(mods());
     all.extend(saves());
@@ -463,7 +463,7 @@ fn saves_page() -> Screen {
         rows: vec![
             backup(
                 "later",
-                ("2024-02-29 12:34:56 UTC", "3 hours 12 minutes ago"),
+                ("2024-02-29 12:34:56 UTC", "3 hours ago"),
                 "After playing Alpine v5",
                 "Shared saves",
             ),
@@ -650,7 +650,7 @@ fn builds() -> Vec<(&'static str, Screen)> {
     ]
 }
 
-fn mod_page() -> Screen {
+pub(crate) fn mod_page() -> Screen {
     let mut screen = screens::found();
     screen.page = Page::Mods;
     screen.mods.cards = vec![
@@ -715,7 +715,7 @@ fn mods() -> Vec<(&'static str, Screen)> {
 
 /// Each question with the screen it stands over and the controls that ask it, in the order they
 /// are pressed; Escape answers it.
-fn questions() -> Vec<(&'static str, Screen, &'static [&'static str])> {
+pub(crate) fn questions() -> Vec<(&'static str, Screen, &'static [&'static str])> {
     let mut asked = build_page();
     for card in &mut asked.builds.cards {
         card.ask_first = true;
@@ -785,7 +785,7 @@ fn questions() -> Vec<(&'static str, Screen, &'static [&'static str])> {
 }
 
 /// The question about a mod just chosen, which only the window's own request can open.
-fn ask_about_a_mod(opened: &Opened) {
+pub(crate) fn ask_about_a_mod(opened: &Opened) {
     opened.display(&mod_page());
     opened.events();
     opened.invoke("Add mod");
@@ -840,7 +840,7 @@ fn every_question_is_tidy() {
 }
 
 /// The Graphics tab at its end, where two settings of larp's stand that the person added.
-fn own_settings() -> Screen {
+pub(crate) fn own_settings() -> Screen {
     let mut settings = Settings::default();
     settings.lists_off = true;
     settings.profile_switches = BTreeMap::from([
@@ -916,7 +916,7 @@ fn untidy_beside_groups(opened: &Opened, screen: &Screen, what: &str) -> Vec<Str
 }
 
 /// The sample calls its safety changed whatever its switches say, which the program never does.
-fn honest(screen: &Screen) -> Screen {
+pub(crate) fn honest(screen: &Screen) -> Screen {
     let mut screen = screen.clone();
     let safety = &mut screen.more.advanced;
     safety.changed = safety.sandbox_off || safety.lists_off;
@@ -1160,13 +1160,15 @@ fn the_paths_and_the_bar_span_the_column_in_every_state_of_play() {
                     .find(|node| node.is_control() && node.name == "Play")
                     .map(|node| (node.edges.left, node.edges.right - node.edges.left))
             });
-            let spans = |part: Option<(f32, f32)>| {
+            // The bar as a button ends with its white, short of the column.
+            let spans = |part: Option<(f32, f32)>, share: f32| {
                 part.is_some_and(|(left, wide)| {
                     folder.is_some_and(|(first, _)| (left - first).abs() < 1.0)
-                        && (wide - column).abs() < 1.0
+                        && wide > share.mul_add(column, -1.0)
+                        && wide < column + 1.0
                 })
             };
-            if ![folder, exe, bar].into_iter().all(spans) {
+            if !(spans(folder, 1.0) && spans(exe, 1.0) && spans(bar, 0.96)) {
                 wrong.push(format!("{state} at {width}: {folder:?} {exe:?} {bar:?}"));
             }
         }

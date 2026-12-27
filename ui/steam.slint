@@ -6,6 +6,7 @@ import { TextButton } from "controls.slint";
 import { Glyphs, Spinner } from "glyphs.slint";
 import { IconButton, StateGlyph } from "pieces.slint";
 import { Line, Row } from "rows.slint";
+import { TipPlace } from "tips.slint";
 
 /// One line said under the button.
 export struct SteamLineView {
@@ -33,10 +34,10 @@ export component SteamSection inherits VerticalLayout {
         root.copied = false;
     }
 
-    Row {
+    row := Row {
         glyph: Glyphs.library;
         label: "Steam library";
-        tip: "Adds SixStar to Steam as a non-Steam game.";
+        tip: "Adds SixStar as a non-Steam game.";
         // A steady room for the button keeps the words still while it changes.
         controls-width: 90 * Size.px;
         last: true;
@@ -46,7 +47,9 @@ export component SteamSection inherits VerticalLayout {
             x: parent.width - self.width;
             text: "ADD";
             name: "Add to Steam";
-            tip: "Adds SixStar to Steam as a non-Steam game.";
+            tip: "Adds SixStar as a non-Steam game.";
+            tip-place: TipPlace.left;
+            tip-room: row.spot.room;
             enabled: !SteamView.working && !SteamView.added;
             activated => {
                 SteamView.add();
@@ -63,6 +66,8 @@ export component SteamSection inherits VerticalLayout {
             glyph: Glyphs.check;
             name: "In your Steam library";
             tip: "In your Steam library";
+            tip-place: TipPlace.left;
+            tip-room: row.spot.room;
         }
     }
 

@@ -4217,9 +4217,20 @@ impl Worker {
         let built = built.unwrap_or_else(|| rows_of(None, &preset::Computer::default(), &own));
         #[cfg(not(any(target_os = "linux", windows)))]
         let built = rows_of(None, &preset::Computer::default(), &[]);
+        // Something differs from what SixStar recommends: a single change, or another preset than
+        // the one the automatic pick gives this computer.
+        #[cfg(any(target_os = "linux", windows))]
+        let differs = self.with_pick(|list, computer, chosen, _| match chosen {
+            Some(preset::Chosen::Own(_)) => true,
+            Some(preset::Chosen::Listed(picked)) => preset::pick(list, computer, None)
+                .is_none_or(|automatic| automatic.preset.id != picked.preset.id),
+            None => !matches!(self.more.profile, Profile::Automatic { .. }),
+        });
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let differs: Option<bool> = None;
+        let differs = differs.unwrap_or(!matches!(self.more.profile, Profile::Automatic { .. }));
         let mut graphics = shown::GraphicsSettings::from_settings(&built, &self.more);
-        graphics.changed = !matches!(self.more.profile, Profile::Automatic { .. })
-            || !self.more.profile_switches.is_empty();
+        graphics.changed = !self.more.profile_switches.is_empty() || differs;
         let (reveal_name, reveal_serial) = self.graphics_reveal();
         graphics.reveal = reveal_name.and_then(|name| {
             graphics.rows.iter().position(|row| {

@@ -5,12 +5,12 @@
 pub(crate) fn option(key: &str) -> &'static str {
     match key {
         // Display.
-        "resolution" => "The size of the finished picture.",
-        "sync_interval" => "Screen refreshes for each frame, while the frame-rate cap is off.",
+        "resolution" => "Size of the finished picture.",
+        "sync_interval" => "Screen refreshes each frame stays up.",
         "stretch" => "Fills the window, whatever shape the picture has.",
-        "exposure" => "Brightens or darkens the finished picture.",
+        "exposure" => "How bright the whole picture is.",
         "hdr" => "Needs a screen in HDR mode.",
-        "hdr_paper_white" => "How bright menus and the HUD are in HDR.",
+        "hdr_paper_white" => "Brightness of menus and HUD.",
         "hdr_peak_nits" => "The brightest your screen can show.",
         "vignette" => "Dark corners and edges of the picture.",
         "film_grain" => "Noise over the picture.",
@@ -19,7 +19,7 @@ pub(crate) fn option(key: &str) -> &'static str {
             "How wide the view is, in degrees."
         }
         "language" => "The language of larp's own menu and panels.",
-        "weather_fix" => "Experimental: frees weather that got stuck.",
+        "weather_fix" => "Experimental: unsticks frozen weather.",
         "style" => "The look of larp's own menu.",
         "hud_placement" => "Experimental: where the radar stands on an ultrawide screen.",
         "hud_scale" => "Experimental: how large the radar is.",
@@ -39,29 +39,29 @@ pub(crate) fn option(key: &str) -> &'static str {
         "taa" => "Smooths edges. Leave it at its default with an upscaler.",
         // Frames.
         "frame_generation" => "Adds pictures between frames. Needs an upscaler.",
-        "frame_generator" => "What makes the added pictures.",
+        "frame_generator" => "Which method adds the extra frames.",
         "reflex" => "Shorter delay from button to picture. NVIDIA cards only.",
-        "motion_blur_limit" => "The longest blur.",
-        "motion_blur_scale" => "The strength of the blur.",
+        "motion_blur_limit" => "How long the blur may get.",
+        "motion_blur_scale" => "How strong the blur is.",
         // Quality.
         "desired_fps" | "graphics_quality_preset" | "sharpen_intensity" | "texture_quality" => {
             "Nothing in the game seems to use it."
         }
         "global_illumination_quality" => "Light that bounces off surfaces.",
-        "subsurface_scatter_quality" => "Light inside skin.",
+        "subsurface_scatter_quality" => "Light passing through skin.",
         "tessellation" => "Finer shapes on surfaces.",
         "alpha_transmission" => "Light through leaves and cloth.",
-        "bvh_quality" => "Shapes that ray tracing works with.",
+        "bvh_quality" => "Detail of what ray tracing sees.",
         "damage_models_enabled" => "Visible damage on vehicles and objects.",
         "decal_quality" => "Marks on surfaces, such as dirt and signs.",
-        "deepsurface_quality" => "Snow, mud and sand that give way.",
+        "deepsurface_quality" => "Tracks left in snow, mud and sand.",
         "lens_flares_screen_res_div_exponent" => "Each step halves the flares' resolution.",
-        "pom_quality" => "Depth drawn into flat surfaces.",
+        "pom_quality" => "Fake depth on flat surfaces.",
         "ssro_sample_count" => "Finer reflections and soft shadows on screen.",
         "imposter_quality" => "Flat stand-ins for distant objects.",
         "vrs_enabled" => "Draws parts of the picture coarser to save work.",
         "async_compute_enabled" | "transfer_queues_enabled" => {
-            "Lets the card do more work side by side."
+            "Lets the card do several jobs at once."
         }
         // Shadows.
         "local_shadow_quality" => "Shadows from lamps and headlights.",
@@ -92,9 +92,9 @@ pub(crate) fn option(key: &str) -> &'static str {
         "texture_level_bias" => "Below 0 sharper, above 0 blurrier.",
         // Water and volumetrics.
         "volumetrics_quality" => "Fog and shafts of light.",
-        "volumetrics_lighting_quality" => "Light inside fog.",
-        "volumetrics_raymarch_resolution_unclamped" => "Fog at the picture's full resolution.",
-        "water_reflection_ssr" => "Reflections of what is on screen.",
+        "volumetrics_lighting_quality" => "Light in fog.",
+        "volumetrics_raymarch_resolution_unclamped" => "Fog at full resolution.",
+        "water_reflection_ssr" => "Mirrors only what you see.",
         _ => "",
     }
 }

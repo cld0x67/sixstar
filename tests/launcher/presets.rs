@@ -1,6 +1,7 @@
 //! The window's own presets, larp's settings file export and import, the question about settings
 //! changed in the game, and the sentence of a start refused by larp's settings files.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -154,7 +155,9 @@ fn own_presets_save_refuse_update_rename_delete_and_start() {
                 .any(|row| row.name == "stretch" && row.source == Some(Source::Person))
     });
     assert!(
-        !graphics_row(&shown, "stretch").tip.contains("Preset:"),
+        !graphics_row(&shown, "stretch")
+            .source_tip
+            .contains("Preset:"),
         "the preset sets no value to name"
     );
     run.handle(Event::UpdatePreset);
@@ -189,7 +192,7 @@ fn own_presets_save_refuse_update_rename_delete_and_start() {
             .iter()
             .any(|row| row.name == "stretch" && row.source == Some(Source::Person))
     });
-    let tip = &graphics_row(&shown, "stretch").tip;
+    let tip = &graphics_row(&shown, "stretch").source_tip;
     assert!(tip.contains("Preset: 1."), "the preset's value: {tip}");
     run.handle(Event::SetGraphics("stretch".into(), "1".into()));
     run.until("the own value again", |screen| {
@@ -289,6 +292,68 @@ fn own_presets_save_refuse_update_rename_delete_and_start() {
     assert_eq!(shown.picture.profiles.len(), 5);
 }
 
+/// H14: a switch changed under a preset of the person's own that does not list it shows the
+/// pencil and the undo arrow, and its source tip says "Yours."; the change reaches the game.
+#[test]
+fn a_switch_changed_under_an_own_preset_that_lacks_it_is_the_persons() {
+    let home = Home::new("presets-own-unlisted-switch");
+    let mut settings = picked(&home);
+    settings.profile = Profile::own("Mine".to_owned());
+    settings.own_presets = vec![OwnPreset::new(
+        "Mine".to_owned(),
+        BTreeMap::from([("stretch".to_owned(), "1".to_owned())]),
+    )];
+    keep(&home, &settings);
+    say(&home, "stand-in.sh", "exit 0");
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = run.until("the own preset's rows", |screen| {
+        screen.more.graphics.own.as_deref() == Some("Mine")
+            && screen
+                .more
+                .graphics
+                .rows
+                .iter()
+                .any(|row| row.name == "volumetrics_raymarch_resolution_unclamped")
+    });
+    let row = graphics_row(&shown, "volumetrics_raymarch_resolution_unclamped");
+    assert_eq!(row.source, Some(Source::Default));
+    assert_eq!(row.value, "Default");
+    assert!(!row.changed && !row.undo);
+    run.handle(Event::SetGraphics(
+        "volumetrics_raymarch_resolution_unclamped".to_owned(),
+        "on".to_owned(),
+    ));
+    let shown = run.until("the flipped switch", |screen| {
+        graphics_row(screen, "volumetrics_raymarch_resolution_unclamped").undo
+    });
+    let row = graphics_row(&shown, "volumetrics_raymarch_resolution_unclamped");
+    assert_eq!(row.source, Some(Source::Person));
+    assert_eq!(row.value, "on");
+    assert!(row.changed);
+    assert_eq!(row.tip, "Fog at full resolution.");
+    assert_eq!(row.source_tip, "Yours.");
+    assert_eq!(row.description, "Fog at full resolution. Yours.");
+    assert_eq!(
+        home.settings()
+            .profile_switches
+            .get("volumetrics_raymarch_resolution_unclamped")
+            .map(String::as_str),
+        Some("on")
+    );
+    // The change reaches the game's settings file at the next start.
+    run.saves_read();
+    run.handle(Event::Play);
+    run.until("the game ended", |screen| {
+        screen.stage == Stage::Closed || screen.stage == Stage::Stopped
+    });
+    let file =
+        fs::read_to_string(title_folder(&home).join("settings.ini")).expect("larp's settings file");
+    assert!(
+        file.contains("volumetrics_raymarch_resolution_unclamped = on"),
+        "{file:?}"
+    );
+}
+
 /// W9-b, U20: importing applies only the single changes, keeps the chosen preset, counts the
 /// keys left out and refuses a file that is no settings file, too large or unreadable.
 #[test]
@@ -380,7 +445,10 @@ fn import_changes_only_the_single_changes_and_counts_what_it_left_out() {
             "That file is too large to be a settings file.",
         ),
         (binary.as_path(), "That file isn't a settings file."),
-        (missing.as_path(), "Couldn't read that file."),
+        (
+            missing.as_path(),
+            "Couldn't read that file. Choose a file you exported.",
+        ),
         (other.as_path(), "That file isn't a settings file."),
     ] {
         run.handle(Event::ImportPath(path.to_string_lossy().into_owned()));
@@ -597,14 +665,12 @@ fn export_and_import_go_through_the_portal() {
         told.current_name.as_deref(),
         Some("larp-settings-export.ini")
     );
-    let shown = run.until("the exported file", |screen| {
-        screen
-            .more
-            .graphics
-            .notice
-            .as_ref()
-            .is_some_and(|notice| notice.text == "Saved to ~." && !notice.failed)
-    });
+    let shown =
+        run.until("the exported file", |screen| {
+            screen.more.graphics.notice.as_ref().is_some_and(|notice| {
+                notice.text == "Saved to ~/portal-export.ini." && !notice.failed
+            })
+        });
     assert!(shown.more.graphics.form.is_none());
     let bytes = fs::read(&target).expect("the exported file");
     let parsed = export::parse(&bytes).expect("an export larp can read");
@@ -704,12 +770,9 @@ fn export_writes_the_file_whole_and_says_where_it_lies() {
     });
     run.handle(Event::ExportPath(target.to_string_lossy().into_owned()));
     let shown = run.until("the export line", |screen| {
-        screen
-            .more
-            .graphics
-            .notice
-            .as_ref()
-            .is_some_and(|notice| notice.text == "Saved to ~/exports." && !notice.failed)
+        screen.more.graphics.notice.as_ref().is_some_and(|notice| {
+            notice.text == "Saved to ~/exports/larp-settings-export.ini." && !notice.failed
+        })
     });
     assert!(shown.more.graphics.form.is_none());
     let bytes = fs::read(&target).expect("the exported file");
@@ -1669,7 +1732,7 @@ fn undo_puts_one_row_back_and_leaves_the_other_rows_and_the_preset() {
         let stretch = graphics_row(screen, "stretch");
         stretch.value == "0" && stretch.undo
     });
-    let tip = &graphics_row(&shown, "stretch").tip;
+    let tip = &graphics_row(&shown, "stretch").source_tip;
     assert!(tip.contains("Preset: 1."), "the preset's value: {tip}");
     assert_eq!(shown.picture.reason, Reason::ChosenByPerson);
     run.handle(Event::UndoGraphics("stretch".into()));

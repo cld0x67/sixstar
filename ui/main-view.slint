@@ -1,12 +1,16 @@
 // What Play shows and reports.
 
-/// A path cut into the pieces its short form is put together from.
+/// A path cut into the pieces its short form is put together from: `folder` and `name`, whose end
+/// stays, or where the name has no room either, all up to `name-end`.
 export struct PathView {
     whole: string,
     folder: string,
     name: string,
     name-start: string,
     name-end: string,
+    /// What stands before `name-end` instead, in a list whose paths end alike: the folder that
+    /// tells this one from the others. Empty in every other path.
+    told-by: string,
 }
 
 /// One path of a list to pick from.
@@ -28,12 +32,12 @@ export enum SlotState {
 export struct SlotView {
     /// Holds nothing while there is no file to show.
     path: PathView,
-    /// What belongs into an empty field, or the sentence under a field.
+    /// What belongs in the field, shown in it while it holds no path.
+    hint: string,
+    /// The sentence under the field.
     note: string,
     state: SlotState,
     is-problem: bool,
-    /// Nothing is chosen yet: the note says what belongs in the field, and stands inside it.
-    empty: bool,
     /// Asks for the path to be typed instead of chosen.
     typing: bool,
     /// The path the box to type in starts with: the one the slot held before.
@@ -130,8 +134,9 @@ export global MainView {
     in property <string> recommended-for;
     /// The person changed single settings of the preset shown.
     in property <bool> profile-edited;
-    /// The preset's own line, under its name.
+    /// The preset's own line, under its name, and those of all the list's presets.
     in property <string> profile-line;
+    in property <[string]> profile-lines;
     /// The card has less video memory than the preset needs.
     in property <string> profile-short;
     /// The frames measured for the preset.

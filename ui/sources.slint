@@ -5,8 +5,8 @@
 import { Size, Theme } from "theme.slint";
 import { Asking, FocusSpot, Hairline, Motion, Question, TextBox, TextButton } from "controls.slint";
 import { Glyph, Glyphs } from "glyphs.slint";
-import { IconButton, StateGlyph } from "pieces.slint";
-import { TipAsk } from "tips.slint";
+import { IconButton, MiddleLine, StateGlyph } from "pieces.slint";
+import { TipAsk, TipPlace } from "tips.slint";
 import { PathView } from "main-view.slint";
 import { Label, Line, Row } from "rows.slint";
 
@@ -179,9 +179,11 @@ component AddressLine inherits Rectangle {
 
         TipAsk {
             text: root.shortened ? root.path.whole : "";
+            path: true;
+            place: TipPlace.whole;
             pointed: touch.has-hover;
             pressed: touch.pressed;
-            keyed: reader.has-focus || (remove.visible && remove.has-ring);
+            keyed: reader.has-focus;
         }
     }
 
@@ -203,28 +205,14 @@ component AddressLine inherits Rectangle {
         accessible-role: none;
     }
 
-    if root.shortened: HorizontalLayout {
+    if root.shortened: MiddleLine {
         x: 0;
         width: root.room;
-
-        Line {
-            horizontal-stretch: 1;
-            text: root.name-fits ? root.path.folder : root.path.folder + root.path.name-start;
-            color: root.ink;
-            wrap: no-wrap;
-            overflow: elide;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-
-        Line {
-            horizontal-stretch: 0;
-            text: root.name-fits ? root.path.name : root.path.name-end;
-            color: root.ink;
-            wrap: no-wrap;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
+        height: parent.height;
+        head: root.name-fits ? root.path.folder : root.path.folder + root.path.name-start;
+        tail: root.name-fits ? root.path.name : root.path.name-end;
+        font-size: Size.at(12, 13);
+        tint: root.ink;
     }
 
     remove := IconButton {
@@ -233,8 +221,7 @@ component AddressLine inherits Rectangle {
         x: root.width - self.width;
         glyph: Glyphs.remove;
         name: root.remove-name;
-        // The line's own tip says the address.
-        tip: root.shortened ? "" : "Remove";
+        tip: "Remove";
         activated => {
             root.remove-requested();
         }
@@ -250,7 +237,7 @@ component SourceGroup inherits VerticalLayout {
 
     padding-bottom: 7 * Size.px;
 
-    Row {
+    row := Row {
         label: root.entry.title;
         problem: root.entry.problem;
         least-height: Size.at(34, 38);
@@ -264,6 +251,7 @@ component SourceGroup inherits VerticalLayout {
             name: (root.adding ? "Cancel " : "Add ") + root.entry.title;
             tip: root.adding ? "Cancel"
                 : root.entry.kind == SourcePartView.hosts ? "Add a host" : "Add an address";
+            tip-room: row.spot.room;
             activated => {
                 if (root.adding) {
                     root.close();
@@ -378,7 +366,7 @@ export component SourcesSection inherits VerticalLayout {
         }
     }
 
-    if SourcesView.larp-here: Row {
+    if SourcesView.larp-here: row := Row {
         label: "larp repository";
         controls-width: min(source.preferred-width, 0.6 * self.width) + 40 * Size.px
             + (back.visible ? 40 * Size.px : 0px);
@@ -398,6 +386,11 @@ export component SourcesSection inherits VerticalLayout {
             glyph: SourcesView.has-link ? Glyphs.shield-alert : Glyphs.shield-check;
             tint: SourcesView.has-link ? Theme.error : Theme.white;
             tip: SourcesView.source-tip;
+            // Its tip stands left of the source name, the part the source and shield stand over.
+            tip-place: TipPlace.left;
+            tip-group: self.x - source.x;
+            tip-room: row.spot.room;
+            tip-lined: SourcesView.source-line != "" || SourcesView.source-problem != "";
         }
 
         back := IconButton {
@@ -406,6 +399,11 @@ export component SourcesSection inherits VerticalLayout {
             x: parent.width - self.width;
             glyph: Glyphs.undo;
             name: "Use the official larp";
+            tip-place: TipPlace.left;
+            tip-room: row.spot.room;
+            tip-x: source.x - self.x;
+            tip-width: self.x - source.x + self.width;
+            tip-lined: SourcesView.source-line != "" || SourcesView.source-problem != "";
             activated => {
                 SourcesView.clear-link();
             }
@@ -479,8 +477,8 @@ export component SourcesSection inherits VerticalLayout {
 
     if SourcesView.larp-here: Hairline { strength: 18%; }
 
-    for row[index] in SourcesView.rows: SourceGroup {
-        entry: row;
+    for group[index] in SourcesView.rows: SourceGroup {
+        entry: group;
         index: index;
     }
 }

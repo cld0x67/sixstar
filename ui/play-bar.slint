@@ -2,7 +2,7 @@
 // ready or its shaders compile, and counts how long the game runs.
 
 import { Size, Theme } from "theme.slint";
-import { Chevron, Control, Motion, SelectedBar } from "controls.slint";
+import { BoxLeaving, Chevron, Control, Motion, SelectedBar } from "controls.slint";
 import { Glyphs, Spinner } from "glyphs.slint";
 import { IconButton } from "pieces.slint";
 
@@ -14,8 +14,9 @@ global BarSize {
     out property <length> words: Size.at3(18, 25, 46);
 }
 
-/// The bar as a button: Play or Stop.
+/// The bar as a button: Play or Stop. It ends where its white does, short of the bar's own width.
 component BarButton inherits Control {
+    in property <length> bar-width;
     in property <string> text;
     /// What is under way without a measure; empty while nothing is.
     in property <string> busy;
@@ -28,13 +29,25 @@ component BarButton inherits Control {
 
     animate nudge { duration: Motion.duration; easing: Motion.easing; }
 
+    // Around the chevron too, which steps right under the pointer.
+    width: max(round(self.bar-width * white.end / Size.px) * Size.px,
+        self.bar-width - BarSize.inset + 6 * Size.px);
+
     Rectangle {
         visible: !root.enabled;
+        x: 0;
+        width: root.bar-width;
         background: Theme.fade(Theme.white, 10%, 80%);
     }
 
-    SelectedBar {
+    white := SelectedBar {
         visible: root.enabled;
+        x: 0;
+        width: root.bar-width;
+        tone: root.pressed ? Theme.white.mix(Theme.card, 0.72)
+            : root.has-hover ? Theme.white.mix(Theme.card, 0.86) : Theme.white;
+
+        animate tone { duration: Motion.duration; easing: Motion.easing; }
     }
 
     Text {
@@ -48,13 +61,13 @@ component BarButton inherits Control {
     }
 
     if root.busy != "": Spinner {
-        x: parent.width - self.width - BarSize.inset;
+        x: root.bar-width - self.width - BarSize.inset;
         size: Size.at3(19, 25, 42);
         name: root.busy;
     }
 
     if root.busy == "" && root.length != "": Text {
-        x: parent.width - self.width - BarSize.inset;
+        x: root.bar-width - self.width - BarSize.inset;
         width: self.preferred-width;
         text: root.length;
         color: Theme.white;
@@ -64,7 +77,7 @@ component BarButton inherits Control {
     }
 
     if root.busy == "" && root.length == "" && root.enabled: Chevron {
-        x: parent.width - self.width - BarSize.inset + root.nudge;
+        x: root.bar-width - self.width - BarSize.inset + root.nudge;
         width: Size.at3(9, 12, 22);
         height: Size.at3(16, 21, 39);
     }
@@ -116,6 +129,8 @@ export component PlayBar inherits Rectangle {
     in property <string> busy;
     /// When the game started, as the launcher counts it; empty while nothing is to be counted.
     in property <string> since;
+    /// How far what the cross's tip keeps clear of reaches below the bar.
+    in property <length> tip-below;
     private property <bool> working: self.share >= 0 || self.moves;
     private property <length> cross-room: Size.at3(46, 64, 120);
     private property <length> track: self.width - self.cross-room;
@@ -138,15 +153,29 @@ export component PlayBar inherits Rectangle {
         }
     }
 
-    // The button the keyboard was on goes: what stands in its place takes the keyboard.
+    // The button the keyboard was on goes: what stands in its place takes the keyboard, once that
+    // can. Given to a button that is off, it would go on to the next control and ring it.
+    private property <bool> button-stands: !self.working && self.enabled;
+    /// The cross went with the keyboard: how often that had come to a control by then.
+    private property <int> owed: -1;
+    function give-back() {
+        if (self.button-stands && self.owed == BoxLeaving.arrivals) {
+            self.owed = -1;
+            button.take-focus();
+        }
+    }
     changed working => {
         if (self.working) {
             if (button.has-focus) {
                 cross.take-focus();
             }
         } else if (cross.has-focus) {
-            button.take-focus();
+            self.owed = BoxLeaving.arrivals;
+            self.give-back();
         }
+    }
+    changed button-stands => {
+        self.give-back();
     }
 
     changed since => {
@@ -164,7 +193,8 @@ export component PlayBar inherits Rectangle {
     }
 
     button := BarButton {
-        width: root.width;
+        x: 0;
+        bar-width: root.width;
         height: root.height;
         visible: !root.working;
         enabled: root.enabled && !root.working;
@@ -258,6 +288,13 @@ export component PlayBar inherits Rectangle {
         width: Size.at3(36, 46, 84);
         height: self.width;
         glyph-size: Size.at3(15, 19, 34);
+        // Lighter than the bar's own ground, which the buttons' usual one is too close to.
+        ground: Theme.white.with-alpha(14%);
+        tip-x: -self.x;
+        tip-width: root.width;
+        tip-aim: self.x + self.width / 2;
+        tip-y: 0px;
+        tip-height: root.height - self.y + root.tip-below;
         glyph: Glyphs.close;
         name: root.running ? "Stop" : "Cancel";
         activated => {

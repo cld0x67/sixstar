@@ -4,9 +4,10 @@
 import { Size, Theme } from "theme.slint";
 import { Asking, Control, FilledButton, Hairline, Question } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
-import { IconButton, StateGlyph } from "pieces.slint";
+import { IconButton, NameLine, StateGlyph } from "pieces.slint";
 import { BuildsView } from "builds.slint";
-import { Label, Line } from "rows.slint";
+import { Line } from "rows.slint";
+import { TipPlace } from "tips.slint";
 
 /// The newer launcher a button is drawn for, which its click hands back.
 export struct LauncherOfferView {
@@ -82,6 +83,8 @@ export global UpdatesView {
 
 /// The button in the tab's title that looks for updates, after how long ago it last did.
 export component CheckButton inherits HorizontalLayout {
+    /// The free ground left of it, in the tab's title: its tip stands there.
+    in property <length> tip-room;
     /// Hands the keyboard to the button.
     in property <bool> wanted;
 
@@ -89,7 +92,7 @@ export component CheckButton inherits HorizontalLayout {
 
     spacing: 4 * Size.px;
 
-    Text {
+    state_text := Text {
         text: UpdatesView.checking ? "Checking…" : UpdatesView.checked;
         color: Theme.body;
         font-size: Size.at(12, 13);
@@ -104,6 +107,9 @@ export component CheckButton inherits HorizontalLayout {
         IconButton {
             glyph: UpdatesView.checking ? "" : Glyphs.refresh;
             name: "Check for updates";
+            tip-place: TipPlace.left;
+            tip-room: root.tip-room;
+            tip-group: state_text.preferred-width + root.spacing;
             wanted: root.wanted;
             came => {
                 root.came();
@@ -136,6 +142,24 @@ component UpdateRow inherits Rectangle {
     /// The keyboard is on the row's button, and is to go to the one that takes its place.
     private property <bool> held;
     private property <bool> pass;
+    /// What the versions and the name may take: its right end, the version column and where that
+    /// column starts once a long name has kept its room.
+    private property <length> line-right:
+        root.width - (root.act-width > 0px ? root.act-width + 12 * Size.px : 0px);
+    private property <length> name-room: max(0px, root.line-right - 28 * Size.px
+        - 10 * Size.px - (root.item.to == "" ? 44 * Size.px : 70 * Size.px));
+    private property <length> name-width: min(name.full-width, root.name-room);
+    private property <length> version-start: max(root.version-x,
+        28 * Size.px + root.name-width + 10 * Size.px);
+    private property <length> version-width: from-measure.preferred-width
+        + (root.item.to == "" ? 0px
+            : 13 * Size.px + 18 * Size.px + to-measure.preferred-width);
+    private property <length> version-end: root.version-start + min(root.version-width,
+        max(0px, root.line-right - root.version-start));
+    private property <length> glyph-room: max(0px,
+        root.width - Size.at(15, 16) - 8 * Size.px - root.version-end);
+    private property <length> cancel-room: max(0px,
+        root.width - 32 * Size.px - root.version-end);
 
     /// The row has no button any more while the keyboard was on it.
     callback hand-back();
@@ -196,21 +220,40 @@ component UpdateRow inherits Rectangle {
         tint: Theme.body;
     }
 
-    Label {
+    name := NameLine {
         x: 28 * Size.px;
-        y: (root.line-height - self.height) / 2;
-        width: root.version-x - self.x - 10 * Size.px;
-        height: self.preferred-height;
+        y: round((root.line-height - self.height) / (2 * Size.px)) * Size.px;
+        width: root.name-width;
         text: root.item.name;
-        wrap: no-wrap;
-        overflow: elide;
+        font-size: Size.at(14, 15);
+        font-weight: 400;
+        tint: Theme.white;
+    }
+
+    from-measure := Text {
+        x: 0;
+        visible: false;
+        text: root.item.from;
+        font-size: Size.at(14, 15);
+        font-weight: root.item.to == "" ? 500 : 400;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    to-measure := Text {
+        x: 0;
+        visible: false;
+        text: root.item.to;
+        font-size: Size.at(14, 15);
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
     }
 
     HorizontalLayout {
-        x: root.version-x;
+        x: root.version-start;
         y: (root.line-height - self.height) / 2;
-        width: max(0px, parent.width - self.x
-            - (root.act-width > 0px ? root.act-width + 12 * Size.px : 0px));
+        width: max(0px, root.line-right - root.version-start);
         height: self.preferred-height;
         spacing: 9 * Size.px;
 
@@ -273,6 +316,9 @@ component UpdateRow inherits Rectangle {
         y: round((root.line-height - self.height) / (2 * Size.px)) * Size.px;
         glyph: Glyphs.close;
         name: root.item.action-name;
+        tip: "Cancel";
+        tip-place: root.cancel-room > 0px ? TipPlace.left : TipPlace.under;
+        tip-room: root.cancel-room;
         enabled: root.item.enabled;
         wanted: root.pass;
         came => {
@@ -300,7 +346,9 @@ component UpdateRow inherits Rectangle {
             : root.item.state == UpdateStateView.own
             ? "Yours. SixStar looks for newer versions of its tested Proton only."
             : root.item.state == UpdateStateView.waiting ? "Waiting"
-            : "Not known whether it is the newest.";
+            : "Newest version unknown.";
+        tip-place: root.glyph-room > 0px ? TipPlace.left : TipPlace.under;
+        tip-room: root.glyph-room;
     }
 
     under := VerticalLayout {

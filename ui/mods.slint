@@ -3,12 +3,15 @@
 
 import { Size, Theme } from "theme.slint";
 import {
-    Asking, Control, FocusSpot, Motion, PathEntry, Press, Question, SwitchBox
+    Asking, Control, ControlPointer, FocusSpot, Motion, PathEntry, Press, Question, SwitchBox
 } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
-import { Badge, GlyphTextButton, IconButton, ProblemLine, WorkLine } from "pieces.slint";
+import {
+    Badge, GlyphTextButton, IconButton, ProblemLine, TipSpot, WorkLine
+} from "pieces.slint";
 import { Scroller } from "builds.slint";
 import { Line } from "rows.slint";
+import { TipLevel, TipPlace } from "tips.slint";
 import { QuestionBox } from "question-box.slint";
 
 /// Where a mod comes from, as far as its badge tells it.
@@ -79,7 +82,7 @@ component OriginBadge inherits Badge {
     text: self.card.source;
     tip: self.card.origin == ModOrigin.local ? "Your own file. SixStar doesn't check it."
         : self.card.origin == ModOrigin.delisted ? "SixStar's list no longer names it."
-        : "Checked against SixStar's signed list. " + self.card.credits;
+        : "Checked against SixStar's signed list.";
 }
 
 /// One mod. While it is installed, a press anywhere on the card but the glyph at its end turns it
@@ -90,7 +93,24 @@ component ModRow inherits Rectangle {
     in property <bool> in-view;
     private property <length> pad: 12 * Size.px;
     private property <length> band: 32 * Size.px;
-    private property <bool> pointed: (toggle.has-hover || badge.has-hover) && toggle.usable;
+    private property <bool> pointed: toggle.has-hover;
+    private property <ControlPointer> no-pointer: {
+        given: false, over: false, x: 0px, y: 0px,
+    };
+    private property <ControlPointer> toggle-pointing: root.card.installed
+        ? toggle.pointing : self.no-pointer;
+    /// Where the name line's content ends, measured from its left edge: the badge, and the spinner
+    /// while the card works.
+    private property <length> head-end: badge.x + badge.width
+        + (root.card.work != "" && !root.card.cancel ? 24 * Size.px : 0px);
+    /// The first thing the row draws at its right end: its switch, or its act.
+    private property <length> right-start: root.card.installed
+        ? root.width - root.pad - 90 * Size.px : act.x;
+    /// The free ground between the name line and the row's right end.
+    private property <length> head-free: max(1px, root.right-start - 16 * Size.px - self.head-end);
+    /// Another line stands under the name.
+    private property <bool> head-lined: root.card.line != "" || root.card.work != ""
+        || root.card.problem != "";
 
     private property <bool> name-cut:
         whole-name.preferred-width > shown-name.width + 0.5px;
@@ -128,6 +148,13 @@ component ModRow inherits Rectangle {
         enabled: ModsView.enabled && root.card.installed;
         name: root.card.name + ", " + root.card.source;
         tip: root.name-cut ? root.card.name : "";
+        tip-place: root.name-cut ? TipPlace.whole : TipPlace.beside;
+        tip-x: root.name-cut ? 0px : 16 * Size.px;
+        tip-y: root.name-cut ? 0px : body.y;
+        tip-width: root.name-cut ? root.width : root.head-end;
+        tip-height: root.name-cut ? root.height : 20 * Size.px;
+        tip-room: root.name-cut ? 0px : root.head-free;
+        tip-lined: root.head-lined;
         accessible-role: switch;
         accessible-description: root.card.line + " " + root.card.problem;
         accessible-checkable: true;
@@ -148,6 +175,22 @@ component ModRow inherits Rectangle {
             pressed: toggle.pressed;
             opacity: toggle.usable ? 1 : 0.55;
         }
+    }
+
+    // A card not installed has no switch to lie on: the whole name of a cut one still shows under
+    // the card.
+    if !root.card.installed && root.name-cut: TipSpot {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        accessible-role: none;
+        tip: root.card.name;
+        tip-place: TipPlace.whole;
+        tip-width: root.width;
+        tip-height: root.height;
+        // The card's own name gives way to a badge's own words.
+        tip-level: TipLevel.row;
     }
 
     body := VerticalLayout {
@@ -174,12 +217,15 @@ component ModRow inherits Rectangle {
 
             badge := OriginBadge {
                 card: root.card;
-                clicked => {
-                    if (toggle.usable) {
-                        toggle.take-focus();
-                        root.press();
-                    }
-                }
+                lies-on: root.toggle-pointing;
+                // The same place beside the name while there is no switch to lie on.
+                tip-place: TipPlace.beside;
+                tip-x: -self.x;
+                tip-y: -self.y;
+                tip-width: root.head-end;
+                tip-height: 20 * Size.px;
+                tip-room: root.head-free;
+                tip-lined: root.head-lined;
             }
 
             if root.card.work != "" && !root.card.cancel: Rectangle {
@@ -236,11 +282,18 @@ component ModRow inherits Rectangle {
         if root.card.work == "" && root.card.installed: IconButton {
             property <bool> asking:
                 Question.asking == Asking.remove-mod && ModsView.removing == root.card.key;
+            property <bool> lead: act.x <= root.right-start + 0.5px;
             x: 0;
             y: 0;
             glyph: Glyphs.remove;
             name: "Remove " + root.card.name + ", " + root.card.source;
             tip: "Remove";
+            tip-room: root.head-free;
+            tip-group: act.x - root.right-start;
+            tip-under: true;
+            tip-y: self.lead ? body.y - act.y : 2 * Size.px;
+            tip-height: self.lead ? 20 * Size.px : 28 * Size.px;
+            tip-lined: self.lead && root.head-lined;
             enabled: ModsView.enabled;
             changed asking => {
                 if (!self.asking && root.in-view && Question.asking == Asking.nothing
@@ -257,11 +310,18 @@ component ModRow inherits Rectangle {
         }
 
         if root.card.cancel: IconButton {
+            property <bool> lead: act.x <= root.right-start + 0.5px;
             x: 0;
             y: 0;
             glyph: Glyphs.close;
             name: "Cancel the install of " + root.card.name;
             tip: "Cancel";
+            tip-room: root.head-free;
+            tip-group: act.x - root.right-start;
+            tip-under: true;
+            tip-y: self.lead ? body.y - act.y : 2 * Size.px;
+            tip-height: self.lead ? 20 * Size.px : 28 * Size.px;
+            tip-lined: self.lead && root.head-lined;
             activated => {
                 ModsView.cancel(root.card.key);
             }

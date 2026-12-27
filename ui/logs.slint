@@ -4,9 +4,10 @@
 import { Size, Theme } from "theme.slint";
 import { Control, Hairline, Motion, PathEntry, Press } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
-import { IconButton, ShareNotice, StateGlyph } from "pieces.slint";
+import { IconButton, MiddleLine, ShareNotice, StateGlyph, TipSpot } from "pieces.slint";
 import { ListView } from "graphics.slint";
 import { Scroller } from "builds.slint";
+import { TipPlace } from "tips.slint";
 
 /// How a game ended. One that ended by itself, or whose record is gone, has nothing to say.
 export enum EndingView { closed, running, stopped, crashed, cut-off }
@@ -42,20 +43,6 @@ export struct GroupView {
     highest: string,
     /// One sentence for each other group it may be set against.
     lines: [string],
-}
-
-/// The full lines of a row cut at their end, shown while the pointer or the keyboard is on that
-/// row.
-export struct WholeView {
-    first: string,
-    second: string,
-    by-pointer: bool,
-    ring: bool,
-    x: length,
-    y: length,
-    width: length,
-    keep-top: length,
-    keep-bottom: length,
 }
 
 export global LogsView {
@@ -220,8 +207,6 @@ component GameRow inherits Rectangle {
     in property <int> index;
     in property <bool> chosen;
     in property <bool> wanted;
-    in property <length> origin-x;
-    in property <length> origin-y;
     in property <length> col-average;
     in property <length> col-lowest;
     in property <length> col-memory;
@@ -231,7 +216,6 @@ component GameRow inherits Rectangle {
 
     callback picked(index: int);
     callback got-focus(index: int);
-    callback show-whole(index: int, unfold: WholeView);
 
     private property <length> line1-height: Size.at(18, 20);
     private property <length> line2-height: Size.at(15, 16);
@@ -255,24 +239,17 @@ component GameRow inherits Rectangle {
         && first-measure.preferred-width > root.words-width + 0.5px;
     private property <bool> cut2: root.item.second != ""
         && second-measure.preferred-width > root.words-width + 0.5px;
-    private property <bool> open-whole:
-        (root.cut1 || root.cut2)
-            && (row-control.has-hover || row-control.has-focus);
-    private property <WholeView> unfolding: {
-        first: root.open-whole && root.cut1 ? root.item.first : "",
-        second: root.open-whole && root.cut2 ? root.item.second : "",
-        by-pointer: row-control.has-hover,
-        ring: row-control.has-focus,
-        x: self.absolute-position.x - root.origin-x + root.inset,
-        y: self.absolute-position.y - root.origin-y + root.block-y,
-        width: max(0px, root.words-width),
-        keep-top: self.absolute-position.y - root.origin-y,
-        keep-bottom: self.absolute-position.y - root.origin-y + root.height,
-    };
-
-    changed unfolding => {
-        root.show-whole(root.index, root.unfolding);
-    }
+    /// The whole lines that are cut, one to a line, for the row's tip.
+    private property <string> cut-tip:
+        (root.cut1 ? root.item.first : "")
+            + (root.cut1 && root.cut2 ? "\n" : "")
+            + (root.cut2 ? root.item.second : "");
+    /// Where the name line's content ends, measured from the row's left edge: the text and its
+    /// ending glyph.
+    private property <length> line-end: root.inset + root.step
+        + min(first-measure.preferred-width,
+            root.words-width - (root.item.ending == EndingView.closed ? 0px : 14 * Size.px))
+        + (root.item.ending == EndingView.closed ? 0px : 23 * Size.px);
 
     animate step { duration: Motion.duration; easing: Motion.easing; }
 
@@ -312,6 +289,14 @@ component GameRow inherits Rectangle {
         width: root.width - 10 * Size.px;
         height: root.height - 10 * Size.px;
         name: root.item.name;
+        tip: root.cut-tip;
+        tip-place: root.cut-tip != "" ? TipPlace.whole : TipPlace.beside;
+        tip-x: root.cut-tip != "" ? -5 * Size.px : root.inset + root.step - 5 * Size.px;
+        tip-y: root.cut-tip != "" ? -5 * Size.px : root.block-y - 5 * Size.px;
+        tip-width: root.cut-tip != "" ? root.width : root.line-end - root.inset - root.step;
+        tip-height: root.cut-tip != "" ? root.height : root.line1-height;
+        tip-room: root.cut-tip != "" ? 0px : max(0px, root.col-x - root.line-end);
+        tip-lined: true;
         wanted: root.wanted;
         accessible-role: radio-button;
         accessible-checkable: true;
@@ -353,9 +338,12 @@ component GameRow inherits Rectangle {
         tint: root.chosen ? Theme.ink
             : root.item.ending == EndingView.crashed ? Theme.error : Theme.body;
         tip: root.item.ending-name;
-        clicked => {
-            root.picked(root.index);
-        }
+        tip-place: TipPlace.beside;
+        tip-y: root.block-y - self.y;
+        tip-height: root.line1-height;
+        tip-lined: true;
+        tip-room: max(0px, root.col-x - (self.x + self.width));
+        lies-on: row-control.pointing;
     }
 
     if root.item.second != "": Text {
@@ -453,68 +441,34 @@ component GroupRow inherits Rectangle {
     private property <length> words-width:
         max(0px, root.width - 2 * root.inset - root.cols-width - Size.at(4, 6));
     private property <length> pad: Size.at(8, 10);
-    private property <bool> split: root.item.title != ""
-        && title-measure.preferred-width > root.words-width + 0.5px;
 
     height: root.row-height + (root.item.lines.length > 0
         ? sentences.preferred-height + root.pad : 0px);
     accessible-role: text;
     accessible-label: root.item.name;
+    accessible-description: root.item.title;
 
-    title-measure := Text {
-        visible: false;
-        text: root.item.title;
-        font-size: Size.at(15, 16);
-        font-weight: 600;
-        letter-spacing: Theme.dashes(self.text);
+    // The whole title in the tip under the row once it gives way, at the width of the row.
+    TipSpot {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
         accessible-role: none;
-    }
+        tip: title-line.cut ? root.item.title : "";
+        tip-place: TipPlace.whole;
+        tip-width: root.width;
+        tip-height: root.height;
 
-    if !root.split: Text {
-        x: root.inset;
-        y: root.block-y;
-        width: root.words-width;
-        height: root.line1-height;
-        text: root.item.title;
-        color: Theme.white;
-        font-size: Size.at(15, 16);
-        font-weight: 600;
-        letter-spacing: Theme.dashes(self.text);
-        overflow: elide;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-
-    if root.split: HorizontalLayout {
-        x: root.inset;
-        y: root.block-y;
-        width: root.words-width;
-        height: root.line1-height;
-        spacing: 0;
-
-        Text {
-            horizontal-stretch: 1;
-            height: parent.height;
-            text: root.item.title-start;
-            color: Theme.white;
+        title-line := MiddleLine {
+            x: root.inset;
+            y: root.block-y;
+            width: root.words-width;
+            height: root.line1-height;
+            head: root.item.title-start;
+            tail: root.item.title-end;
             font-size: Size.at(15, 16);
             font-weight: 600;
-            letter-spacing: Theme.dashes(self.text);
-            overflow: elide;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-
-        Text {
-            horizontal-stretch: 0;
-            height: parent.height;
-            text: root.item.title-end;
-            color: Theme.white;
-            font-size: Size.at(15, 16);
-            font-weight: 600;
-            letter-spacing: Theme.dashes(self.text);
-            vertical-alignment: center;
-            accessible-role: none;
         }
     }
 
@@ -587,79 +541,6 @@ component GroupRow inherits Rectangle {
         y: parent.height - self.height;
         width: parent.width;
         strength: 18%;
-    }
-}
-
-/// The full lines of a row cut at their end, over the row while the pointer or the keyboard is on
-/// it.
-component WholeGame inherits Rectangle {
-    in property <WholeView> view;
-    in property <length> room-top;
-    in property <length> room-bottom;
-
-    private property <length> pad-x: 12 * Size.px;
-    private property <length> pad-y: 8 * Size.px;
-    private property <length> line-gap: Size.at(2, 3);
-    private property <length> first-height:
-        root.view.first == "" ? 0px : first-text.preferred-height;
-    private property <length> second-height:
-        root.view.second == "" ? 0px : second-text.preferred-height;
-    private property <length> gap:
-        root.first-height > 0px && root.second-height > 0px ? root.line-gap : 0px;
-
-    x: root.view.x - root.pad-x;
-    width: root.view.width + 2 * root.pad-x;
-    height: min(
-        root.first-height + root.second-height + root.gap + 2 * root.pad-y,
-        root.room-bottom - root.room-top);
-    y: max(root.room-top,
-        min(root.view.y - root.pad-y, root.room-bottom - self.height));
-    background: Theme.arrow;
-    border-width: root.view.ring ? 2 * Size.px : Size.edge;
-    border-color: root.view.ring ? Theme.white : Theme.white.with-alpha(30%);
-    border-radius: root.view.ring ? 3 * Size.px : 2 * Size.px;
-
-    // Keep clicks off the controls it covers, and leave the pointer to the short form: the box
-    // goes away when the pointer leaves that.
-    TouchArea {
-        y: 0;
-        height: clamp(root.view.keep-top - root.y, 0px, root.height);
-    }
-
-    TouchArea {
-        y: clamp(root.view.keep-bottom - root.y, 0px, root.height);
-        height: root.height - self.y;
-    }
-
-    first-text := Text {
-        visible: root.view.first != "";
-        x: root.pad-x;
-        y: root.pad-y;
-        width: root.view.width;
-        height: root.first-height;
-        text: root.view.first;
-        color: Theme.white;
-        font-size: Size.at(15, 16);
-        font-weight: 600;
-        line-height-factor: 1.05;
-        letter-spacing: Theme.dashes(self.text);
-        wrap: word-wrap;
-        accessible-role: none;
-    }
-
-    second-text := Text {
-        visible: root.view.second != "";
-        x: root.pad-x;
-        y: root.pad-y + root.first-height + root.gap;
-        width: root.view.width;
-        height: root.second-height;
-        text: root.view.second;
-        color: Theme.white;
-        font-size: Size.at(12, 13);
-        line-height-factor: 1.05;
-        letter-spacing: Theme.dashes(self.text);
-        wrap: word-wrap;
-        accessible-role: none;
     }
 }
 
@@ -817,11 +698,18 @@ export component LogsPage inherits Rectangle {
     private property <int> wanted-row: -1;
     private property <int> focused-row: -1;
     private property <bool> focus-in-list: false;
-    private property <int> whole-row: -1;
-    private property <WholeView> whole: {
-        first: "", second: "", by-pointer: false, ring: false,
-        x: 0px, y: 0px, width: 0px, keep-top: 0px, keep-bottom: 0px,
-    };
+    /// The heading's name, as wide as the title over the page draws it: the free ground left of
+    /// COMPARE.
+    title-word := Text {
+        visible: false;
+        x: 0;
+        text: "LOGS";
+        font-family: Theme.display-font;
+        font-size: Size.at(18, 20);
+        font-weight: 600;
+        letter-spacing: 0.09 * self.font-size;
+        accessible-role: none;
+    }
     private property <bool> comparing-view: LogsView.comparing;
     private property <int> game-count: LogsView.games.length;
 
@@ -938,6 +826,7 @@ export component LogsPage inherits Rectangle {
             y: round((root.heading-height - self.height) / (2 * Size.px)) * Size.px;
             glyph: LogsView.comparing ? Glyphs.logs : Glyphs.measured;
             name: LogsView.comparing ? "Back to the games" : "Compare builds and presets";
+            tip-room: max(1px, self.x - title-word.preferred-width);
             enabled: self.visible;
             activated => {
                 LogsView.toggle-compare();
@@ -1094,8 +983,6 @@ export component LogsPage inherits Rectangle {
                         index: index;
                         chosen: index == LogsView.chosen;
                         wanted: index == root.wanted-row;
-                        origin-x: root.absolute-position.x;
-                        origin-y: root.absolute-position.y;
                         col-average: root.col-average;
                         col-lowest: root.col-lowest;
                         col-memory: root.col-memory;
@@ -1109,15 +996,6 @@ export component LogsPage inherits Rectangle {
                             root.focused-row = index;
                             root.focus-in-list = true;
                             root.wanted-row = -1;
-                        }
-                        show-whole(index, unfold) => {
-                            if (unfold.first != "" || unfold.second != "") {
-                                root.whole = unfold;
-                                root.whole-row = index;
-                            } else if (root.whole-row == index) {
-                                root.whole = unfold;
-                                root.whole-row = -1;
-                            }
                         }
                     }
                 }
@@ -1169,6 +1047,7 @@ export component LogsPage inherits Rectangle {
                     y: save.y;
                     glyph: LogsView.report-copied != "" ? Glyphs.check : Glyphs.copy;
                     name: "Copy report";
+                    tip-room: max(1px, self.x - (report-choice.x + report-choice.width));
                     enabled: self.visible && LogsView.report-ready && !LogsView.report-saving;
                     activated => {
                         LogsView.copy-report();
@@ -1185,6 +1064,9 @@ export component LogsPage inherits Rectangle {
                     glyph: Glyphs.save;
                     name: "Save report";
                     tip: "Save the report as a ZIP file";
+                    tip-room: max(1px, self.x - (report-choice.x + report-choice.width));
+                    tip-group: self.x - copy.x;
+                    tip-under: true;
                     enabled: self.visible && LogsView.report-ready && !LogsView.report-saving;
                     activated => {
                         LogsView.save-report();
@@ -1211,7 +1093,7 @@ export component LogsPage inherits Rectangle {
                     visible: LogsView.showing-report;
                     x: 12 * Size.px;
                     y: root.bar-height + Size.at(6, 8);
-                    // Clear of the tips that open under the two buttons.
+                    // Clear of the two buttons and their tips.
                     width: copy.x - self.x - 80 * Size.px;
                 }
 
@@ -1431,13 +1313,5 @@ export component LogsPage inherits Rectangle {
                 }
             }
         }
-    }
-
-    // The whole lines of a row cut at their end, over it while the pointer or the keyboard is on
-    // that row.
-    if root.whole.first != "" || root.whole.second != "": WholeGame {
-        view: root.whole;
-        room-top: root.top-room;
-        room-bottom: root.height;
     }
 }

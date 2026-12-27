@@ -430,6 +430,8 @@ fn show_more(view: &SettingsView<'_>, screen: &Screen) {
                     label: printable(&row.label).into(),
                     group: printable(group).into(),
                     tip: printable(&row.tip).into(),
+                    source_tip: printable(&row.source_tip).into(),
+                    description: printable(&row.description).into(),
                     source: match row.source {
                         Some(Source::Larp) => SourceView::Larp,
                         Some(Source::Measured) => SourceView::Measured,

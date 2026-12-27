@@ -1196,14 +1196,10 @@ fn every_field_stands_on_the_left_column_with_its_glyph_note_and_play() {
             let fields = [opened.control(folder).edges, opened.control(exe).edges];
             assert_eq!(
                 (fields[0].left, fields[0].right),
-                (play.left, play.right),
-                "{what}: the folder field against Play"
-            );
-            assert_eq!(
                 (fields[1].left, fields[1].right),
-                (play.left, play.right),
-                "{what}: the exe field against Play"
+                "{what}: the folder field against the exe field"
             );
+            assert_eq!(fields[0].left, play.left, "{what}: the fields against Play");
             assert!(
                 fields[0].bottom <= fields[1].top && fields[1].bottom <= play.top,
                 "{what}: {fields:?} against Play {play:?}"
@@ -1290,38 +1286,36 @@ fn every_new_animation_ends_in_the_same_picture_with_less_motion() {
     }
 }
 
+/// A path that its field cuts breaks in the tip after a slash or a backslash, whichever it has.
 #[test]
-fn a_path_read_whole_breaks_between_its_names_where_they_fit() {
-    let path = format!("/mnt/{}game.exe", "Downloads/".repeat(30));
-    let screen = Screen {
-        exe: filled(&path, Origin::FoundBeside),
-        ..screens::found()
-    };
-    let opened = Opened::new(&screen, SIZES[0]);
-    for (width, height) in SIZES {
-        let what = format!("{width}x{height}");
-        opened.headless.resize(width, height);
+fn a_path_read_whole_breaks_between_its_names() {
+    // At 1000 by 680 a line of the tip is exactly 17 high, so that equal lines have equal pixels.
+    // The names hold no space, so no space breaks in place of a slash or a backslash.
+    const LINE: usize = 17;
+    let (width, height) = SIZES[0];
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for path in [
+        format!("/mnt/{}game.exe", "Downloads/".repeat(30)),
+        format!("C:\\{}game.exe", "Downloads\\".repeat(30)),
+    ] {
+        let what = &path[..12];
+        let screen = Screen {
+            exe: filled(&path, Origin::FoundBeside),
+            ..screens::found()
+        };
         opened.headless.point_at((1.0, 1.0));
-        opened.settle();
+        opened.display(&screen);
         let field = exe_field(&opened);
         opened
             .headless
             .point_at((field.left + 40.0, field.centre().1));
         opened.settle();
-        let whole = opened.text(&path).edges;
+        assert!(opened.tip().is_some(), "{what}: no tip");
+        let whole = opened.texts().pop().expect("the tip's words").edges;
         let picture = opened.headless.picture(width, height);
         let (left, top) = (whole.left as usize, whole.top as usize);
-        let page = picture.pixel(left - 4, top + 2);
-        // The rows of each line of 19, and whether a letter stands on it.
-        let band = |line: usize| top + 19 * line..top + 19 * (line + 1);
-        let written = |line: usize| {
-            band(line).any(|y| {
-                (left..whole.right as usize)
-                    .any(|x| sum(picture.pixel(x, y)).abs_diff(sum(page)) > 30)
-            })
-        };
-        let room = ((whole.bottom - whole.top) / 19.0) as usize;
-        let lines = (0..room).take_while(|&line| written(line)).count();
+        let band = |line: usize| top + LINE * line..top + LINE * (line + 1);
+        let lines = ((whole.bottom - whole.top).round() as usize) / LINE;
         assert!(lines >= 4, "{what}: {lines} lines");
         // Each line but the first and the last starts with the same name.
         let opening = |line: usize| -> Vec<Rgb> {

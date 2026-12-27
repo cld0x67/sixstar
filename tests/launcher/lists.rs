@@ -482,7 +482,8 @@ fn entries_typed_with_the_switch_on_survive_off_and_start_as_the_page_says() {
     let custom = desktop_graphics_row(&shown, "picture/my_key");
     assert!(!custom.dimmed && custom.left_out.is_none());
     assert_eq!(custom.source, Some(Source::Person));
-    assert!(custom.tip.contains("Picture"), "its file: {}", custom.tip);
+    assert_eq!(custom.tip, "In larp's Picture settings.");
+    assert_eq!(custom.source_tip, "Yours.");
     play_once(&mut run);
     let env = with_switch_off_dump();
     assert!(env.contains("MANGOHUD=1"), "{env:?}");

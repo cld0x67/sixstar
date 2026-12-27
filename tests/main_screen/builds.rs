@@ -5,6 +5,8 @@
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
+use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use i_slint_core::items::AccessibleRole;
@@ -29,6 +31,9 @@ use crate::opened::Opened;
 
 #[cfg(target_os = "linux")]
 const PINK: [u8; 3] = [0xFD, 0x8A, 0xB4];
+/// The colour of a lit mark tile: the page's white.
+#[cfg(target_os = "linux")]
+const WHITE: [u8; 3] = [0xF9, 0xF9, 0xF9];
 #[cfg(target_os = "linux")]
 const ERROR: [u8; 3] = [0xFE, 0xC4, 0xD7];
 /// The colour of the quiet text of the request row at rest.
@@ -2324,4 +2329,139 @@ fn the_request_row_asks_once_from_the_pointer_and_the_keyboard() {
         .headless
         .click(opened.control("Request a build").edges.centre());
     assert_eq!(opened.events(), [Event::RequestBuild]);
+}
+
+/// D5: the played build's mark tile is lit like the chosen save set's row, and another card's
+/// tile keeps the card's ground.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_played_builds_mark_tile_is_lit_like_the_chosen_saves_row() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let picture = opened.headless.picture(width, height);
+        let tile = |name: &str| {
+            let card = opened.control(name).edges;
+            picture.pixel(card.left as usize + 16, card.top as usize + 16)
+        };
+        assert_eq!(tile("larp (official)"), WHITE, "{what}: the played card");
+        assert_ne!(tile("Wide"), WHITE, "{what}: another card");
+    }
+}
+
+/// The request row's tip, while it asks, stands beside its name in the free ground of the row,
+/// and a press while asking is off.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_request_rows_tip_stands_beside_its_name_while_it_asks() {
+    let opened = Opened::new(&requesting(true, None), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&requesting(true, None));
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let row = opened.control("Request a build");
+        assert!(!row.enabled, "{what}: asking takes no second press");
+        let name = opened.text("Request a build");
+        opened.headless.point_at(row.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        let tip = opened
+            .tip()
+            .unwrap_or_else(|| panic!("{what}: no tip while asking"));
+        assert!(
+            tip.left >= name.edges.right,
+            "{what}: the tip covers the name: {tip:?} beside {name:?}"
+        );
+        assert!(
+            tip.top < row.edges.bottom && tip.bottom > row.edges.top,
+            "{what}: the tip is not beside the row: {tip:?} beside {row:?}"
+        );
+    }
+}
+
+/// L1: the shield of a checked build speaks with its own words, never with those of the hidden
+/// Unchecked badge that lies over it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_checked_shields_tip_is_its_own_and_the_hidden_badge_says_nothing() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&page());
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let shield = opened
+            .nodes()
+            .into_iter()
+            .find(|node| node.role == AccessibleRole::Image && node.name == "Checked")
+            .unwrap_or_else(|| panic!("{what}: no checked shield"));
+        opened.headless.point_at(shield.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        assert!(
+            opened
+                .words()
+                .iter()
+                .any(|word| word == "Checked by SixStar."),
+            "{what}: the checked shield's own tip is not shown: {:?}",
+            opened.words()
+        );
+        assert!(
+            !opened
+                .words()
+                .iter()
+                .any(|word| word == "From its maker, unchecked."),
+            "{what}: the hidden Unchecked badge spoke"
+        );
+    }
+}
+
+/// L2: a build's Remove tips under its own glyph, centred, and never over USE.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_builds_remove_tips_under_its_own_glyph_and_never_over_use() {
+    let mut screen = with_builds(
+        vec![
+            BuildCard::official(Some("v1.3.1".to_owned()), true),
+            card("Fast", Some("v1"), true),
+        ],
+        0,
+    );
+    screen.page = Page::Builds;
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let remove = opened.control("Remove Fast");
+        let use_word = opened.text("USE");
+        opened.headless.point_at(remove.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        opened.text("Remove");
+        let tip = opened
+            .tip()
+            .unwrap_or_else(|| panic!("{what}: no tip on Remove"));
+        assert!(
+            tip.top >= remove.edges.bottom - 0.5,
+            "{what}: the tip is not under the glyph: {tip:?} beside {remove:?}"
+        );
+        assert!(
+            (tip.centre().0 - remove.edges.centre().0).abs() <= 1.5,
+            "{what}: the tip is not centred on the glyph: {tip:?} on {remove:?}"
+        );
+        assert!(
+            !tip.overlaps(use_word.edges),
+            "{what}: the tip covers USE: {tip:?} over {use_word:?}"
+        );
+    }
 }

@@ -195,6 +195,7 @@ pub(crate) fn full_picture(screen: Screen) -> Screen {
                  textures. Made for cards with 16 GB and more."
                     .into(),
             ),
+            lines: Vec::new(),
             recommended: Some(recommended(4)),
             short: Some(format!(
                 "6.0{gigabytes} of video memory, 8.4{gigabytes} needed. The game may run poorly \

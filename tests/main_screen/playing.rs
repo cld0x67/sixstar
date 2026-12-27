@@ -25,6 +25,37 @@ fn pictures() -> PathBuf {
     dir
 }
 
+/// Work that ends leaves Play off for a moment. The keyboard that stood on the bar's cross waits
+/// for it instead of going on to another control, and stays where somebody took it meanwhile.
+#[test]
+fn the_keyboard_is_on_play_again_after_the_work() {
+    let checking = Screen {
+        stage: Stage::Checking,
+        ..screens::found()
+    };
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for (meanwhile, after) in [(None, "Play"), (Some("Sound"), "Sound")] {
+        opened.display(&screens::found());
+        opened.clear_focus();
+        opened.tab_to("Play");
+        opened.display(&getting());
+        assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+        opened.display(&checking);
+        assert_ne!(
+            opened.focused().as_deref(),
+            Some("Build: larp (official)"),
+            "the keyboard went on by itself"
+        );
+        if let Some(name) = meanwhile {
+            opened.tab_to(name);
+        }
+        opened.display(&screens::found());
+        assert_eq!(opened.focused().as_deref(), Some(after));
+        // The rail has a row of the bar's name.
+        assert!(!opened.focus_is_in_rail(), "{after}");
+    }
+}
+
 /// Getting ready on a first start, larp at 41%.
 fn getting() -> Screen {
     let step = |name: &str, progress| Step {

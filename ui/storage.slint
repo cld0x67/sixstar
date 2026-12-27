@@ -2,10 +2,11 @@
 // each part, with a button on the three that can be cleared. A click on a row opens its folder.
 
 import { Size, Theme } from "theme.slint";
-import { Control, Hairline, Motion } from "controls.slint";
+import { Control, Hairline } from "controls.slint";
 import { Glyphs, Spinner } from "glyphs.slint";
-import { IconButton, TipSpot } from "pieces.slint";
+import { IconButton, NameLine, RowGround, TipSpot } from "pieces.slint";
 import { Label, Line } from "rows.slint";
+import { TipPlace } from "tips.slint";
 
 /// A part of the data folder, in the order the page lists them.
 export enum StorageKindView {
@@ -101,24 +102,28 @@ component StorageRow inherits Rectangle {
     private property <length> build-height: Size.at(20, 22);
     private property <length> builds-height: self.entry.builds.length == 0 ? 0px
         : self.entry.builds.length * self.build-height + 7 * Size.px;
+    private property <length> name-width: min(row-text.preferred-width, row-text.width);
 
     height: self.line-height + self.builds-height;
 
-    Rectangle {
-        visible: root.entry.openable;
+    if root.entry.openable: RowGround {
         x: 0;
         width: root.size-end + 6 * Size.px;
-        border-radius: 2 * Size.px;
-        background: Theme.white.with-alpha(open.has-hover || open.pressed ? 8% : 0%);
-
-        animate background { duration: Motion.duration; easing: Motion.easing; }
+        hover: open.has-hover;
+        pressed: open.pressed;
     }
 
     if !root.entry.openable: TipSpot {
         x: 0;
-        width: root.size-end;
+        width: root.size-end + 6 * Size.px;
         tip: root.entry.tip;
         name: root.entry.name;
+        tip-place: TipPlace.beside;
+        tip-x: root.words-x;
+        tip-y: row-text.y;
+        tip-width: root.name-width;
+        tip-height: row-text.height;
+        tip-room: max(0px, size.x - root.words-x - root.name-width);
     }
 
     open := Control {
@@ -131,6 +136,12 @@ component StorageRow inherits Rectangle {
         ring-gap: 0px;
         name: "Open " + root.entry.name;
         tip: root.entry.tip;
+        tip-place: TipPlace.beside;
+        tip-x: root.words-x;
+        tip-y: row-text.y;
+        tip-width: root.name-width;
+        tip-height: row-text.height;
+        tip-room: max(0px, size.x - root.words-x - root.name-width);
         activated => { root.opened(); }
     }
 
@@ -143,7 +154,7 @@ component StorageRow inherits Rectangle {
         background: root.tint;
     }
 
-    Label {
+    row-text := Label {
         x: root.words-x;
         y: (root.line-height - self.height) / 2;
         width: root.size-end - self.x - size.width - 12 * Size.px;
@@ -164,12 +175,35 @@ component StorageRow inherits Rectangle {
     }
 
     for build[index] in root.entry.builds: Rectangle {
+        property <bool> cut: name-measure.preferred-width
+            > self.width - build-size.width - 12 * Size.px;
+
         x: root.words-x;
         y: root.line-height - 3 * Size.px + index * root.build-height;
         width: root.size-end - self.x;
         height: root.build-height;
 
-        Line {
+        name-measure := Text {
+            x: 0;
+            visible: false;
+            text: build.name;
+            font-size: Size.at(12, 13);
+            letter-spacing: Theme.dashes(self.text);
+            accessible-role: none;
+        }
+
+        if cut: NameLine {
+            x: 0;
+            width: parent.width - build-size.width - 12 * Size.px;
+            height: parent.height;
+            text: build.name;
+            font-size: Size.at(12, 13);
+            font-weight: 400;
+            tint: Theme.body;
+            lies-on: open.pointing;
+        }
+
+        if !cut: Line {
             x: 0;
             width: parent.width - build-size.width - 12 * Size.px;
             height: parent.height;
@@ -196,6 +230,9 @@ component StorageRow inherits Rectangle {
         glyph: root.entry.clearing ? "" : Glyphs.remove;
         name: "Clear " + root.entry.name;
         tip: root.entry.clear-tip;
+        tip-room: max(0px, size.x - root.words-x - root.name-width);
+        tip-x: size.x - self.x;
+        tip-width: self.x - size.x + self.width;
         enabled: root.entry.clear-enabled;
         property <bool> asking: StorageView.asking;
         // The answer gives the keyboard back here. Leaving the page puts the question away too.

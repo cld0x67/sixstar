@@ -466,7 +466,7 @@ fn unlisted_settings_tip_names_proton_only_where_proton_exists() {
         &on(Platform::Linux, screens::settings(Section::Safety)),
         SIZES[0],
     );
-    let without_proton = "Allows variables and larp settings that SixStar doesn't know.";
+    let without_proton = "Allows unlisted variables and larp settings.";
     let with_proton = "Allows variables, larp settings and Proton versions that SixStar doesn't \
                        know.";
     for (platform, names_proton) in [

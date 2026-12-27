@@ -3,14 +3,14 @@
 
 import { Size, Theme } from "theme.slint";
 import {
-    Asking, BoxLeaving, Chevron, Control, Field, FittedText, FocusSpot, Hairline, Motion,
-    PathEntry, Press, Question, TextButton
+    ArrowFace, Asking, BoxLeaving, Control, Field, FittedText, FocusSpot, Hairline, Motion,
+    PathEntry, Press, Question, ScrollBar, TextButton
 } from "controls.slint";
 import { Glyph, Glyphs } from "glyphs.slint";
-import { IconButton, StateGlyph } from "pieces.slint";
+import { IconButton, StateGlyph, TipSpot } from "pieces.slint";
 import { PresetStepper, PresetWarning } from "preset.slint";
 import { MainView } from "main-view.slint";
-import { TipAsk } from "tips.slint";
+import { TipAsk, TipBox, TipLevel, TipPlace, Tips } from "tips.slint";
 import { Line } from "rows.slint";
 import { AddSettingForm, CustomSettingRow, SourceGlyph, SourceView } from "custom-settings.slint";
 
@@ -36,8 +36,13 @@ export struct GraphicsRowView {
     label: string,
     /// The group the row stands in.
     group: string,
-    /// What the option does and where its value comes from; for a heading, what stands beside it.
+    /// What the setting does, in the tip on the row's name and its control; for a heading, what
+    /// stands beside it.
     tip: string,
+    /// Where the value comes from, in the tip of the glyph beside the name.
+    source-tip: string,
+    /// What a screen reader hears for the row's control: what it does, then its source.
+    description: string,
     /// Where its value comes from, for the glyph beside the label.
     source: SourceView,
     /// The game runs, and takes a change of this option only at its next start.
@@ -96,8 +101,6 @@ export component ListView inherits Rectangle {
 
     private property <bool> overflows: self.content-height > self.height + 0.5px;
     private property <length> hidden-height: max(0px, self.content-height - self.height);
-    private property <length> bar-height:
-        min(self.height, max(24 * Size.px, self.height * self.height / max(1px, self.content-height)));
     private property <int> spot: FocusSpot.serial;
 
     /// The person moved the list, or the keyboard did as it went to a row out of view.
@@ -157,35 +160,23 @@ export component ListView inherits Rectangle {
         @children
     }
 
-    if root.overflows: Rectangle {
-        x: root.width + 8 * Size.px;
-        y: (root.height - root.bar-height) * (-flick.content-y) / max(1px, root.hidden-height);
-        width: 4 * Size.px;
-        height: root.bar-height;
-        border-radius: 2 * Size.px;
-        background: Theme.white.with-alpha(46%);
+    TipBox {
+        x: 0;
+        width: root.width;
+        height: root.height;
+        active: root.active;
     }
 
-    if root.overflows: TouchArea {
+    if root.overflows: ScrollBar {
         x: root.width;
+        y: 0;
         width: 16 * Size.px;
-        height: root.height;
-        property <length> hidden-at-press;
-
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down) {
-                self.hidden-at-press = -flick.content-y;
-            }
-        }
-        moved => {
-            if (self.pressed) {
-                root.scroll-to(self.hidden-at-press + (self.mouse-y - self.pressed-y)
-                    * root.hidden-height / max(1px, root.height - root.bar-height));
-            }
-        }
-        scroll-event(event) => {
-            root.scroll-to(-flick.content-y - event.delta-y);
-            accept
+        thumb-x: 8 * Size.px;
+        content: root.content-height;
+        view: root.height;
+        hidden-above: -flick.content-y;
+        scroll-to(hidden-above) => {
+            root.scroll-to(hidden-above);
         }
     }
 }
@@ -201,6 +192,9 @@ component GraphicsSwitch inherits Control {
 
     private property <bool> lit: root.has-hover || root.row-hover;
     private property <bool> held: root.pressed || root.row-pressed;
+    /// What a switch that is on is filled with; under the pointer it gives a little, as the
+    /// tiles on Play do, so an on switch answers as visibly as an off one.
+    private property <color> on-ground: root.changed-row ? Theme.pink : Theme.white;
 
     width: 40 * Size.px;
     height: 28 * Size.px;
@@ -223,7 +217,8 @@ component GraphicsSwitch inherits Control {
         border-radius: 2 * Size.px;
         border-color: root.changed-row ? Theme.pink
             : root.on || root.lit ? Theme.white : Theme.white.with-alpha(60%);
-        background: root.on ? (root.changed-row ? Theme.pink : Theme.white)
+        background: root.on
+            ? root.on-ground.with-alpha(root.held ? 74% : root.lit ? 88% : 100%)
             : root.lit ? Theme.white.with-alpha(12%) : Theme.white.with-alpha(0%);
 
         animate background, border-color { duration: Motion.duration; easing: Motion.easing; }
@@ -248,6 +243,7 @@ component GraphicsSwitch inherits Control {
 component GraphicsUndo inherits Control {
     width: 32 * Size.px;
     height: 30 * Size.px;
+    tip: self.name;
     // A round ring around the round ground.
     ring-x: 2 * Size.px;
     ring-y: 1 * Size.px;
@@ -332,6 +328,13 @@ component GraphicsPicker inherits Control {
         height: parent.height;
         enabled: root.chosen > 0;
         mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                Press.moving = false;
+                BoxLeaving.ask();
+                Tips.press();
+            }
+        }
         clicked => {
             Press.by-pointer = true;
             root.take-focus();
@@ -346,20 +349,11 @@ component GraphicsPicker inherits Control {
         height: root.ground-size;
         opacity: root.chosen > 0 ? 1 : 0.4;
 
-        Rectangle {
-            border-radius: self.width / 2;
-            background: left-touch.pressed && left-touch.enabled ? Theme.ink : Theme.arrow;
-            opacity: (left-touch.has-hover || left-touch.pressed) && left-touch.enabled ? 1 : 0;
-
-            animate opacity, background { duration: Motion.duration; easing: Motion.easing; }
-        }
-
-        Chevron {
-            x: (parent.width - self.width) / 2 - 1 * Size.px;
-            y: (parent.height - self.height) / 2;
-            width: 6 * Size.px;
-            height: 11 * Size.px;
+        ArrowFace {
             left: true;
+            hover: left-touch.has-hover && left-touch.enabled;
+            pressed: left-touch.pressed && left-touch.enabled;
+            quiet: true;
         }
     }
 
@@ -386,6 +380,13 @@ component GraphicsPicker inherits Control {
         height: parent.height;
         enabled: root.chosen < root.count - 1;
         mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                Press.moving = false;
+                BoxLeaving.ask();
+                Tips.press();
+            }
+        }
         clicked => {
             Press.by-pointer = true;
             root.take-focus();
@@ -400,19 +401,10 @@ component GraphicsPicker inherits Control {
         height: root.ground-size;
         opacity: root.chosen < root.count - 1 ? 1 : 0.4;
 
-        Rectangle {
-            border-radius: self.width / 2;
-            background: right-touch.pressed && right-touch.enabled ? Theme.ink : Theme.arrow;
-            opacity: (right-touch.has-hover || right-touch.pressed) && right-touch.enabled ? 1 : 0;
-
-            animate opacity, background { duration: Motion.duration; easing: Motion.easing; }
-        }
-
-        Chevron {
-            x: (parent.width - self.width) / 2 + 1 * Size.px;
-            y: (parent.height - self.height) / 2;
-            width: 6 * Size.px;
-            height: 11 * Size.px;
+        ArrowFace {
+            hover: right-touch.has-hover && right-touch.enabled;
+            pressed: right-touch.pressed && right-touch.enabled;
+            quiet: true;
         }
     }
 }
@@ -549,6 +541,9 @@ component GraphicsSlider inherits Control {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) {
                 Press.by-pointer = true;
+                Press.moving = false;
+                BoxLeaving.ask();
+                Tips.press();
                 root.take-focus();
                 root.picked = root.value;
                 // Taking hold of the handle changes nothing: a value between two stops would jump.
@@ -589,6 +584,12 @@ component GraphicsRow inherits Rectangle {
     /// the words, the undo button and the controls together.
     in property <length> undo-x;
     in property <length> control-room;
+    /// How far inside the undo button its visible arrow stands.
+    in property <length> undo-inset;
+    /// The row's top in the list's own box: under zero when its top is cut off above the list.
+    in property <length> top;
+    /// Counts the times the rows' places settled after a change of their layout.
+    in property <int> settled;
     /// The stop a row made later takes, read once in `init`: a row that goes in a replaced model
     /// never reacts to it.
     in property <string> handoff-name;
@@ -684,6 +685,19 @@ component GraphicsRow inherits Rectangle {
     private property <length> words-room: max(0px, self.width - self.control-room - self.marks-room);
     private property <length> marks-room: (self.item.source == SourceView.none ? 0px : 20 * Size.px)
         + (self.item.next-start ? 20 * Size.px : 0px);
+    /// The row's name with the glyphs that stand beside it: the part every tip of the row keeps
+    /// clear of, and the free ground right of it up to the first thing the row draws at its right
+    /// end.
+    private property <length> name-width: words.width + root.marks-room;
+    private property <length> free-end:
+        root.item.kind == GraphicsRowKind.custom-add ? root.width - 24 * Size.px
+        : root.item.proton ? proton-value.x
+        : root.item.undo && !root.item.proton ? root.undo-x + root.undo-inset
+        : root.item.control == GraphicsControlKind.switch ? root.width - 40 * Size.px
+        : root.item.control == GraphicsControlKind.picker ? root.width - root.picker-width + 2 * Size.px
+        : root.item.control == GraphicsControlKind.slider ? root.width - root.slider-width
+        : root.width;
+    private property <length> spot-room: max(1px, root.free-end - root.name-width);
 
     // A heading stands closer to its own rows than to the rows above it; the first one starts
     // just under the groups.
@@ -692,7 +706,9 @@ component GraphicsRow inherits Rectangle {
         : root.line-height + (problem.visible ? problem.preferred-height + 6 * Size.px : 0px);
 
     heading := Text {
-        visible: root.heads;
+        // A heading whose top the list cuts off goes wholly, never a strip of its letters under
+        // the group chips.
+        visible: root.heads && root.top >= 0px;
         x: 0;
         y: root.index == 0 ? 2 * Size.px : 14 * Size.px;
         width: min(self.preferred-width, parent.width);
@@ -707,7 +723,7 @@ component GraphicsRow inherits Rectangle {
         overflow: elide;
     }
 
-    if root.heads && root.item.tip != "": Glyph {
+    if root.heads && root.item.tip != "" && root.top >= 0px: Glyph {
         x: heading.x + heading.width + 10 * Size.px;
         y: heading.y + (heading.height - self.height) / 2;
         size: 12 * Size.px;
@@ -715,7 +731,7 @@ component GraphicsRow inherits Rectangle {
         tint: Theme.error;
     }
 
-    if root.heads && root.item.tip != "": Text {
+    if root.heads && root.item.tip != "" && root.top >= 0px: Text {
         x: heading.x + heading.width + 27 * Size.px;
         y: heading.y;
         height: heading.height;
@@ -747,8 +763,42 @@ component GraphicsRow inherits Rectangle {
         x: words.width + 7 * Size.px;
         y: (root.line-height - self.height) / 2;
         source: root.item.source;
+        tip: root.item.source-tip;
+        // Its tip stands where the row's does: beside the name.
+        tip-place: TipPlace.beside;
+        tip-x: -self.x;
+        tip-y: words.y - self.y;
+        tip-width: root.name-width;
+        tip-height: words.height;
+        tip-room: root.spot-room;
+        tip-lined: problem.visible;
     }
 
+    // What the row does and where its value comes from, beside the name; the row's glyphs stand
+    // in it too.
+    words-touch := TouchArea {
+        visible: words.visible;
+        x: 0;
+        y: 0;
+        width: words.width;
+        height: root.line-height;
+
+        TipAsk {
+            x: 0;
+            y: words.y;
+            width: root.name-width;
+            height: words.height;
+            text: root.item.tip;
+            place: TipPlace.beside;
+            room: root.spot-room;
+            lined: problem.visible;
+            level: TipLevel.row;
+            pointed: words-touch.has-hover || root.pointed;
+            pressed: words-touch.pressed;
+        }
+    }
+
+    // A glyph with words of its own beside the name: its tip stands where the row's does.
     if words.visible && root.item.next-start: StateGlyph {
         x: words.width + 7 * Size.px + (root.item.source == SourceView.none ? 0px : 20 * Size.px);
         y: (root.line-height - self.height) / 2;
@@ -757,21 +807,13 @@ component GraphicsRow inherits Rectangle {
         tint: Theme.body;
         name: "Counts from the next start.";
         tip: self.name;
-    }
-
-    // What the row does and where its value comes from, under its words.
-    words-touch := TouchArea {
-        visible: words.visible;
-        x: 0;
-        y: 0;
-        width: words.width + (root.item.source == SourceView.none ? 0px : 24 * Size.px);
-        height: root.line-height;
-
-        TipAsk {
-            text: root.item.tip;
-            pointed: words-touch.has-hover || root.pointed;
-            pressed: words-touch.pressed;
-        }
+        tip-place: TipPlace.beside;
+        tip-x: -self.x;
+        tip-y: words.y - self.y;
+        tip-width: root.name-width;
+        tip-height: words.height;
+        tip-room: root.spot-room;
+        tip-lined: problem.visible;
     }
 
     problem := Line {
@@ -790,7 +832,8 @@ component GraphicsRow inherits Rectangle {
         strength: 14%;
     }
 
-    /// The pointer is on the words of a row that is a switch as a whole.
+    /// The pointer is on a row that is a switch as a whole: the whole fill answers the pointer
+    /// as its words do, tip and light together.
     private property <bool> pointed;
 
     option := Rectangle {
@@ -815,9 +858,15 @@ component GraphicsRow inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 mouse-cursor: pointer;
-                property <bool> on-words: self.has-hover && self.mouse-x < words-touch.width;
-                changed on-words => {
-                    root.pointed = self.on-words;
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down) {
+                        Press.moving = false;
+                        BoxLeaving.ask();
+                        Tips.press();
+                    }
+                }
+                changed has-hover => {
+                    root.pointed = self.has-hover;
                 }
                 clicked => {
                     if (!root.in-undo-column(self.mouse-x) && !root.in-undo-column(self.pressed-x)) {
@@ -834,10 +883,14 @@ component GraphicsRow inherits Rectangle {
                 y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
                 name: root.item.label;
                 tip: root.item.tip;
+                accessible-description: root.item.description;
+                tip-place: TipPlace.beside;
                 tip-x: -self.x;
-                tip-y: -self.y;
-                tip-width: words-touch.width;
-                tip-height: root.line-height;
+                tip-y: words.y - self.y;
+                tip-width: root.name-width;
+                tip-height: words.height;
+                tip-room: root.spot-room;
+                tip-lined: problem.visible;
                 on: root.item.on;
                 changed-row: root.item.changed;
                 row-hover: row-touch.has-hover && !root.in-undo-column(row-touch.mouse-x);
@@ -854,6 +907,21 @@ component GraphicsRow inherits Rectangle {
                     root.focus-left();
                 }
             }
+
+            // A glyph spot in the row keeps its own tip above the row's.
+            if words.visible && root.item.source != SourceView.none: TipAsk {
+                x: 0px;
+                y: words.y;
+                width: root.name-width;
+                height: words.height;
+                text: root.item.source-tip;
+                place: TipPlace.beside;
+                room: root.spot-room;
+                lined: problem.visible;
+                pointed: row-touch.has-hover
+                    && row-touch.mouse-x >= words.width + 7 * Size.px
+                    && row-touch.mouse-x <= words.width + 20 * Size.px;
+            }
         }
 
         if root.item.control == GraphicsControlKind.picker: GraphicsPicker {
@@ -861,10 +929,14 @@ component GraphicsRow inherits Rectangle {
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             name: root.item.label;
             tip: root.item.tip;
+            accessible-description: root.item.description;
+            tip-place: TipPlace.beside;
             tip-x: -self.x;
-            tip-y: -self.y;
-            tip-width: words-touch.width;
-            tip-height: root.line-height;
+            tip-y: words.y - self.y;
+            tip-width: root.name-width;
+            tip-height: words.height;
+            tip-room: root.spot-room;
+            tip-lined: problem.visible;
             value: root.item.value;
             changed-row: root.item.changed;
             chosen: root.item.chosen;
@@ -892,10 +964,14 @@ component GraphicsRow inherits Rectangle {
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             name: root.item.label;
             tip: root.item.tip;
+            accessible-description: root.item.description;
+            tip-place: TipPlace.beside;
             tip-x: -self.x;
-            tip-y: -self.y;
-            tip-width: words-touch.width;
-            tip-height: root.line-height;
+            tip-y: words.y - self.y;
+            tip-width: root.name-width;
+            tip-height: words.height;
+            tip-room: root.spot-room;
+            tip-lined: problem.visible;
             value: root.item.value;
             changed-row: root.item.changed;
             pick-table: root.item.pick-table;
@@ -918,24 +994,44 @@ component GraphicsRow inherits Rectangle {
             }
         }
 
-        proton-value := Text {
+        proton-value := TipSpot {
             visible: root.item.proton;
             x: parent.width - proton-link.width - 12 * Size.px - self.width;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            width: self.preferred-width;
-            height: self.preferred-height;
-            text: root.item.value;
-            color: Theme.white;
-            font-size: 15 * Size.px;
-            font-weight: 500;
+            width: value-words.preferred-width;
+            height: value-words.preferred-height;
+            accessible-role: AccessibleRole.text;
+            name: root.item.value;
+            tip: root.item.tip;
+            accessible-description: root.item.description;
+            tip-place: TipPlace.beside;
+            tip-x: -self.x;
+            tip-y: words.y - self.y;
+            tip-width: root.name-width;
+            tip-height: words.height;
+            tip-room: root.spot-room;
+            tip-lined: problem.visible;
+
+            value-words := Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.item.value;
+                color: Theme.white;
+                font-size: 15 * Size.px;
+                font-weight: 500;
+                accessible-role: none;
+            }
         }
 
         proton-link := IconButton {
             visible: root.item.proton;
             enabled: root.item.proton;
-            x: parent.width - self.width + 8 * Size.px;
+            x: parent.width - self.width;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             height: 28 * Size.px;
+            // The only free ground left of the link is the gap to its value: the tip goes above
+            // it, then under it.
+            tip-room: 12 * Size.px;
             glyph: Glyphs.proton;
             name: "Open Proton";
             wanted: (root.wanted || root.wants-control) && root.item.proton;
@@ -956,6 +1052,9 @@ component GraphicsRow inherits Rectangle {
             enabled: !root.locked;
             wanted: root.undo-wanted || root.wants-undo;
             name: "Put back " + root.item.label;
+            tip-place: TipPlace.left;
+            tip-room: max(1px, root.undo-x + 2 * Size.px - root.name-width);
+            tip-group: 0px;
             activated => {
                 root.undo-graphics(root.item.name);
             }
@@ -976,6 +1075,7 @@ component GraphicsRow inherits Rectangle {
         width: parent.width;
         label: root.item.label;
         tip: root.item.tip;
+        source-tip: root.item.source_tip;
         source: root.item.source;
         left-out: root.item.left_out;
         value: root.item.value;
@@ -1019,12 +1119,13 @@ component GraphicsRow inherits Rectangle {
     }
 
     if root.item.kind == GraphicsRowKind.custom-add: IconButton {
-        x: parent.width - self.width + 8 * Size.px;
+        x: parent.width - self.width;
         y: round((root.line-height - self.height) / (2 * Size.px)) * Size.px;
         height: 28 * Size.px;
         glyph: Glyphs.add;
         name: "Add setting";
         tip: root.item.tip;
+        tip-room: max(1px, self.x + 2 * Size.px - root.name-width);
         wanted: root.wanted || root.wants-control;
         activated => {
             root.open-custom-form();
@@ -1144,6 +1245,7 @@ component PathForm inherits FocusScope {
         height: Size.at(26, 30);
         name: "Choose settings file";
         box-name: "Settings file path";
+        hint: "Settings file path";
         empty: true;
         typing: true;
         typed-from: "";
@@ -1221,14 +1323,12 @@ component ChipArrow inherits TouchArea {
     mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default;
     accessible-role: none;
 
-    Chevron {
-        x: root.left ? 6 * Size.px : parent.width - self.width - 6 * Size.px;
-        y: (parent.height - self.height) / 2;
-        width: 6 * Size.px;
-        height: 11 * Size.px;
+    ArrowFace {
         left: root.left;
+        hover: root.has-hover && root.enabled;
+        pressed: root.pressed && root.enabled;
+        quiet: true;
         opacity: root.enabled ? 1 : 0.25;
-        stroke: root.has-hover ? Theme.error : Theme.white;
     }
 }
 
@@ -1313,6 +1413,9 @@ component GroupChips inherits FocusScope {
                 for group[index] in root.groups: GroupChip {
                     /// How far the row is moved with this chip in its middle.
                     property <length> middle: self.x - (box.width - self.width) / 2;
+                    /// A press with the pointer chose it: its shown change takes the keyboard
+                    /// without a ring, as the press on the old chip did, so no ring stays there.
+                    property <bool> chosen-by-pointer: false;
 
                     function show-whole() {
                         root.scroll-to(self.middle);
@@ -1335,7 +1438,13 @@ component GroupChips inherits FocusScope {
                                 root.stepping = false;
                                 Press.by-pointer = false;
                                 self.take-focus();
+                            } else if (self.chosen-by-pointer) {
+                                self.chosen-by-pointer = false;
+                                Press.by-pointer = true;
+                                self.take-focus();
                             }
+                        } else {
+                            self.chosen-by-pointer = false;
                         }
                     }
                     // One made as the shown one is no change.
@@ -1349,11 +1458,30 @@ component GroupChips inherits FocusScope {
                         self.show-whole();
                     }
                     activated => {
+                        self.chosen-by-pointer = true;
                         root.picked(group);
                     }
                 }
             }
         }
+    }
+
+    // The ends of the box fade into the ground, so a chip the box cuts off does not end on a hard
+    // edge beside an arrow.
+    if root.overflows && box.content-x < -0.5px: Rectangle {
+        x: (root.width - root.room) / 2;
+        y: 0;
+        width: 16 * Size.px;
+        height: 28 * Size.px;
+        background: @linear-gradient(90deg, #492B52 0%, #492B5200 100%);
+    }
+
+    if root.overflows && -box.content-x < root.hidden-width - 0.5px: Rectangle {
+        x: root.width - (root.width - root.room) / 2 - 16 * Size.px;
+        y: 0;
+        width: 16 * Size.px;
+        height: 28 * Size.px;
+        background: @linear-gradient(90deg, #552E5700 0%, #552E57 100%);
     }
 
     if root.overflows: ChipArrow {
@@ -1437,7 +1565,8 @@ export component GraphicsSection inherits Rectangle {
     /// The keyboard is on the button that saves the changes, which goes with them.
     private property <bool> saving-focused;
     private property <bool> savable: self.own-preset && self.has-changes;
-    /// A glyph button at the end of a row reaches 8 px past it, and its ring stands on its edge.
+    /// The room the list keeps past its rows on each side, so that a focused control's ring at
+    /// an edge stays whole.
     private property <length> ring-room: 8 * Size.px;
     /// The group of the first row in view, which its chip marks; or the one a chip was pressed
     /// for, until the list is moved or the keyboard goes to a row of another one: the last groups
@@ -1447,6 +1576,9 @@ export component GraphicsSection inherits Rectangle {
     private property <string> shown-group: self.pressed-group != "" ? self.pressed-group
         : self.top-group != "" ? self.top-group
         : self.groups.length > 0 ? self.groups[0].name : "";
+    /// The rows' places moved: once the layout has settled, the row that leads names the group.
+    private property <bool> laid-out-again: true;
+    private property <int> settled: 0;
     /// How wide each chevron takes a click, how far inside that it is drawn, and the gap between a
     /// picker's parts.
     private property <length> arrow-touch: 32 * Size.px;
@@ -1524,16 +1656,37 @@ export component GraphicsSection inherits Rectangle {
     private property <length> step: 34 * Size.px;
     private property <length> list-top: chips.y + chips.height + Size.at(2, 4);
     private property <int> revealed-serial: 0;
-    /// The height the form for a setting of larp's takes under the list.
-    private property <length> add-form-height: 80 * Size.px
-        + (root.add-problem == "" ? 0px : 4 * Size.px + add-problem-measure.preferred-height);
+    /// The height the form for a setting of larp's takes under the list, with one refusal line's
+    /// room kept whether a refusal stands there or not, so its boxes keep their place.
+    private property <length> add-form-height: 80 * Size.px + 4 * Size.px
+        + add-problem-measure.preferred-height;
+
+    // The rows are laid out before the next turn reads their places: a group that stands at the
+    // top from the start is chosen then, never from a row's stale place.
+    Timer {
+        interval: 0ms;
+        running: root.laid-out-again;
+        triggered => {
+            root.laid-out-again = false;
+            root.settled += 1;
+        }
+    }
+
+    changed width => {
+        root.laid-out-again = true;
+    }
+    changed height => {
+        root.laid-out-again = true;
+    }
 
     add-problem-measure := Text {
         visible: false;
         x: 0;
         y: 0;
         width: parent.width - root.ring-room;
-        text: root.add-problem;
+        // The longest refusal the form can hold, so its one line sets the room kept for it.
+        text: root.add-problem != ""
+            ? root.add-problem : "The setting value has a hidden character. Take it out.";
         font-size: Size.at(12, 13);
         line-height-factor: 17 / 15.6;
         letter-spacing: Theme.dashes(self.text);
@@ -1587,6 +1740,9 @@ export component GraphicsSection inherits Rectangle {
             y: 0;
             width: parent.width;
             height: 32 * Size.px;
+            /// The free ground the title's buttons stand left of, up to the stepper: their tips
+            /// stand there, clear of the stepper and of each other.
+            private property <length> button-room: save-button.x - stepper.x - stepper.width;
 
             stepper := PresetStepper {
                 x: 0;
@@ -1595,6 +1751,7 @@ export component GraphicsSection inherits Rectangle {
                 arrow-size: Size.at(26, 28);
                 full-size: Size.at(16, 18);
                 least-size: Size.at(13, 14);
+                marks-place: TipPlace.above;
                 line-room: MainView.profile-line != "" && !root.form-open
                     ? about.y + (root.own-preset && root.has-changes
                         ? 32 * Size.px + 3 * Size.px : 0px)
@@ -1608,6 +1765,8 @@ export component GraphicsSection inherits Rectangle {
                 enabled: !root.locked;
                 glyph: Glyphs.save-as;
                 name: "Save as new preset";
+                tip-room: card-content.button-room;
+                tip-group: self.x - save-button.x;
                 activated => {
                     root.save-as-preset();
                 }
@@ -1620,6 +1779,8 @@ export component GraphicsSection inherits Rectangle {
                 y: 0;
                 glyph: Glyphs.edit;
                 name: "Rename preset";
+                tip-room: card-content.button-room;
+                tip-group: self.x - save-button.x;
                 activated => {
                     root.open-rename-preset();
                 }
@@ -1632,6 +1793,8 @@ export component GraphicsSection inherits Rectangle {
                 y: 0;
                 glyph: Glyphs.remove;
                 name: "Delete preset";
+                tip-room: card-content.button-room;
+                tip-group: self.x - save-button.x;
                 property <bool> asking: Question.asking == Asking.delete-preset;
                 changed asking => {
                     // Another question in the place of its own does not give the keyboard back.
@@ -1657,6 +1820,8 @@ export component GraphicsSection inherits Rectangle {
                 y: 0;
                 glyph: Glyphs.import;
                 name: "Import settings";
+                tip-room: card-content.button-room;
+                tip-group: self.x - save-button.x;
                 activated => {
                     root.import-settings();
                 }
@@ -1668,6 +1833,8 @@ export component GraphicsSection inherits Rectangle {
                 y: 0;
                 glyph: Glyphs.export;
                 name: "Export settings";
+                tip-room: card-content.button-room;
+                tip-group: self.x - save-button.x;
                 activated => {
                     root.export-settings();
                 }
@@ -1680,6 +1847,8 @@ export component GraphicsSection inherits Rectangle {
                 y: 0;
                 glyph: Glyphs.reset;
                 name: "Reset to recommended";
+                tip-room: card-content.button-room;
+                tip-group: self.x - save-button.x;
                 activated => {
                     root.reset();
                 }
@@ -1901,22 +2070,22 @@ export component GraphicsSection inherits Rectangle {
                 width: root.width;
                 item: entry;
                 index: index;
-                // The row the line a little under the list's top goes through names the group.
-                property <length> top: self.absolute-position.y - list.absolute-position.y;
+                top: self.absolute-position.y - list.absolute-position.y;
+                // The row the line a little under the list's top goes through names the group:
+                // whenever a row starts to lead, and once the layout has settled.
                 property <bool> leads: self.top <= 8 * Size.px && self.top + self.height > 8 * Size.px;
                 property <string> group: entry.group;
-                // A row made at the top leads from its start, which is no change.
-                init => {
-                    if (self.leads) {
-                        root.top-group = entry.group;
-                    }
-                }
                 changed leads => {
                     if (self.leads) {
                         root.top-group = entry.group;
                     }
                 }
                 changed group => {
+                    if (self.leads) {
+                        root.top-group = entry.group;
+                    }
+                }
+                changed settled => {
                     if (self.leads) {
                         root.top-group = entry.group;
                     }
@@ -1935,7 +2104,9 @@ export component GraphicsSection inherits Rectangle {
                 slider-column: root.slider-column;
                 slider-gap: root.slider-gap;
                 undo-x: root.undo-x;
+                undo-inset: root.undo-arrow-inset;
                 control-room: root.control-room;
+                settled: root.settled;
                 row-refusal: entry.kind == GraphicsRowKind.custom
                     && entry.name == root.row-refusal-name ? root.row-refusal-text : "";
                 got-focus => {
@@ -2075,6 +2246,7 @@ export component GraphicsSection inherits Rectangle {
         if (self.in-front) {
             list.to-top();
         }
+        root.laid-out-again = true;
         root.pressed-group = "";
         root.wanted-row = -1;
         root.wanted-undo-row = -1;
@@ -2097,6 +2269,7 @@ export component GraphicsSection inherits Rectangle {
     // row reads the name once in `init`, so the rows being replaced cannot take it instead. A
     // value only typed stays in its box and is not taken by the refresh.
     changed rows => {
+        root.laid-out-again = true;
         if (!root.in-front) {
             return;
         }

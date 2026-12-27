@@ -1184,8 +1184,12 @@ pub struct GraphicsRow {
     pub label: String,
     /// The group a heading belongs to, which the page jumps to; empty for every other row.
     pub group: String,
-    /// What the row does and where its value comes from; for a heading, what stands beside it.
+    /// What the setting does, the tip on its row's name and control; for a heading, its note.
     pub tip: String,
+    /// Where the value comes from, the tip on its source glyph.
+    pub source_tip: String,
+    /// What a screen reader hears for the control: what it does, then its source.
+    pub description: String,
     /// Why the person's change to this option cannot be used.
     pub problem: Option<String>,
     /// The option's name in the table of settings; empty for a heading or a note.
@@ -1320,7 +1324,9 @@ impl GraphicsSettings {
             } else {
                 Source::Own
             };
-            extra.tip = words::source(source, None);
+            super::about::option(&change.name).clone_into(&mut extra.tip);
+            extra.source_tip = words::source(source, None);
+            extra.description = words::setting_tip(&change.name, source, None);
             extra.problem = Some(words::unusable_change(&change.name));
             extra.name.clone_from(&change.name);
             extra.value = changes.get(&change.name).cloned().unwrap_or_default();
@@ -1380,7 +1386,8 @@ impl GraphicsSettings {
                         )
                     });
                 let mut row = text_row(GraphicsKind::Custom, key.to_owned());
-                row.tip = words::custom_setting_tip(section, source);
+                row.tip = words::custom_setting_file(section);
+                row.source_tip = words::source(source, None);
                 row.name.clone_from(name);
                 row.value = value;
                 row.dimmed = left_out.is_some();
@@ -1464,6 +1471,8 @@ fn text_row(kind: GraphicsKind, label: String) -> GraphicsRow {
         label,
         group: String::new(),
         tip: String::new(),
+        source_tip: String::new(),
+        description: String::new(),
         problem: None,
         name: String::new(),
         control: GraphicsControl::None,
@@ -1579,13 +1588,18 @@ fn option_row(
         unusable
             .iter()
             .find(|change| change.name == row.name)
-            .map(|_| words::unusable_change(row.option.label))
+            .map(|_| words::unusable_change(row_label(row.option)))
     };
     GraphicsRow {
         kind: GraphicsKind::Option,
-        label: row.option.label.to_owned(),
+        label: row_label(row.option).to_owned(),
         group: String::new(),
-        tip: words::setting_tip(row.option.key, source, beside.as_deref()),
+        tip: super::about::option(row.option.key).to_owned(),
+        source_tip: match source {
+            Source::Default => String::new(),
+            _ => words::source(source, beside.as_deref()),
+        },
+        description: words::setting_tip(row.option.key, source, beside.as_deref()),
         problem,
         name: row.name.to_owned(),
         control,
@@ -1609,6 +1623,14 @@ fn option_row(
         next_start,
         next_focus: -1,
         prev_focus: -1,
+    }
+}
+
+/// larp's label of an option, shorter where the row must stand on one line in the smallest window.
+fn row_label(option: &F10) -> &str {
+    match option.key {
+        "vehicle_auto_center" => "Auto-center when driving",
+        _ => option.label,
     }
 }
 
@@ -2191,6 +2213,8 @@ pub struct Picture {
     pub recommended: Option<Recommended>,
     /// The chosen profile's own line, under its name.
     pub line: Option<String>,
+    /// The lines of all the list's profiles: the tallest one decides the room for `line`.
+    pub lines: Vec<String>,
     /// The warning that the card has less video memory than the profile needs.
     pub short: Option<String>,
     /// The frames measured for the profile, with the card they were measured on.
@@ -2492,7 +2516,7 @@ mod tests {
         assert!(row.proton);
         assert_eq!(row.source, Some(Source::Proton));
         assert_eq!(row.value, "on");
-        assert!(row.tip.contains("Proton"), "{}", row.tip);
+        assert!(row.description.contains("Proton"), "{}", row.description);
 
         let without = GraphicsSettings::from_engine_on(&graphics, false, &BTreeMap::new(), false);
         let row = without
@@ -2504,7 +2528,7 @@ mod tests {
         assert_eq!(row.control, GraphicsControl::None);
         assert_eq!(row.source, Some(Source::LarpMenu));
         assert_eq!(row.value, "");
-        assert!(!row.tip.contains("Proton"), "{}", row.tip);
+        assert!(!row.description.contains("Proton"), "{}", row.description);
     }
 
     /// graphics.md: the undo button marks a person's single change to an offered option; a

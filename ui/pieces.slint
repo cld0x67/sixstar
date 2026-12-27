@@ -2,20 +2,32 @@
 // of a section, the tile that is a switch, and what makes any part explain itself.
 
 import { Size, Theme } from "theme.slint";
-import { Control, Hairline, Motion } from "controls.slint";
+import { Control, ControlPointer, Hairline, Motion } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
-import { TipAsk } from "tips.slint";
+import { TipAsk, TipLevel, TipPlace } from "tips.slint";
+
+/// The letters a line keeps of a text it cuts.
+export global Cut {
+    /// The first `count` letters, without a space at their end.
+    pure callback start(text: string, count: int) -> string;
+    /// All but the first `count` letters.
+    pure callback rest(text: string, count: int) -> string;
+}
 
 /// An act with a known glyph. Its name is what a screen reader calls it and, unless `tip` says
-/// more, its tip.
+/// more, its tip. Given the free ground left of it as `tip-room`, the tip stands there, clear of
+/// the `tip-group` of buttons before it; else it stands under the button.
 export component IconButton inherits Control {
     in property <string> glyph;
     in property <length> glyph-size: Size.at(15, 16);
     in property <color> tint: Theme.white;
+    /// Under the glyph while the pointer or the keyboard is on it.
+    in property <color> ground: Theme.arrow;
 
     width: 32 * Size.px;
     height: 32 * Size.px;
     tip: self.name;
+    tip-place: self.tip-room > 0px ? TipPlace.left : TipPlace.under;
     ring-x: 2 * Size.px;
     ring-y: 2 * Size.px;
     ring-width: self.width - 4 * Size.px;
@@ -29,7 +41,7 @@ export component IconButton inherits Control {
         width: root.ring-width;
         height: root.ring-height;
         border-radius: 3 * Size.px;
-        background: root.pressed ? Theme.ink : Theme.arrow;
+        background: root.pressed ? Theme.ink : root.ground;
         opacity: root.has-hover || root.pressed || root.has-ring ? 1 : 0;
 
         animate opacity, background { duration: Motion.duration; easing: Motion.easing; }
@@ -45,16 +57,37 @@ export component IconButton inherits Control {
 }
 
 /// A part that is no control and still explains itself under the pointer, such as a glyph that
-/// stands for a state. `name` is what a screen reader says for it. Where it lies on a control, a
-/// click on it is the control's: `clicked` hands it on.
+/// stands for a state. `name` is what a screen reader says for it.
+///
+/// On a control, `lies-on` is the control's `pointing`: the press stays the control's, which lights
+/// as a whole, and the tip stands where the control's own would.
 export component TipSpot inherits Rectangle {
     in property <string> tip;
     in property <string> name: self.tip;
-    /// How far below the spot the part the tip must stand clear of reaches, like the line under
-    /// the preset's name.
-    in property <length> tip-below: 0px;
-    out property <bool> has-hover: touch.has-hover;
+    in property <ControlPointer> lies-on;
+    /// The part the tip keeps clear of, measured from the spot, and where it stands to that.
+    in property <length> tip-x: 0px;
+    in property <length> tip-y: 0px;
+    in property <length> tip-width: self.width;
+    in property <length> tip-height: self.height;
+    in property <TipPlace> tip-place;
+    in property <length> tip-room;
+    /// How far the name (or the buttons) it stands with begins left of it: a tip that stands
+    /// `left` keeps clear of that whole group.
+    in property <length> tip-group;
+    in property <length> tip-aim: -1px;
+    in property <bool> tip-lined;
+    in property <bool> tip-path;
+    /// The level the tip asks at: a glyph's on a control, a card's own below it.
+    in property <TipLevel> tip-level: root.lies-on.given ? TipLevel.glyph : TipLevel.control;
+    out property <bool> has-hover: self.visible && (!self.lies-on.given ? touch.has-hover
+        : self.lies-on.over
+            && self.lies-on.x >= self.absolute-position.x
+            && self.lies-on.x < self.absolute-position.x + self.width
+            && self.lies-on.y >= self.absolute-position.y
+            && self.lies-on.y < self.absolute-position.y + self.height);
 
+    /// A click on one that has no `lies-on`.
     callback clicked();
 
     accessible-role: image;
@@ -64,18 +97,25 @@ export component TipSpot inherits Rectangle {
     @children
 
     touch := TouchArea {
+        enabled: !root.lies-on.given && root.visible;
         clicked => {
             root.clicked();
         }
     }
 
     TipAsk {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height + root.tip-below;
+        x: root.tip-x - (root.tip-place == TipPlace.left ? root.tip-group : 0px);
+        y: root.tip-y;
+        width: root.tip-width + (root.tip-place == TipPlace.left ? root.tip-group : 0px);
+        height: root.tip-height;
         text: root.tip;
-        pointed: touch.has-hover;
+        path: root.tip-path;
+        place: root.tip-place;
+        room: root.tip-room;
+        aim: root.lies-on.given ? root.width / 2 - self.x : root.tip-aim;
+        lined: root.tip-lined;
+        level: root.tip-level;
+        pointed: root.has-hover;
         pressed: touch.pressed;
     }
 }
@@ -269,16 +309,22 @@ export component WorkLine inherits HorizontalLayout {
     }
 }
 
-/// A name that ends in dots where it is too long, and is whole in its tip then.
+/// One line that ends in dots where it is too long, and is whole in its tip then. A `tip` of its
+/// own takes that one's place, beside the words.
 export component NameLine inherits TipSpot {
     in property <string> text;
     in property <length> font-size: Size.at(14, 15);
+    in property <int> font-weight: 600;
+    in property <string> font-family: Theme.text-font;
+    in property <color> tint: Theme.white;
     /// What it takes to stand there whole.
     out property <length> full-width: whole.preferred-width;
-    private property <bool> cut: whole.preferred-width > self.width + 0.5px;
+    out property <bool> cut: whole.preferred-width > self.width + 0.5px;
 
     height: Size.at(19, 20);
     tip: self.cut ? self.text : "";
+    tip-place: self.cut && self.tip == self.text ? TipPlace.whole : TipPlace.beside;
+    tip-width: self.cut ? self.width : whole.preferred-width;
     name: self.text;
     accessible-role: AccessibleRole.text;
 
@@ -286,7 +332,8 @@ export component NameLine inherits TipSpot {
         visible: false;
         text: root.text;
         font-size: root.font-size;
-        font-weight: 600;
+        font-weight: root.font-weight;
+        font-family: root.font-family;
         letter-spacing: Theme.dashes(self.text);
     }
 
@@ -294,14 +341,106 @@ export component NameLine inherits TipSpot {
         width: parent.width;
         height: parent.height;
         text: root.text;
-        color: Theme.white;
+        color: root.tint;
         font-size: root.font-size;
-        font-weight: 600;
+        font-weight: root.font-weight;
+        font-family: root.font-family;
         letter-spacing: Theme.dashes(self.text);
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;
     }
+}
+
+/// Tries whether `known` and `step` more letters of a text fit into `room` with the dots after
+/// them.
+component Fitting inherits Text {
+    in property <string> of;
+    in property <int> known;
+    in property <int> step;
+    in property <length> room;
+    out property <int> count: self.preferred-width <= self.room ? self.known + self.step : self.known;
+
+    x: 0;
+    visible: false;
+    text: Cut.start(self.of, self.known + self.step) + "\u{2026}";
+    letter-spacing: Theme.dashes(self.text);
+    accessible-role: none;
+}
+
+/// One line that keeps its end: where it is too long, the end of `head` gives way to dots and
+/// `tail` follows them without a gap.
+export component MiddleLine inherits Rectangle {
+    in property <string> head;
+    in property <string> tail;
+    in property <length> font-size;
+    in property <int> font-weight: 400;
+    in property <color> tint: Theme.white;
+    /// What it takes to stand there whole.
+    out property <length> full-width: whole.preferred-width;
+    out property <bool> cut: whole.preferred-width > self.width + 0.5px;
+
+    whole := Text {
+        x: 0;
+        visible: !root.cut;
+        height: parent.height;
+        text: root.head + root.tail;
+        color: root.tint;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if root.cut: Rectangle {
+        /// What is left for the head; under a pixel of play keeps the last letter whole.
+        property <length> room: self.width - end.preferred-width - 1px;
+
+        end := Text {
+            x: 0;
+            visible: false;
+            text: root.tail;
+            font-size: root.font-size;
+            font-weight: root.font-weight;
+            letter-spacing: whole.letter-spacing;
+            accessible-role: none;
+        }
+
+        // Halving: no line of the window shows more than 255 letters.
+        by-128 := Fitting { of: root.head; room: parent.room; known: 0; step: 128; font-size: root.font-size; font-weight: root.font-weight; }
+        by-64 := Fitting { of: root.head; room: parent.room; known: by-128.count; step: 64; font-size: root.font-size; font-weight: root.font-weight; }
+        by-32 := Fitting { of: root.head; room: parent.room; known: by-64.count; step: 32; font-size: root.font-size; font-weight: root.font-weight; }
+        by-16 := Fitting { of: root.head; room: parent.room; known: by-32.count; step: 16; font-size: root.font-size; font-weight: root.font-weight; }
+        by-8 := Fitting { of: root.head; room: parent.room; known: by-16.count; step: 8; font-size: root.font-size; font-weight: root.font-weight; }
+        by-4 := Fitting { of: root.head; room: parent.room; known: by-8.count; step: 4; font-size: root.font-size; font-weight: root.font-weight; }
+        by-2 := Fitting { of: root.head; room: parent.room; known: by-4.count; step: 2; font-size: root.font-size; font-weight: root.font-weight; }
+        by-1 := Fitting { of: root.head; room: parent.room; known: by-2.count; step: 1; font-size: root.font-size; font-weight: root.font-weight; }
+
+        Text {
+            x: 0;
+            height: parent.height;
+            text: Cut.start(root.head, by-1.count) + "\u{2026}" + root.tail;
+            color: root.tint;
+            font-size: root.font-size;
+            font-weight: root.font-weight;
+            letter-spacing: whole.letter-spacing;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+/// The ground of a row that takes a press as a whole and has none at rest.
+export component RowGround inherits Rectangle {
+    in property <bool> hover;
+    in property <bool> pressed;
+
+    border-radius: 2 * Size.px;
+    background: root.pressed ? Theme.rail.with-alpha(50%)
+        : Theme.white.with-alpha(root.hover ? 8% : 0%);
+
+    animate background { duration: Motion.duration; easing: Motion.easing; }
 }
 
 /// A button with a glyph before its word, for an act that a glyph alone would not name.
@@ -365,6 +504,9 @@ export component SectionTitle inherits Rectangle {
     in property <length> end-room: 34 * Size.px;
     /// How far under the title its own part begins.
     in property <length> space-above: self.large ? 0px : Size.at(10, 14);
+    /// The free ground between the name and the first button: `tip-room` for each of them, with
+    /// its own `x` as `tip-group`.
+    out property <length> free: buttons.x - words.x - words.width;
     private property <bool> reset-focused;
 
     callback reset();
@@ -458,6 +600,8 @@ export component SectionTitle inherits Rectangle {
         y: root.space-above;
         glyph: Glyphs.reset;
         name: root.reset-name;
+        tip-room: root.free;
+        tip-group: buttons.width > 0px ? self.x - buttons.x : 0px;
         enabled: root.reset-enabled;
         came => {
             root.reset-focused = true;
@@ -501,8 +645,9 @@ export component ToggleTile inherits Control {
         border-radius: 3 * Size.px;
         border-width: Size.edge;
         border-color: root.on ? Theme.white : Theme.white.with-alpha(root.has-hover ? 80% : 40%);
-        background: root.on ? Theme.white.with-alpha(root.has-hover ? 88% : 100%)
-            : Theme.rail.with-alpha(root.has-hover ? 60% : 30%);
+        background: root.on
+            ? Theme.white.with-alpha(root.pressed ? 74% : root.has-hover ? 88% : 100%)
+            : Theme.rail.with-alpha(root.pressed ? 90% : root.has-hover ? 60% : 30%);
 
         animate background, border-color { duration: Motion.duration; easing: Motion.easing; }
     }
@@ -548,15 +693,5 @@ export component ToggleTile inherits Control {
         size: Size.at3(12, 13, 20);
         path: Glyphs.restart;
         tint: root.ink;
-    }
-
-    // A control that is off takes no pointer, and so has no tip of its own.
-    if !root.usable && root.tip != "": TipSpot {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        accessible-role: none;
-        tip: root.tip;
     }
 }

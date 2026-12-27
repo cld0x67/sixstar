@@ -48,6 +48,27 @@ export global Theme {
     }
 }
 
+/// Where a line may break in a text that has no spaces to break at. The marks take no room and
+/// belong into nothing but what is drawn: a screen reader gets the text without them.
+export global Breaks {
+    /// A path or an address: after each slash, and inside a name only where the name alone is too
+    /// long for a line.
+    public pure function path(text: string) -> string {
+        self.hyphened-path(text).replace-all("-", "-\u{2060}")
+    }
+
+    /// The same, and after a hyphen too.
+    public pure function hyphened-path(text: string) -> string {
+        text.replace-all("/", "/\u{200b}").replace-all("\\", "\\\u{200b}")
+            .replace-all(" ", "\u{a0}")
+    }
+
+    /// A list of values: after each comma.
+    public pure function list(text: string) -> string {
+        text.replace-all(",", ",\u{200b}")
+    }
+}
+
 /// How large everything is drawn. The design is measured at 1000 by 680; a window down to 760 by
 /// 560 gets its smaller measures, one up to 2560 by 1440 its larger ones, and each measure moves
 /// evenly in between. The person's interface size multiplies them all.

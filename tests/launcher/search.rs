@@ -182,8 +182,8 @@ fn a_pick_that_cannot_be_used_says_why_in_its_slot() {
     let mut run = Run::start(&home, &FakeCheck::default());
 
     let cases: [(Which, &PathBuf, &str); 8] = [
-        (Which::Folder, &missing, "folder not found."),
-        (Which::Exe, &missing, "file not found."),
+        (Which::Folder, &missing, "Folder not found."),
+        (Which::Exe, &missing, "File not found."),
         (Which::Folder, &exe, "This is not a folder."),
         (Which::Exe, &game, "This is not the game's exe."),
         (Which::Exe, &empty, "This file is empty."),

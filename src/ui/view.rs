@@ -13,8 +13,8 @@ use slint::{
 
 use crate::engine::watch;
 use crate::markup::{
-    AccessView, AppWindow, Asking, BoxLeaving, Elevation, MainView, MatchView, Panel, PathView,
-    Question, ReplaceView, SettingsView, Size, SlotState, SlotView, StepState, StepView,
+    AccessView, AppWindow, Asking, BoxLeaving, Cut, Elevation, MainView, MatchView, Panel,
+    PathView, Question, ReplaceView, SettingsView, Size, SlotState, SlotView, StepState, StepView,
     SwitchView,
 };
 use crate::ui::screen::{
@@ -171,6 +171,7 @@ impl AppWindow {
             reason,
             recommended,
             line,
+            lines,
             short,
             frames,
             advice,
@@ -204,6 +205,11 @@ impl AppWindow {
         view.set_profile_start(start.into());
         view.set_profile_end(end.into());
         view.set_profile_line(pages::text(line.as_deref()));
+        replace(
+            &view.get_profile_lines(),
+            lines.iter().map(|line| printable(line).into()).collect(),
+            |model| view.set_profile_lines(model),
+        );
         view.set_profile_short(pages::text(short.as_deref()));
         view.set_profile_frames(pages::text(frames.as_deref()));
         replace(
@@ -324,6 +330,15 @@ impl AppWindow {
     /// Calls `report` on the window's thread for everything a person does. It must return at once:
     /// the window stands still until it does.
     pub fn on_event(&self, report: impl Fn(Event) + 'static) {
+        let cut = self.global::<Cut<'_>>();
+        let letters = |count: i32| usize::try_from(count).unwrap_or(0);
+        cut.on_start(move |text, count| {
+            let start: String = text.chars().take(letters(count)).collect();
+            start.trim_end().into()
+        });
+        cut.on_rest(move |text, count| {
+            text.chars().skip(letters(count)).collect::<String>().into()
+        });
         let report: Rc<dyn Fn(Event)> = Rc::new(report);
         pages::on_event(self, &report);
         let view = self.global::<MainView<'_>>();
@@ -807,12 +822,9 @@ fn slot_view(slot: &Slot, which: Which, shown: &ModelRc<MatchView>) -> SlotView 
         | Slot::Searching { .. }
         | Slot::Typing { .. } => &[],
     };
-    let matches: Vec<MatchView> = matches
-        .iter()
-        .map(|found| MatchView {
-            path: path_view(&found.path),
-        })
-        .collect();
+    let mut paths: Vec<PathView> = matches.iter().map(|found| path_view(&found.path)).collect();
+    tell_apart(&mut paths);
+    let matches: Vec<MatchView> = paths.into_iter().map(|path| MatchView { path }).collect();
     let same = shown.row_count() == matches.len()
         && shown.iter().zip(&matches).all(|(row, found)| row == *found);
     let model = if same {
@@ -821,6 +833,11 @@ fn slot_view(slot: &Slot, which: Which, shown: &ModelRc<MatchView>) -> SlotView 
         ModelRc::new(VecModel::from(matches))
     };
     SlotView {
+        hint: match which {
+            _ if typing || !path.whole.is_empty() => SharedString::new(),
+            Which::Folder => "The folder with game files (~208GB).".into(),
+            Which::Exe => "The game executable (game_scarlett_master.exe).".into(),
+        },
         path,
         note: slot_note(slot, which).into(),
         state: match slot {
@@ -835,7 +852,6 @@ fn slot_view(slot: &Slot, which: Which, shown: &ModelRc<MatchView>) -> SlotView 
             Slot::NotFound | Slot::Refused { .. } => SlotState::Problem,
         },
         is_problem: matches!(slot.beneath(), Slot::NotFound | Slot::Refused { .. }),
-        empty: matches!(slot, Slot::Empty),
         typing,
         typed_from,
         matches: model,
@@ -844,12 +860,10 @@ fn slot_view(slot: &Slot, which: Which, shown: &ModelRc<MatchView>) -> SlotView 
 
 fn slot_note(slot: &Slot, which: Which) -> String {
     match (slot, which) {
-        (Slot::Empty, Which::Folder) => "The folder with game files (~208GB).".to_owned(),
-        (Slot::Empty, Which::Exe) => "The game executable (game_scarlett_master.exe).".to_owned(),
         (Slot::NotFound, Which::Folder) => "No game folder found.".to_owned(),
         (Slot::NotFound, Which::Exe) => "No game exe found.".to_owned(),
-        // The check and the spinner in the field say these.
-        (Slot::Filled { .. } | Slot::Searching { .. }, _) => String::new(),
+        // The hint, the check and the spinner in the field say these.
+        (Slot::Empty | Slot::Filled { .. } | Slot::Searching { .. }, _) => String::new(),
         (
             Slot::Refused {
                 sentence,
@@ -889,7 +903,75 @@ pub(super) fn path_view(path: &Path) -> PathView {
         name: name.into(),
         name_start: name_start.into(),
         name_end: name_end.into(),
+        told_by: SharedString::new(),
         whole: whole.into(),
+    }
+}
+
+/// The names of a path from the last one back, each with where it begins, the separator before it
+/// included.
+fn names_from_the_end(path: &str) -> Vec<(usize, &str)> {
+    let mut names = Vec::new();
+    let mut rest = path.trim_end_matches(std::path::is_separator);
+    while !rest.is_empty() {
+        let at = rest.rfind(std::path::is_separator).unwrap_or(0);
+        let (before, name) = rest.split_at(at);
+        names.push((at, name.trim_start_matches(std::path::is_separator)));
+        rest = before.trim_end_matches(std::path::is_separator);
+    }
+    names
+}
+
+fn name_at<'a>(names: &[(usize, &'a str)], depth: usize) -> Option<&'a str> {
+    names.get(depth).map(|&(_, name)| name)
+}
+
+/// In a list whose paths share their last name, the short form of each keeps the folder nearest to
+/// that name that no other one has there, else the nearest that is not the same in all of them.
+fn tell_apart(paths: &mut [PathView]) {
+    let wholes: Vec<String> = paths.iter().map(|path| path.whole.to_string()).collect();
+    let names: Vec<Vec<(usize, &str)>> = wholes
+        .iter()
+        .map(|whole| names_from_the_end(whole))
+        .collect();
+    for (index, ((path, whole), own)) in paths.iter_mut().zip(&wholes).zip(&names).enumerate() {
+        let last = name_at(own, 0);
+        let alike: Vec<&[(usize, &str)]> = names
+            .iter()
+            .enumerate()
+            .filter(|&(other, names)| other != index && name_at(names, 0) == last)
+            .map(|(_, names)| names.as_slice())
+            .collect();
+        // The nearest folder that at least `least` of the others have not in its place.
+        let nearest = |least: usize| {
+            own.iter().enumerate().skip(1).find(|&(depth, &(_, name))| {
+                let without = alike
+                    .iter()
+                    .filter(|other| name_at(other, depth) != Some(name));
+                without.count() >= least
+            })
+        };
+        let differs = nearest(alike.len().max(1)).or_else(|| nearest(1));
+        let (Some(last), Some((depth, &(at, told_by)))) = (last, differs) else {
+            continue;
+        };
+        let (folder, name) = whole.split_at(at);
+        let dots = '\u{2026}';
+        let separator = std::path::MAIN_SEPARATOR;
+        let skipped = last.chars().count().saturating_sub(NAME_END);
+        let last = if skipped > NAME_END {
+            format!("{dots}{}", last.chars().skip(skipped).collect::<String>())
+        } else {
+            last.to_owned()
+        };
+        path.folder = folder.into();
+        path.name = name.into();
+        path.told_by = format!("{dots}{separator}{told_by}").into();
+        path.name_end = if depth > 1 {
+            format!("{separator}{dots}{separator}{last}").into()
+        } else {
+            format!("{separator}{last}").into()
+        };
     }
 }
 

@@ -4,8 +4,8 @@ use std::time::SystemTime;
 
 use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{
-    Event, Page, ProtonBuild, ProtonSwitch, Screen, Section, Source, Spot, StorageClear,
-    StorageKind, Variable, VariableRow,
+    BuildCard, BuildRef, BuildSource, Event, Page, ProtonBuild, ProtonSwitch, Screen, Section,
+    Source, Spot, StorageClear, StorageKind, Variable, VariableRow,
 };
 use slint::platform::Key;
 
@@ -1869,5 +1869,176 @@ fn a_graphics_row_shows_its_source_behind_its_name() {
             .map(|node| node.name)
             .collect();
         assert_eq!(behind, Vec::from_iter(name), "{source:?}");
+    }
+}
+
+/// A tip's words as a person reads them: the marks that give a path its line breaks take no room.
+fn plain(text: &str) -> String {
+    text.replace(['\u{200b}', '\u{2060}'], "")
+        .replace('\u{a0}', " ")
+}
+
+/// A switch row's tip stands beside its name, inside its row, the same at its words and at its
+/// box.
+#[test]
+fn a_switch_rows_tip_stands_beside_its_name() {
+    let opened = Opened::new(&screens::settings(Section::Proton), SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        for name in ["Raw mouse input", "Borderless"] {
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+            let row = opened.control(name).edges;
+            let label = opened.text(name);
+            let box_centre = crate::finished::switch_box(&opened, name).centre();
+            opened.headless.point_at(label.ink.centre());
+            opened.settle();
+            let at_words = opened.tip().expect("the row's tip at its words");
+            opened.headless.point_at(box_centre);
+            opened.settle();
+            let at_box = opened.tip().expect("the row's tip at its box");
+            assert_eq!(
+                at_words, at_box,
+                "{what}: {name} answers at two points differently"
+            );
+            assert!(
+                at_words.left >= label.ink.right
+                    && at_words.right <= row.right
+                    && (at_words.centre().1 - label.ink.centre().1).abs() <= 1.5,
+                "{what}: {name}: {at_words:?} beside {:?} in {row:?}",
+                label.ink
+            );
+        }
+    }
+}
+
+/// A build's name keeps its room in the Updates row and the version gives way.
+#[test]
+fn a_builds_name_keeps_its_room_and_the_version_gives_way() {
+    let mut screen = screens::settings(Section::Updates);
+    screen.builds.cards = vec![BuildCard {
+        id: BuildRef::Id("vodka".into()),
+        name: "Vodka Continued".into(),
+        line: String::new(),
+        source: BuildSource::Maker,
+        version: Some("vodka-continued-1.1.1".into()),
+        installed: true,
+        offer: None,
+        ask_first: false,
+        work: None,
+        problem: None,
+        gray: false,
+        reason: String::new(),
+        sentence: String::new(),
+    }];
+    screen.builds.consents = vec![String::new()];
+    screen.more.updates.current_builds = vec![BuildRef::Id("vodka".into())];
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.settle();
+        let name = opened.text("Vodka Continued");
+        let version = opened.text("vodka-continued-1.1.1");
+        assert!(!name.is_cut, "{what}: the build's name is cut: {name:?}");
+        assert!(!version.is_cut, "{what}: the version is cut: {version:?}");
+        assert!(
+            name.edges.right <= version.edges.left,
+            "{what}: {name:?} runs into {version:?}"
+        );
+        let glyph = opened
+            .nodes()
+            .into_iter()
+            .find(|node| node.name.starts_with("Vodka Continued: "))
+            .expect("the row's state glyph");
+        assert!(
+            version.edges.right <= glyph.edges.left,
+            "{what}: {version:?} runs into the glyph"
+        );
+    }
+}
+
+/// A long extra folder path breaks after its slashes.
+#[test]
+fn a_long_extra_folder_path_breaks_after_its_slashes() {
+    let path = "/run/media/someone/a-drive-with-a-long-name/games/launchers/sixstar/data-folder";
+    let mut screen = screens::settings(Section::Storage);
+    screen.more.folders.extra[0].path = path.into();
+    let opened = Opened::new(&screen, SIZES[1]);
+    let drawn = opened
+        .texts()
+        .into_iter()
+        .find(|text| plain(&text.text) == path)
+        .unwrap_or_else(|| panic!("no path in {:?}", opened.words()));
+    assert!(
+        drawn.text.contains("/\u{200b}"),
+        "no break after a slash: {:?}",
+        drawn.text
+    );
+    assert!(
+        opened
+            .nodes()
+            .iter()
+            .any(|node| node.role == AccessibleRole::Text && node.name == path),
+        "a screen reader reads the path with its break marks"
+    );
+    opened.assert_tidy_in_view("long extra folder");
+}
+
+/// A long variable value breaks after its commas.
+#[test]
+fn a_long_variable_value_breaks_after_its_commas() {
+    let value =
+        "full,msaa,bindings,samplers,trim,memory,gpu,gpu_load,version,api,compiler,fps,frametimes";
+    let mut screen = screens::settings(Section::Proton);
+    screen.more.proton.variables = vec![VariableRow {
+        name: "DXVK_HUD".into(),
+        value: value.into(),
+        line: String::new(),
+        dimmed: false,
+    }];
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.settle();
+        let drawn = opened
+            .texts()
+            .into_iter()
+            .find(|text| plain(&text.text).contains("full,msaa"))
+            .unwrap_or_else(|| panic!("{what}: no value in {:?}", opened.words()));
+        assert!(
+            drawn.text.contains(",\u{200b}"),
+            "{what}: the value does not break after a comma: {:?}",
+            drawn.text
+        );
+        assert!(!drawn.is_cut, "{what}: the value is cut: {drawn:?}");
+    }
+}
+
+/// The writable toggle shows a ground under the pointer while it is on, as a glyph button does.
+#[test]
+fn the_writable_toggle_shows_a_ground_under_the_pointer_when_on() {
+    let opened = Opened::new(&screens::settings(Section::Storage), SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let resting = opened.headless.picture(width, height);
+        let toggle = opened.control("Writable: /mnt/games/screenshots").edges;
+        opened.headless.point_at(toggle.centre());
+        opened.settle();
+        let hovered = opened.headless.picture(width, height);
+        let x = (toggle.left + 2.0) as usize;
+        let y = (toggle.top + 16.0) as usize;
+        assert_ne!(
+            resting.pixel(x, y),
+            hovered.pixel(x, y),
+            "{what}: no ground under the writable toggle while it is on"
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
     }
 }

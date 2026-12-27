@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{
     Event, Screen, Section, StorageClear, StorageKind, StorageLine, StoragePage, StoragePart,
 };
@@ -574,8 +575,8 @@ fn a_row_opens_its_folder_when_the_folder_is_there() {
     assert_eq!(opened.events(), []);
 }
 
-/// A long data folder stands whole in its field, on as many lines as it takes, and a screen reader
-/// says all of it.
+/// A long data folder stands whole in its field, on as many lines as it takes, breaks after its
+/// slashes, and a screen reader says all of it.
 #[test]
 fn a_long_data_folder_stands_whole_in_its_field() {
     let long = "/home/someone/a/very/long/place/for/the/data/folder/of/a/quite/long/chain/of/some/more/folders/sixstar";
@@ -587,14 +588,143 @@ fn a_long_data_folder_stands_whole_in_its_field() {
         opened.headless.resize(width, height);
         opened.settle();
         let field = opened.control("Change data folder");
-        let path = opened.text(long);
-        assert_eq!(field.description, long, "{what}");
+        assert_eq!(
+            field.description, "Builds, saves and caches go here.",
+            "{what}: the field's tip is its description"
+        );
+        assert!(
+            opened
+                .nodes()
+                .iter()
+                .any(|node| node.role == AccessibleRole::Text && node.name == long),
+            "{what}: a screen reader cannot read the whole path"
+        );
+        let path = opened
+            .texts()
+            .into_iter()
+            .find(|drawn| plain(&drawn.text) == long)
+            .unwrap_or_else(|| panic!("{what}: no path in {:?}", opened.words()));
         assert!(
             field.edges.contains(path.edges),
             "{what}: {path:?} in {field:?}"
         );
+        assert!(
+            path.text.contains("/\u{200b}"),
+            "{what}: no break after the path's slashes: {:?}",
+            path.text
+        );
         opened.assert_tidy_in_view(&what);
     }
+}
+
+/// A tip's words as a person reads them: the marks that give a path its line breaks take no room.
+fn plain(text: &str) -> String {
+    text.replace(['\u{200b}', '\u{2060}'], "")
+        .replace('\u{a0}', " ")
+}
+
+/// The data folder's tip stands right of its label, above the field, clear of the bar.
+#[test]
+fn the_data_folders_tip_stands_right_of_its_label_above_the_field() {
+    let opened = Opened::new(&with_storage(screens::storage_filled()), SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let field = opened.control("Change data folder").edges;
+        let label = opened.text("Data folder");
+        opened.headless.point_at(field.centre());
+        opened.settle();
+        let tip = opened.tip().expect("the data folder's tip");
+        assert!(
+            tip.left >= label.ink.right,
+            "{what}: {tip:?} over the label {:?}",
+            label.ink
+        );
+        assert!(
+            tip.bottom <= field.top + 0.5,
+            "{what}: {tip:?} over the field {field:?}"
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+    }
+}
+
+/// A row's tip stands beside its name, between the name and the size, inside the row.
+#[test]
+fn a_storage_rows_tip_stands_between_its_name_and_size() {
+    let opened = Opened::new(&with_storage(screens::storage_filled()), SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let name = row_text(&opened, "Proton");
+        let size = opened.text("1.8\u{a0}GB");
+        let row = opened.control("Open Proton").edges;
+        opened.headless.point_at(name.edges.centre());
+        opened.settle();
+        let tip = opened.tip().expect("the row's tip");
+        assert!(
+            tip.left >= name.ink.right && tip.right <= size.edges.left,
+            "{what}: {tip:?} between {:?} and {:?}",
+            name.ink,
+            size.edges
+        );
+        assert!(row.contains(tip), "{what}: {tip:?} leaves its row {row:?}");
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+    }
+}
+
+/// A clear button's tip stands left of the size, inside its row, clear of the section below.
+#[test]
+fn a_clear_tip_stays_inside_its_row_and_clear_of_the_section_below() {
+    let opened = Opened::new(&with_storage(screens::storage_filled()), SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let clear = opened.control(CLEARS[2]).edges;
+        let plus = opened.control("Add folder").edges;
+        let heading = opened.text("EXTRA FOLDERS").edges;
+        let size = opened.text("34\u{a0}MB").edges;
+        opened.headless.point_at(clear.centre());
+        opened.settle();
+        let tip = opened.tip().expect("the clear tip");
+        assert!(
+            tip.right <= clear.left && tip.right <= size.left,
+            "{what}: {tip:?} left of {clear:?} and {size:?}"
+        );
+        assert!(
+            !tip.overlaps(plus) && !tip.overlaps(heading),
+            "{what}: {tip:?} over the section below {plus:?} {heading:?}"
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+    }
+}
+
+/// A long build name under a part is cut in its row and stands whole in a tip.
+#[test]
+fn a_long_build_name_in_storage_stands_whole_in_a_tip() {
+    let long = "A Very Long Build Name From Somewhere That Does Not Fit In Its Row At All Here";
+    let mut page = screens::storage_filled();
+    page.parts[0].builds[0].name = long.into();
+    let opened = Opened::new(&with_storage(page), SIZES[1]);
+    let drawn = opened.text(long);
+    assert!(drawn.is_cut, "{:?} stands whole: {drawn:?}", SIZES[1]);
+    opened.headless.point_at(drawn.edges.centre());
+    opened.settle();
+    assert!(
+        opened.words().iter().any(|word| word == long),
+        "the whole build name is not in the tip: {:?}",
+        opened.words()
+    );
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
 }
 
 /// A count that failed leaves every size unknown, never "0 B", and offers nothing to clear.

@@ -5,7 +5,7 @@ use sixstar::ui::{Event, Picture, Reason, Screen, Section};
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::scroll_boxes;
+use crate::common::tree::{DrawnText, scroll_boxes};
 use crate::opened::Opened;
 
 const CONTROLS: [&str; 2] = ["Previous preset", "Next preset"];
@@ -105,6 +105,23 @@ fn own_choice_marks_the_preset_on_the_graphics_page() {
     );
 }
 
+/// The one line that shows a name of `head` and `tail` cut in its middle: a beginning of the head,
+/// dots and all of the tail.
+pub(crate) fn shortened(opened: &Opened, head: &str, tail: &str) -> DrawnText {
+    let mut texts = opened.texts();
+    texts.retain(|text| {
+        text.text
+            .strip_suffix(tail)
+            .and_then(|start| start.strip_suffix('\u{2026}'))
+            .is_some_and(|start| !start.is_empty() && head.starts_with(start))
+    });
+    let [text] = texts
+        .try_into()
+        .unwrap_or_else(|texts| panic!("not one line for {head}{tail}: {texts:?}"));
+    assert!(!text.is_cut && !text.is_clipped, "{text:?}");
+    text
+}
+
 /// F5, W8-a, W1-e: a long preset name is shortened in its middle so its end stays readable, and
 /// the whole name shows in the tip while the pointer is on it. The arrows keep their names and
 /// carry no tip of the preset's.
@@ -128,30 +145,19 @@ fn long_names_shorten_in_the_middle_and_read_whole_on_hover() {
         opened.settle();
         let previous = opened.control("Previous preset").edges;
         let next = opened.control("Next preset").edges;
-        let first = opened.text(head);
-        let last = opened.text(tail);
+        let shown = shortened(&opened, head, tail);
         assert!(
-            first.is_cut,
-            "{what}: the name's beginning is not elided: {first:?}"
-        );
-        assert!(
-            !last.is_cut && !last.is_clipped,
-            "{what}: the name's end is not whole: {last:?}"
-        );
-        assert!(
-            first.edges.left >= previous.right && last.edges.right <= next.left,
-            "{what}: {first:?} and {last:?} between {previous:?} and {next:?}"
+            shown.edges.left >= previous.right && shown.edges.right <= next.left,
+            "{what}: {shown:?} between {previous:?} and {next:?}"
         );
         assert!(
             !opened.words().iter().any(|word| word == name),
             "{what}: the whole name shows at rest"
         );
-        opened.assert_tidy_in_view_cutting(&format!("{what} long name"), |text| {
-            text.text == head || text.text == tail
-        });
+        opened.assert_tidy_in_view(&format!("{what} long name"));
 
         // The pointer on the name shows the whole name as its tip, inside the window.
-        opened.headless.point_at(first.edges.centre());
+        opened.headless.point_at(shown.edges.centre());
         opened.settle();
         let whole = opened.text(name);
         assert!(
@@ -211,7 +217,8 @@ fn the_whole_preset_name_box_stands_under_the_picker_row() {
     fs::create_dir_all(&dir).expect("create the picture directory");
     let opened = Opened::new(&screen, SIZES[0]);
     // Escape closes it for a person who has not used the keyboard yet as well.
-    opened.headless.point_at(opened.text(head).edges.centre());
+    let shown = shortened(&opened, head, tail);
+    opened.headless.point_at(shown.edges.centre());
     opened.settle();
     opened.text(LONG);
     opened.headless.press(Key::Escape);
@@ -227,13 +234,7 @@ fn the_whole_preset_name_box_stands_under_the_picker_row() {
         opened.headless.point_at((1.0, 1.0));
         opened.clear_focus();
         opened.settle();
-        let first = opened.text(head);
-        let last = opened.text(tail);
-        assert!(first.is_cut, "{what}: the name's beginning is not elided");
-        assert!(
-            !last.is_cut && !last.is_clipped,
-            "{what}: the name's end is not whole: {last:?}"
-        );
+        let shown = shortened(&opened, head, tail);
         assert!(
             !opened.words().iter().any(|word| word.contains(" *")),
             "{what}: an old trailing mark"
@@ -261,8 +262,7 @@ fn the_whole_preset_name_box_stands_under_the_picker_row() {
             assert!(
                 !whole.edges.overlaps(previous)
                     && !whole.edges.overlaps(next)
-                    && !whole.edges.overlaps(first.edges)
-                    && !whole.edges.overlaps(last.edges),
+                    && !whole.edges.overlaps(shown.edges),
                 "{what}: the tip {whole:?} covers the picker's row"
             );
             assert!(
@@ -284,7 +284,7 @@ fn the_whole_preset_name_box_stands_under_the_picker_row() {
         }
         // The pointer on the shortened name shows it under the row, and leaving closes it.
         opened.clear_focus();
-        opened.headless.point_at(first.edges.centre());
+        opened.headless.point_at(shown.edges.centre());
         opened.settle();
         check_tip();
         opened

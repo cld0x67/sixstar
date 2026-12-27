@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use sixstar::ui::{
     BackupRow, Event, Page, PathTyping, SaveAction, SaveQuestion, SaveState, SavesPage, Screen,
@@ -13,6 +14,9 @@ use crate::opened::Opened;
 
 /// The answer to a question of Saves that changes nothing.
 const SAFE: &str = "Keep as is";
+/// The backup's second line, long enough to reach under the exact time's tip.
+const DETAIL: &str =
+    "After playing Alpine v5  /  Shared saves copy with a long name that reaches under the tip";
 
 pub(crate) fn page() -> Screen {
     Screen {
@@ -966,12 +970,23 @@ fn a_long_name_is_whole_in_its_tip_and_thirty_sets_scroll() {
     let titles = title_text(&opened);
     assert!(!titles.is_empty());
     assert!(titles.iter().all(|text| text.is_cut), "{titles:?}");
-    opened.headless.point_at(titles[0].edges.centre());
+    let name_line = titles[0].edges;
+    opened.headless.point_at(name_line.centre());
     opened.settle();
     let unfolded = title_text(&opened);
     assert!(
         unfolded.iter().any(|text| !text.is_cut),
         "the whole name under the pointer: {unfolded:?}"
+    );
+    let tip = opened.tip().expect("the whole name's tip under the card");
+    assert!(
+        (tip.left - (name_line.left - 62.0)).abs() <= 2.0,
+        "the tip starts at the card's left edge: {tip:?} beside {name_line:?}"
+    );
+    let use_button = opened.control(&format!("Use {long}")).edges;
+    assert!(
+        tip.top >= use_button.bottom + 10.0,
+        "the tip stands under the card: {tip:?} beside {use_button:?}"
     );
     opened.headless.point_at((1.0, 1.0));
     opened.settle();
@@ -979,6 +994,23 @@ fn a_long_name_is_whole_in_its_tip_and_thirty_sets_scroll() {
         title_text(&opened).iter().all(|text| text.is_cut),
         "the whole name went with the pointer"
     );
+    opened.headless.point_at(use_button.centre());
+    opened.settle();
+    assert!(
+        title_text(&opened).iter().any(|text| !text.is_cut),
+        "the whole name under Use"
+    );
+    let tip = opened.tip().expect("the whole name's tip on Use");
+    assert!(
+        (tip.left - (name_line.left - 62.0)).abs() <= 2.0,
+        "Use's tip starts at the card's left edge: {tip:?} beside {name_line:?}"
+    );
+    assert!(
+        tip.top >= use_button.bottom + 10.0,
+        "Use's tip stands under the card: {tip:?} beside {use_button:?}"
+    );
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
     opened.clear_focus();
     opened.tab_to(&format!("Use {long}"));
     opened.settle();
@@ -1295,5 +1327,350 @@ fn the_real_page_copies_renames_exports_imports_uses_and_deletes() {
             .join("save-store/00000000/named")
             .join("1")
             .exists()
+    );
+}
+
+/// F1: the separate-saves switch's tip stands beside the row's name, in the free ground before
+/// the switch.
+#[test]
+fn the_separate_saves_tip_stands_beside_its_name() {
+    let opened = Opened::new(&sets_page(), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&sets_page());
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let row = opened.control("Separate saves for Alpine");
+        let name = opened.text("Separate saves for Alpine");
+        opened.headless.point_at(row.edges.centre());
+        opened.settle();
+        opened.text("This build plays the shared saves.");
+        let tip = opened
+            .tip()
+            .unwrap_or_else(|| panic!("{what}: no tip on the switch"));
+        assert!(
+            tip.left >= name.ink.right + 10.0,
+            "{what}: the tip is not beside the name: {tip:?} beside {name:?}"
+        );
+        assert!(
+            tip.right <= row.edges.right - 40.0,
+            "{what}: the tip reaches the switch: {tip:?} in {row:?}"
+        );
+        assert!(
+            tip.top < name.edges.bottom && tip.bottom > name.edges.top,
+            "{what}: the tip stands off the name's line: {tip:?} beside {name:?}"
+        );
+    }
+}
+
+/// F2, F14: the exact time of a backup stands in a tip beside its time and size, clear of the
+/// row's second line; a label that already says the exact time has no tip.
+#[test]
+fn the_exact_time_tips_beside_the_time_clear_of_the_second_line() {
+    const DETAIL: &str =
+        "After playing Alpine v5  /  Shared saves copy with a long name that reaches under the tip";
+    const DATE: &str = "2024-02-29 12:34:56 UTC";
+    let mut one = page();
+    one.saves.rows[0].detail = DETAIL.into();
+    let opened = Opened::new(&one, SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&one);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let ago = opened.text("3 hours ago");
+        let size = opened
+            .texts()
+            .into_iter()
+            .find(|text| text.text == "1.4 MB" && text.edges.right - text.edges.left > 100.0)
+            .expect("the backup row's size");
+        let detail = opened.text(DETAIL);
+        opened.headless.point_at(ago.edges.centre());
+        opened.settle();
+        opened.text(DATE);
+        let tip = opened
+            .tip()
+            .unwrap_or_else(|| panic!("{what}: no exact-time tip"));
+        assert!(
+            tip.left >= size.ink.right + 8.0,
+            "{what}: the tip is not beside the time and size: {tip:?} beside {size:?}"
+        );
+        assert!(
+            tip.bottom <= detail.edges.top + 0.5,
+            "{what}: the tip reaches the second line: {tip:?} over {detail:?}"
+        );
+        assert!(
+            !tip.overlaps(detail.edges),
+            "{what}: the tip covers the second line: {tip:?} over {detail:?}"
+        );
+        assert!(
+            !tip.overlaps(ago.edges),
+            "{what}: the tip covers the time: {tip:?} over {ago:?}"
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+    }
+    let mut same = page();
+    same.saves.rows[0].ago = DATE.into();
+    opened.display(&same);
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
+    opened.headless.point_at(opened.text(DATE).edges.centre());
+    opened.settle();
+    assert!(
+        opened.tip().is_none(),
+        "a label that says the exact time has no tip of its own"
+    );
+}
+
+/// L3: a save set's glyph that is not the first of its acts tips straight above its own glyph,
+/// centred, not beside the acts at USE's or BACK UP's side; a backup row's does above its own.
+#[test]
+fn the_save_glyphs_tip_above_or_under_their_own_glyphs() {
+    let opened = Opened::new(&sets_page(), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&sets_page());
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        for (name, tip_word) in [
+            ("Delete My Run", "Delete"),
+            ("Copy Shared saves", "Copy"),
+            ("Export Shared saves", "Export"),
+            (
+                "Copy Shared saves from 2024-02-29 12:34:56 UTC",
+                "Copy to save sets",
+            ),
+            ("Delete Shared saves from 2024-02-29 12:34:56 UTC", "Delete"),
+        ] {
+            let glyph = opened.control(name);
+            opened.headless.point_at(glyph.edges.centre());
+            opened.headless.advance(Duration::from_millis(450));
+            opened.text(tip_word);
+            let tip = opened
+                .tip()
+                .unwrap_or_else(|| panic!("{what}: no tip on {name}"));
+            assert!(
+                tip.bottom <= glyph.edges.top + 1.0,
+                "{what}: {name}'s tip is not above its glyph: {tip:?} beside {glyph:?}"
+            );
+            assert!(
+                (tip.centre().0 - glyph.edges.centre().0).abs() <= 1.5,
+                "{what}: {name}'s tip is not centred on its glyph: {tip:?} on {glyph:?}"
+            );
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+        }
+    }
+}
+
+/// L4: the exact time hangs on Restore's own middle while the row's second line does not reach
+/// under the tip, and keeps to the first line when it does.
+#[test]
+fn the_exact_time_on_restore_sits_on_the_buttons_middle() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&page());
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let restore = opened.control("Restore Shared saves from 2024-02-29 12:34:56 UTC");
+        opened.headless.point_at(restore.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        opened.text("2024-02-29 12:34:56 UTC");
+        let tip = opened
+            .tip()
+            .unwrap_or_else(|| panic!("{what}: no exact-time tip"));
+        assert!(
+            (tip.centre().1 - restore.edges.centre().1).abs() <= 1.5,
+            "{what}: the tip is not on the button's middle: {tip:?} on {restore:?}"
+        );
+    }
+    let mut long = page();
+    long.saves.rows[0].detail = DETAIL.into();
+    for (width, height) in SIZES {
+        opened.display(&long);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let restore = opened.control("Restore Shared saves from 2024-02-29 12:34:56 UTC");
+        let detail = opened.text(DETAIL);
+        opened.headless.point_at(restore.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        let tip = opened
+            .tip()
+            .unwrap_or_else(|| panic!("{what}: no exact-time tip"));
+        assert!(
+            tip.bottom <= detail.edges.top + 0.5,
+            "{what}: the tip reaches the second line: {tip:?} over {detail:?}"
+        );
+    }
+}
+
+/// F13: the cancel glyph of the file-window wait tips left of it, clear of the card below.
+#[test]
+fn the_wait_for_a_file_window_tips_left_of_its_cancel() {
+    let mut waiting = sets_page();
+    waiting.saves.choosing = true;
+    waiting.saves.notice = Some("The file window hasn't answered yet.".into());
+    let opened = Opened::new(&waiting, SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&waiting);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let cancel = opened.control("Stop waiting for the file window");
+        opened.headless.point_at(cancel.edges.centre());
+        opened.settle();
+        opened.text("Cancel");
+        let tip = opened
+            .tip()
+            .unwrap_or_else(|| panic!("{what}: no tip on the cancel"));
+        assert!(
+            tip.right <= cancel.edges.left + 0.5,
+            "{what}: the tip is not left of the cancel: {tip:?} beside {cancel:?}"
+        );
+        let waiting_line = opened
+            .texts()
+            .into_iter()
+            .find(|text| text.text.starts_with("Waiting for the file window"))
+            .unwrap_or_else(|| panic!("{what}: no waiting line"));
+        assert!(
+            !tip.overlaps(waiting_line.ink),
+            "{what}: the tip covers the waiting line: {tip:?} over {waiting_line:?}"
+        );
+        assert!(
+            tip.left >= waiting_line.ink.right,
+            "{what}: the tip starts before the waiting line: {tip:?} beside {waiting_line:?}"
+        );
+        let export = opened.control("Export Shared saves");
+        assert!(
+            !tip.overlaps(export.edges),
+            "{what}: the tip covers the top card's export: {tip:?} over {export:?}"
+        );
+    }
+}
+
+/// F8: the status line comes and goes without moving the controls of the page.
+#[test]
+fn the_status_line_comes_and_goes_without_moving_the_page() {
+    const NAMES: [&str; 5] = [
+        "Back up now",
+        "Back up after each game",
+        "Separate saves for Alpine",
+        "Import",
+        "Use My Run",
+    ];
+    let opened = Opened::new(&sets_page(), SIZES[0]);
+    for (width, height) in SIZES {
+        let mut shown = sets_page();
+        shown.saves.notice = Some("Saves backed up.".into());
+        opened.display(&sets_page());
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let before = NAMES.map(|name| opened.control(name).edges);
+        opened.display(&shown);
+        opened.text("Saves backed up.");
+        let after = NAMES.map(|name| opened.control(name).edges);
+        for ((name, before), after) in NAMES.iter().zip(&before).zip(&after) {
+            assert!(
+                (before.left - after.left).abs() < 0.5 && (before.top - after.top).abs() < 0.5,
+                "{what}: {name} moved from {before:?} to {after:?}"
+            );
+        }
+        shown.saves.notice = None;
+        opened.display(&shown);
+        let gone = NAMES.map(|name| opened.control(name).edges);
+        for ((name, before), gone) in NAMES.iter().zip(&before).zip(&gone) {
+            assert!(
+                (before.left - gone.left).abs() < 0.5 && (before.top - gone.top).abs() < 0.5,
+                "{what}: {name} moved from {before:?} to {gone:?}"
+            );
+        }
+    }
+}
+
+/// F6: in a scrolled list the keyboard's rename tip goes with the glyph it showed on, and the
+/// first Escape closes the name box that took its place.
+#[test]
+fn the_first_escape_closes_the_rename_box_in_a_scrolled_list() {
+    let mut many = sets_page();
+    many.saves.rows.clear();
+    many.saves.sets = vec![SetCard {
+        key: "shared".into(),
+        receipt: "shared".into(),
+        title: "Shared saves".into(),
+        second: "1.4 MB  /  In use".into(),
+        in_play: true,
+        progress: true,
+        copy: true,
+        export: true,
+        ..SetCard::default()
+    }];
+    for number in 1..30 {
+        many.saves.sets.push(SetCard {
+            key: format!("named:{number}"),
+            receipt: format!("named:r{number}"),
+            title: format!("Set {number}"),
+            second: "1.0 KB  /  Imported just now".into(),
+            progress: true,
+            copy: true,
+            rename: true,
+            export: true,
+            delete: true,
+            use_right: true,
+            ..SetCard::default()
+        });
+    }
+    let opened = Opened::new(&many, SIZES[0]);
+    opened.display(&many);
+    opened.headless.point_at((1.0, 1.0));
+    opened.clear_focus();
+    opened.settle();
+    opened.tab_to("Rename Set 29");
+    opened.settle();
+    assert!(
+        opened.tip().is_some(),
+        "the keyboard's tip shows on the rename glyph"
+    );
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::Saves(
+            37,
+            SaveAction::RenameStart(SetTarget::Named("r29".into()))
+        )]
+    );
+    let mut naming = many.clone();
+    naming.saves.sets[29].naming = 2;
+    naming.saves.open = "named:29".into();
+    naming.saves.open_serial += 1;
+    opened.window.display(&naming);
+    assert_eq!(opened.focused().as_deref(), Some("Set name"));
+    assert!(
+        opened.tip().is_none(),
+        "the rename tip went with its glyph, so the first Escape closes the box"
+    );
+    opened.headless.press(Key::Escape);
+    assert_eq!(
+        opened.events(),
+        [Event::Saves(
+            37,
+            SaveAction::CancelNaming(SetTarget::Named("r29".into()))
+        )]
     );
 }

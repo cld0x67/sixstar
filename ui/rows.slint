@@ -2,9 +2,11 @@
 // controls on the right, its parts, a switch and a picker.
 
 import { Size, Theme } from "theme.slint";
-import { ArrowButton, Control, FittedText, Hairline, Motion, SwitchBox } from "controls.slint";
+import {
+    ArrowButton, BoxLeaving, Control, FittedText, Hairline, Motion, Press, SwitchBox
+} from "controls.slint";
 import { Glyph } from "glyphs.slint";
-import { TipAsk } from "tips.slint";
+import { TipAsk, TipLevel, TipPlace, Tips } from "tips.slint";
 
 export component Label inherits Text {
     /// The word's tone: white as a row's own name, the body colour where the row is dimmed.
@@ -25,9 +27,23 @@ export component Line inherits Text {
     wrap: word-wrap;
 }
 
+/// Where a row's name stands, measured from the row, and the free ground right of it: every tip of
+/// the row stands there, whichever part of the row asks for it.
+export struct RowSpot {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    /// 0 for no row.
+    room: length,
+    lined: bool,
+}
+
 /// A row with its words on the left and room for controls on the right, which its children fill.
 export component Row inherits Rectangle {
     in property <string> label;
+    /// What a screen reader reads of the label, where `label` holds marks for its line breaks.
+    in property <string> label-name: root.label;
     /// A second line, only for something the person typed or chose.
     in property <string> line;
     /// The line is what the person waited for, which a screen reader is told.
@@ -37,12 +53,15 @@ export component Row inherits Rectangle {
     /// What the row is about, at its left end.
     in property <string> glyph;
     in property <color> glyph-tint: Theme.body;
-    /// Explains the label under the pointer. A control that takes the whole row, as `Switch` does,
-    /// has the tip itself instead.
+    /// Explains the row wherever the pointer is on it, but for a control or a glyph in it that has
+    /// a tip of its own. The keyboard comes only to the row's controls: `Switch` and `Picker` have
+    /// the tip themselves, and `spot` to show it at.
     in property <string> tip;
     in property <length> least-height: Size.at(36, 40);
     /// What the controls on the right take, with the gap before them.
     in property <length> controls-width;
+    /// Where the first thing at the row's right end begins, measured from that end.
+    in property <length> controls-ink: max(0px, self.controls-width - 14 * Size.px);
     in property <bool> last;
     in property <TextWrap> label-wrap: word-wrap;
     /// The room the words keep above and below them, and between them.
@@ -66,27 +85,45 @@ export component Row inherits Rectangle {
     out property <length> needed-height:
         max(self.least-height, words.preferred-height + self.pad);
 
+    /// How far the longest of the lines under the name reaches.
+    private property <length> under-width:
+        max(root.line == "" ? 0px : line-measure.preferred-width,
+            root.problem == "" ? 0px : problem-measure.preferred-width);
+    out property <RowSpot> spot: {
+        x: root.words-x,
+        y: words.y + name.y,
+        width: min(name.preferred-width, root.words-width),
+        height: name.height,
+        room: max(1px, root.width - root.controls-ink - root.words-x
+            - min(name.preferred-width, root.words-width)),
+        lined: root.under-width > min(name.preferred-width, root.words-width) + 14 * Size.px,
+    };
+
     height: self.needed-height;
+
+    // With a place of their own, or their length would count in the row's own width.
+    line-measure := Line {
+        x: 0;
+        visible: false;
+        text: root.line;
+        font-size: root.line-size;
+        wrap: no-wrap;
+        accessible-role: none;
+    }
+
+    problem-measure := Line {
+        x: 0;
+        visible: false;
+        text: root.problem;
+        font-size: root.line-size;
+        wrap: no-wrap;
+        accessible-role: none;
+    }
 
     if root.glyph != "": Glyph {
         x: 1 * Size.px;
         path: root.glyph;
         tint: root.glyph-tint;
-    }
-
-    if root.tip != "": TouchArea {
-        x: 0;
-        width: root.words-x + root.words-width;
-
-        TipAsk {
-            x: root.words-x;
-            y: words.y;
-            width: root.words-width;
-            height: words.height;
-            text: root.tip;
-            pointed: parent.has-hover;
-            pressed: parent.pressed;
-        }
     }
 
     words := VerticalLayout {
@@ -99,8 +136,9 @@ export component Row inherits Rectangle {
         height: self.preferred-height;
         spacing: root.words-gap;
 
-        Label {
+        name := Label {
             text: root.label;
+            accessible-label: root.label-name;
             tone: root.dimmed ? Theme.body : Theme.white;
             wrap: root.label-wrap;
             font-weight: root.label-weight;
@@ -123,7 +161,33 @@ export component Row inherits Rectangle {
         }
     }
 
-    @children
+    // Around the row's controls, so that it has the pointer above them too. A press on none of them
+    // ends here, as one on empty ground.
+    hover := TouchArea {
+        enabled: root.tip != "";
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                Press.moving = false;
+                BoxLeaving.ask();
+                Tips.press();
+            }
+        }
+
+        @children
+    }
+
+    TipAsk {
+        x: root.spot.x;
+        y: root.spot.y;
+        width: root.spot.width;
+        height: root.spot.height;
+        text: root.tip;
+        place: TipPlace.beside;
+        room: root.spot.room;
+        lined: root.spot.lined;
+        level: TipLevel.row;
+        pointed: root.tip != "" && hover.has-hover;
+    }
 
     hairline := Hairline {
         visible: !root.last;
@@ -132,20 +196,26 @@ export component Row inherits Rectangle {
     }
 }
 
-/// The switch at the right end of a row, all of which flips it. Its tip stands under the row's
-/// words.
+/// The switch at the right end of a row, all of which flips it. Its tip stands beside the row's
+/// name where `spot` says where that is.
 export component Switch inherits Control {
     in property <bool> on;
     in property <length> trailing;
+    /// The row's own `spot`.
+    in property <RowSpot> spot;
+    private property <bool> placed: self.spot.room > 0px;
 
     x: 0;
     y: 0;
     width: 100%;
     height: 100%;
-    tip-x: 0px;
-    tip-y: 0px;
-    tip-width: self.width - self.trailing;
-    tip-height: self.height;
+    tip-place: self.placed ? TipPlace.beside : TipPlace.under;
+    tip-x: self.spot.x;
+    tip-y: self.spot.y;
+    tip-width: self.placed ? self.spot.width : self.width - self.trailing;
+    tip-height: self.placed ? self.spot.height : self.height;
+    tip-room: self.spot.room;
+    tip-lined: self.spot.lined;
     ring-x: box.x;
     ring-y: box.y;
     ring-width: box.width;
@@ -163,6 +233,25 @@ export component Switch inherits Control {
     }
 }
 
+/// An arrow of a picker, whose tip stands where its row's does.
+component PickerArrow inherits ArrowButton {
+    in property <RowSpot> spot;
+    /// Where the tip stands without a row spot to put it beside the name.
+    in property <TipPlace> arrow-place: TipPlace.under;
+    /// Where the picker stands in its row.
+    in property <length> picker-x;
+    in property <length> picker-y;
+    private property <bool> placed: self.spot.room > 0px;
+
+    tip-place: self.placed ? TipPlace.beside : root.arrow-place;
+    tip-x: self.placed ? self.spot.x - self.picker-x - self.x : 0px;
+    tip-y: self.placed ? self.spot.y - self.picker-y - self.y : 0px;
+    tip-width: self.placed ? self.spot.width : self.width;
+    tip-height: self.placed ? self.spot.height : self.height;
+    tip-room: self.spot.room;
+    tip-lined: self.spot.lined;
+}
+
 /// Two round arrows with the value between them. With one value only the value stands there.
 export component Picker inherits Rectangle {
     in property <string> value;
@@ -171,8 +260,13 @@ export component Picker inherits Rectangle {
     in property <int> count;
     in property <string> previous-name;
     in property <string> next-name;
-    /// Explains the value while the pointer or the keyboard is on an arrow.
+    /// Explains the value while the keyboard is on an arrow; its row has the same one for the
+    /// pointer.
     in property <string> tip;
+    /// The row's own `spot`; without it the tip stands under the arrow.
+    in property <RowSpot> spot;
+    /// Where the arrows' tips stand without a `spot`.
+    in property <TipPlace> tip-place: TipPlace.under;
     in property <length> arrow-size: Size.at(26, 28);
     /// The values have a first and a last one: an arrow at an end leads nowhere.
     in property <bool> ends;
@@ -189,13 +283,17 @@ export component Picker inherits Rectangle {
         144 * Size.px, 224 * Size.px);
     height: self.arrow-size;
 
-    if root.count > 1: ArrowButton {
+    if root.count > 1: PickerArrow {
         x: 0;
         width: root.arrow-size;
         height: root.arrow-size;
         left: true;
         name: root.previous-name;
         tip: root.tip;
+        spot: root.spot;
+        arrow-place: root.tip-place;
+        picker-x: root.x;
+        picker-y: root.y;
         enabled: !root.ends || root.chosen > 0;
         opacity: self.enabled ? 1 : 0.4;
         activated => {
@@ -218,12 +316,16 @@ export component Picker inherits Rectangle {
             : TextHorizontalAlignment.center;
     }
 
-    if root.count > 1: ArrowButton {
+    if root.count > 1: PickerArrow {
         x: parent.width - self.width;
         width: root.arrow-size;
         height: root.arrow-size;
         name: root.next-name;
         tip: root.tip;
+        spot: root.spot;
+        arrow-place: root.tip-place;
+        picker-x: root.x;
+        picker-y: root.y;
         enabled: !root.ends || root.chosen < root.count - 1;
         opacity: self.enabled ? 1 : 0.4;
         activated => {

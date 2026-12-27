@@ -66,7 +66,7 @@ fn the_page_has_what_it_does_and_one_button_in_each_state() {
         let add = opened.control("Add to Steam");
         assert!(add.enabled, "{what}");
         assert_eq!(
-            add.description, "Adds SixStar to Steam as a non-Steam game.",
+            add.description, "Adds SixStar as a non-Steam game.",
             "{what}"
         );
         assert!(

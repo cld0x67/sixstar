@@ -1,10 +1,10 @@
-import { Size, Theme } from "theme.slint";
+import { Breaks, Size, Theme } from "theme.slint";
 import {
     Asking, BoxLeaving, Control, Field, FocusSpot, Hairline, Motion, Press, Question, PathEntry,
     SelectedBar, TextBox, TextButton
 } from "controls.slint";
 import { Glyph, Glyphs } from "glyphs.slint";
-import { IconButton, SectionTitle, StateGlyph, TipSpot } from "pieces.slint";
+import { IconButton, SectionTitle, StateGlyph } from "pieces.slint";
 import { MainView } from "main-view.slint";
 import { Scroller } from "builds.slint";
 import { QuestionBox } from "question-box.slint";
@@ -15,6 +15,7 @@ import { LogsPage } from "logs.slint";
 import { StorageSection, StorageView } from "storage.slint";
 import { SteamSection } from "steam.slint";
 import { Label, Line, Picker, Row, Switch } from "rows.slint";
+import { TipPlace } from "tips.slint";
 
 /// The place of the window that is in front. Logs is a tab of Settings.
 export enum PageView { main, builds, mods, saves, settings, logs }
@@ -355,6 +356,12 @@ component VariableForm inherits FocusScope {
             glyph: Glyphs.close;
             name: "Cancel";
             height: parent.height;
+            tip-place: TipPlace.above;
+            tip-x: -parent.x - self.x;
+            tip-y: -parent.y - self.y;
+            tip-width: root.width;
+            tip-height: root.height;
+            tip-aim: root.width / 2;
             activated => {
                 root.close();
             }
@@ -492,7 +499,8 @@ component VariableRow inherits Row {
     label: self.variable.name;
     label-wrap: char-wrap;
     line: self.fits ? self.variable.line
-        : self.variable.value + (self.variable.line == "" ? "" : "\n" + self.variable.line);
+        : Breaks.list(self.variable.value)
+            + (self.variable.line == "" ? "" : "\n" + self.variable.line);
     dimmed: self.variable.dimmed;
     controls-width: 40 * Size.px + (self.fits ? measure.preferred-width + 14 * Size.px : 0px);
 
@@ -509,6 +517,14 @@ component VariableRow inherits Row {
         x: parent.width - self.width;
         glyph: Glyphs.remove;
         name: "Remove " + root.variable.name;
+        tip: "Remove";
+        tip-place: TipPlace.beside;
+        tip-x: root.spot.x - self.x;
+        tip-y: root.spot.y - self.y;
+        tip-width: root.spot.width;
+        tip-height: root.spot.height;
+        tip-room: root.spot.room;
+        tip-lined: root.spot.lined;
         activated => {
             root.removed();
         }
@@ -524,11 +540,11 @@ component ProtonSection inherits VerticalLayout {
             : index == 2 ? SettingsView.hdr : SettingsView.ntsync
     }
 
-    if SettingsView.builds.length > 0: Row {
+    if SettingsView.builds.length > 0: version-row := Row {
         glyph: Glyphs.proton;
         label: "Version";
         tip: SettingsView.builds.length > 1
-            ? "SixStar tested the first one. The others are the Proton versions on this computer."
+            ? "The first is tested; the others are yours."
             : "The Proton SixStar tested.";
         problem: SettingsView.under(SettingsView.build-refused, SpotView.proton-version);
         controls-width: build.width + 16 * Size.px;
@@ -542,6 +558,8 @@ component ProtonSection inherits VerticalLayout {
             count: SettingsView.builds.length;
             previous-name: "Previous Proton version";
             next-name: "Next Proton version";
+            tip: version-row.tip;
+            spot: version-row.spot;
             pick(index) => {
                 SettingsView.pick-build(index);
             }
@@ -575,7 +593,7 @@ component ProtonSection inherits VerticalLayout {
             tip: "Makes the game faster. Needs Linux 6.14 or newer.",
             spot: SpotView.ntsync,
         },
-    ]: Row {
+    ]: row := Row {
         glyph: toggle.glyph;
         label: toggle.name;
         problem: SettingsView.under("", toggle.spot);
@@ -584,6 +602,7 @@ component ProtonSection inherits VerticalLayout {
         Switch {
             name: toggle.name;
             tip: toggle.tip;
+            spot: row.spot;
             on: root.is-on(index);
             activated => {
                 SettingsView.proton-switch(index, !self.on);
@@ -641,12 +660,14 @@ component ProtonSection inherits VerticalLayout {
         }
     }
 
-    SectionTitle {
+    variables := SectionTitle {
         text: "VARIABLES";
 
         add := IconButton {
             glyph: Glyphs.add;
             name: "Add variable";
+            tip-room: variables.free;
+            tip-group: self.x;
             activated => {
                 SettingsView.adding-variable = true;
             }
@@ -686,13 +707,17 @@ component DataFolderSection inherits VerticalLayout {
         padding-top: 7 * Size.px;
         spacing: 5 * Size.px;
 
-        Label { text: "Data folder"; }
+        caption := Label { text: "Data folder"; }
         change := PathEntry {
             height: max(Size.at(30, 34), path.preferred-height + 12 * Size.px);
             glyph: Glyphs.folder;
             tip: "Builds, saves and caches go here.";
+            tip-place: TipPlace.beside;
+            tip-x: caption.x - self.x;
+            tip-y: caption.y - self.y - 4 * Size.px;
+            tip-width: min(caption.preferred-width, caption.width);
+            tip-height: caption.height;
             name: "Change data folder";
-            accessible-description: SettingsView.data-folder;
             problem: SettingsView.data-folder-problem != "";
             empty: SettingsView.data-folder == "";
             typing: SettingsView.typing == FolderBoxView.data;
@@ -710,14 +735,25 @@ component DataFolderSection inherits VerticalLayout {
             typed(text) => { SettingsView.typed-folder(FolderBoxView.data, text); }
             stop-typing => { SettingsView.stop-typing-folder(FolderBoxView.data); }
 
+            folder-measure := Text {
+                x: 0;
+                visible: false;
+                text: SettingsView.data-folder;
+                font-size: Size.at(12, 13);
+                letter-spacing: Theme.dashes(self.text);
+                accessible-role: none;
+            }
+
             path := Line {
                 visible: !change.typing;
                 x: change.inset;
                 width: change.room;
                 height: self.preferred-height;
-                text: SettingsView.data-folder;
+                text: folder-measure.preferred-width > change.room
+                    ? Breaks.path(SettingsView.data-folder) : SettingsView.data-folder;
                 color: Theme.white;
-                wrap: char-wrap;
+                wrap: word-wrap;
+                accessible-label: SettingsView.data-folder;
             }
         }
         if change.typing: Line {
@@ -748,6 +784,14 @@ component WritableSwitch inherits Control {
     accessible-checkable: true;
     accessible-checked: root.on;
 
+    Rectangle {
+        border-radius: 3 * Size.px;
+        background: root.pressed ? Theme.ink : Theme.arrow;
+        opacity: root.usable && (root.has-hover || root.pressed || root.has-ring) ? 1 : 0;
+
+        animate opacity, background { duration: Motion.duration; easing: Motion.easing; }
+    }
+
     Glyph {
         x: 5 * Size.px;
         path: root.on ? Glyphs.edit : Glyphs.edit + " " + Glyphs.slash;
@@ -771,16 +815,6 @@ component WritableSwitch inherits Control {
         wrap: no-wrap;
         accessible-role: none;
     }
-
-    // A control that is off takes no pointer, and so has no tip of its own.
-    if !root.usable: TipSpot {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        accessible-role: none;
-        tip: root.tip;
-    }
 }
 
 /// The folders the sandbox shows the game beside its own: Linux's alone, where the game runs in one.
@@ -788,12 +822,14 @@ component ExtraFoldersSection inherits VerticalLayout {
     /// The section is in front.
     in property <bool> shown;
 
-    SectionTitle {
+    folders := SectionTitle {
         text: "EXTRA FOLDERS";
 
         add := IconButton {
             glyph: Glyphs.add;
             name: "Add folder";
+            tip-room: folders.free;
+            tip-group: self.x;
             activated => {
                 if (SettingsView.typing == FolderBoxView.data) {
                     BoxLeaving.ask();
@@ -849,9 +885,19 @@ component ExtraFoldersSection inherits VerticalLayout {
         }
     }
 
-    for folder[index] in SettingsView.extra: Row {
-        label: folder.path;
-        label-wrap: char-wrap;
+    for folder[index] in SettingsView.extra: row := Row {
+        path-measure := Text {
+            x: 0;
+            visible: false;
+            text: folder.path;
+            font-size: Size.at(14, 15);
+            letter-spacing: Theme.dashes(self.text);
+            accessible-role: none;
+        }
+        label: path-measure.preferred-width > self.width - self.controls-width - 28 * Size.px
+            ? Breaks.path(folder.path) : folder.path;
+        label-name: folder.path;
+        label-wrap: word-wrap;
         problem: SettingsView.under(
             folder.problem,
             index == SettingsView.unsaved-row ? SpotView.writable : SpotView.none);
@@ -866,14 +912,26 @@ component ExtraFoldersSection inherits VerticalLayout {
             size: 13 * Size.px;
             glyph: Glyphs.restart;
             tint: Theme.body;
-            name: "Counts from the next start.";
+            name: "Next start.";
             tip: self.name;
+            tip-place: TipPlace.left;
+            tip-room: row.spot.room;
+            tip-y: row.spot.y - self.y;
+            tip-height: row.spot.height;
+            tip-lined: row.spot.lined;
         }
 
         writable := WritableSwitch {
             x: remove.x - self.width - 8 * Size.px;
             path: folder.path;
             tip: folder.tip;
+            tip-place: TipPlace.left;
+            tip-room: row.spot.room;
+            tip-group: folder.next-start ? 19 * Size.px : 0px;
+            tip-under: true;
+            tip-y: folder.next-start ? 0px : row.spot.y - self.y;
+            tip-height: folder.next-start ? 32 * Size.px : row.spot.height;
+            tip-lined: !folder.next-start && row.spot.lined;
             on: folder.writable;
             enabled: !folder.fixed;
             activated => {
@@ -886,6 +944,9 @@ component ExtraFoldersSection inherits VerticalLayout {
             glyph: Glyphs.remove;
             name: "Remove " + folder.path;
             tip: "Remove from the list";
+            tip-room: row.spot.room;
+            tip-group: self.x - writable.x + (folder.next-start ? 19 * Size.px : 0px);
+            tip-under: true;
             // Its row goes: the keyboard moves to the button that adds one.
             activated => {
                 add.take-focus();
@@ -909,7 +970,7 @@ component UpdatesSection inherits VerticalLayout {
         }
     }
 
-    Row {
+    row := Row {
         glyph: Glyphs.refresh;
         label: "Check daily";
         problem: SettingsView.under("", SpotView.daily);
@@ -918,7 +979,8 @@ component UpdatesSection inherits VerticalLayout {
 
         Switch {
             name: "Check daily";
-            tip: "Looks for updates once a day, while no game runs.";
+            tip: "Looks for updates daily, while no game runs.";
+            spot: row.spot;
             on: SettingsView.daily;
             activated => {
                 SettingsView.daily-check(!SettingsView.daily);
@@ -929,7 +991,7 @@ component UpdatesSection inherits VerticalLayout {
 
 component SafetySection inherits VerticalLayout {
     // Linux's alone: elsewhere the game runs without a sandbox.
-    if MainView.sandboxed: Row {
+    if MainView.sandboxed: sandbox_row := Row {
         label: "Sandbox";
         // While it does not hold the game, the red line over every page says so.
         glyph: MainView.sandbox-line != "" ? Glyphs.shield-slash : Glyphs.shield-check;
@@ -940,6 +1002,7 @@ component SafetySection inherits VerticalLayout {
         Switch {
             name: "Sandbox";
             tip: SettingsView.sandbox-tip;
+            spot: sandbox_row.spot;
             on: !SettingsView.sandbox-off;
             property <bool> asking: Question.asking == Asking.sandbox-off;
             // The answer gives the keyboard back here, and another question in its place does not.
@@ -958,7 +1021,7 @@ component SafetySection inherits VerticalLayout {
         }
     }
 
-    Row {
+    unlisted_row := Row {
         label: "Unlisted settings";
         glyph: SettingsView.lists-off ? Glyphs.alert : Glyphs.lock;
         glyph-tint: SettingsView.lists-off ? Theme.error : Theme.white;
@@ -970,9 +1033,9 @@ component SafetySection inherits VerticalLayout {
 
         Switch {
             name: "Unlisted settings";
-            tip: SettingsView.macos
-                ? "Allows variables and larp settings that SixStar doesn't know."
-                : "Allows variables, larp settings and Proton versions that SixStar doesn't know.";
+            tip: SettingsView.macos ? "Allows unlisted variables and larp settings."
+                : "Allows unlisted variables and Proton.";
+            spot: unlisted_row.spot;
             on: SettingsView.lists-off;
             property <bool> asking: Question.asking == Asking.lists-off;
             // The answer gives the keyboard back here, and another question in its place does not.
@@ -994,7 +1057,7 @@ component SafetySection inherits VerticalLayout {
 
 /// How the window itself is drawn and opened, and the way to it from Steam.
 component LauncherSection inherits VerticalLayout {
-    Row {
+    size_row := Row {
         glyph: Glyphs.interface-size;
         label: "Interface size";
         problem: SettingsView.under("", SpotView.interface-size);
@@ -1009,13 +1072,14 @@ component LauncherSection inherits VerticalLayout {
             ends: true;
             previous-name: "Smaller interface";
             next-name: "Larger interface";
+            spot: size_row.spot;
             pick(index) => {
                 SettingsView.pick-interface-size(index);
             }
         }
     }
 
-    Row {
+    max_row := Row {
         glyph: Glyphs.maximize;
         label: "Start maximized";
         problem: SettingsView.under("", SpotView.start-maximized);
@@ -1024,6 +1088,7 @@ component LauncherSection inherits VerticalLayout {
 
         Switch {
             name: "Start maximized";
+            spot: max_row.spot;
             on: SettingsView.start-maximized;
             activated => {
                 SettingsView.start-maximized-switched(!SettingsView.start-maximized);
@@ -1233,6 +1298,7 @@ export component SettingsPage inherits Rectangle {
         }
 
         if !root.logs && root.tab == SectionView.updates: CheckButton {
+            tip-room: heading.free;
             wanted: root.keyboard-to-check;
             came => {
                 root.keyboard-to-check = false;

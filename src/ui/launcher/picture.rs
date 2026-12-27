@@ -220,6 +220,11 @@ impl Worker {
                 reason,
                 recommended: recommended(list, computer),
                 line,
+                lines: list
+                    .presets
+                    .iter()
+                    .map(|preset| preset.line.clone())
+                    .collect(),
                 short,
                 frames,
                 advice,

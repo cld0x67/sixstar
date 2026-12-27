@@ -1,199 +1,589 @@
 // The one tip of the window: what explains a control or a glyph once the pointer rests on it or the
 // keyboard comes to it.
 
-import { Size, Theme } from "theme.slint";
+import { Breaks, Size, Theme } from "theme.slint";
 
-/// The tip that is asked for, and the part it explains, in window coordinates. The last ask counts.
+/// Where a tip stands to the part it explains. One beside the part has a caret to it. Where its
+/// place has no room, it stands under the part, and over it where the window ends first.
+export enum TipPlace {
+    under,
+    /// Over the part, and under it where the window ends first.
+    above,
+    /// Right of the part, in the free ground of its row.
+    beside,
+    /// Left of the part and of the buttons it stands with; without room there, over it.
+    left,
+    /// Under the part from its left edge, up to its width: the whole form of a cut text.
+    whole,
+    /// Over the part itself, from its left edge: a line that gives way for as long as the tip
+    /// shows, whole or not at all.
+    across
+}
+
+/// What asks for a tip. The pointer can be on a row, a control in it and a glyph on that at once:
+/// the innermost one that has something to say wins. The keyboard is on one thing alone.
+export enum TipLevel { row, control, glyph, keyboard }
+
+/// A tip that is asked for, and the part it explains, in window coordinates.
+export struct TipAsked {
+    /// 0 for none.
+    serial: int,
+    text: string,
+    /// The text is a path or an address, which breaks after its slashes.
+    path: bool,
+    place: TipPlace,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    /// How far the free ground reaches from the part toward the tip; 0 for up to the window's edge.
+    room: length,
+    /// How far the buttons it stands with begin left of the part.
+    group: length,
+    /// A tip that stands left of its group stands under the part instead, for a row covered
+    /// there above.
+    under: bool,
+    /// The part's own line has another one under it, which the tip keeps clear of.
+    lined: bool,
+    /// What a tip over or under a wide part stands in the middle of, inside that part; 0 for the
+    /// part's left edge.
+    aim: length,
+}
+
 export global Tips {
-    out property <string> text;
-    out property <length> x;
-    out property <length> y;
-    out property <length> width;
-    out property <length> height;
-    out property <bool> shown;
-    /// The pointer came to the part and has not rested on it long enough.
-    out property <bool> waiting;
-    /// Counts the asks; the newest one is the only one that can change or end the tip.
-    out property <int> serial;
+    private property <TipAsked> on-row;
+    private property <TipAsked> on-control;
+    private property <TipAsked> on-glyph;
+    private property <TipAsked> on-keyboard;
+    private property <TipAsked> nobody;
+    private property <int> count;
+    /// The pointer rested on what asked up to here.
+    private property <int> rested;
+    /// The ask that stands in a box that scrolls, and what the box shows, from top to bottom.
+    private property <int> boxed;
+    out property <length> box-top;
+    out property <length> box-bottom;
+    out property <bool> asked: self.on-row.serial != 0 || self.on-control.serial != 0
+        || self.on-glyph.serial != 0 || self.on-keyboard.serial != 0;
+    /// Nothing tells the tip that a glyph or a row left the tree under the pointer: every asker
+    /// answers each new number here, and one that does not is gone.
+    out property <int> roll;
+    private property <int> row-answer;
+    private property <int> control-answer;
+    private property <int> glyph-answer;
+    private property <int> keyboard-answer;
 
-    public function ask(text: string, x: length, y: length, width: length, height: length,
-        at-once: bool) -> int {
-        self.serial += 1;
-        self.text = text;
-        self.x = x;
-        self.y = y;
-        self.width = width;
-        self.height = height;
-        self.shown = at-once;
-        self.waiting = !at-once;
-        return self.serial;
+    /// The glyph's words at the place its control gives them.
+    private property <TipAsked> by-glyph: self.on-control.serial == 0 ? self.on-glyph : {
+        serial: self.on-glyph.serial,
+        text: self.on-glyph.text,
+        path: self.on-glyph.path,
+        place: self.on-control.place,
+        x: self.on-control.x,
+        y: self.on-control.y,
+        width: self.on-control.width,
+        height: self.on-control.height,
+        room: self.on-control.room,
+        group: self.on-control.group,
+        under: self.on-control.under,
+        lined: self.on-control.lined,
+        aim: self.on-glyph.aim,
+    };
+    private property <TipAsked> by-pointer: self.speaks(self.on-glyph) ? self.by-glyph
+        : self.speaks(self.on-control) ? self.on-control
+        : self.speaks(self.on-row) ? self.on-row : self.nobody;
+    /// The tip that shows: the newest one, and once that goes, the one the pointer or the keyboard
+    /// still stands on.
+    out property <TipAsked> now:
+        self.on-keyboard.text != "" && self.on-keyboard.serial > self.by-pointer.serial
+            ? self.on-keyboard : self.by-pointer;
+    out property <bool> shown: self.now.text != "";
+    out property <bool> in-box: self.boxed != 0 && self.boxed == self.now.serial;
+    /// The ask of a part the pointer has not rested on long enough; 0 for none.
+    out property <int> waiting: max(self.waits(self.on-glyph),
+        max(self.waits(self.on-control), self.waits(self.on-row)));
+
+    pure function speaks(asked: TipAsked) -> bool {
+        asked.serial != 0 && asked.serial <= self.rested && asked.text != ""
     }
 
-    /// The part of the ask `serial` moved or changed size, as in a box that scrolls.
-    public function move(serial: int, x: length, y: length, width: length, height: length) {
-        if (serial == self.serial) {
-            self.x = x;
-            self.y = y;
-            self.width = width;
-            self.height = height;
+    pure function waits(asked: TipAsked) -> int {
+        asked.serial > self.rested && asked.text != "" ? asked.serial : 0
+    }
+
+    /// Takes the place of whatever asked at this level; `put` says what the new ask is.
+    public function claim(level: TipLevel) -> int {
+        self.count += 1;
+        self.put(level, self.count, self.nobody);
+        self.answer(level);
+        return self.count;
+    }
+
+    public function put(level: TipLevel, serial: int, asked: TipAsked) {
+        if (level == TipLevel.row) {
+            self.on-row = asked;
+            self.on-row.serial = serial;
+        } else if (level == TipLevel.control) {
+            self.on-control = asked;
+            self.on-control.serial = serial;
+        } else if (level == TipLevel.glyph) {
+            self.on-glyph = asked;
+            self.on-glyph.serial = serial;
+        } else {
+            self.on-keyboard = asked;
+            self.on-keyboard.serial = serial;
         }
     }
 
-    /// What the ask `serial` explains changed.
-    public function reword(serial: int, text: string) {
-        if (serial == self.serial) {
-            self.text = text;
+    public pure function serial-of(level: TipLevel) -> int {
+        level == TipLevel.row ? self.on-row.serial
+            : level == TipLevel.control ? self.on-control.serial
+            : level == TipLevel.glyph ? self.on-glyph.serial : self.on-keyboard.serial
+    }
+
+    public function leave(level: TipLevel, serial: int) {
+        if (serial == self.serial-of(level)) {
+            self.put(level, 0, self.nobody);
         }
     }
 
-    public function leave(serial: int) {
-        if (serial == self.serial) {
-            self.hide();
-        }
+    /// The pointer rested where it is.
+    public function rest() {
+        self.rested = self.count;
     }
 
-    public function rested() {
-        if (self.waiting) {
-            self.waiting = false;
-            self.shown = true;
-        }
+    /// A press: who acts has read enough, and hears no more until the pointer comes anew.
+    public function press() {
+        self.on-row = self.nobody;
+        self.on-control = self.nobody;
+        self.on-glyph = self.nobody;
     }
 
     public function hide() {
-        self.shown = false;
-        self.waiting = false;
+        self.press();
+        self.on-keyboard = self.nobody;
+    }
+
+    public function call-roll() {
+        self.roll += 1;
+    }
+
+    public function answer(level: TipLevel) {
+        if (level == TipLevel.row) {
+            self.row-answer = self.roll;
+        } else if (level == TipLevel.control) {
+            self.control-answer = self.roll;
+        } else if (level == TipLevel.glyph) {
+            self.glyph-answer = self.roll;
+        } else {
+            self.keyboard-answer = self.roll;
+        }
+    }
+
+    /// Lets go of who did not answer the last call.
+    public function strike-off() {
+        if (self.row-answer != self.roll) {
+            self.on-row = self.nobody;
+        }
+        if (self.control-answer != self.roll) {
+            self.on-control = self.nobody;
+        }
+        if (self.glyph-answer != self.roll) {
+            self.on-glyph = self.nobody;
+        }
+        if (self.keyboard-answer != self.roll) {
+            self.on-keyboard = self.nobody;
+        }
+    }
+
+    /// The part of the tip that shows lies in a box that scrolls and shows its content from `top`
+    /// to `bottom`: the tip goes once its part has left there.
+    public function hold(top: length, bottom: length) {
+        self.box-top = top;
+        self.box-bottom = bottom;
+        self.boxed = self.now.serial;
+    }
+}
+
+/// Asks for the tip of `part` at its level for as long as it is `on`.
+component Asker inherits Rectangle {
+    in property <TipLevel> level;
+    in property <bool> on;
+    in property <TipAsked> part;
+    private property <int> serial;
+    out property <bool> asks: self.serial != 0 && self.serial == Tips.serial-of(self.level);
+    private property <int> call: self.asks ? Tips.roll : 0;
+
+    public function claim() {
+        self.serial = Tips.claim(self.level);
+        Tips.put(self.level, self.serial, self.part);
+    }
+
+    changed on => {
+        if (self.on) {
+            self.claim();
+        } else {
+            Tips.leave(self.level, self.serial);
+        }
+    }
+    changed part => {
+        if (self.asks) {
+            Tips.put(self.level, self.serial, self.part);
+        }
+    }
+    changed call => {
+        if (self.asks) {
+            Tips.answer(self.level);
+        }
     }
 }
 
 /// Asks for a tip on the part it covers: after a rest while `pointed`, at once when `keyed`.
 export component TipAsk inherits Rectangle {
     in property <string> text;
+    in property <bool> path;
+    in property <TipPlace> place;
+    in property <length> room;
+    in property <length> group;
+    in property <bool> under;
+    in property <bool> lined;
+    /// Measured from its own left edge; under 0 for none.
+    in property <length> aim: -1px;
+    in property <TipLevel> level: TipLevel.control;
     in property <bool> pointed;
     in property <bool> keyed;
-    /// A press on the part: who acts has read enough.
+    /// A press on the part, where nothing calls `Tips.press`.
     in property <bool> pressed;
-    private property <int> serial: -1;
-    private property <bool> asks: Tips.serial == self.serial && (Tips.shown || Tips.waiting);
-    private property <length> at-x: self.asks ? self.absolute-position.x : 0px;
-    private property <length> at-y: self.asks ? self.absolute-position.y : 0px;
+    private property <bool> asks: pointer.asks || keyboard.asks;
+    // Where it stands is read only while it asks.
+    private property <TipAsked> part: {
+        serial: 0,
+        text: root.text,
+        path: root.path,
+        place: root.place,
+        x: root.asks ? root.absolute-position.x : 0px,
+        y: root.asks ? root.absolute-position.y : 0px,
+        width: root.width,
+        height: root.height,
+        room: root.room,
+        group: root.group,
+        under: root.under,
+        lined: root.lined,
+        aim: root.asks && root.aim >= 0px ? root.absolute-position.x + root.aim : 0px,
+    };
 
-    function ask(at-once: bool) {
-        if (self.text != "") {
-            self.serial = Tips.ask(self.text, self.absolute-position.x, self.absolute-position.y,
-                self.width, self.height, at-once);
+    /// The keyboard may be on the part from its first moment on, which no change tells.
+    public function key() {
+        if (keyboard.on) {
+            keyboard.claim();
         }
     }
 
-    changed pointed => {
-        if (self.pointed) {
-            if (!self.keyed) {
-                self.ask(false);
-            }
-        } else if (!self.keyed) {
-            Tips.leave(self.serial);
-        }
-    }
-    changed keyed => {
-        if (self.keyed) {
-            self.ask(true);
-        } else {
-            Tips.leave(self.serial);
-        }
-    }
     changed pressed => {
         if (self.pressed) {
-            Tips.leave(self.serial);
+            Tips.press();
         }
     }
-    changed text => {
-        if (self.text == "") {
-            Tips.leave(self.serial);
-        } else {
-            Tips.reword(self.serial, self.text);
-        }
+
+    pointer := Asker {
+        x: 0;
+        level: root.level;
+        on: root.pointed;
+        part: root.part;
     }
-    changed at-x => {
-        if (self.asks) {
-            Tips.move(self.serial, self.absolute-position.x, self.absolute-position.y,
-                self.width, self.height);
-        }
-    }
-    changed at-y => {
-        if (self.asks) {
-            Tips.move(self.serial, self.absolute-position.x, self.absolute-position.y,
-                self.width, self.height);
-        }
-    }
-    changed width => {
-        if (self.asks) {
-            Tips.move(self.serial, self.absolute-position.x, self.absolute-position.y,
-                self.width, self.height);
-        }
-    }
-    changed height => {
-        if (self.asks) {
-            Tips.move(self.serial, self.absolute-position.x, self.absolute-position.y,
-                self.width, self.height);
-        }
+
+    // Only what says something: a control without words can stand in a row that has some.
+    keyboard := Asker {
+        x: 0;
+        level: TipLevel.keyboard;
+        on: root.keyed && root.text != "";
+        part: root.part;
     }
 }
 
-/// Draws the tip over everything else, inside the window and clear of the part it explains: under
-/// it, or over it where the window ends first. It takes no pointer.
+/// Lies over what a box that scrolls shows: the tip of something in the box goes once that has left
+/// the box.
+export component TipBox inherits Rectangle {
+    /// The box's page is in front.
+    in property <bool> active;
+    private property <int> serial: Tips.now.serial;
+    private property <length> part-y: Tips.now.y;
+
+    // The keyboard's part may stand out of view until the box has scrolled to it.
+    function look() {
+        let middle = Tips.now.x + Tips.now.width / 2;
+        let top = self.absolute-position.y;
+        let bottom = top + self.height;
+        // What only reaches into the box stands beside it.
+        let within = min(bottom, Tips.now.y + Tips.now.height) - max(top, Tips.now.y);
+        if (self.active && Tips.shown && within > Tips.now.height / 2
+            && middle >= self.absolute-position.x
+            && middle <= self.absolute-position.x + self.width) {
+            Tips.hold(top, bottom);
+        }
+    }
+
+    changed serial => {
+        self.look();
+    }
+    changed part-y => {
+        self.look();
+    }
+}
+
+/// The tip's words as they would stand, never drawn.
+component Measure inherits Text {
+    visible: false;
+    font-size: Size.at(12, 13);
+    line-height-factor: 17 / 15.6;
+    letter-spacing: Theme.dashes(self.text);
+    accessible-role: none;
+}
+
+/// Draws the tip over everything else, inside the window and clear of the part it explains. It
+/// takes no pointer.
 export component TipLayer inherits Rectangle {
     private property <length> pad: 10 * Size.px;
     private property <length> gap: 7 * Size.px;
     private property <length> edge: 8 * Size.px;
-    private property <int> asked: Tips.serial;
-    private property <length> room: min(280 * Size.px, self.width - 2 * self.edge) - 2 * self.pad;
+    private property <length> caret: 4 * Size.px;
+    /// What stays free between a tip in a row and the next thing the row draws.
+    private property <length> clear: 6 * Size.px;
+    private property <TipAsked> at: Tips.now;
+    /// A button or glyph that is not the first of its group: its tip stands above it, close and
+    /// centred, rather than left of the group at a neighbour's side.
+    private property <bool> after-first: self.at.place == TipPlace.left && self.at.group > 0px;
+    /// How far a tip stands from its part: close above or under one of a group's later buttons.
+    private property <length> lift: self.after-first ? 3 * Size.px : self.gap;
 
-    changed asked => {
+    /// The part as far as the box it scrolls in shows it.
+    private property <length> top: Tips.in-box
+        ? clamp(self.at.y, Tips.box-top, Tips.box-bottom) : self.at.y;
+    private property <length> bottom: Tips.in-box
+        ? clamp(self.at.y + self.at.height, Tips.box-top, Tips.box-bottom)
+        : self.at.y + self.at.height;
+    private property <bool> in-view: !Tips.in-box || self.bottom - self.top > 2 * Size.px;
+
+    /// The edge of a tip in the row that looks at the part, and how wide it can get from there.
+    private property <length> side-x: self.at.place == TipPlace.left
+        ? self.at.x - self.at.group - 2 * self.caret
+        : self.at.x + self.at.width + 14 * Size.px + self.caret;
+    private property <length> side-room: self.at.place == TipPlace.left
+        ? self.side-x - (self.at.room > 0px
+            ? self.at.x - self.at.group - self.at.room + self.clear : self.edge)
+        : (self.at.room > 0px
+            ? self.at.x + self.at.width + self.at.room - self.clear : self.width - self.edge)
+            - self.side-x;
+    private property <length> side-words: max(1px, self.side-room - 2 * self.pad);
+    private property <bool> sideways:
+        (self.at.place == TipPlace.beside || self.at.place == TipPlace.left)
+            && !self.after-first
+            && (one.preferred-width <= self.side-words
+                || (self.side-words > 40 * Size.px
+                    && min(side.preferred-height, side-plain.preferred-height)
+                        <= 3 * one.preferred-height + 2px));
+
+    /// A glyph has its tip under its middle, anything wider under its first letter.
+    private property <bool> narrow: self.at.width <= 64 * Size.px;
+    /// A cut text's form is as wide as its slot at the most, and a slot too narrow for that counts
+    /// for nothing.
+    private property <length> whole-words: min(self.width - 2 * self.edge,
+        self.at.width >= 200 * Size.px ? self.at.width : 280 * Size.px) - 2 * self.pad;
+    private property <length> most-words: self.sideways ? self.side-words
+        : self.at.place == TipPlace.whole ? self.whole-words
+        : min(self.width - 2 * self.edge,
+            (self.at.aim > 0px || self.at.place == TipPlace.across) && !self.narrow
+                ? min(280 * Size.px, self.at.width) : 280 * Size.px)
+            - 2 * self.pad;
+
+    // A path breaks between its names, unless a break after a hyphen saves it a line or a name is
+    // too long for one.
+    private property <string> said: !self.at.path ? self.at.text
+        : hyphened.preferred-height < named.preferred-height || named.min-width > self.whole-words
+        ? hyphened.text : named.text;
+    private property <string> sentences: self.said.replace-all(". ", ".\n");
+    private property <bool> on-one: one.preferred-width <= self.most-words;
+    private property <bool> by-sentence: !self.on-one && !self.at.path
+        && (self.at.place != TipPlace.whole || self.at.aim > 0px)
+        && self.sentences != self.said && parted.preferred-width <= self.most-words;
+    /// Lines of about one length, so that no word ends up alone on the last one: an even share of
+    /// the words, and room for the one that does not fit it.
+    private property <length> level-width: min(self.most-words,
+        1.22 * one.preferred-width / max(2, ceil(one.preferred-width / self.most-words)));
+    private property <bool> on-level: !self.at.path
+        && level.preferred-height <= packed.preferred-height;
+    private property <length> words-width: self.on-one ? one.preferred-width
+        : self.by-sentence ? parted.preferred-width
+        : self.on-level ? self.level-width : self.most-words;
+    /// Under a slot or a row, one that is nearly as wide ends where that ends.
+    private property <length> words-room: self.at.place == TipPlace.whole
+        && self.words-width > 0.6 * self.most-words ? self.most-words : self.words-width;
+
+    private property <int> waiting: Tips.waiting;
+    private property <int> roll: Tips.roll;
+    private property <int> called;
+
+    changed waiting => {
         rest.restart();
     }
 
     rest := Timer {
         interval: 400ms;
-        running: Tips.waiting;
+        running: Tips.waiting != 0;
         triggered => {
-            Tips.rested();
+            Tips.rest();
         }
     }
 
-    whole := Text {
-        visible: false;
-        text: Tips.text;
-        font-size: words.font-size;
-        letter-spacing: words.letter-spacing;
-        accessible-role: none;
+    Timer {
+        interval: 100ms;
+        running: Tips.asked;
+        triggered => {
+            Tips.call-roll();
+        }
+    }
+
+    // Whoever is there answers in the same round of change handlers; the next one counts.
+    changed roll => {
+        self.called = self.roll;
+    }
+    changed called => {
+        Tips.strike-off();
+    }
+
+    named := Measure {
+        width: root.whole-words;
+        text: root.at.path ? Breaks.path(root.at.text) : "";
+        wrap: word-wrap;
+    }
+
+    hyphened := Measure {
+        width: root.whole-words;
+        text: root.at.path ? Breaks.hyphened-path(root.at.text) : "";
+        wrap: word-wrap;
+    }
+
+    one := Measure {
+        text: root.said;
+    }
+
+    parted := Measure {
+        text: root.sentences;
+    }
+
+    side := Measure {
+        width: root.side-words;
+        text: root.sentences;
+        wrap: word-wrap;
+    }
+
+    side-plain := Measure {
+        width: root.side-words;
+        text: root.said;
+        wrap: word-wrap;
+    }
+
+    packed := Measure {
+        width: root.most-words;
+        text: root.said;
+        wrap: word-wrap;
+    }
+
+    level := Measure {
+        width: root.level-width;
+        text: root.said;
+        wrap: word-wrap;
     }
 
     Rectangle {
-        private property <length> under: Tips.y + Tips.height + root.gap;
+        // Under a slot or a row it is as high as that, so that it covers the next one whole.
+        private property <length> needed: max(words.preferred-height + 12 * Size.px,
+            root.at.place == TipPlace.whole ? min(root.at.height, 44 * Size.px) : 0px);
+        private property <length> room-under:
+            root.height - root.edge - root.bottom - root.lift;
+        /// The room under the part when the tip may stand flush with the window's bottom edge.
+        private property <length> flush-under: root.height - root.edge - root.bottom;
+        private property <length> room-over: root.top - root.lift - root.edge;
+        private property <bool> over-first: root.at.place == TipPlace.above
+            || (root.at.place == TipPlace.left && !root.at.under);
+        private property <bool> over: self.over-first
+            ? self.needed <= self.room-over
+                || (self.needed > self.flush-under && self.room-over >= self.flush-under)
+            : self.needed > self.flush-under
+                && (self.needed <= self.room-over || self.room-over > self.flush-under);
+        private property <length> middle: (root.top + root.bottom) / 2;
+        private property <length> wished-x: root.after-first
+            ? root.at.x + (root.at.width - self.width) / 2
+            : root.sideways
+            ? (root.at.place == TipPlace.left ? root.side-x - self.width : root.side-x)
+            : root.narrow ? root.at.x + (root.at.width - self.width) / 2
+            : root.at.aim > 0px
+            ? max(root.at.x,
+                min(root.at.aim - self.width / 2, root.at.x + root.at.width - self.width))
+            : root.at.x;
+        private property <length> wished-y: root.sideways
+            ? min(self.middle - self.height / 2,
+                root.at.lined ? root.bottom - self.height : root.height)
+            : root.at.place == TipPlace.across ? self.middle - self.height / 2
+            : self.over ? root.top - root.lift - self.height : root.bottom + root.lift;
 
-        visible: Tips.shown;
-        width: words.width + 2 * root.pad;
-        height: words.preferred-height + 12 * Size.px;
-        // Under the middle of a glyph, and under the first letter of anything wider.
-        x: clamp(round((Tips.width > 64 * Size.px ? Tips.x
-                : Tips.x + (Tips.width - self.width) / 2) / 1px) * 1px,
+        visible: Tips.shown && root.in-view;
+        width: ceil(root.words-room / 1px) * 1px + 2 * root.pad;
+        height: min(self.needed, max(self.room-under, self.room-over));
+        x: clamp(round(self.wished-x / 1px) * 1px,
             root.edge, max(root.edge, root.width - self.width - root.edge));
-        y: self.under + self.height + root.edge <= root.height ? self.under
-            : Tips.y - root.gap - self.height;
+        y: clamp(round(self.wished-y / 1px) * 1px,
+            root.edge, max(root.edge, root.height - self.height - root.edge));
         background: Theme.rail;
         border-width: Size.edge;
-        border-color: Theme.white.with-alpha(34%);
+        border-color: Theme.rail.mix(Theme.white, 0.66);
         border-radius: 3 * Size.px;
+
+        // The caret: its open side lies over the box's edge, which its ground hides there.
+        Rectangle {
+            visible: root.sideways;
+            x: root.at.place == TipPlace.left ? parent.width - 2 * Size.edge : -root.caret;
+            y: clamp(parent.middle - parent.y - self.height / 2,
+                3 * Size.px, parent.height - self.height - 3 * Size.px);
+            width: root.caret + 2 * Size.edge;
+            height: 2 * root.caret;
+
+            Path {
+                viewbox-width: 6;
+                viewbox-height: 8;
+                commands: root.at.place == TipPlace.left ? "M 0 0.6 L 2 0.6 L 5.4 4 L 2 7.4 L 0 7.4 Z"
+                    : "M 6 0.6 L 4 0.6 L 0.6 4 L 4 7.4 L 6 7.4 Z";
+                fill: Theme.rail;
+                accessible-role: none;
+            }
+
+            Path {
+                viewbox-width: 6;
+                viewbox-height: 8;
+                commands: root.at.place == TipPlace.left ? "M 1.5 0 L 5.5 4 L 1.5 8"
+                    : "M 4.5 0 L 0.5 4 L 4.5 8";
+                stroke: Theme.rail.mix(Theme.white, 0.66);
+                stroke-width: Size.edge;
+                accessible-role: none;
+            }
+        }
 
         words := Text {
             x: root.pad;
-            width: min(ceil(whole.preferred-width / 1px) * 1px, root.room);
-            height: self.preferred-height;
-            text: Tips.text;
+            y: 6 * Size.px;
+            width: ceil(root.words-width / 1px) * 1px;
+            height: parent.height - 12 * Size.px;
+            text: root.by-sentence ? root.sentences : root.said;
             color: Theme.white;
-            font-size: Size.at(12, 13);
-            line-height-factor: 17 / 15.6;
-            letter-spacing: Theme.dashes(self.text);
+            font-size: one.font-size;
+            line-height-factor: one.line-height-factor;
+            letter-spacing: one.letter-spacing;
+            // Lines of unlike length would leave a tip that stands centred lopsided.
+            horizontal-alignment: root.at.aim > 0px && root.at.place == TipPlace.under
+                ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
+            vertical-alignment: center;
             wrap: word-wrap;
+            overflow: elide;
             // The control it explains says it as its description.
             accessible-role: none;
         }

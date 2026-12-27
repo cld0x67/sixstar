@@ -95,6 +95,12 @@ pub(crate) struct Node {
     pub(crate) selected: Option<bool>,
     pub(crate) enabled: bool,
     pub(crate) edges: Edges,
+    /// The row, card or form line the node stands in: the outermost enclosing item wider than it
+    /// and no more than twice as high.
+    pub(crate) row: Option<Edges>,
+    /// The node is a text item rather than a box a component gave the role of text, such as a
+    /// name that shows a tip.
+    pub(crate) text_item: bool,
 }
 
 impl Node {
@@ -103,6 +109,8 @@ impl Node {
             item.accessible_string_property(what)
                 .map(|value| value.to_string())
         };
+        let edges = Edges::of(item);
+        let row = row_of(item, edges);
         Self {
             role: item.accessible_role(),
             name: property(AccessibleStringProperty::Label).unwrap_or_default(),
@@ -112,7 +120,10 @@ impl Node {
             selected: property(AccessibleStringProperty::ItemSelected).map(|value| value == "true"),
             enabled: property(AccessibleStringProperty::Enabled)
                 .is_none_or(|value| value == "true"),
-            edges: Edges::of(item),
+            edges,
+            row,
+            text_item: item.downcast::<ComplexText>().is_some()
+                || item.downcast::<SimpleText>().is_some(),
         }
     }
 
@@ -278,17 +289,110 @@ pub(crate) fn sideways_boxes(window: &impl ComponentHandle) -> Vec<Edges> {
         .collect()
 }
 
-/// The box of the tip while one shows. The window draws it over everything else, its words last.
+/// The box of the tip while one shows, with the caret that some have at a side. The window draws it
+/// over everything else, its words last and its caret right before them.
 pub(crate) fn tip(window: &impl ComponentHandle) -> Option<Edges> {
     let items = visible_items(window);
-    let words = items.last()?;
+    let (words, before) = items.split_last()?;
     if words.downcast::<ComplexText>().is_none() && words.downcast::<SimpleText>().is_none() {
         return None;
     }
     let mut ancestor = words.parent_item(ParentItemTraversalMode::StopAtPopups);
     while let Some(parent) = ancestor {
         if paints(&parent) {
-            return Some(Edges::of(&parent));
+            let edges = Edges::of(&parent);
+            let caret = before
+                .iter()
+                .rev()
+                .take_while(|item| **item != parent)
+                .filter(|item| item.downcast::<Path>().is_some())
+                .map(Edges::of);
+            return Some(caret.fold(edges, |edges, caret| Edges {
+                left: edges.left.min(caret.left),
+                right: edges.right.max(caret.right),
+                ..edges
+            }));
+        }
+        ancestor = parent.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    None
+}
+
+/// The window's one tip while it shows, and its words. A box a page draws inside itself is no
+/// tip of the window.
+#[derive(Clone, Debug)]
+pub(crate) struct Tip {
+    pub(crate) edges: Edges,
+    pub(crate) words: String,
+}
+
+/// What the window draws now, read in one walk of its tree.
+pub(crate) struct Drawn {
+    pub(crate) texts: Vec<DrawnText>,
+    pub(crate) paths: Vec<Edges>,
+    pub(crate) tip: Option<Tip>,
+}
+
+pub(crate) fn drawn(window: &impl ComponentHandle) -> Drawn {
+    let items = visible_items(window);
+    let adapter = WindowInner::from_pub(window.window()).window_adapter();
+    let texts: Vec<DrawnText> = items
+        .iter()
+        .filter_map(|item| drawn_text(item, &adapter))
+        .filter(|drawn| !drawn.text.is_empty())
+        .collect();
+    let paths = items
+        .iter()
+        .filter(|item| !faded_out(item))
+        .filter_map(|item| {
+            let path = item.downcast::<Path>()?;
+            (!path.as_pin_ref().stroke().is_transparent()).then(|| Edges::of(item))
+        })
+        .collect();
+    let tip = items
+        .iter()
+        .rev()
+        .find_map(|item| {
+            let drawn = drawn_text(item, &adapter)?;
+            (!drawn.text.is_empty()).then(|| (item.clone(), drawn))
+        })
+        .and_then(|(last, drawn)| tip_box(window, &last, drawn));
+    Drawn { texts, paths, tip }
+}
+
+/// The tip of `last`, whose words are `drawn`, when those words stand in an overlay that fills the
+/// window and paints nothing of its own: a box the page itself draws is no window tip.
+fn tip_box(window: &impl ComponentHandle, last: &ItemRc, drawn: DrawnText) -> Option<Tip> {
+    let mut top = last.clone();
+    while let Some(parent) = top.parent_item(ParentItemTraversalMode::StopAtPopups) {
+        if parent
+            .parent_item(ParentItemTraversalMode::StopAtPopups)
+            .is_none()
+        {
+            break;
+        }
+        top = parent;
+    }
+    let size = window
+        .window()
+        .size()
+        .to_logical(window.window().scale_factor());
+    let full = Edges {
+        left: 0.0,
+        top: 0.0,
+        right: size.width,
+        bottom: size.height,
+    };
+    if paints(&top) || !Edges::of(&top).is_near(full) {
+        return None;
+    }
+    let mut ancestor = last.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(parent) = ancestor {
+        if paints(&parent) {
+            return Some(Tip {
+                edges: Edges::of(&parent),
+                words: drawn.text,
+            });
         }
         ancestor = parent.parent_item(ParentItemTraversalMode::StopAtPopups);
     }
@@ -301,6 +405,29 @@ pub(crate) fn painted(window: &impl ComponentHandle) -> Vec<Edges> {
         .iter()
         .filter(|item| paints(item))
         .map(Edges::of)
+        .collect()
+}
+
+/// A painted shape and the accessible item it belongs to: its control, glyph spot or bar.
+pub(crate) struct PaintedPart {
+    pub(crate) edges: Edges,
+    pub(crate) role: AccessibleRole,
+    pub(crate) owner: Edges,
+}
+
+/// Every painted shape the window draws, with the nearest accessible item above it.
+pub(crate) fn painted_parts(window: &impl ComponentHandle) -> Vec<PaintedPart> {
+    visible_items(window)
+        .iter()
+        .filter(|item| paints(item))
+        .filter_map(|item| {
+            let owner = nearest_accessible_item(item.clone());
+            owner.is_accessible().then(|| PaintedPart {
+                edges: Edges::of(item),
+                role: owner.accessible_role(),
+                owner: Edges::of(&owner),
+            })
+        })
         .collect()
 }
 
@@ -611,6 +738,97 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
         is_cut,
         is_clipped: room.is_some_and(|room| !room.contains(edges)),
     })
+}
+
+/// The enclosing item that is a row, form line or card: wider than `own` and no more than four
+/// times as high, as far out as that reaches, so that a glyph in a two-line row finds its row and
+/// a control inside a picker finds its row. A box that scrolls is no row; a row no more than twice
+/// as high wins, so that a stack of short rows is not taken for one row; and a box holding more
+/// than one row of controls or readable texts, such as a list, is no row either.
+fn row_of(item: &ItemRc, own: Edges) -> Option<Edges> {
+    let within = |ancestor: &ItemRc, limit: f32| {
+        let edges = Edges::of(ancestor);
+        (ancestor.downcast::<Flickable>().is_none()
+            && edges.right - edges.left > own.right - own.left + 8.0
+            && edges.bottom - edges.top > own.bottom - own.top + 1.0
+            && edges.bottom - edges.top <= limit
+            && edges.contains(own)
+            && single_row(ancestor))
+        .then_some(edges)
+    };
+    let mut row = None;
+    let mut parent = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    let tight = (own.bottom - own.top).mul_add(2.0, 12.0);
+    let loose = (own.bottom - own.top).mul_add(4.0, 24.0);
+    while let Some(ancestor) = parent {
+        if let Some(edges) = within(&ancestor, tight) {
+            row = Some(edges);
+        }
+        parent = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    if row.is_some() {
+        return row;
+    }
+    let mut parent = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(ancestor) = parent {
+        if let Some(edges) = within(&ancestor, loose) {
+            row = Some(edges);
+        }
+        parent = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    row
+}
+
+/// Whether a box draws one row: its controls and readable texts lie on one line, not one row
+/// under another as a list or a stack of cards does.
+fn single_row(ancestor: &ItemRc) -> bool {
+    fn gather(item: &ItemRc, spans: &mut Vec<(f32, f32)>) {
+        if !ItemRc::is_visible(item) {
+            return;
+        }
+        let role = item.accessible_role();
+        let text_item =
+            item.downcast::<ComplexText>().is_some() || item.downcast::<SimpleText>().is_some();
+        let carrier = item.is_accessible()
+            && (matches!(
+                role,
+                AccessibleRole::Button
+                    | AccessibleRole::Switch
+                    | AccessibleRole::RadioButton
+                    | AccessibleRole::Combobox
+                    | AccessibleRole::Slider
+                    | AccessibleRole::Tab
+                    | AccessibleRole::TextInput
+            ) || (role == AccessibleRole::Text && !text_item));
+        if carrier {
+            let edges = Edges::of(item);
+            if edges.bottom > edges.top {
+                spans.push((edges.top, edges.bottom));
+            }
+        }
+        let mut next = item.first_child();
+        while let Some(child) = next {
+            next = child.next_sibling();
+            gather(&child, spans);
+        }
+    }
+    let mut spans = Vec::new();
+    gather(ancestor, &mut spans);
+    spans.sort_by(|one, other| one.0.total_cmp(&other.0));
+    let mut rows = 0;
+    let mut bottom = f32::NEG_INFINITY;
+    for (top, low) in spans {
+        if top + 0.5 >= bottom {
+            rows += 1;
+            if rows > 1 {
+                return false;
+            }
+            bottom = low;
+        } else {
+            bottom = bottom.max(low);
+        }
+    }
+    true
 }
 
 fn visible_items(window: &impl ComponentHandle) -> Vec<ItemRc> {

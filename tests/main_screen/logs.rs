@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use i_slint_core::items::AccessibleRole;
 use sixstar::engine::state::history;
 use sixstar::ui::{
     CopiedReport, Event, Game, Group, LogLines, LogText, Logs, ReplaceQuestion, Report, ReportNote,
@@ -457,10 +458,18 @@ fn a_long_line_is_cut_at_its_end_and_shows_whole_on_hover_and_focus() {
         opened
             .assert_tidy_in_view_cutting(&format!("long line {what}"), |text| text.text == second);
 
-        // Under the pointer the whole line shows, inside the window.
+        // Under the pointer the whole line shows in the window's tip under the row, after 400 ms.
         let row = opened.control(&name).edges;
         opened.headless.point_at(row.centre());
-        opened.settle();
+        opened.headless.advance(Duration::from_millis(300));
+        assert!(
+            opened
+                .texts()
+                .iter()
+                .all(|text| !(text.text == second && !text.is_cut)),
+            "{what}: a tip came before 400 ms"
+        );
+        opened.headless.advance(Duration::from_millis(150));
         let shown = whole(&second);
         assert!(!shown.is_clipped, "{what}: hover: {shown:?}");
         assert!(
@@ -468,6 +477,11 @@ fn a_long_line_is_cut_at_its_end_and_shows_whole_on_hover_and_focus() {
                 && shown.edges.right <= f32::from(width)
                 && shown.edges.bottom <= f32::from(height),
             "{what}: hover leaves the window: {shown:?}"
+        );
+        let tip = opened.tip().expect("the tip under the cut row");
+        assert!(
+            tip.top >= row.bottom + 6.0,
+            "{what}: the tip is not under the row: {tip:?} beside {row:?}"
         );
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
@@ -1176,10 +1190,10 @@ fn a_save_asks_over_the_page_before_it_replaces_a_file() {
 fn a_report_is_saved_at_a_typed_path_where_no_dialog_opens() {
     let mut typing = screens::logs_report(SystemTime::now());
     let opened = Opened::new(&typing, SIZES[0]);
-    typing.logs.typing_report = Some("The file chooser failed.".into());
+    typing.logs.typing_report = Some("The file chooser failed. Type the path instead.".into());
     opened.display(&typing);
     assert_eq!(opened.focused().as_deref(), Some("Report path"));
-    opened.text("The file chooser failed.");
+    opened.text("The file chooser failed. Type the path instead.");
     opened.headless.press(Key::Escape);
     assert_eq!(opened.events(), [Event::StopReportPath]);
 
@@ -1188,7 +1202,7 @@ fn a_report_is_saved_at_a_typed_path_where_no_dialog_opens() {
     opened.display(&typing);
     save(&opened, "report-typing-closed", SIZES[0]);
     assert_eq!(opened.focused().as_deref(), Some("Save report"));
-    typing.logs.typing_report = Some("The file chooser failed.".into());
+    typing.logs.typing_report = Some("The file chooser failed. Type the path instead.".into());
     opened.display(&typing);
     assert_eq!(opened.focused().as_deref(), Some("Report path"));
     opened.headless.type_text("/mnt/report.zip");
@@ -1451,4 +1465,210 @@ fn a_running_or_cut_off_run_says_how_it_ended() {
         assert!(opened.has_glyph(ending), "{ending}");
     }
     opened.assert_tidy_in_view("running and cut off");
+}
+
+/// E5, E6, L5: the ending glyph lights its row as its body does and picks it; its tip says how it
+/// ended beside the glyph on the name's line, one line high, clear of the figures and the second
+/// line.
+#[test]
+fn the_ending_glyph_lights_its_row_and_tips_beside_it() {
+    let now = SystemTime::now();
+    let mut screen = screens::logs(now);
+    screen.logs.games = vec![
+        screens::game(
+            now,
+            3,
+            "larp",
+            "v1",
+            Some("High"),
+            Some(14 * 60),
+            Some(60),
+            Some(52),
+            Some("9.4\u{a0}GB"),
+            Some(history::Ending::Stopped),
+            true,
+        ),
+        screens::game(
+            now,
+            5,
+            "larp",
+            "v1",
+            Some("High"),
+            Some(14 * 60),
+            Some(60),
+            Some(52),
+            Some("9.4\u{a0}GB"),
+            Some(history::Ending::Crashed),
+            true,
+        ),
+    ];
+    // The row under the pointer is not the chosen one: only an unchosen row lights on hover.
+    screen.logs.chosen = 1;
+    let first = "3 hours ago - Stopped";
+    let second = "larp v1 - High - 14 min";
+    let name = screens::row_name(&screen.logs.games[0], first, second);
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let row = opened.control(&name);
+        let glyph = opened
+            .nodes()
+            .into_iter()
+            .find(|node| {
+                node.role == AccessibleRole::Image
+                    && node.name == "Stopped"
+                    && row.edges.contains(node.edges)
+            })
+            .unwrap_or_else(|| panic!("{what}: no ending glyph in the row"));
+        let rest = opened.headless.picture(width, height);
+        let dot = ((row.edges.left - 2.5).max(0.0), row.edges.centre().1);
+        let pixel = |picture: &crate::common::Picture| {
+            picture.pixel(dot.0.floor() as usize, dot.1.floor() as usize)
+        };
+        let dark = pixel(&rest);
+        opened.headless.point_at(row.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        let body = opened.headless.picture(width, height);
+        assert_ne!(
+            pixel(&body),
+            dark,
+            "{what}: the row does not light under its body"
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        opened.headless.point_at(glyph.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        let on_glyph = opened.headless.picture(width, height);
+        assert_eq!(
+            pixel(&on_glyph),
+            pixel(&body),
+            "{what}: the row lights differently on its ending glyph"
+        );
+        let tip = opened.tip().expect("the ending glyph's tip");
+        opened.text("Stopped");
+        assert!(
+            tip.left >= glyph.edges.right + 10.0,
+            "{what}: the tip is not beside the glyph: {tip:?} beside {glyph:?}"
+        );
+        assert!(
+            tip.top < glyph.edges.bottom && tip.bottom > glyph.edges.top,
+            "{what}: the tip stands off the name's line: {tip:?} beside {glyph:?}"
+        );
+        assert!(
+            tip.bottom - tip.top <= 30.0,
+            "{what}: the tip is more than one line high: {tip:?}"
+        );
+        for figure in ["60", "52", "9.4\u{a0}GB"] {
+            let text = opened
+                .texts()
+                .into_iter()
+                .find(|drawn| drawn.text == figure && row.edges.contains(drawn.edges))
+                .unwrap_or_else(|| panic!("{what}: no figure {figure} in the row"));
+            assert!(
+                !tip.overlaps(text.edges),
+                "{what}: the tip covers the figure {figure}: {tip:?} over {text:?}"
+            );
+        }
+        opened.headless.click(glyph.edges.centre());
+        assert_eq!(
+            opened.events(),
+            [Event::PickGame(0)],
+            "{what}: the ending glyph picks the row"
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+    }
+}
+
+/// E4: the compare glyph's tip, and the back glyph's, stand left of the glyph in the heading
+/// row, clear of the column headings below.
+#[test]
+fn the_compare_glyphs_tip_stands_left_of_it() {
+    let now = SystemTime::now();
+    let ready = screens::compare_screen(now, 4, 4, false);
+    let mut listed = ready.clone();
+    listed.logs.comparing = false;
+    let opened = Opened::new(&listed, SIZES[0]);
+    for (width, height) in SIZES {
+        for (screen, glyph) in [(&listed, COMPARE), (&ready, BACK)] {
+            opened.display(screen);
+            opened.headless.resize(width, height);
+            opened.headless.point_at((1.0, 1.0));
+            opened.clear_focus();
+            opened.settle();
+            let what = format!("{glyph} at {width}x{height}");
+            let control = opened.control(glyph);
+            opened.headless.point_at(control.edges.centre());
+            opened.headless.advance(Duration::from_millis(450));
+            let tip = opened.tip().unwrap_or_else(|| panic!("{what}: no tip"));
+            assert!(
+                tip.right <= control.edges.left + 0.5,
+                "{what}: the tip is not left of the glyph: {tip:?} beside {control:?}"
+            );
+            assert!(
+                tip.top < control.edges.bottom && tip.bottom > control.edges.top,
+                "{what}: the tip is not beside the glyph: {tip:?} beside {control:?}"
+            );
+            for heading in [
+                "AVERAGE FPS",
+                "LOWEST FPS",
+                "VIDEO MEMORY",
+                "HIGHEST AVERAGE FPS",
+                "LOWEST AVERAGE FPS",
+            ] {
+                if let Some(text) = opened.texts().into_iter().find(|text| text.text == heading) {
+                    assert!(
+                        !tip.overlaps(text.edges),
+                        "{what}: the tip covers {heading}: {tip:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// E8: a group title cut in its middle says its whole words in a tip under its row.
+#[test]
+fn a_cut_group_title_is_whole_in_a_tip_under_its_row() {
+    let now = SystemTime::now();
+    let title = "Vodka Continued Experimental Build 14 v1.3.0 - Very High";
+    let mut screen = screens::compare_screen(now, 4, 4, false);
+    screen.logs.groups[0].build = "Vodka Continued Experimental Build 14".into();
+    screen.logs.groups[0].preset = Some("Very High".into());
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let what = format!("{width}x{height}");
+        let row = opened
+            .nodes()
+            .into_iter()
+            .find(|node| node.role == AccessibleRole::Text && node.name.starts_with(title))
+            .unwrap_or_else(|| panic!("{what}: no group row"));
+        opened.headless.point_at(row.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        let tip = opened.tip().unwrap_or_else(|| panic!("{what}: no tip"));
+        let whole = opened
+            .texts()
+            .into_iter()
+            .find(|text| text.text == title && !text.is_cut)
+            .unwrap_or_else(|| panic!("{what}: the whole title is not in a tip"));
+        assert!(!whole.is_clipped, "{what}: {whole:?}");
+        assert!(
+            (tip.left - row.edges.left).abs() <= 1.5,
+            "{what}: the tip does not start at the row's left edge: {tip:?} beside {row:?}"
+        );
+        assert!(
+            tip.top >= row.edges.bottom + 6.0,
+            "{what}: the tip is not under the row: {tip:?} beside {row:?}"
+        );
+    }
 }

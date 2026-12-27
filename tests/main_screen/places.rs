@@ -273,7 +273,10 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
                     progress.edges
                 );
             } else {
-                assert_eq!((bar.left, bar.right), (left_from, left_to), "{what}");
+                // The button ends where the bar's white does.
+                let end = 0.95_f32.mul_add(left_to - left_from, left_from);
+                assert_eq!(bar.left, left_from, "{what}");
+                assert!(end <= bar.right && bar.right <= left_to, "{what}: {bar:?}");
             }
             for text in under {
                 let line = opened.saying(text).edges;

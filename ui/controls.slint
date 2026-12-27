@@ -1,6 +1,6 @@
 import { Size, Theme } from "theme.slint";
 import { Opening } from "stars.slint";
-import { TipAsk } from "tips.slint";
+import { TipAsk, TipPlace, Tips } from "tips.slint";
 import { Glyph } from "glyphs.slint";
 
 /// How Play's switches move between their looks, and with them every other control of the
@@ -177,6 +177,16 @@ export global FocusSpot {
     }
 }
 
+/// Where the pointer is on a control, in window coordinates, for the glyphs that lie on it: they
+/// leave the press to the control.
+export struct ControlPointer {
+    /// A control gave this.
+    given: bool,
+    over: bool,
+    x: length,
+    y: length,
+}
+
 /// What every control shares: the pointer, the keyboard, the white ring, the name a screen reader
 /// says and the tip that explains it.
 export component Control {
@@ -192,11 +202,22 @@ export component Control {
     in property <length> ring-y: 0px;
     in property <length> ring-width: self.width;
     in property <length> ring-height: self.height;
-    /// The part the tip explains and never covers.
+    /// The part the tip explains and never covers, and where it stands to that; `TipAsked` says
+    /// what each of these means.
     in property <length> tip-x: self.ring-x;
     in property <length> tip-y: self.ring-y;
     in property <length> tip-width: self.ring-width;
     in property <length> tip-height: self.ring-height;
+    in property <TipPlace> tip-place;
+    in property <length> tip-room;
+    in property <length> tip-group;
+    /// A tip that stands left of its group stands under the control instead: for a control
+    /// whose row is covered there above.
+    in property <bool> tip-under;
+    /// From the left edge of that part; under 0 for none.
+    in property <length> tip-aim: -1px;
+    in property <bool> tip-lined;
+    in property <bool> tip-path;
     /// The box the keyboard's focus stands for, around `focus-box-margin`: a box that scrolls
     /// brings all of it into view. Zero stands for the control's own origin, as every control
     /// did before.
@@ -205,9 +226,21 @@ export component Control {
     in property <length> focus-box-margin: 0px;
     /// Tab comes to it. A row of controls that the arrow keys go through has one such stop.
     in property <bool> tab-stop: true;
-    out property <bool> has-hover: touch.has-hover;
+    /// The pointer is on it, on whatever of it that is.
+    // `usable` counts here too: a `TouchArea` disabled under a still pointer keeps its hover.
+    out property <bool> has-hover: self.usable && touch.has-hover;
     /// A pointer's button is held down on it.
-    out property <bool> pressed: touch.pressed;
+    out property <bool> pressed: self.usable && touch.pressed;
+    /// Off or not: turned off and on again under a still pointer, it does not explain itself anew.
+    private property <bool> pointer-over: touch.has-hover || idle.has-hover;
+    out property <ControlPointer> pointing: {
+        given: true,
+        over: root.pointer-over,
+        x: !root.pointer-over ? 0px : root.absolute-position.x
+            + (idle.has-hover ? idle.mouse-x : touch.mouse-x),
+        y: !root.pointer-over ? 0px : root.absolute-position.y
+            + (idle.has-hover ? idle.mouse-y : touch.mouse-y),
+    };
     /// The keyboard is on it, whether a Tab or a click put it there.
     out property <bool> has-focus: focus.has-focus;
     out property <bool> has-ring: self.usable && focus.has-focus && !self.by-pointer;
@@ -247,6 +280,7 @@ export component Control {
             // `changed has-focus` starts to watch after `init`, and never sees this one.
             BoxLeaving.arrive();
             root.came();
+            tip-ask.key();
         }
     }
     changed wanted => {
@@ -288,36 +322,58 @@ export component Control {
         }
     }
 
-    touch := TouchArea {
-        enabled: root.usable;
-        mouse-cursor: pointer;
-        // Before the click does its own: a path that was typed is taken first.
+    // A control that is off still explains itself. A press on it ends here, as one on empty ground.
+    idle := TouchArea {
+        enabled: !root.usable;
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) {
                 Press.moving = false;
                 BoxLeaving.ask();
+                Tips.press();
             }
         }
-        clicked => {
-            // The next Tab goes on from here, but a ring nobody asked for stays away.
-            root.by-pointer = true;
-            Press.by-pointer = true;
-            Press.moving = false;
-            focus.focus();
-            root.activated();
+
+        // Around everything the control draws, so that it has the pointer above a box to type in
+        // and above its own parts that take a press.
+        touch := TouchArea {
+            enabled: root.usable;
+            mouse-cursor: pointer;
+            // Before the click does its own: a path that was typed is taken first. The tip hears of
+            // the press here, as a quick click is over before any change is told.
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    Press.moving = false;
+                    BoxLeaving.ask();
+                    Tips.press();
+                }
+            }
+            clicked => {
+                // The next Tab goes on from here, but a ring nobody asked for stays away.
+                root.by-pointer = true;
+                Press.by-pointer = true;
+                Press.moving = false;
+                focus.focus();
+                root.activated();
+            }
+
+            @children
         }
     }
 
-    @children
-
-    TipAsk {
+    tip-ask := TipAsk {
         x: root.tip-x;
         y: root.tip-y;
         width: root.tip-width;
         height: root.tip-height;
         text: root.tip;
-        pointed: touch.has-hover;
-        pressed: touch.pressed;
+        path: root.tip-path;
+        place: root.tip-place;
+        room: root.tip-room;
+        group: root.tip-group;
+        under: root.tip-under;
+        aim: root.tip-aim;
+        lined: root.tip-lined;
+        pointed: root.pointer-over;
         keyed: root.has-ring && root.tip-keyed;
     }
 
@@ -393,6 +449,8 @@ export component Chevron inherits Path {
 /// One line to type in. A text longer than the box moves with the caret, which stays in view.
 export component TextBox inherits Rectangle {
     in property <string> name;
+    /// What stands in the box while it holds no text.
+    in property <string> hint;
     in property <bool> enabled: true;
     /// The keyboard is put back in the box by the program: `BoxLeaving` hears nothing of it, so a
     /// value only typed stays in the box and is not taken by the row's refresh.
@@ -428,6 +486,20 @@ export component TextBox inherits Rectangle {
     clip: true;
     forward-focus: input;
 
+    if root.hint != "" && input.text == "": Text {
+        x: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.hint;
+        color: Theme.muted;
+        font-size: 14 * Size.px;
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+        overflow: elide;
+        // The box says its name.
+        accessible-role: none;
+    }
+
     input := TextInput {
         enabled: root.enabled;
         // Never further than the end of the text, which may have got shorter.
@@ -437,6 +509,8 @@ export component TextBox inherits Rectangle {
         color: Theme.white;
         font-size: 14 * Size.px;
         letter-spacing: Theme.dashes(self.text);
+        selection-background-color: Theme.pink;
+        selection-foreground-color: Theme.ink;
         vertical-alignment: center;
         single-line: true;
         accessible-label: root.name;
@@ -545,6 +619,8 @@ export component PathField inherits Control {
     out property <length> inset: self.glyph == "" ? 8 * Size.px : 36 * Size.px;
     out property <length> room: self.width - self.inset - 28 * Size.px - self.state-room;
     private property <bool> lit: self.has-hover || self.has-ring;
+    /// It holds no path, and no box to type one in either.
+    private property <bool> bare: self.empty && !self.typing;
 
     ring-gap: 2 * Size.px;
     ring-x: self.typing ? self.width - 28 * Size.px : 0px;
@@ -555,18 +631,18 @@ export component PathField inherits Control {
         border-radius: 3 * Size.px;
         border-color: root.problem ? (root.lit ? Theme.error.mix(Theme.white, 0.55) : Theme.error)
             : root.editing ? Theme.white : root.lit ? Theme.white.with-alpha(70%)
-            : Theme.white.with-alpha(root.empty ? 30% : 40%);
-        background: root.pressed ? Theme.field.mix(Theme.white, 0.86)
+            : Theme.white.with-alpha(root.bare ? 30% : 40%);
+        background: root.pressed ? Theme.field
             : root.problem ? Theme.field.mix(Theme.error, root.lit ? 0.70 : 0.84)
             : (root.lit ? Theme.field.mix(Theme.white, 0.93) : Theme.field)
-                .with-alpha(root.empty ? 70% : 100%);
+                .with-alpha(root.bare ? 70% : 100%);
         animate border-color, background { duration: Motion.duration; easing: Motion.easing; }
     }
 
     if root.glyph != "": Glyph {
         x: 11 * Size.px;
         path: root.glyph;
-        tint: root.empty ? Theme.body : Theme.white;
+        tint: root.bare && !root.lit ? Theme.body : Theme.white;
     }
 
     @children
@@ -577,7 +653,8 @@ export component PathField inherits Control {
         x: root.width - (18 - self.step) * Size.px;
         width: 6 * Size.px;
         height: 11 * Size.px;
-        stroke: root.lit ? Theme.error : Theme.body;
+        // Beside the alert, the alert's own pink would read as one more warning.
+        stroke: !root.lit ? Theme.body : root.problem ? Theme.white : Theme.error;
         animate step, stroke { duration: Motion.duration; easing: Motion.easing; }
     }
 }
@@ -589,6 +666,8 @@ export component PathField inherits Control {
 export component PathEntry inherits PathField {
     /// What a screen reader calls the box.
     in property <string> box-name;
+    /// What stands in the box while it holds no text.
+    in property <string> hint;
     /// The path the box starts with.
     in property <string> typed-from;
     /// Enter takes the path the box started with once more.
@@ -645,6 +724,7 @@ export component PathEntry inherits PathField {
         width: root.room;
         height: parent.height;
         name: root.box-name;
+        hint: root.hint;
         text: root.typed-from;
 
         // The launcher can take the box away first, as for a path chosen after all. The keyboard
@@ -794,53 +874,126 @@ export component FilledButton inherits Control {
     }
 }
 
-export component ArrowButton inherits Control {
+/// What every arrow that takes a press looks like: a chevron on a round ground. Under the pointer the
+/// chevron turns pink as a glyph button does; held, the ground darkens and the chevron steps the
+/// way it points.
+export component ArrowFace inherits Rectangle {
     in property <bool> left;
-    /// Pressed, the button darkens and its arrow steps the way it points.
+    in property <bool> hover;
+    in property <bool> pressed;
+    /// Its ground shows only under the pointer.
+    in property <bool> quiet;
+    in property <length> chevron-width: max(8 * Size.px, 0.22 * self.width);
     private property <length> step: self.pressed ? 1 * Size.px : 0px;
-
-    ring-radius: self.ring-height / 2 + self.ring-gap + 2 * Size.px;
 
     animate step { duration: Motion.duration; easing: Motion.easing; }
 
     Rectangle {
         border-radius: self.height / 2;
         background: root.pressed ? Theme.ink
-            : root.has-hover ? Theme.arrow.mix(Theme.white, 0.85) : Theme.arrow;
+            : root.hover && !root.quiet ? Theme.arrow.mix(Theme.white, 0.85) : Theme.arrow;
+        opacity: !root.quiet || root.hover || root.pressed ? 1 : 0;
 
-        animate background { duration: Motion.duration; easing: Motion.easing; }
+        animate background, opacity { duration: Motion.duration; easing: Motion.easing; }
+    }
 
-        Chevron {
-            x: (parent.width - self.width) / 2
-                + (root.left ? -1 * Size.px - root.step : 1 * Size.px + root.step);
-            width: max(8 * Size.px, 0.22 * root.width);
-            height: 1.75 * self.width;
-            left: root.left;
-        }
+    Chevron {
+        x: (parent.width - self.width) / 2
+            + (root.left ? -1 * Size.px - root.step : 1 * Size.px + root.step);
+        width: root.chevron-width;
+        height: 1.75 * self.width;
+        left: root.left;
+        stroke: root.hover || root.pressed ? Theme.error : Theme.white;
+
+        animate stroke { duration: Motion.duration; easing: Motion.easing; }
+    }
+}
+
+export component ArrowButton inherits Control {
+    in property <bool> left;
+
+    ring-radius: self.ring-height / 2 + self.ring-gap + 2 * Size.px;
+
+    ArrowFace {
+        left: root.left;
+        hover: root.has-hover;
+        pressed: root.pressed;
     }
 }
 
 /// The white bar that fades out to the right, the one loud thing on a page.
 export component SelectedBar inherits Rectangle {
+    in property <color> tone: Theme.white;
+    /// The share of its width where the white has gone.
+    out property <float> end: 0.96;
+
     // Half a cosine wave in short straight pieces: longer ones show their joints as stripes.
     background: @linear-gradient(90deg,
-        Theme.white 0%,
-        Theme.white 36%,
-        Theme.white.with-alpha(99.9%) 40%,
-        Theme.white.with-alpha(99.1%) 44%,
-        Theme.white.with-alpha(97.3%) 48%,
-        Theme.white.with-alpha(94%) 52%,
-        Theme.white.with-alpha(89%) 56%,
-        Theme.white.with-alpha(82.2%) 60%,
-        Theme.white.with-alpha(73.5%) 64%,
-        Theme.white.with-alpha(63.2%) 68%,
-        Theme.white.with-alpha(51.7%) 72%,
-        Theme.white.with-alpha(39.6%) 76%,
-        Theme.white.with-alpha(27.6%) 80%,
-        Theme.white.with-alpha(16.7%) 84%,
-        Theme.white.with-alpha(7.9%) 88%,
-        Theme.white.with-alpha(2.1%) 92%,
-        Theme.white.with-alpha(0%) 96%);
+        root.tone 0%,
+        root.tone 36%,
+        root.tone.with-alpha(99.9%) 40%,
+        root.tone.with-alpha(99.1%) 44%,
+        root.tone.with-alpha(97.3%) 48%,
+        root.tone.with-alpha(94%) 52%,
+        root.tone.with-alpha(89%) 56%,
+        root.tone.with-alpha(82.2%) 60%,
+        root.tone.with-alpha(73.5%) 64%,
+        root.tone.with-alpha(63.2%) 68%,
+        root.tone.with-alpha(51.7%) 72%,
+        root.tone.with-alpha(39.6%) 76%,
+        root.tone.with-alpha(27.6%) 80%,
+        root.tone.with-alpha(16.7%) 84%,
+        root.tone.with-alpha(7.9%) 88%,
+        root.tone.with-alpha(2.1%) 92%,
+        root.tone.with-alpha(0%) 96%);
+}
+
+/// The bar of a box that scrolls, over the whole column it is dragged along: brighter while the
+/// pointer is on that and while it is held.
+export component ScrollBar inherits TouchArea {
+    /// How high the content and the box are, and how far the content is scrolled.
+    in property <length> content;
+    in property <length> view;
+    in property <length> hidden-above;
+    /// The thumb's place in the column.
+    in property <length> thumb-x;
+    in property <length> least-thumb: 24 * Size.px;
+    private property <length> thumb:
+        min(self.view, max(self.least-thumb, self.view * self.view / max(1px, self.content)));
+    private property <length> way: max(1px, self.view - self.thumb);
+    private property <length> hidden: max(1px, self.content - self.view);
+    private property <length> hidden-at-press;
+
+    /// The content is to stand with this much of it above the box, as far as it goes.
+    callback scroll-to(hidden-above: length);
+
+    height: self.view;
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down) {
+            self.hidden-at-press = self.hidden-above;
+        }
+    }
+    moved => {
+        if (self.pressed) {
+            self.scroll-to(self.hidden-at-press
+                + (self.mouse-y - self.pressed-y) * self.hidden / self.way);
+        }
+    }
+    scroll-event(event) => {
+        self.scroll-to(self.hidden-above - event.delta-y);
+        accept
+    }
+
+    Rectangle {
+        x: root.thumb-x;
+        y: root.way * root.hidden-above / root.hidden;
+        width: 4 * Size.px;
+        height: root.thumb;
+        border-radius: 2 * Size.px;
+        background: Theme.white.with-alpha(root.pressed ? 90% : root.has-hover ? 72% : 46%);
+
+        animate background { duration: Motion.duration; easing: Motion.easing; }
+    }
 }
 
 /// The square switch of 40 by 22: white with a dark square while on, an outline with a light

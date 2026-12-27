@@ -127,12 +127,10 @@ pub(crate) fn sandbox_line(fence: Fence) -> &'static str {
 /// The tip of the sandbox's switch: what the game reaches as things are.
 pub(crate) fn sandbox_tip(fence: Fence) -> &'static str {
     match fence {
-        Fence::On => "The game sees only its own folders and your extra folders.",
+        Fence::On => "The game sees only its folders and extra folders.",
         Fence::Off => "The game can read and change all your files.",
-        Fence::OnNext => {
-            "Counts from the next start: this game can read and change all your files."
-        }
-        Fence::OffNext => "Counts from the next start: this game stays in the sandbox.",
+        Fence::OnNext => "Next start: it can read and change all your files.",
+        Fence::OffNext => "Next start: this game stays in the sandbox.",
     }
 }
 
@@ -173,13 +171,11 @@ pub(crate) fn folder_tip(
 ) -> &'static str {
     let writes = writable || sandbox_off;
     match given.map(|given| given.writes(path)) {
-        Some(Some(true)) if !writes => {
-            "Counts from the next start: this game can still change this folder."
-        }
-        Some(given) if given != Some(writes) => "Counts from the next start.",
-        _ if sandbox_off => "The sandbox is off, so the game can change this folder.",
-        _ if writable => "The game may change and delete the files in this folder.",
-        _ => "The game can read this folder and change nothing in it.",
+        Some(Some(true)) if !writes => "Next start.",
+        Some(given) if given != Some(writes) => "Next start.",
+        _ if sandbox_off => "Sandbox off, so writable.",
+        _ if writable => "Can edit or delete files.",
+        _ => "The game can read only.",
     }
 }
 
@@ -544,7 +540,7 @@ pub(crate) fn no_portal(package: Option<&str>) -> String {
 
 /// The sentence in a path box whose desktop chooser failed before answering with a file.
 #[cfg(target_os = "linux")]
-pub(crate) const CHOOSER_FAILED: &str = "The file chooser failed.";
+pub(crate) const CHOOSER_FAILED: &str = "The file chooser failed. Type the path instead.";
 
 /// The sentence in a path box whose desktop chooser answered with no local file.
 #[cfg(target_os = "linux")]
@@ -674,7 +670,10 @@ pub(crate) fn stop(stop: &Stop, which: Which) -> Option<String> {
                 character(other)
             ),
         },
-        Stop::Missing(_) => format!("{thing} not found."),
+        Stop::Missing(_) => match which {
+            Which::Folder => "Folder not found.".to_owned(),
+            Which::Exe => "File not found.".to_owned(),
+        },
         Stop::Unreadable {
             kind: std::io::ErrorKind::PermissionDenied,
             ..
@@ -816,9 +815,19 @@ fn shown_path(path: &Path, home: Option<&Path>) -> String {
     shown.replace(char::is_control, "\u{fffd}")
 }
 
-/// The saved path Play keeps using when a typed path is refused in its place.
+/// The saved path Play keeps using when a typed path is refused in its place, by its last name,
+/// which loses its middle where the sentence would need a second line under the field for it.
 pub(crate) fn still_using(path: &Path) -> String {
-    format!("Play still uses {}.", shown_path(path, None))
+    const START: usize = 8;
+    const END: usize = 10;
+    let name = shown_path(path.file_name().map_or(path, Path::new), None);
+    let length = name.chars().count();
+    if length <= START + 1 + END {
+        return format!("Play still uses {name}.");
+    }
+    let start: String = name.chars().take(START).collect();
+    let end: String = name.chars().skip(length - END).collect();
+    format!("Play still uses {start}\u{2026}{end}.")
 }
 
 /// Beside Play while an extra folder says why the sandbox would refuse it.
@@ -1255,7 +1264,7 @@ pub(crate) fn larp_lookup_error(error: &LookupError, name: &str) -> Option<Strin
 }
 
 /// The tip of the shield beside a larp from a repository, on the Updates tab under Sources.
-pub(crate) const LINK_BUILD_LINE: &str = "Not checked against SixStar's signed list.";
+pub(crate) const LINK_BUILD_LINE: &str = "Not checked by SixStar.";
 
 /// Under an offer of a larp from a repository: that its file changed under the version in use, or
 /// what a newer one costs. A first download has nothing to add.
@@ -2147,13 +2156,17 @@ pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_
                 Which::Folder => "folder",
                 Which::Exe => "file",
             };
+            let missing = match which {
+                Which::Folder => "Folder not found.",
+                Which::Exe => "File not found.",
+            };
             stop(original, which).map_or_else(
                 || FAULT.to_owned(),
                 |sentence| {
                     let sentence =
                         sentence.replace(&format!("This {thing}"), &format!("The {game}"));
                     match sentence.as_str() {
-                        s if s == format!("{thing} not found.") => format!("{title} not found."),
+                        s if s == missing => format!("{title} not found."),
                         s if s == format!("No permission to read {thing}.") => {
                             format!("No permission to read the {game}.")
                         }
@@ -3157,8 +3170,8 @@ pub(crate) fn source(source: Source, preset: Option<&str>) -> String {
         Source::Larp => "Recommended by larp.",
         Source::Measured => "Measured by SixStar.",
         Source::Person => match preset {
-            Some(value) => return format!("Changed by you. Preset: {value}."),
-            None => "Changed by you.",
+            Some(value) => return format!("Yours. Preset: {value}."),
+            None => "Yours.",
         },
         Source::Own => "From your preset.",
         Source::Sixstar => "SixStar's default.",
@@ -3187,13 +3200,9 @@ pub(crate) fn preset_error(error: preset::PresetError) -> String {
     }
 }
 
-/// Where an exported settings file was saved, its folder with the home part shown as `~`.
+/// Where an exported settings file was saved, the file's path with the home part shown as `~`.
 pub(crate) fn export_saved(path: &Path, home: Option<&Path>) -> String {
-    let folder = path
-        .parent()
-        .filter(|folder| !folder.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("/"));
-    format!("Saved to {}.", shown_path(folder, home))
+    format!("Saved to {}.", shown_path(path, home))
 }
 
 /// Why a typed place for a file is not taken.
@@ -3224,7 +3233,7 @@ pub(crate) enum ImportProblem {
 /// The same in the line under the preset card.
 pub(crate) fn import_failed(problem: ImportProblem) -> String {
     match problem {
-        ImportProblem::Unreadable => "Couldn't read that file.",
+        ImportProblem::Unreadable => "Couldn't read that file. Choose a file you exported.",
         ImportProblem::TooLarge => "That file is too large to be a settings file.",
         ImportProblem::NotSettings => "That file isn't a settings file.",
     }
@@ -3392,11 +3401,12 @@ pub(crate) fn graphics_file_refusal(path: &Path, source: &io::Error) -> Option<S
     Some(GRAPHICS_UNREADABLE.to_owned())
 }
 
-/// The tip of an option of larp's: what it does, where its label leaves that open, then who says
-/// that its value is right.
+/// What a screen reader hears for an option of larp's: what it does, then who says it is right;
+/// nothing for a row at larp's default with no sentence of its own.
 pub(crate) fn setting_tip(key: &str, by: Source, preset: Option<&str>) -> String {
     let source = source(by, preset);
     match super::about::option(key) {
+        "" if by == Source::Default => String::new(),
         "" => source,
         about => format!("{about} {source}"),
     }
@@ -3428,13 +3438,9 @@ pub(crate) fn setting_file(destination: Destination) -> &'static str {
     }
 }
 
-/// The tip of one of the person's own settings: the file it goes into and who set it.
-pub(crate) fn custom_setting_tip(destination: Destination, by: Source) -> String {
-    format!(
-        "In larp's {} settings. {}",
-        setting_file(destination),
-        source(by, None)
-    )
+/// The file an own setting goes into, in the tip on its row's name.
+pub(crate) fn custom_setting_file(destination: Destination) -> String {
+    format!("In larp's {} settings.", setting_file(destination))
 }
 
 /// What a start or the page says of an entry one of the lists still refuses.
@@ -3539,59 +3545,6 @@ pub(crate) fn ago(then: SystemTime, now: SystemTime) -> String {
     }
 }
 
-/// How long ago `then` was, to the next smaller unit: "3 hours 12 minutes ago".
-#[cfg(any(target_os = "linux", windows))]
-fn ago_closer(then: SystemTime, now: SystemTime) -> String {
-    let seconds = now.duration_since(then).map_or(0, |since| since.as_secs());
-    let units = [
-        (86_400, "day"),
-        (3600, "hour"),
-        (60, "minute"),
-        (1, "second"),
-    ];
-    let first = units
-        .iter()
-        .position(|&(unit, _)| seconds >= unit)
-        .unwrap_or(units.len() - 1);
-    let mut left = seconds;
-    let mut parts = Vec::new();
-    for &(unit, name) in units.iter().skip(first).take(2) {
-        let count = left / unit;
-        left %= unit;
-        if count > 0 || parts.is_empty() {
-            let plural = if count == 1 { "" } else { "s" };
-            parts.push(format!("{count} {name}{plural}"));
-        }
-    }
-    format!("{} ago", parts.join(" "))
-}
-
-/// How long ago each of `times` was, in as few words as tell them all apart. Those that not even
-/// the closer words tell apart go by the exact time beside them.
-#[cfg(any(target_os = "linux", windows))]
-pub(crate) fn told_apart(times: &[(SystemTime, String)], now: SystemTime) -> Vec<String> {
-    let short: Vec<String> = times.iter().map(|&(then, _)| ago(then, now)).collect();
-    let closer: Vec<String> = times
-        .iter()
-        .map(|&(then, _)| ago_closer(then, now))
-        .collect();
-    let alone =
-        |all: &[String], word: &String| all.iter().filter(|other| *other == word).count() == 1;
-    times
-        .iter()
-        .zip(short.iter().zip(&closer))
-        .map(|((_, exact), (short_word, closer_word))| {
-            if alone(&short, short_word) {
-                short_word.clone()
-            } else if alone(&closer, closer_word) {
-                closer_word.clone()
-            } else {
-                exact.clone()
-            }
-        })
-        .collect()
-}
-
 /// A size on the Storage page: "0 B", "512 B", "34 MB", "2.4 GB", never more than there is.
 pub(crate) fn storage_size(bytes: u64) -> String {
     storage_size_of(storage_shown(bytes))
@@ -3647,15 +3600,9 @@ pub(crate) fn storage_total(sizes: impl IntoIterator<Item = u64>) -> String {
 pub(crate) fn storage_part(part: StorageKind) -> (&'static str, &'static str) {
     match part {
         // A click on it opens the folder of the saves.
-        StorageKind::GameData => (
-            "larp and saves",
-            "larp, its builds, your mods, your saves and their backups.",
-        ),
+        StorageKind::GameData => ("larp and saves", "larp's builds, mods, saves, backups."),
         StorageKind::Proton => ("Proton", "The Proton versions SixStar downloaded."),
-        StorageKind::WindowsFolder => (
-            "Windows folder",
-            "The Windows that Proton made for the game.",
-        ),
+        StorageKind::WindowsFolder => ("Windows folder", "The Windows folder Proton made."),
         StorageKind::ShaderCache => ("Shader cache", "The shaders the game compiled."),
         StorageKind::DownloadedUpdates => ("Downloads", "Old and unfinished downloads."),
         StorageKind::Logs => ("Logs", "What the game and the setup wrote down."),
@@ -3665,10 +3612,8 @@ pub(crate) fn storage_part(part: StorageKind) -> (&'static str, &'static str) {
 /// The tip of the button that clears a part: what comes back by itself.
 pub(crate) fn storage_clear_tip(part: StorageClear) -> &'static str {
     match part {
-        StorageClear::ShaderCache => {
-            "Clear shader cache. The game compiles it again, for 10 to 30 minutes."
-        }
-        StorageClear::DownloadedUpdates => "Clear downloads. What the next start needs stays.",
+        StorageClear::ShaderCache => "Clear shader cache. Rebuilt next start.",
+        StorageClear::DownloadedUpdates => "Clear old downloads. Needed files stay.",
         StorageClear::Logs => "Clear logs. They don't come back.",
     }
 }
@@ -4833,30 +4778,6 @@ mod tests {
         );
         // A start after now, from a clock that was set back.
         assert_eq!(super::ago(now + Duration::from_secs(5), now), "Just now");
-    }
-
-    /// Whoever restores a backup picks it by these words.
-    #[cfg(any(target_os = "linux", windows))]
-    #[test]
-    fn times_of_one_hour_or_one_minute_are_told_apart() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
-        let times = [30, 11_520, 13_500, 190_000, 262_800, 262_830].map(|seconds| {
-            let then = now
-                .checked_sub(Duration::from_secs(seconds))
-                .expect("a time after 1970");
-            (then, format!("exactly {seconds}"))
-        });
-        assert_eq!(
-            told_apart(&times, now),
-            [
-                "Just now",
-                "3 hours 12 minutes ago",
-                "3 hours 45 minutes ago",
-                "2 days ago",
-                "exactly 262800",
-                "exactly 262830",
-            ]
-        );
     }
 
     /// Every value of the check against its row of the window's sentences, written out by hand.

@@ -132,6 +132,11 @@ impl Opened {
         tree::tip(&self.window)
     }
 
+    /// What the window draws now: its texts, its glyph paths and its one tip, in one walk.
+    pub(crate) fn hover_drawn(&self) -> tree::Drawn {
+        tree::drawn(&self.window)
+    }
+
     /// The six stars, as a screen reader finds them: one progress indicator.
     pub(crate) fn stars(&self) -> Node {
         let mut stars = self.nodes();
