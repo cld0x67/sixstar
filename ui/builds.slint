@@ -250,6 +250,8 @@ export component PlayedBuild inherits Control {
     height: Size.at(44, 52);
     name: "Build: " + self.card.name;
     accessible-description: root.under;
+    // Where no build can be picked the card opens nothing: it cannot be pressed and has no arrow.
+    enabled: root.card.can-choose;
     ring-gap: 2 * Size.px;
     tip: name-measure.preferred-width > words.width + 0.5px ? self.card.name : "";
     tip-place: TipPlace.above;
@@ -314,7 +316,7 @@ export component PlayedBuild inherits Control {
         tip-height: parent.height;
     }
 
-    Glyph {
+    if root.card.can-choose: Glyph {
         x: parent.width - self.width - 12 * Size.px;
         size: 14 * Size.px;
         path: Glyphs.down;
@@ -684,9 +686,9 @@ component BuildRow inherits Rectangle {
     /// What the row says under its line: the chosen card's sentence in place of the reason while
     /// the build does not fit and is not tried, else the reason where it does not fit.
     private property <string> why: root.card.sentence != "" ? root.card.sentence : root.card.reason;
-    /// A gray card shows its `TRY ANYWAY` act.
+    /// A gray card shows its `TRY ANYWAY` act where the system can install builds.
     private property <bool> has-try: root.card.gray && !root.card.soon && root.why != ""
-        && root.card.work == "";
+        && root.card.work == "" && root.card.changeable;
     /// Where the first thing the row draws at its right end begins.
     private property <length> right-x:
         in-use.visible ? in-use.x : word.visible ? word.x : acts.x;

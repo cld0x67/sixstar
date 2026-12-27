@@ -31,7 +31,6 @@ mod picture;
 mod place;
 #[cfg(any(target_os = "linux", windows))]
 mod play;
-#[cfg(any(target_os = "linux", windows))]
 mod presets;
 mod request;
 #[cfg(any(target_os = "linux", windows))]
@@ -629,9 +628,7 @@ enum Message {
     ChangesChecked(u64, changes::Key, Option<Vec<launch::graphics::Change>>),
     #[cfg(any(target_os = "linux", windows))]
     ChangesAnswered(u64, changes::Answered),
-    #[cfg(any(target_os = "linux", windows))]
     Exported(u64, Result<PathBuf, io::Error>),
-    #[cfg(any(target_os = "linux", windows))]
     Imported(
         u64,
         Result<crate::engine::list::export::Import, words::ImportProblem>,
@@ -1003,19 +1000,13 @@ struct Worker {
     #[cfg(target_os = "linux")]
     library: mods::Library,
     /// The form that stands in the preset card's place.
-    #[cfg(any(target_os = "linux", windows))]
     graphics_form: Option<shown::GraphicsForm>,
     /// The sentence under the preset card after an export or import.
-    #[cfg(any(target_os = "linux", windows))]
     graphics_notice: Option<shown::GraphicsNotice>,
     /// Counts the exports and imports; only the latest answer is taken.
-    #[cfg(any(target_os = "linux", windows))]
     export_seq: u64,
-    #[cfg(any(target_os = "linux", windows))]
     import_seq: u64,
-    #[cfg(any(target_os = "linux", windows))]
     exporting: Option<u64>,
-    #[cfg(any(target_os = "linux", windows))]
     importing: Option<u64>,
     /// The changed-in-game question and its files.
     #[cfg(any(target_os = "linux", windows))]
@@ -1689,17 +1680,11 @@ impl Worker {
             storage: storage::Work::default(),
             #[cfg(target_os = "linux")]
             library: mods::Library::default(),
-            #[cfg(any(target_os = "linux", windows))]
             graphics_form: None,
-            #[cfg(any(target_os = "linux", windows))]
             graphics_notice: None,
-            #[cfg(any(target_os = "linux", windows))]
             export_seq: 0,
-            #[cfg(any(target_os = "linux", windows))]
             import_seq: 0,
-            #[cfg(any(target_os = "linux", windows))]
             exporting: None,
-            #[cfg(any(target_os = "linux", windows))]
             importing: None,
             #[cfg(any(target_os = "linux", windows))]
             changes: changes::Work::default(),
@@ -1846,9 +1831,7 @@ impl Worker {
                 Message::ChangesAnswered(number, answered) => {
                     self.changes_answered(number, answered);
                 }
-                #[cfg(any(target_os = "linux", windows))]
                 Message::Exported(number, result) => self.exported(number, result),
-                #[cfg(any(target_os = "linux", windows))]
                 Message::Imported(number, result) => self.imported(number, result),
             }
             self.go_on_with_play();
@@ -2505,27 +2488,16 @@ impl Worker {
                 self.add_custom_setting(file, &name, &value);
             }
             Event::RemoveCustomSetting(name) => self.remove_custom_setting(&name),
-            #[cfg(any(target_os = "linux", windows))]
             Event::OpenSavePreset => self.open_save_preset(),
-            #[cfg(any(target_os = "linux", windows))]
             Event::OpenRenamePreset => self.open_rename_preset(),
-            #[cfg(any(target_os = "linux", windows))]
             Event::PresetNameEdited => self.preset_name_edited(),
-            #[cfg(any(target_os = "linux", windows))]
             Event::SubmitPreset(name) => self.submit_preset(&name),
-            #[cfg(any(target_os = "linux", windows))]
             Event::ClosePresetForm => self.graphics_form = None,
-            #[cfg(any(target_os = "linux", windows))]
             Event::UpdatePreset => self.update_preset(),
-            #[cfg(any(target_os = "linux", windows))]
             Event::DeletePreset(name) => self.delete_preset(&name),
-            #[cfg(any(target_os = "linux", windows))]
             Event::Export => self.ask_export(),
-            #[cfg(any(target_os = "linux", windows))]
             Event::Import => self.ask_import(),
-            #[cfg(any(target_os = "linux", windows))]
             Event::ExportPath(text) => self.export_typed(&text),
-            #[cfg(any(target_os = "linux", windows))]
             Event::ImportPath(text) => self.import_typed(&text),
             #[cfg(any(target_os = "linux", windows))]
             Event::DismissChanges => self.dismiss_changes(),
@@ -2774,8 +2746,8 @@ impl Worker {
             // The Proton page, which these come from, is left out on Windows.
             #[cfg(windows)]
             Event::PickProton(_) | Event::ResetWindowsFolder | Event::OpenWinecfg => {}
-            // The Proton page is left out on macOS, which starts no game yet: there is no preset to
-            // pick, no crash, no saves to look after and no fix that needs administrator rights.
+            // The Proton page is left out on macOS, which starts no game yet: there is no crash,
+            // no saves to look after and no fix that needs administrator rights.
             #[cfg(not(any(target_os = "linux", windows)))]
             Event::PickProfile(_)
             | Event::Saves(..)
@@ -2796,17 +2768,6 @@ impl Worker {
             | Event::CancelBuild
             | Event::OpenBuildSheet
             | Event::CloseBuildSheet
-            | Event::OpenSavePreset
-            | Event::OpenRenamePreset
-            | Event::PresetNameEdited
-            | Event::SubmitPreset(_)
-            | Event::ClosePresetForm
-            | Event::UpdatePreset
-            | Event::DeletePreset(_)
-            | Event::Export
-            | Event::Import
-            | Event::ExportPath(_)
-            | Event::ImportPath(_)
             | Event::DismissChanges
             | Event::KeepChanges
             | Event::RestoreChanges
@@ -4253,11 +4214,8 @@ impl Worker {
             })
             .map(str::to_owned);
         graphics.locked = self.state.is_none();
-        #[cfg(any(target_os = "linux", windows))]
-        {
-            graphics.form.clone_from(&self.graphics_form);
-            graphics.notice.clone_from(&self.graphics_notice);
-        }
+        graphics.form.clone_from(&self.graphics_form);
+        graphics.notice.clone_from(&self.graphics_notice);
         graphics
     }
 
@@ -4629,11 +4587,9 @@ impl Worker {
             (Choice::Slot(which), Ok(Some(path))) => self.pick(which, path),
             (Choice::DataFolder, Ok(Some(path))) => self.take_folder(FolderBox::Data, path),
             (Choice::ExtraFolder, Ok(Some(path))) => self.take_folder(FolderBox::Extra, path),
-            #[cfg(any(target_os = "linux", windows))]
             (Choice::ExportSave, Ok(Some(path))) => {
                 self.start_export(path, place::Agreed::InWindow(opened));
             }
-            #[cfg(any(target_os = "linux", windows))]
             (Choice::SettingsFile, Ok(Some(path))) => self.start_import(path),
             (Choice::Slot(which), Err(error)) => {
                 self.log("the desktop's window to choose in", &error);
@@ -4644,14 +4600,12 @@ impl Worker {
             }
             (Choice::DataFolder, Err(error)) => self.type_folder(FolderBox::Data, &error),
             (Choice::ExtraFolder, Err(error)) => self.type_folder(FolderBox::Extra, &error),
-            #[cfg(any(target_os = "linux", windows))]
             (Choice::ExportSave, Err(error)) => {
                 self.log("the desktop's window to save in", &error);
                 self.graphics_form = Some(shown::GraphicsForm::ExportPath {
                     why: self.unopened_chooser(&error),
                 });
             }
-            #[cfg(any(target_os = "linux", windows))]
             (Choice::SettingsFile, Err(error)) => {
                 self.log("the desktop's window to choose in", &error);
                 self.graphics_form = Some(shown::GraphicsForm::ImportPath {
@@ -4661,13 +4615,10 @@ impl Worker {
             // Only Linux shows the page of mods.
             #[cfg(not(target_os = "linux"))]
             (Choice::ModFile | Choice::ModFolder, Ok(Some(_)) | Err(_)) => {}
+            // macOS starts no game yet, whose saves these four are for.
             #[cfg(not(any(target_os = "linux", windows)))]
             (
-                Choice::ExportSave
-                | Choice::SettingsFile
-                | Choice::SaveSet { .. }
-                | Choice::SaveArchive
-                | Choice::SaveFolder,
+                Choice::SaveSet { .. } | Choice::SaveArchive | Choice::SaveFolder,
                 Ok(Some(_)) | Err(_),
             ) => {}
         }

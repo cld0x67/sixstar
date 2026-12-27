@@ -2265,7 +2265,7 @@ fn a_link_in_a_named_set_names_its_folder_and_a_retry_deletes_it() {
 
 #[test]
 fn export_and_import_ask_the_desktop_with_their_names_and_choices() {
-    use crate::chooser::{Answer, Asked, Bus, portal};
+    use crate::chooser::{Answer, Asked, Bus, filters, portal};
     use sixstar::ui::Portal;
 
     let home = Home::new("sets-chooser");
@@ -2337,6 +2337,7 @@ fn export_and_import_ask_the_desktop_with_their_names_and_choices() {
             directory: false,
             current_folder: None,
             current_name: Some("sixstar-saves-Run A-2026-12-22.zip".to_owned()),
+            filters: filters("Archives", "zip"),
         }
     );
     let exported = run.until("exported", |screen| {
@@ -2357,6 +2358,7 @@ fn export_and_import_ask_the_desktop_with_their_names_and_choices() {
             directory: false,
             current_folder: None,
             current_name: None,
+            filters: filters("Archives", "zip"),
         }
     );
     let imported = run.until("imported", |screen| {
@@ -2393,6 +2395,7 @@ fn export_and_import_ask_the_desktop_with_their_names_and_choices() {
             directory: true,
             current_folder: None,
             current_name: None,
+            filters: Vec::new(),
         }
     );
     run.until("the folder imported", |screen| {
@@ -3549,6 +3552,7 @@ fn an_own_sets_export_keeps_the_host_and_owner_on_screen_only() {
             directory: false,
             current_folder: None,
             current_name: Some("sixstar-saves-larp saves-2026-12-22.zip".to_owned()),
+            filters: crate::chooser::filters("Archives", "zip"),
         }
     );
     let exported = run.until("the own set exported", |s| {

@@ -442,11 +442,17 @@ fn sizes_count_each_part_as_du_does_and_sum_the_whole_folder() {
     #[cfg(target_os = "linux")]
     let proton_expected = 31 + 23 + 29;
     #[cfg(windows)]
-    let proton_expected = 31;
+    let proton_expected = 0;
+    #[cfg(target_os = "linux")]
+    let windows_folder_expected = 37;
+    #[cfg(windows)]
+    let windows_folder_expected = 0;
     #[cfg(target_os = "linux")]
     let updates_expected = old.bytes() + 17 + old_proton.bytes();
+    // No start on Windows uses Proton or a Windows folder: what an older start left of them is
+    // counted as old downloads and goes with a clear.
     #[cfg(windows)]
-    let updates_expected = old.bytes() + 17;
+    let updates_expected = old.bytes() + 17 + 31 + 37;
 
     let context = context(Some(&updates), &settings);
     let measured = measure_quiet(&data, &context);
@@ -465,14 +471,18 @@ fn sizes_count_each_part_as_du_does_and_sum_the_whole_folder() {
         "game data adds up to the hand sum"
     );
     assert_eq!(part_bytes(&measured, Part::Proton), proton_expected);
-    assert_eq!(part_bytes(&measured, Part::WindowsFolder), 37);
+    assert_eq!(
+        part_bytes(&measured, Part::WindowsFolder),
+        windows_folder_expected
+    );
     assert_eq!(part_bytes(&measured, Part::ShaderCache), 41 + 43);
     assert_eq!(
         part_bytes(&measured, Part::DownloadedUpdates),
         updates_expected
     );
     assert_eq!(part_bytes(&measured, Part::Logs), 47 + 53);
-    let total = game_expected + proton_expected + 37 + 84 + updates_expected + 100;
+    let total =
+        game_expected + proton_expected + windows_folder_expected + 84 + updates_expected + 100;
     assert_eq!(measured.total, total);
     assert_eq!(
         measured.parts.iter().map(|size| size.bytes).sum::<u64>(),
@@ -491,7 +501,7 @@ fn a_missing_folder_reads_zero() {
     let missing = scratch.path().join("no-such-data");
     let measured = measure_quiet(&missing, &context);
     assert_eq!(measured.total, 0);
-    for part in Part::ALL {
+    for &part in Part::ALL {
         assert_eq!(part_bytes(&measured, part), 0, "{part:?}");
     }
 
@@ -499,7 +509,7 @@ fn a_missing_folder_reads_zero() {
     sized(&data.join("logs/sixstar-run-000001.log"), 9);
     let measured = measure_quiet(&data, &context);
     assert_eq!(part_bytes(&measured, Part::Logs), 9);
-    for part in Part::ALL {
+    for &part in Part::ALL {
         if part != Part::Logs {
             assert_eq!(part_bytes(&measured, part), 0, "{part:?}");
         }
@@ -1012,7 +1022,6 @@ fn clear_downloaded_updates_keeps_used_versions_and_clears_the_rest() {
         ("game/data/00000000/saves/slot", 3_u8),
         ("save-store/00000000/backups/x", 4),
         ("save-store/00000000/named/1/files/saves/slot", 12),
-        ("game/prefix/drive_c/win", 5),
         ("game/cache/larp/cache", 6),
         ("logs/sixstar-run-000001.log", 7),
         ("tools/.mods/installed.json", 8),
@@ -1026,6 +1035,10 @@ fn clear_downloaded_updates_keeps_used_versions_and_clears_the_rest() {
         write_file(&full, &content);
         kept_bytes.push((full, content));
     }
+    // The Windows folder of an older start: Linux keeps it, Windows has no start that uses it
+    // and frees it with the old downloads.
+    let prefix = data.join("game/prefix/drive_c/win");
+    write_file(&prefix, &[b'k'; 5]);
 
     let old_larp = version(&data, LARP_PACKAGE, "v1.3.0", &[("bin/larp.exe", 20)]);
     let old_sdl3 = version(&data, SDL3_PACKAGE, "3.4.21", &[("SDL3.dll", 21)]);
@@ -1042,6 +1055,8 @@ fn clear_downloaded_updates_keeps_used_versions_and_clears_the_rest() {
     let freed = old_larp.bytes() + old_sdl3.bytes() + partial.bytes() + 17;
     #[cfg(target_os = "linux")]
     let freed = freed + old_proton.bytes();
+    #[cfg(windows)]
+    let freed = freed + 5;
     let before = measure_quiet(&data, &context);
     let cleared =
         storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
@@ -1072,6 +1087,13 @@ fn clear_downloaded_updates_keeps_used_versions_and_clears_the_rest() {
     assert!(!old_sdl3.path.exists());
     assert!(!cut.exists());
     assert_eq!(fs::read(&by_hand).expect("no download's").len(), 23);
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        fs::read(&prefix).expect("the Windows folder stays"),
+        vec![b'k'; 5]
+    );
+    #[cfg(windows)]
+    assert!(!prefix.exists());
     #[cfg(target_os = "linux")]
     assert!(!old_proton.path.exists());
     // A start or a download would take the version for whole under its own name.
@@ -1151,12 +1173,16 @@ fn clear_downloaded_updates_leaves_what_it_cannot_judge_and_reports_it_stayed() 
     let damaged_bytes = damaged_record.len() as u64 + 10;
     let newer_bytes = newer_record.len() as u64 + 11;
     let damaged_proton_bytes = damaged_proton_record.len() as u64 + 7;
-    // No start on Windows uses a Proton: a folder of that name there is nothing SixStar made.
-    let (proton, stray) = if cfg!(target_os = "linux") {
-        (damaged_proton_bytes, 0)
-    } else {
-        (0, damaged_proton_bytes)
-    };
+    // No start on Windows uses a Proton: a folder of that name there is counted as old downloads
+    // and cleared whole, with no record to read.
+    #[cfg(target_os = "linux")]
+    let (proton, updates_before, freed) = (damaged_proton_bytes, old.bytes(), old.bytes());
+    #[cfg(windows)]
+    let (proton, updates_before, freed) = (
+        0,
+        old.bytes() + damaged_proton_bytes,
+        old.bytes() + damaged_proton_bytes,
+    );
     let damaged_build_bytes = damaged_build_record.len() as u64 + 5;
     assert_eq!(
         part_bytes(&before, Part::GameData),
@@ -1165,15 +1191,14 @@ fn clear_downloaded_updates_leaves_what_it_cannot_judge_and_reports_it_stayed() 
             + damaged_build_bytes
             + built.slot_bytes
             + built.marker_bytes
-            + stray
             + 13
     );
     assert_eq!(part_bytes(&before, Part::Proton), proton);
-    assert_eq!(part_bytes(&before, Part::DownloadedUpdates), old.bytes());
+    assert_eq!(part_bytes(&before, Part::DownloadedUpdates), updates_before);
 
     let cleared =
         storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
-    assert_eq!(cleared.freed, old.bytes());
+    assert_eq!(cleared.freed, freed);
     let mut stayed = vec![
         PathBuf::from(format!("tools/{LARP_PACKAGE}/v1.2.7")),
         PathBuf::from(format!("tools/{LARP_PACKAGE}/v1.2.8")),
@@ -1195,7 +1220,10 @@ fn clear_downloaded_updates_leaves_what_it_cannot_judge_and_reports_it_stayed() 
     assert_eq!(cleared.stayed, stayed);
     assert!(damaged.join("files/bin/larp.exe").is_file());
     assert!(newer.join("files/bin/larp.exe").is_file());
+    #[cfg(target_os = "linux")]
     assert!(damaged_proton.join("files/proton").is_file());
+    #[cfg(windows)]
+    assert!(!damaged_proton.join("files/proton").exists());
     assert!(damaged_build.join("files/bin/run.exe").is_file());
     assert!(!old.path.exists());
     assert!(by_hand.join("files/bin/larp.exe").is_file());
@@ -1213,6 +1241,65 @@ fn clear_downloaded_updates_leaves_what_it_cannot_judge_and_reports_it_stayed() 
     );
     assert_eq!(part_bytes(&after, Part::DownloadedUpdates), 0);
     assert_eq!(after.total, before.total - cleared.freed);
+}
+
+/// What an older start left of Proton and the Windows folder: on Linux they are those parts and
+/// an old-downloads clear leaves them whole; on Windows, which has neither part, their bytes are
+/// counted as old downloads, so the bar and the sum still cover the whole folder, and the clear
+/// frees them.
+#[test]
+fn an_older_starts_proton_and_windows_folder_count_and_clear_only_where_no_part_exists() {
+    let scratch = Scratch::new("older-start-parts");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+    let leftovers = [
+        ("game/data/save.bin", 10_u8),
+        ("game/prefix/drive_c/win.log", 37),
+        ("game/umu/umu/default", 31),
+        ("tools/proton/GE-Proton11-19/files/proton", 23),
+        ("tools/runtime/1.4.4/files/runtime", 29),
+    ];
+    for (path, len) in leftovers {
+        sized(&data.join(path), usize::from(len));
+    }
+    let before = measure_quiet(&data, &context);
+    #[cfg(target_os = "linux")]
+    let (proton, folder, updates_bytes, freed) = (31 + 23 + 29, 37_u64, 0_u64, 0_u64);
+    #[cfg(windows)]
+    let (proton, folder, updates_bytes, freed) =
+        (0_u64, 0_u64, 31 + 37 + 23 + 29, 31 + 37 + 23 + 29);
+    assert_eq!(part_bytes(&before, Part::GameData), 10);
+    assert_eq!(part_bytes(&before, Part::Proton), proton);
+    assert_eq!(part_bytes(&before, Part::WindowsFolder), folder);
+    assert_eq!(part_bytes(&before, Part::DownloadedUpdates), updates_bytes);
+    assert_eq!(before.total, 10 + proton + folder + updates_bytes);
+
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(cleared.freed, freed);
+    assert!(cleared.stayed.is_empty(), "{:?}", cleared.stayed);
+    assert!(data.join("game/data/save.bin").is_file());
+    for path in [
+        "game/prefix/drive_c/win.log",
+        "game/umu/umu/default",
+        "tools/proton/GE-Proton11-19/files/proton",
+        "tools/runtime/1.4.4/files/runtime",
+    ] {
+        let there = data.join(path).is_file();
+        if cfg!(target_os = "linux") {
+            assert!(there, "{path}");
+        } else {
+            assert!(!there, "{path}");
+        }
+    }
+    let after = measure_quiet(&data, &context);
+    assert_eq!(part_bytes(&after, Part::GameData), 10);
+    assert_eq!(part_bytes(&after, Part::DownloadedUpdates), 0);
+    assert_eq!(after.total, before.total - freed);
 }
 
 /// On Windows a record another program holds open keeps the build's folder whole through a

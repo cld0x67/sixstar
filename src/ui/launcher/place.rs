@@ -18,15 +18,8 @@ use free_names::{FileSeen, save_file};
 
 /// What is saved, by the number its page counts it under.
 pub(super) enum Saving {
-    #[cfg(any(target_os = "linux", windows))]
-    Settings {
-        number: u64,
-        bytes: Vec<u8>,
-    },
-    Report {
-        number: u64,
-        zip: Vec<u8>,
-    },
+    Settings { number: u64, bytes: Vec<u8> },
+    Report { number: u64, zip: Vec<u8> },
 }
 
 /// Which file at the place the person agreed to lose.
@@ -105,7 +98,6 @@ impl Worker {
             .name("save a file".to_owned())
             .spawn(move || {
                 let bytes = match &saving {
-                    #[cfg(any(target_os = "linux", windows))]
                     Saving::Settings { bytes, .. } => bytes,
                     Saving::Report { zip, .. } => zip,
                 };
@@ -137,11 +129,9 @@ impl Worker {
         };
         self.screen.replacing = None;
         match saving {
-            #[cfg(any(target_os = "linux", windows))]
             Saving::Settings { number, bytes } if is_agreed => {
                 self.save_export(number, bytes, path, Agreed::File(file));
             }
-            #[cfg(any(target_os = "linux", windows))]
             Saving::Settings { number, .. } => self.export_given_up(number),
             Saving::Report { number, zip } if is_agreed => {
                 self.save_report(number, zip, path, Agreed::File(file));
@@ -172,47 +162,63 @@ impl Worker {
 /// The message that tells its page how a save ended.
 fn ended(saving: &Saving, result: io::Result<PathBuf>) -> Message {
     match saving {
-        #[cfg(any(target_os = "linux", windows))]
         Saving::Settings { number, .. } => Message::Exported(*number, result),
         Saving::Report { number, .. } => Message::ReportSaved(*number, result),
     }
 }
 
-/// macOS starts no game yet and has no saves, whose way to tell one file from another the other
-/// systems use here. A save there takes a free name alone, so that no question comes up.
+/// macOS has no saves engine: a save there alone asks about a file that came behind the window
+/// and replaces, through a file beside it, the file the person agreed to lose.
 #[cfg(not(any(target_os = "linux", windows)))]
 mod free_names {
     use std::fs::{self, File};
     use std::io::{self, Write as _};
     use std::path::Path;
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
-    #[allow(
-        dead_code,
-        clippy::allow_attributes,
-        reason = "no save on macOS asks about a file"
-    )]
+    /// One file as it lay at a look: another at its path, or written to, differs.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(in crate::ui::launcher) struct FileSeen;
+    pub(in crate::ui::launcher) struct FileSeen(SystemTime);
 
     impl FileSeen {
-        pub(super) fn since_before(_destination: &Path, _moment: SystemTime) -> Option<Self> {
-            None
+        fn of(meta: &fs::Metadata) -> Option<Self> {
+            meta.is_file().then(|| Some(Self(meta.modified().ok()?)))?
+        }
+
+        /// The file at `destination` unchanged since before `moment`: the window to save in,
+        /// opened then, has seen it.
+        pub(super) fn since_before(destination: &Path, moment: SystemTime) -> Option<Self> {
+            let seen = Self::of(&fs::metadata(destination).ok()?)?;
+            (moment.duration_since(seen.0).ok()? > Duration::from_secs(2)).then_some(seen)
         }
     }
 
+    /// Writes `bytes` whole to `destination`; `Some` is a file there the person did not agree to
+    /// lose, which stays, and `None` saved it.
     pub(super) fn save_file(
         destination: &Path,
         bytes: &[u8],
-        _agreed: Option<&FileSeen>,
+        agreed: Option<&FileSeen>,
     ) -> io::Result<Option<FileSeen>> {
+        match fs::symlink_metadata(destination) {
+            Ok(meta) if !meta.is_file() => {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
+            }
+            Ok(_) => {
+                let seen = FileSeen::of(&fs::metadata(destination)?)
+                    .ok_or_else(|| io::Error::other("no file time"))?;
+                if agreed != Some(&seen) {
+                    return Ok(Some(seen));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         let temporary = destination.with_extension(format!("{}.tmp", std::process::id()));
         let mut file = File::create_new(&temporary)?;
-        // A second name is refused where a file lies.
-        let saved = file
-            .write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .and_then(|()| fs::hard_link(&temporary, destination));
+        let filled = file.write_all(bytes).and_then(|()| file.sync_all());
+        drop(file);
+        let saved = filled.and_then(|()| fs::rename(&temporary, destination));
         drop(fs::remove_file(&temporary));
         saved.map(|()| None)
     }

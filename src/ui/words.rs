@@ -683,6 +683,7 @@ pub(crate) fn stop(stop: &Stop, which: Which) -> Option<String> {
         Stop::ExeIsFolder(_) => "This is not the game's exe.".to_owned(),
         Stop::ExeIsEmpty(_) => "This file is empty.".to_owned(),
         Stop::NotAProgram(_) => "This is not a Windows program.".to_owned(),
+        Stop::IsSixStar(_) => "This is SixStar itself. Choose the game's program.".to_owned(),
         Stop::Cancelled => return None,
     })
 }
@@ -2246,6 +2247,7 @@ fn stop_path(stop: &Stop) -> Option<&Path> {
         | Stop::ExeIsFolder(path)
         | Stop::ExeIsEmpty(path)
         | Stop::NotAProgram(path)
+        | Stop::IsSixStar(path)
         | Stop::Unreadable { path, .. } => Some(path),
         Stop::Cancelled => None,
     }
@@ -3241,7 +3243,11 @@ pub(crate) fn import_failed(problem: ImportProblem) -> String {
 }
 
 /// Why an import skipped a name that the Proton page's switches own.
+#[cfg(target_os = "linux")]
 const IMPORT_PROTON_SWITCHES: &str = "The Proton page sets HDR, ntsync and its other switches.";
+/// The same where there is no Proton page: the switches are left out all the same.
+#[cfg(not(target_os = "linux"))]
+const IMPORT_PROTON_SWITCHES: &str = "HDR, ntsync and SixStar's other switches are left out here.";
 
 /// For a settings file that held only names the launcher leaves out, or none.
 const NOTHING_IMPORTED: &str = "Nothing was imported.";
@@ -4602,6 +4608,10 @@ mod tests {
                 "/mnt/disk:1/shots holds a colon. Rename it, or move the game somewhere else."
                     .to_owned()
             )
+        );
+        assert_eq!(
+            stop(&Stop::IsSixStar(PathBuf::from("/opt/sixstar")), Which::Exe),
+            Some("This is SixStar itself. Choose the game's program.".to_owned())
         );
         assert_eq!(
             refused_proton(

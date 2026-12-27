@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, BufReader, Read};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
@@ -151,6 +151,9 @@ pub enum Stop {
     /// The file picked as the exe does not start the way a Windows program does.
     #[error("{} is not a Windows program", .0.display())]
     NotAProgram(PathBuf),
+    /// The file picked as the exe is SixStar's own program, itself, a link to it or a copy of it.
+    #[error("{} is SixStar itself", .0.display())]
+    IsSixStar(PathBuf),
     /// The caller stopped the search.
     #[error("the search was cancelled")]
     Cancelled,
@@ -462,12 +465,17 @@ pub fn exe_from_folder(picked: &Path, cancel: &Cancel) -> Result<FolderAnswer, S
 /// # Errors
 ///
 /// A [`Stop`] when the path holds a character larp's start cannot pass on, is
-/// missing, unreadable or no exe, or when the search is cancelled.
+/// missing, unreadable or no exe, when the file is SixStar's own program, or when
+/// the search is cancelled.
 pub fn folder_from_exe(picked: &Path, cancel: &Cancel) -> Result<ExeAnswer, Stop> {
     characters(picked)?;
     let exe = resolve(picked)?;
     characters(&exe)?;
-    match file_kind(&exe).map_err(|error| unreadable(picked, &error))? {
+    let kind = file_kind(&exe).map_err(|error| unreadable(picked, &error))?;
+    if is_sixstar(&exe) {
+        return Err(Stop::IsSixStar(picked.to_path_buf()));
+    }
+    match kind {
         FileKind::Program => {}
         FileKind::Folder => return Err(Stop::ExeIsFolder(picked.to_path_buf())),
         FileKind::Empty => return Err(Stop::ExeIsEmpty(picked.to_path_buf())),
@@ -626,6 +634,38 @@ fn resolve(picked: &Path) -> Result<PathBuf, Stop> {
     #[cfg(windows)]
     let resolved = super::state::without_verbatim(resolved);
     Ok(resolved)
+}
+
+/// Whether `exe` is this running program itself: the same file through a link, or another name
+/// with the very same bytes. A file of another size is not read.
+fn is_sixstar(exe: &Path) -> bool {
+    let Ok(own) = std::env::current_exe() else {
+        return false;
+    };
+    let (Ok(one), Ok(other)) = (fs::metadata(exe), fs::metadata(&own)) else {
+        return false;
+    };
+    if !one.is_file() || !other.is_file() {
+        return false;
+    }
+    let same = file_identity(exe).is_ok_and(|l| file_identity(&own).is_ok_and(|r| l == r));
+    same || (one.len() == other.len() && one.len() > 0 && same_bytes(exe, &own))
+}
+
+/// The file's identity on its drive, its links followed as the search resolves them.
+fn file_identity(path: &Path) -> io::Result<(u64, u64)> {
+    identity(&fs::canonicalize(path)?)
+}
+
+/// Whether two files hold the very same bytes.
+fn same_bytes(one: &Path, other: &Path) -> bool {
+    let (Ok(left), Ok(right)) = (File::open(one), File::open(other)) else {
+        return false;
+    };
+    let mut pairs = BufReader::new(left)
+        .bytes()
+        .zip(BufReader::new(right).bytes());
+    pairs.all(|(a, b)| matches!((a, b), (Ok(x), Ok(y)) if x == y))
 }
 
 fn unreadable(picked: &Path, error: &io::Error) -> Stop {

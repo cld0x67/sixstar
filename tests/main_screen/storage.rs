@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{
-    Event, Screen, Section, StorageClear, StorageKind, StorageLine, StoragePage, StoragePart,
+    Event, Platform, Screen, Section, StorageClear, StorageKind, StorageLine, StoragePage,
+    StoragePart,
 };
 use slint::platform::Key;
 
@@ -757,6 +758,128 @@ fn a_failed_count_leaves_sizes_unknown_not_zero() {
             "{what}: six rows and the total stay unknown"
         );
         assert_eq!(clears(&opened), Vec::<String>::new(), "{what}");
+        opened.assert_tidy_in_view(&what);
+    }
+}
+
+/// The Storage tab lists only the parts the system has: Windows drops Proton and Windows folder,
+/// and its bar and sum cover the four rows that stand; macOS has no part row, bar or sum, only the
+/// data folder.
+#[test]
+fn the_storage_rows_are_the_parts_the_system_has() {
+    assert_eq!(
+        StorageKind::for_platform(Platform::Linux),
+        [
+            StorageKind::GameData,
+            StorageKind::Proton,
+            StorageKind::WindowsFolder,
+            StorageKind::ShaderCache,
+            StorageKind::DownloadedUpdates,
+            StorageKind::Logs,
+        ]
+    );
+    assert_eq!(
+        StorageKind::for_platform(Platform::Windows),
+        [
+            StorageKind::GameData,
+            StorageKind::ShaderCache,
+            StorageKind::DownloadedUpdates,
+            StorageKind::Logs,
+        ]
+    );
+    assert_eq!(StorageKind::for_platform(Platform::MacOs), []);
+
+    let mut windows = with_storage(screens::storage_filled());
+    windows.platform = Platform::Windows;
+    let opened = Opened::new(&windows, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("Windows at {width}x{height}");
+        let picture = at_rest(&opened, (width, height));
+        let words = opened.words();
+        for name in ["larp and saves", "Shader cache", "Downloads", "Logs"] {
+            row_text(&opened, name);
+        }
+        for name in ["Proton", "Windows folder"] {
+            assert!(
+                !words.iter().any(|word| word == name),
+                "{what}: a {name} row: {words:?}"
+            );
+        }
+        let count = |colour: Rgb| {
+            (0..picture.height)
+                .map(|y| {
+                    (0..picture.width)
+                        .filter(|&x| picture.pixel(x, y) == colour)
+                        .count()
+                })
+                .sum::<usize>()
+        };
+        for colour in [PURPLE, WINDOWS] {
+            assert_eq!(count(colour), 0, "{what}: a part the system has not");
+        }
+        for colour in [PINK, SHADER] {
+            assert!(
+                count(colour) > 20,
+                "{what}: no part of the bar in {colour:?}?"
+            );
+        }
+        // The sum of the four shown sizes: 2.4 GB + 620 MB + 480 MB + 34 MB.
+        assert!(
+            drawn(&opened, "8.4\u{a0}GB").is_empty(),
+            "{what}: the sum still counts the hidden rows"
+        );
+        assert!(
+            words.iter().any(|word| word == "3.5\u{a0}GB"),
+            "{what}: the sum does not cover the rows: {words:?}"
+        );
+        opened.assert_tidy_in_view(&what);
+    }
+
+    let mut macos = with_storage(screens::storage_filled());
+    macos.platform = Platform::MacOs;
+    opened.display(&macos);
+    for (width, height) in SIZES {
+        let what = format!("macOS at {width}x{height}");
+        let picture = at_rest(&opened, (width, height));
+        let words = opened.words();
+        for name in [
+            "larp and saves",
+            "Proton",
+            "Windows folder",
+            "Shader cache",
+            "Downloads",
+        ] {
+            assert!(
+                !words.iter().any(|word| word == name),
+                "{what}: a {name} row: {words:?}"
+            );
+        }
+        for size in [
+            "2.4\u{a0}GB",
+            "1.8\u{a0}GB",
+            "3.1\u{a0}GB",
+            "620\u{a0}MB",
+            "480\u{a0}MB",
+            "34\u{a0}MB",
+            "8.4\u{a0}GB",
+        ] {
+            assert!(
+                drawn(&opened, size).is_empty(),
+                "{what}: a size {size:?} on macOS"
+            );
+        }
+        let count = |colour: Rgb| {
+            (0..picture.height)
+                .map(|y| {
+                    (0..picture.width)
+                        .filter(|&x| picture.pixel(x, y) == colour)
+                        .count()
+                })
+                .sum::<usize>()
+        };
+        for colour in [PURPLE, WINDOWS] {
+            assert_eq!(count(colour), 0, "{what}: a part on macOS");
+        }
         opened.assert_tidy_in_view(&what);
     }
 }

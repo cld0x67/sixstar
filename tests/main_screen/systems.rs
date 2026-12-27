@@ -8,13 +8,13 @@ use std::time::SystemTime;
 
 use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{
-    BuildCard, BuildRef, BuildSource, Elevate, Event, Origin, Page, Platform, Screen, Section,
-    Slot, SourceKind, Stage, UntestedCard,
+    BuildCard, BuildRef, BuildSource, Choice, Elevate, Event, Origin, Page, Platform, Screen,
+    Section, Slot, SourceKind, Stage, UntestedCard, Which,
 };
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES, filled};
-use crate::common::tree::DrawnText;
+use crate::common::tree::{self, DrawnText};
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
@@ -147,19 +147,21 @@ fn only_windows_can_recover_an_unsupported_choice_by_picking_the_official_build(
     assert_eq!(opened.events(), []);
 }
 
-/// Every place of the window beside Play that the system has, and Builds with a build whose install
-/// asks first.
+/// Every place of the window beside Play that the system has, and on Windows Builds with a build
+/// whose install asks first.
 fn other_places(platform: Platform) -> Vec<(String, Screen)> {
     let mut builds = screens::found();
     builds.page = Page::Builds;
-    builds.builds.cards.push(BuildCard {
-        id: BuildRef::Id("fast".into()),
-        name: "Fast".into(),
-        source: BuildSource::Maker,
-        ask_first: true,
-        ..BuildCard::official(None, false)
-    });
-    builds.builds.consents.push("fast-consent".into());
+    if platform == Platform::Windows {
+        builds.builds.cards.push(BuildCard {
+            id: BuildRef::Id("fast".into()),
+            name: "Fast".into(),
+            source: BuildSource::Maker,
+            ask_first: true,
+            ..BuildCard::official(None, false)
+        });
+        builds.builds.consents.push("fast-consent".into());
+    }
     let saves = Screen {
         page: Page::Saves,
         ..screens::found()
@@ -203,7 +205,7 @@ fn windows_and_macos_say_permanently_that_the_game_runs_without_a_sandbox() {
         for (place, screen) in other_places(platform) {
             opened.display(&screen);
             assert_both(&place);
-            if place == "Builds" {
+            if place == "Builds" && platform == Platform::Windows {
                 opened.invoke("Install Fast");
                 opened.control("Don't install");
                 assert_both("with a question");
@@ -458,8 +460,8 @@ fn pictures_of_the_windows_and_macos_window_hold_their_layout() {
     }
 }
 
-/// The tip of Unlisted settings names Proton only where a Proton exists: on macOS it speaks of
-/// variables and larp settings alone.
+/// The tip of Unlisted settings names Proton only where a Proton exists: on Windows and macOS it
+/// speaks of variables and larp settings alone.
 #[test]
 fn unlisted_settings_tip_names_proton_only_where_proton_exists() {
     let opened = Opened::new(
@@ -470,7 +472,7 @@ fn unlisted_settings_tip_names_proton_only_where_proton_exists() {
     let with_proton = "Allows unlisted variables and Proton.";
     for (platform, names_proton) in [
         (Platform::Linux, true),
-        (Platform::Windows, true),
+        (Platform::Windows, false),
         (Platform::MacOs, false),
     ] {
         let mut screen = on(platform, screens::settings(Section::Safety));
@@ -523,6 +525,176 @@ fn each_system_lists_only_the_parts_it_downloads() {
         SourceKind::for_platform(Platform::MacOs),
         [SourceKind::Hosts]
     );
+}
+
+/// Each chooser that picks a file offers its kind first and All files stays beside it; a folder
+/// chooser offers no filter, so every folder stays choosable.
+#[test]
+fn file_choosers_offer_their_kind_first_and_all_files_stays() {
+    for (choice, expected) in [
+        (Choice::Slot(Which::Exe), Some(("Programs", "exe"))),
+        (Choice::ModFile, Some(("Archives", "zip"))),
+        (Choice::ReportSave, Some(("Archives", "zip"))),
+        (
+            Choice::SaveSet {
+                name: "sixstar-saves-set-2026.zip".to_owned(),
+            },
+            Some(("Archives", "zip")),
+        ),
+        (Choice::SaveArchive, Some(("Archives", "zip"))),
+        (Choice::ExportSave, Some(("Settings", "ini"))),
+        (Choice::SettingsFile, Some(("Settings", "ini"))),
+        (Choice::Slot(Which::Folder), None),
+        (Choice::DataFolder, None),
+        (Choice::ExtraFolder, None),
+        (Choice::ModFolder, None),
+        (Choice::SaveFolder, None),
+    ] {
+        assert_eq!(choice.file_filter(), expected, "{choice:?}");
+    }
+}
+
+/// On macOS the game cannot start: Play's build card opens nothing, so it is no button and has
+/// no arrow; and the Builds page draws no install, try or check control for builds it cannot put
+/// there. Linux and Windows have them.
+#[test]
+fn macos_draws_no_build_control_that_opens_nothing() {
+    let opened = Opened::new(&on(Platform::Linux, screens::found()), SIZES[0]);
+    let linux_card = opened.control("Build: larp (official)").edges;
+    let arrow_in = |opened: &Opened| {
+        tree::stroked_paths(&opened.window).into_iter().any(|path| {
+            let (x, y) = path.centre();
+            x > linux_card.right - 40.0
+                && x < linux_card.right
+                && y > linux_card.top
+                && y < linux_card.bottom
+        })
+    };
+    assert!(arrow_in(&opened), "the arrow of the build card");
+    opened.headless.click(linux_card.centre());
+    assert_eq!(opened.events(), [Event::OpenBuildSheet]);
+
+    opened.display(&on(Platform::MacOs, screens::found()));
+    assert!(
+        !opened.control("Build: larp (official)").enabled,
+        "macOS: the build card opens nothing, yet can be pressed"
+    );
+    assert!(
+        !arrow_in(&opened),
+        "macOS: an arrow on a card that opens nothing"
+    );
+    let name = opened.text("larp (official)");
+    opened.headless.click(name.edges.centre());
+    assert_eq!(opened.events(), Vec::<Event>::new());
+
+    // The Builds page: a maker build to install, a gray one to try, and the check glyph.
+    let maker = |id: &str, name: &str, gray: bool, reason: &str| BuildCard {
+        id: BuildRef::Id(id.to_owned()),
+        name: name.to_owned(),
+        source: BuildSource::Maker,
+        gray,
+        reason: reason.to_owned(),
+        ask_first: true,
+        ..BuildCard::official(None, false)
+    };
+    let mut screen = screens::found();
+    screen.page = Page::Builds;
+    screen.builds.cards.push(maker("fast", "Fast", false, ""));
+    screen
+        .builds
+        .cards
+        .push(maker("old", "Old", true, "Made for Windows."));
+    screen.builds.consents = vec![String::new(), "fast".to_owned(), "old".to_owned()];
+    let names = |opened: &Opened| -> Vec<String> {
+        opened
+            .controls()
+            .into_iter()
+            .map(|node| node.name)
+            .collect()
+    };
+    opened.display(&on(Platform::Windows, screen.clone()));
+    for name in ["Install Fast", "Try Old anyway", "Check for updates"] {
+        assert!(
+            names(&opened).iter().any(|known| known == name),
+            "Windows: no {name}: {:?}",
+            names(&opened)
+        );
+    }
+    opened.display(&on(Platform::MacOs, screen));
+    for name in ["Install Fast", "Try Old anyway", "Check for updates"] {
+        assert!(
+            names(&opened).iter().all(|known| known != name),
+            "macOS: {name}: {:?}",
+            names(&opened)
+        );
+    }
+}
+
+/// On macOS the Graphics page's presets and settings files work, because presets are a list of
+/// values and need no game: the three controls are enabled and report their events.
+#[test]
+fn macos_graphics_presets_and_settings_files_work() {
+    let opened = Opened::new(
+        &on(Platform::MacOs, screens::settings(Section::Graphics)),
+        SIZES[0],
+    );
+    for (name, event) in [
+        ("Save as new preset", Event::OpenSavePreset),
+        ("Import settings", Event::Import),
+        ("Export settings", Event::Export),
+    ] {
+        let control = opened.control(name);
+        assert!(control.enabled, "macOS: {name} is dimmed");
+        opened.headless.click(control.edges.centre());
+        assert_eq!(opened.events(), [event], "macOS: {name}");
+    }
+}
+
+/// The question before unlisted settings names the sandbox and an older Proton only on Linux,
+/// which has both; on Windows and macOS it says what it costs there.
+#[test]
+fn the_unlisted_settings_question_names_only_what_the_system_has() {
+    let opened = Opened::new(
+        &on(Platform::Linux, screens::settings(Section::Safety)),
+        SIZES[0],
+    );
+    let linux_text = "The game may run badly or not start. With the sandbox off, an older Proton \
+                      may download its own runtime, which SixStar doesn't check.";
+    let elsewhere_text =
+        "The game may run badly or not start. SixStar doesn't check settings it doesn't know.";
+    for (platform, expected) in [
+        (Platform::Linux, linux_text),
+        (Platform::Windows, elsewhere_text),
+        (Platform::MacOs, elsewhere_text),
+    ] {
+        let mut screen = on(platform, screens::settings(Section::Safety));
+        screen.more.advanced.lists_off = false;
+        opened.display(&screen);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        opened
+            .headless
+            .click(opened.control("Unlisted settings").edges.centre());
+        opened.settle();
+        opened.text("Turn on unlisted settings?");
+        let expected = expected.split_whitespace().collect::<Vec<_>>().join(" ");
+        let words = opened.words();
+        let question = words
+            .iter()
+            .find(|word| word.contains("The game may run badly or not start."))
+            .unwrap_or_else(|| panic!("{platform:?}: no question among {words:?}"));
+        assert_eq!(
+            question.split_whitespace().collect::<Vec<_>>().join(" "),
+            expected,
+            "{platform:?}"
+        );
+        opened
+            .headless
+            .click(opened.control("Keep off").edges.centre());
+        opened.settle();
+        assert_eq!(opened.events(), Vec::<Event>::new(), "{platform:?}");
+    }
 }
 
 /// Sources shows only the parts each system downloads, and only where larp is downloaded does

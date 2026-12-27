@@ -51,7 +51,9 @@ export component Questions inherits Rectangle {
 
     if Question.asking == Asking.lists-off: QuestionBox {
         title: "Turn on unlisted settings?";
-        text: "The game may run badly or not start. With the sandbox off, an older Proton may download its own runtime, which SixStar doesn't check.";
+        text: MainView.sandboxed
+            ? "The game may run badly or not start. With the sandbox off, an older Proton may download its own runtime, which SixStar doesn't check."
+            : "The game may run badly or not start. SixStar doesn't check settings it doesn't know.";
         safe-text: "KEEP OFF";
         safe-name: "Keep off";
         risky-text: "TURN ON";

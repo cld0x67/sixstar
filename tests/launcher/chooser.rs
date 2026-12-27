@@ -104,6 +104,8 @@ pub(crate) struct Asked {
     pub(crate) directory: bool,
     pub(crate) current_folder: Option<Vec<u8>>,
     pub(crate) current_name: Option<String>,
+    /// The `filters` option: each filter's name and its `(type, pattern)` rules.
+    pub(crate) filters: Vec<(String, Vec<(u32, String)>)>,
 }
 
 /// Owns the portal's name on `bus` and answers every choice with `answer`.
@@ -169,12 +171,19 @@ async fn serve(
             .get("current_folder")
             .and_then(|value| Vec::<u8>::try_from(value.try_clone().ok()?).ok());
         let current_name = text("current_name");
+        let filters = options
+            .get("filters")
+            .and_then(|value| {
+                Vec::<(String, Vec<(u32, String)>)>::try_from(value.try_clone().ok()?).ok()
+            })
+            .unwrap_or_default();
         drop(asked.send(Asked {
             method: method.to_owned(),
             title,
             directory,
             current_folder,
             current_name,
+            filters,
         }));
         let chosen = |uri: &String| {
             (
@@ -484,6 +493,28 @@ fn a_file_that_comes_behind_the_window_for_the_settings_stays() {
     assert!(ours.starts_with("[larp-settings]"), "{ours}");
 }
 
+/// The filters a file chooser for `extension` asks the portal for: the kind first and "All files"
+/// second, the kind's globs in every case.
+pub(crate) fn filters(name: &str, extension: &str) -> Vec<(String, Vec<(u32, String)>)> {
+    let patterns: &[&str] = match extension {
+        "exe" => &[
+            "*.exe", "*.Exe", "*.eXe", "*.EXe", "*.exE", "*.ExE", "*.eXE", "*.EXE",
+        ],
+        "zip" => &[
+            "*.zip", "*.Zip", "*.zIp", "*.ZIp", "*.ziP", "*.ZiP", "*.zIP", "*.ZIP",
+        ],
+        "ini" => &[
+            "*.ini", "*.Ini", "*.iNi", "*.INi", "*.inI", "*.InI", "*.iNI", "*.INI",
+        ],
+        other => panic!("no expected globs for {other}"),
+    };
+    let patterns = patterns.iter().map(|p| (0, (*p).to_owned())).collect();
+    vec![
+        (name.to_owned(), patterns),
+        ("All files".to_owned(), vec![(0, "*".to_owned())]),
+    ]
+}
+
 #[test]
 fn a_folder_is_chosen_in_the_portals_window() {
     let home = Home::new("portal-folder");
@@ -511,6 +542,7 @@ fn a_folder_is_chosen_in_the_portals_window() {
             directory: true,
             current_folder: Some(b"/mnt\0".to_vec()),
             current_name: None,
+            filters: Vec::new(),
         }
     );
 }
@@ -532,6 +564,7 @@ fn an_exe_is_chosen_as_a_file_and_a_closed_window_chooses_nothing() {
             directory: false,
             current_folder: None,
             current_name: None,
+            filters: filters("Programs", "exe"),
         }
     );
 }
@@ -867,6 +900,7 @@ fn export_asks_the_portal_to_save_with_the_larp_file_name() {
             directory: false,
             current_folder: None,
             current_name: Some("larp-settings-export.ini".to_owned()),
+            filters: filters("Settings", "ini"),
         }
     );
     assert_eq!(
@@ -881,8 +915,52 @@ fn export_asks_the_portal_to_save_with_the_larp_file_name() {
             directory: false,
             current_folder: None,
             current_name: None,
+            filters: filters("Settings", "ini"),
         }
     );
+}
+
+/// The report, the save set and a mod's file each offer archives first and all files second;
+/// the export save set keeps its suggested name.
+#[test]
+fn the_archive_choosers_offer_zip_first_and_all_files_second() {
+    let home = Home::new("portal-archives");
+    let bus = Bus::start(&home.root);
+    let asked = portal(&bus, Answer::Cancelled);
+    let portal = Portal::at(bus.address.clone());
+    let cases = [
+        (
+            Choice::ReportSave,
+            "SaveFile",
+            "Save report",
+            Some("sixstar-report.zip".to_owned()),
+        ),
+        (
+            Choice::SaveSet {
+                name: "sixstar-saves-set-2026.zip".to_owned(),
+            },
+            "SaveFile",
+            "Export save set",
+            Some("sixstar-saves-set-2026.zip".to_owned()),
+        ),
+        (Choice::SaveArchive, "OpenFile", "Import save set", None),
+        (Choice::ModFile, "OpenFile", "Choose a mod file", None),
+    ];
+    for (choice, method, title, current_name) in cases {
+        portal.choose(choice, None).expect("a choice");
+        assert_eq!(
+            asked.recv().expect("the portal was asked"),
+            Asked {
+                method: method.to_owned(),
+                title: title.to_owned(),
+                directory: false,
+                current_folder: None,
+                current_name,
+                filters: filters("Archives", "zip"),
+            },
+            "{title}"
+        );
+    }
 }
 
 /// F4, F5: a typed mod path that is missing, relative or the other kind each says so, and the two

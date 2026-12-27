@@ -1033,8 +1033,8 @@ component SafetySection inherits VerticalLayout {
 
         Switch {
             name: "Unlisted settings";
-            tip: SettingsView.macos ? "Allows unlisted variables and larp settings."
-                : "Allows unlisted variables and Proton.";
+            tip: MainView.sandboxed ? "Allows unlisted variables and Proton."
+                : "Allows unlisted variables and larp settings.";
             spot: unlisted_row.spot;
             on: SettingsView.lists-off;
             property <bool> asking: Question.asking == Asking.lists-off;

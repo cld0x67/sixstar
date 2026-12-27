@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
+#[cfg(not(any(target_os = "linux", windows)))]
+use crate::engine::list::Setting;
 use crate::engine::list::{Overrides, export};
 use crate::engine::preset::{self, PresetError};
 use crate::engine::update::Updates;
 use crate::ui::screen::{Choice, GraphicsForm, GraphicsNotice, Spot};
 use crate::ui::words;
 
-use super::changes::read_import;
 use super::place::{Agreed, Saving};
 use super::{Message, Worker, deliver};
 
@@ -352,6 +353,53 @@ fn with_list<T>(
 /// Windows' `canonicalize` adds, which hides the home folder from the window's `~` shortening.
 fn display_path(path: &Path) -> PathBuf {
     crate::engine::state::resolve(path)
+}
+
+/// macOS runs no system check yet: the preset is picked with no card known.
+#[cfg(not(any(target_os = "linux", windows)))]
+impl Worker {
+    pub(super) fn computer(&self) -> preset::Computer {
+        preset::Computer::default()
+    }
+
+    /// The settings of the next start in table order, from the list in use.
+    pub(super) fn effective_preset(&self, computer: &preset::Computer) -> Vec<Setting> {
+        let launch = match &self.updates {
+            Some(updates) => {
+                updates.with_lists(|l| preset::for_start(Some(l.current()), computer, &self.more).1)
+            }
+            None => preset::for_start(None, computer, &self.more).1,
+        };
+        launch.settings.into_iter().map(|a| a.setting).collect()
+    }
+}
+
+/// Reads a settings file and parses it as larp's export, beside the window.
+fn read_import(
+    path: &Path,
+    log: &super::Log,
+    overrides: Overrides,
+) -> Result<export::Import, words::ImportProblem> {
+    let bytes = match crate::engine::list::read_whole(path, export::MAX_BYTES) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Err(words::ImportProblem::Unreadable),
+        Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
+            return Err(words::ImportProblem::TooLarge);
+        }
+        Err(error) => {
+            log(&format!("the import of the settings: {error}"));
+            return Err(words::ImportProblem::Unreadable);
+        }
+    };
+    let import = export::parse_with(&bytes, overrides).map_err(|error| match error {
+        export::ImportError::TooLarge => words::ImportProblem::TooLarge,
+        export::ImportError::NotText => words::ImportProblem::NotSettings,
+    })?;
+    if import.settings.is_empty() && import.switch_decided.is_empty() {
+        Err(words::ImportProblem::NotSettings)
+    } else {
+        Ok(import)
+    }
 }
 
 #[cfg(test)]

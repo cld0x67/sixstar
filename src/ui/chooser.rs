@@ -1,5 +1,6 @@
 //! Choosing a folder or a file in the system's own window on Windows and macOS, through Windows'
-//! file dialog and macOS's open panel.
+//! file dialog and macOS's open panel. On Windows a file choice offers its kind first and "All
+//! files" second; on macOS none, as its open panel would grey out the rest with no way back.
 
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -144,6 +145,15 @@ fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, Po
         Choice::SaveFolder => ("Import save set folder", true, false, None),
     };
     let mut dialog = rfd::FileDialog::new().set_title(title);
+    // Windows' dialog keeps the dropdown at its foot, where "All files" stays beside the kind the
+    // choice is for. On macOS the open panel merges every filter into its allowed types and greys
+    // the other files out with no way back, so it gets none.
+    #[cfg(windows)]
+    if let Some((name, extension)) = choice.file_filter() {
+        dialog = dialog
+            .add_filter(name, &[extension])
+            .add_filter("All files", &["*"]);
+    }
     if save {
         dialog = dialog.set_file_name(suggested.unwrap_or(crate::engine::list::export::FILE_NAME));
     }

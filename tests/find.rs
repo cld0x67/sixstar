@@ -1239,6 +1239,57 @@ fn a_picked_exe_that_is_a_link_is_followed() {
     );
 }
 
+/// SixStar's own program chosen as the game's exe is refused like any wrong file: itself, a link
+/// to it or a copy with the very same bytes at another name; a copy with one other byte is not.
+#[test]
+fn sixstars_own_program_is_no_games_exe_through_a_link_or_a_copy() {
+    let own = std::env::current_exe().expect("this test's own program");
+    let sandbox = Sandbox::new();
+    let picked = folder_from_exe(&own, &Cancel::new());
+    assert!(
+        matches!(&picked, Err(Stop::IsSixStar(path)) if path == &own),
+        "{picked:?}"
+    );
+    // Another name of the same file: a link where the system has one, else a hard name.
+    #[cfg(unix)]
+    {
+        let symlinked = sandbox.root().join("symlinked.exe");
+        std::os::unix::fs::symlink(&own, &symlinked).expect("a link to this test's program");
+        assert_eq!(
+            folder_from_exe(&symlinked, &Cancel::new()),
+            Err(Stop::IsSixStar(symlinked))
+        );
+    }
+    #[cfg(windows)]
+    {
+        let linked = sandbox.root().join("linked.exe");
+        if fs::hard_link(&own, &linked).is_ok() {
+            assert_eq!(
+                folder_from_exe(&linked, &Cancel::new()),
+                Err(Stop::IsSixStar(linked))
+            );
+        }
+    }
+    // A copy with the same bytes at another name.
+    let copied = sandbox.root().join("copied.exe");
+    fs::copy(&own, &copied).expect("a copy of this test's program");
+    assert_eq!(
+        folder_from_exe(&copied, &Cancel::new()),
+        Err(Stop::IsSixStar(copied.clone()))
+    );
+    // The same size with one other byte is no SixStar.
+    let mut bytes = fs::read(&copied).expect("the copy's bytes");
+    let last = bytes.last_mut().expect("a program has bytes");
+    *last ^= 0xff;
+    let changed = sandbox.root().join("changed.exe");
+    fs::write(&changed, &bytes).expect("the changed copy");
+    let picked = folder_from_exe(&changed, &Cancel::new());
+    assert!(
+        !matches!(picked, Err(Stop::IsSixStar(_))),
+        "a different file called SixStar: {picked:?}"
+    );
+}
+
 #[test]
 #[cfg_attr(
     windows,

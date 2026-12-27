@@ -1,5 +1,5 @@
-//! The Storage page's work beside the window: counting the data folder's six parts, clearing the
-//! one a person confirmed, and opening a part's folder in the desktop's file manager.
+//! The Storage page's work beside the window: counting the data folder's parts, clearing the one a
+//! person confirmed, and opening a part's folder in the desktop's file manager.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -168,8 +168,9 @@ impl Worker {
         let lines = std::mem::take(&mut self.screen.storage.lines);
         let blocked = self.screen.storage.blocked.clone();
         *self.screen.storage = StoragePage {
-            parts: StorageKind::ALL
-                .into_iter()
+            parts: StorageKind::for_platform(self.screen.platform)
+                .iter()
+                .copied()
                 .map(|part| StoragePart {
                     part,
                     bytes: None,

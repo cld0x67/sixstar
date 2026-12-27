@@ -15,24 +15,34 @@ use crate::markup::{
 pub(super) fn display(window: &super::AppWindow, screen: &Screen) {
     let view = window.global::<StorageView<'_>>();
     let page = &screen.storage;
-    let known = page.parts.iter().any(|part| part.bytes.is_some());
+    // The parts this system has: the bar and the sum cover the same rows the page lists.
+    let kinds = StorageKind::for_platform(screen.platform);
+    let shown: Vec<&StoragePart> = page
+        .parts
+        .iter()
+        .filter(|part| kinds.contains(&part.part))
+        .collect();
+    let total = shown
+        .iter()
+        .filter_map(|part| part.bytes)
+        .fold(0_u64, u64::saturating_add);
+    let known = shown.iter().any(|part| part.bytes.is_some());
     view.set_total(
         if known {
-            words::storage_total(page.parts.iter().filter_map(|part| part.bytes))
+            words::storage_total(shown.iter().filter_map(|part| part.bytes))
         } else {
             "…".to_owned()
         }
         .into(),
     );
     view.set_counting(page.counting);
-    let rows: Vec<StorageRowView> = page.parts.iter().map(|part| row_view(part, page)).collect();
+    let rows: Vec<StorageRowView> = shown.iter().map(|part| row_view(part, page)).collect();
     replace(&view.get_rows(), rows, |model| view.set_rows(model));
-    let segments: Vec<StorageSegment> = page
-        .parts
+    let segments: Vec<StorageSegment> = shown
         .iter()
         .filter_map(|part| {
             let bytes = part.bytes.filter(|&bytes| bytes > 0)?;
-            let share = bytes as f64 * 1_000_000.0 / page.total.max(1) as f64;
+            let share = bytes as f64 * 1_000_000.0 / total.max(1) as f64;
             Some(StorageSegment {
                 kind: kind_view(part.part),
                 stretch: share.max(1.0) as f32,

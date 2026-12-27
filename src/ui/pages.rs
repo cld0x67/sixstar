@@ -18,7 +18,7 @@ use crate::ui::launcher::lists::{self, RefusalField};
 use crate::ui::screen::{
     BuildCard, BuildRef, BuildSource, BuildWork, ChangesQuestion, Event, FolderBox,
     GraphicsControl, GraphicsForm, GraphicsKind, Page, Platform, Progress, ProtonSwitch, Screen,
-    Section, SettingFile, Source, Spot, Stage, Variable,
+    Section, SettingFile, Source, Spot, Stage, StorageKind, Variable,
 };
 use crate::ui::view::{printable, printable_lines, replace};
 use crate::ui::words::{self, BuildAct};
@@ -81,8 +81,9 @@ fn show_places(view: &SettingsView<'_>, screen: &Screen) {
     // macOS starts no game yet, so there are no saves to look after.
     view.set_saves_here(!macos);
     view.set_macos(macos);
-    // Their engines are made for Linux and Windows alone.
-    view.set_storage_here(!macos);
+    // Storage's rows are the parts the system has; without any there is no part of the tab to
+    // show, only the data folder.
+    view.set_storage_here(!StorageKind::for_platform(screen.platform).is_empty());
     view.set_steam_here(!macos);
     // Proton is Linux's alone.
     let tabs = Section::ALL
@@ -102,6 +103,8 @@ fn show_places(view: &SettingsView<'_>, screen: &Screen) {
 /// at a time: while one is under way, no other can be asked for.
 fn show_builds(view: &BuildsView<'_>, screen: &Screen) {
     let builds = &screen.builds;
+    // macOS starts no build yet: its cards can be neither chosen, installed, updated nor checked.
+    let builds_here = screen.platform != Platform::MacOs;
     let card_work = builds.cards.iter().any(|card| {
         matches!(
             card.work,
@@ -109,7 +112,7 @@ fn show_builds(view: &BuildsView<'_>, screen: &Screen) {
         )
     });
     let busy = builds.busy || card_work;
-    let changeable = builds.unavailable.is_none() && !busy;
+    let changeable = builds_here && builds.unavailable.is_none() && !busy;
     replace(
         &view.get_cards(),
         builds
@@ -118,25 +121,24 @@ fn show_builds(view: &BuildsView<'_>, screen: &Screen) {
             .enumerate()
             .map(|(index, card)| {
                 let consent = builds.consents.get(index).map_or("", String::as_str);
-                let selectable = match screen.platform {
-                    Platform::Linux | Platform::Windows => true,
-                    Platform::MacOs => false,
-                };
-                build_card(card, consent, changeable, selectable)
+                build_card(card, consent, changeable, builds_here)
             })
             .collect(),
         |model| view.set_cards(model),
     );
     let chosen = builds.chosen.min(builds.cards.len().saturating_sub(1));
     view.set_chosen(i32::try_from(chosen).unwrap_or(0));
-    view.set_sheet(builds.sheet);
+    view.set_sheet(builds.sheet && builds_here);
     view.set_unavailable(text(builds.unavailable.as_deref()));
     view.set_unavailable_is_fault(screen.faults.builds);
     view.set_checking(builds.checking);
-    view.set_checkable(builds.cards.iter().any(|card| {
-        (card.source == BuildSource::Maker && !card.gray)
-            || (card.source == BuildSource::Link && !card.ask_first)
-    }));
+    view.set_checkable(
+        builds_here
+            && builds.cards.iter().any(|card| {
+                (card.source == BuildSource::Maker && !card.gray)
+                    || (card.source == BuildSource::Link && !card.ask_first)
+            }),
+    );
     view.set_busy(busy);
     view.set_can_cancel_hidden(matches!(
         builds.hidden_work,
@@ -154,7 +156,7 @@ fn build_card(
     card: &BuildCard,
     consent: &str,
     changeable: bool,
-    selectable: bool,
+    builds_here: bool,
 ) -> BuildCardView {
     let (name, line) = match card.source {
         BuildSource::Official => (words::OFFICIAL_BUILD, ""),
@@ -184,7 +186,7 @@ fn build_card(
     // A damaged installation offers a fresh install to repair it, never a build whose maker
     // changed the file under its version. A gray card's only act is TRY ANYWAY.
     let repair = card.installed && card.offer.as_ref().is_some_and(|offer| offer.repair);
-    let install = if card.gray {
+    let install = if card.gray || !builds_here {
         None
     } else {
         match (card.source, &card.offer, card.installed) {
@@ -226,7 +228,7 @@ fn build_card(
         note: note.into(),
         note_calm,
         damaged: repair,
-        can_choose: card.can_start() && !installing && selectable,
+        can_choose: card.can_start() && !installing && builds_here,
         install: install.map_or_else(SharedString::new, |(act, size)| {
             words::build_install(act, size).into()
         }),
@@ -234,10 +236,12 @@ fn build_card(
             printable(&words::build_install_name(act, name)).into()
         }),
         ask_first: card.ask_first,
-        removable: matches!(
-            card.source,
-            BuildSource::Link | BuildSource::Maker | BuildSource::Unlisted
-        ) && card.installed
+        removable: builds_here
+            && matches!(
+                card.source,
+                BuildSource::Link | BuildSource::Maker | BuildSource::Unlisted
+            )
+            && card.installed
             && !installing,
         changeable: changeable && card.work.is_none_or(|work| work == BuildWork::LookingUp),
         looking: card.work == Some(BuildWork::LookingUp),

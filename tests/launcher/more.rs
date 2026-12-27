@@ -88,6 +88,7 @@ fn change_judges_the_new_data_folder_and_the_next_start_uses_it() {
             directory: true,
             current_folder: Some([home.root.as_os_str().as_encoded_bytes(), b"\0"].concat()),
             current_name: None,
+            filters: Vec::new(),
         }
     );
     assert_eq!(shown.more.folders.data_folder_problem, None);
@@ -382,6 +383,7 @@ fn folder_asked(title: &str, start_in: Option<&Path>) -> Asked {
         current_folder: start_in
             .map(|folder| [folder.as_os_str().as_encoded_bytes(), b"\0"].concat()),
         current_name: None,
+        filters: Vec::new(),
     }
 }
 

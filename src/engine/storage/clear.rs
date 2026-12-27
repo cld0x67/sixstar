@@ -18,6 +18,8 @@ use super::scan::{FILES_FOLDER, Identity, RECORD_FILE, VersionKind, identity_of,
 use super::usage::{self, Layout};
 use super::{CACHE, GAME, LOGS, TOOLS};
 use super::{Clearable, Cleared, Context, Error, Reason, Stayed};
+#[cfg(windows)]
+use super::{PREFIX, UMU};
 
 #[cfg(target_os = "linux")]
 const SETUP_LOG: &str = crate::engine::setup::LOG;
@@ -228,6 +230,8 @@ impl Clearing {
         // other names, and the version's names free a byte only once those names are gone.
         self.clear_prepared_larp(&layout);
         self.clear_tools(&layout);
+        #[cfg(windows)]
+        self.clear_old_parts();
         Ok(Some(claim))
     }
 
@@ -263,6 +267,22 @@ impl Clearing {
                 }
             } else if let Some(package) = usage::package(text) {
                 self.clear_versions(&name, |version| layout.is_used(package, version));
+            }
+        }
+    }
+
+    /// Removes what an older start left of Proton and the Windows folder on Windows, where no
+    /// start uses them; links stay and are named, as everywhere in a clear.
+    #[cfg(windows)]
+    fn clear_old_parts(&mut self) {
+        for relative in [
+            Path::new(GAME).join(PREFIX),
+            Path::new(GAME).join(UMU),
+            Path::new(TOOLS).join("proton"),
+            Path::new(TOOLS).join("runtime"),
+        ] {
+            if let Some(folder) = self.folder_below(&relative) {
+                self.clear_contents(&folder);
             }
         }
     }

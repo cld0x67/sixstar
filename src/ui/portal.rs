@@ -178,6 +178,19 @@ impl Portal {
         } else {
             options.insert("directory", Variant::from(directory));
         }
+        if let Some((name, extension)) = choice.file_filter() {
+            // a(sa(us)): a name and (type 0, glob) patterns; "All files" second keeps every
+            // file choosable.
+            let kinds = case_globs(extension)
+                .into_iter()
+                .map(|pattern| (0_u32, pattern))
+                .collect();
+            let filters = vec![
+                (name.to_owned(), kinds),
+                ("All files".to_owned(), vec![(0_u32, "*".to_owned())]),
+            ];
+            options.insert("filters", Variant::from(filters));
+        }
         if let Some(folder) = start_in {
             let mut bytes = folder.as_os_str().as_bytes().to_vec();
             bytes.push(0);
@@ -526,6 +539,26 @@ impl Window {
         let mut now = self.0.lock().expect("a window's state poisoned");
         std::mem::replace(&mut *now, shown)
     }
+}
+
+/// The globs of `extension` in every case, lower case first: the portal's globs match the case
+/// they are written in, and `*.exe` must find `GAME.EXE` too.
+fn case_globs(extension: &str) -> Vec<String> {
+    let letters: Vec<char> = extension.chars().collect();
+    let count = u32::try_from(letters.len()).map_or(1, |len| 1_u32.wrapping_shl(len));
+    (0..count)
+        .map(|raised| {
+            let mut pattern = String::from("*.");
+            for (at, letter) in letters.iter().enumerate() {
+                if raised & (1 << at) == 0 {
+                    pattern.push(*letter);
+                } else {
+                    pattern.extend(letter.to_uppercase());
+                }
+            }
+            pattern
+        })
+        .collect()
 }
 
 /// The `file://` address of a local folder, its other characters escaped.

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread;
 
 use crate::engine::launch::graphics::{Change, Error as GraphicsError, Target};
-use crate::engine::list::{Overrides, Setting, export};
+use crate::engine::list::{Overrides, Setting};
 use crate::engine::preset::Computer;
 use crate::engine::saves::Saves;
 use crate::engine::state::{DataFolder, OwnPreset, Profile, Settings};
@@ -648,33 +648,6 @@ fn shown(raw: &str) -> String {
         words::graphics_default_value().to_owned()
     } else {
         raw.to_owned()
-    }
-}
-
-/// Reads a settings file and parses it as larp's export, beside the window.
-pub(super) fn read_import(
-    path: &std::path::Path,
-    log: &super::Log,
-    overrides: Overrides,
-) -> Result<export::Import, words::ImportProblem> {
-    let bytes = match crate::engine::list::read_whole(path, export::MAX_BYTES) {
-        Ok(Some(bytes)) => bytes,
-        Ok(None) => return Err(words::ImportProblem::Unreadable),
-        Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
-            return Err(words::ImportProblem::TooLarge);
-        }
-        Err(error) => {
-            log(&format!("the import of the settings: {error}"));
-            return Err(words::ImportProblem::Unreadable);
-        }
-    };
-    match export::parse_with(&bytes, overrides) {
-        Ok(import) if import.settings.is_empty() && import.switch_decided.is_empty() => {
-            Err(words::ImportProblem::NotSettings)
-        }
-        Ok(import) => Ok(import),
-        Err(export::ImportError::TooLarge) => Err(words::ImportProblem::TooLarge),
-        Err(export::ImportError::NotText) => Err(words::ImportProblem::NotSettings),
     }
 }
 

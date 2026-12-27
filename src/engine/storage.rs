@@ -1,6 +1,8 @@
 //! What the data folder takes, part by part, and the clearing of what a start does not need.
 //!
-//! The six parts cover the whole data folder, and every entry of it belongs to exactly one:
+//! The parts cover the whole data folder, and every entry belongs to exactly one. On Windows,
+//! which has neither Proton nor a Windows folder, the folders behind those count as
+//! [`Part::DownloadedUpdates`] and a clear frees them:
 //!
 //! - [`Part::GameData`]: `game/data/`, `save-store/`, `game/joined/`, mods, the versions of larp
 //!   and of each installed build that a next start or its way back uses, their helpers, and
@@ -57,7 +59,7 @@ pub(super) const CACHE: &str = "cache";
 pub(super) const PREFIX: &str = "prefix";
 pub(super) const UMU: &str = "umu";
 
-/// One of the six parts of the data folder.
+/// One of the parts of the data folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Part {
     GameData,
@@ -69,11 +71,21 @@ pub enum Part {
 }
 
 impl Part {
-    /// Every part, in the order a measurement lists them.
-    pub const ALL: [Self; 6] = [
+    /// Every part this system has, in the order a measurement lists them. Windows has neither
+    /// Proton nor a Windows folder: what an older start left of those counts as downloads there.
+    #[cfg(target_os = "linux")]
+    pub const ALL: &'static [Self] = &[
         Self::GameData,
         Self::Proton,
         Self::WindowsFolder,
+        Self::ShaderCache,
+        Self::DownloadedUpdates,
+        Self::Logs,
+    ];
+    /// Every part this system has, in the order a measurement lists them.
+    #[cfg(windows)]
+    pub const ALL: &'static [Self] = &[
+        Self::GameData,
         Self::ShaderCache,
         Self::DownloadedUpdates,
         Self::Logs,
@@ -148,7 +160,7 @@ pub struct BuildSize {
     pub bytes: u64,
 }
 
-/// The sizes of the six parts of one data folder.
+/// The sizes of the parts of one data folder, as this system has them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Measured {
     /// The data folder measured.
@@ -234,7 +246,7 @@ pub enum Error {
     File { path: PathBuf, source: io::Error },
 }
 
-/// Counts the six parts of `data_folder`.
+/// Counts the parts of `data_folder`.
 ///
 /// Blocks until it ended, so it belongs on a thread of its own; `report` is called on that thread
 /// as it goes. A cancel ends it within a checked entry. A file that vanishes meanwhile is no

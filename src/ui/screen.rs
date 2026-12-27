@@ -337,15 +337,28 @@ pub enum StorageKind {
 }
 
 impl StorageKind {
-    /// Every part, in the order the page lists them.
-    pub const ALL: [Self; 6] = [
-        Self::GameData,
-        Self::Proton,
-        Self::WindowsFolder,
-        Self::ShaderCache,
-        Self::DownloadedUpdates,
-        Self::Logs,
-    ];
+    /// The parts the Storage page lists on `platform`, in their order: those the system has.
+    #[must_use]
+    pub fn for_platform(platform: Platform) -> &'static [Self] {
+        match platform {
+            Platform::Linux => &[
+                Self::GameData,
+                Self::Proton,
+                Self::WindowsFolder,
+                Self::ShaderCache,
+                Self::DownloadedUpdates,
+                Self::Logs,
+            ],
+            Platform::Windows => &[
+                Self::GameData,
+                Self::ShaderCache,
+                Self::DownloadedUpdates,
+                Self::Logs,
+            ],
+            // Nothing the Storage page counts is this system's yet.
+            Platform::MacOs => &[],
+        }
+    }
 }
 
 /// The parts the Storage page offers a CLEAR control for.
@@ -395,7 +408,7 @@ pub struct StorageLine {
     pub error: bool,
 }
 
-/// The Storage page: the six parts of the data folder as one count has them.
+/// The Storage page: the parts the system has, as one count has them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoragePage {
     /// One row per part, in the order the page lists them.
@@ -415,8 +428,9 @@ pub struct StoragePage {
 impl Default for StoragePage {
     fn default() -> Self {
         Self {
-            parts: StorageKind::ALL
-                .into_iter()
+            parts: StorageKind::for_platform(Platform::THIS)
+                .iter()
+                .copied()
                 .map(|part| StoragePart {
                     part,
                     bytes: None,
@@ -2467,6 +2481,22 @@ pub enum Choice {
     SaveArchive,
     /// The desktop's folder chooser for a save set folder to import.
     SaveFolder,
+}
+
+impl Choice {
+    /// The file filter its chooser offers first: a name for the dropdown, and the extension its
+    /// files end in, in any case. `None` for a folder chooser, whose window lists folders alone.
+    #[must_use]
+    pub fn file_filter(&self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Slot(Which::Exe) => Some(("Programs", "exe")),
+            Self::ModFile | Self::ReportSave | Self::SaveSet { .. } | Self::SaveArchive => {
+                Some(("Archives", "zip"))
+            }
+            Self::ExportSave | Self::SettingsFile => Some(("Settings", "ini")),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

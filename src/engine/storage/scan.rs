@@ -1,4 +1,4 @@
-//! Counts the six parts of a data folder as `du`'s byte count does.
+//! Counts the parts of a data folder as `du`'s byte count does.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -209,7 +209,7 @@ fn check_cancel(cancel: Option<&Cancel>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Counts the six parts of `folder`.
+/// Counts the parts of `folder`.
 pub(super) fn measure(
     folder: &Path,
     context: &Context<'_>,
@@ -246,9 +246,10 @@ fn measure_every(
         };
         scan.run()?
     };
-    let total = sizes
+    let total = Part::ALL
         .iter()
-        .fold(0_u64, |sum, bytes| sum.saturating_add(*bytes));
+        .map(|&p| sizes[slot(p)])
+        .fold(0, u64::saturating_add);
     let mut parts: Vec<PartSize> = Part::ALL
         .iter()
         .map(|&part| PartSize {
@@ -383,12 +384,15 @@ impl Scan<'_> {
                 _ => (Part::GameData, Some(Scope::Subtree(Part::GameData))),
             },
             Scope::Game => match text {
-                Some(PREFIX) => (
-                    Part::WindowsFolder,
-                    Some(Scope::Subtree(Part::WindowsFolder)),
-                ),
+                Some(PREFIX) => {
+                    let part = counted_as(Part::WindowsFolder);
+                    (part, Some(Scope::Subtree(part)))
+                }
                 Some(CACHE) => (Part::ShaderCache, Some(Scope::Subtree(Part::ShaderCache))),
-                Some(UMU) => (Part::Proton, Some(Scope::Subtree(Part::Proton))),
+                Some(UMU) => {
+                    let part = counted_as(Part::Proton);
+                    (part, Some(Scope::Subtree(part)))
+                }
                 _ => (Part::GameData, Some(Scope::Subtree(Part::GameData))),
             },
             Scope::Tools => {
@@ -401,6 +405,9 @@ impl Scan<'_> {
                     }
                     if let Some(package) = usage::package(text) {
                         return (usage::package_part(package), Some(Scope::Package(package)));
+                    }
+                    if let Some(part) = old_package(text) {
+                        return (part, Some(Scope::Subtree(part)));
                     }
                 }
                 (Part::GameData, Some(Scope::Subtree(Part::GameData)))
@@ -526,10 +533,10 @@ impl Scan<'_> {
         else {
             return Ok(());
         };
-        let total = self
-            .sizes
+        let total = Part::ALL
             .iter()
-            .fold(0_u64, |sum, bytes| sum.saturating_add(*bytes));
+            .map(|&p| self.sizes[slot(p)])
+            .fold(0, u64::saturating_add);
         self.told = slot(part);
         self.untold[self.told] = false;
         (self.report)(Progress {
@@ -547,6 +554,25 @@ impl Scan<'_> {
         }
         Ok(())
     }
+}
+
+/// The part a folder of `part` is counted under: on a system without it, the downloads row.
+fn counted_as(part: Part) -> Part {
+    if Part::ALL.contains(&part) {
+        part
+    } else {
+        Part::DownloadedUpdates
+    }
+}
+
+/// An old Proton or runtime folder under `tools/` on a system without Proton counts as downloads.
+fn old_package(name: &str) -> Option<Part> {
+    #[cfg(windows)]
+    if matches!(name, "proton" | "runtime") {
+        return Some(Part::DownloadedUpdates);
+    }
+    let _ = name;
+    None
 }
 
 fn slot(part: Part) -> usize {
