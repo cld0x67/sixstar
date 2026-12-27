@@ -20,7 +20,7 @@ use crate::engine::builds::{self as engine_builds, InstallError, LookupError, Re
 use crate::engine::fetch::{self, Archive, Progress as Fetched, Step};
 use crate::engine::find;
 use crate::engine::hardware::{
-    Card, Driver, DriverId, Kind as CardKind, Maker, Needs, Report, Sandbox,
+    Card, Driver, DriverId, Kind as CardKind, Maker, Needs, Report, Sandbox, SystemFacts,
 };
 use crate::engine::launch;
 use crate::engine::list::{Build, Lists};
@@ -286,6 +286,7 @@ fn parts(
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         }),
         trial: Arc::new(|| Sandbox::Works),
@@ -426,6 +427,7 @@ impl Direct {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         });
         // The system check is never asked here: a choice that asks for another leaves it idle.
@@ -856,6 +858,7 @@ fn the_windows_check_carries_the_chosen_builds_shader_cache_folder() {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         }
     });
@@ -3553,6 +3556,7 @@ fn a_request_after_a_check_that_found_no_card_leaves_the_card_out() {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         },
         None,

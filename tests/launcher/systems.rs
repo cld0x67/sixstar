@@ -562,7 +562,7 @@ mod windows {
     use sixstar::engine::builds::{self, InstallError, LookupError, Source};
     use sixstar::engine::fetch::{self, Cancel};
     use sixstar::engine::hardware::{
-        self, Computer, Facts, HeapError, Maker, Needs, PageFile, Problem, Raised,
+        self, Computer, Facts, HeapError, Maker, Needs, PageFile, Problem, Raised, X86_64_V3,
     };
     use sixstar::engine::launch;
     use sixstar::engine::list::{Build as ListedBuild, CardMaker, Lists, System};
@@ -1505,6 +1505,8 @@ mod windows {
             "mesh_shader_tier": 10,
             "shader_model": 0x66,
             "ray_tracing_tier": 11,
+            "rebar": true,
+            "driver_date": null,
         });
         let seen = json!({ "Adapters": { "build": 22_631, "adapters": [adapter] } });
         write(
@@ -1516,14 +1518,22 @@ mod windows {
             facts: Some(Facts {
                 memory: Some(32 << 30),
                 threads: Some(24),
+                processor: Some("Test processor".to_owned()),
+                cores: Some(8),
+                features: Some(X86_64_V3.to_vec()),
                 space: Some(500 << 30),
                 shader_space: None,
+                disk_free: Some(500 << 30),
                 system_folder: Some(computer.join("System32")),
                 gpu_preferences: BTreeMap::new(),
                 page_file: Some(PageFile::SystemManaged {
                     free: Some(100 << 30),
                 }),
                 gpu_scheduling: Some(2),
+                game_mode: Some(true),
+                windows_build: Some(22_631),
+                windows_edition: Some("Professional".to_owned()),
+                commit_free: Some(100 << 30),
             }),
         };
         let done = FinishedChecks::default();

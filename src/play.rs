@@ -507,6 +507,8 @@ fn checked(
         data_folder: data_folder.to_owned(),
         to_download: 0,
         for_shaders: 0,
+        // The official larp's documents name no processor feature its build needs.
+        cpu_features: &[],
         hdr: settings.hdr,
     });
     let blocking: Vec<String> = report
@@ -873,7 +875,9 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker, NamespaceRule, Problem};
+    use sixstar::engine::hardware::{
+        Card, Driver, DriverId, Kind, Maker, NamespaceRule, Problem, SystemFacts,
+    };
     use sixstar::engine::launch::KeptAwake;
     use sixstar::engine::list::{Choice, Larp, Preset, Size, Source, System, When};
     use sixstar::engine::setup::FilesError;
@@ -914,6 +918,7 @@ mod tests {
             memory: Some(64 << 30),
             threads: Some(24),
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         }
     }
@@ -1195,6 +1200,7 @@ mod tests {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: vec![Problem::NoGraphicsCard],
         };
         assert!(personal_plan(&folders, &home, &report).is_err());
@@ -1647,6 +1653,7 @@ mod tests {
             memory: Some(64 << 30),
             threads: Some(24),
             display: size.map(|(width, height)| Size { width, height }),
+            system: SystemFacts::default(),
             problems: Vec::new(),
         }
     }
@@ -1951,6 +1958,7 @@ mod tests {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems,
         }
     }

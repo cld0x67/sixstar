@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker, Report};
+use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker, Report, SystemFacts};
 use sixstar::engine::list::{CardMaker, Overrides, Size};
 use sixstar::engine::preset::{Advice, Computer, Launch, Reason, Short, pick, short};
 
@@ -140,6 +140,7 @@ fn report(
         memory,
         threads,
         display: display.map(|(width, height)| Size { width, height }),
+        system: SystemFacts::default(),
         problems: Vec::new(),
     }
 }

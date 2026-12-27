@@ -25,7 +25,8 @@ pub use cards::{Card, CardsError, Driver, DriverId, Feature, Kind, Maker, pick};
 #[cfg(target_os = "linux")]
 pub use check::check;
 pub use check::{
-    NamespaceRule, Needs, OldDriver, PYTHON, Problem, Report, SHADER_SPACE, SOUND_PROGRAMS, Sandbox,
+    CpuFeature, NamespaceRule, Needs, OldDriver, PYTHON, Problem, Report, SHADER_SPACE,
+    SOUND_PROGRAMS, Sandbox, SystemFacts, X86_64_V3,
 };
 pub use system::Computer;
 #[cfg(windows)]

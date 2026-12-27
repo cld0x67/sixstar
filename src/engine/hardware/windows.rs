@@ -23,7 +23,8 @@ use super::ASK;
 use super::cards::{
     Card, CardsError, Driver, DriverId, Feature, Kind, LONGEST_ANSWER, Maker, PATIENCE, REST, pick,
 };
-use super::check::{self, Needs, Problem, Report, Space, TOOLS};
+use super::check::{self, CpuFeature, Needs, Problem, Report, Space, SystemFacts, TOOLS};
+use crate::engine::list::Date;
 use crate::windows::{self as system, Command, Hive, Job};
 
 /// Starts the line with the answer.
@@ -82,14 +83,17 @@ const MEMORY_MANAGEMENT: &str =
     r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
 const GRAPHICS_DRIVERS: &str = r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers";
 const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-/// `HwSchMode` with hardware-accelerated GPU scheduling off.
+/// `HwSchMode` with hardware-accelerated GPU scheduling off, and on.
 const SCHEDULING_OFF: u32 = 1;
+const SCHEDULING_ON: u32 = 2;
 /// larp's commit is the computer's memory and the card's; the page file holds what the memory
 /// does not, and never less than the second size.
 const COMMIT: u64 = 36 * GIB;
 const LEAST_PAGE_FILE: u64 = 16 * GIB;
 /// What a page file that Windows sizes needs free on its drive.
 const PAGE_FILE_ROOM: u64 = 20 * GIB;
+/// The least memory a program can still commit and play: the game commits about 9 to 12 GB.
+const LEAST_COMMIT: u64 = 8 * GIB;
 
 /// The computer to look at.
 #[derive(Debug, Clone)]
@@ -120,11 +124,19 @@ pub struct Facts {
     pub memory: Option<u64>,
     /// The threads this process may run on at once.
     pub threads: Option<u32>,
+    /// The processor's name, as Windows names it.
+    pub processor: Option<String>,
+    /// The processor's physical cores.
+    pub cores: Option<u32>,
+    /// The processor features it has; `None` where they could not be asked.
+    pub features: Option<Vec<CpuFeature>>,
     /// Bytes the person can still write where the data folder's `tools` lies, which takes the
     /// downloads.
     pub space: Option<u64>,
     /// Those on the drive of the data folder itself, where `tools` leads to another one.
     pub shader_space: Option<u64>,
+    /// Those on the drive the data folder lies on, or would lie on.
+    pub disk_free: Option<u64>,
     /// Windows' `System32`, where an installed Visual C++ runtime lies.
     pub system_folder: Option<PathBuf>,
     /// The values of Windows' Graphics settings (`UserGpuPreferences`), under the exact path of the
@@ -133,6 +145,15 @@ pub struct Facts {
     pub page_file: Option<PageFile>,
     /// `HwSchMode`: 2 with hardware-accelerated GPU scheduling on, 1 off.
     pub gpu_scheduling: Option<u32>,
+    /// `AutoGameModeEnabled`: `Some(false)` when Windows holds 0, `Some(true)` for another value,
+    /// `None` where the value is absent.
+    pub game_mode: Option<bool>,
+    /// Windows' build number.
+    pub windows_build: Option<u32>,
+    /// Windows' `EditionID`, such as `Professional` or `ProfessionalN`.
+    pub windows_edition: Option<String>,
+    /// The most this process can still commit, in bytes: memory and page file together.
+    pub commit_free: Option<u64>,
 }
 
 /// How Windows keeps its page file.
@@ -192,6 +213,10 @@ struct Asked {
     unknown: bool,
     /// DirectX ray tracing tier 1.0 for sure.
     partial: bool,
+    /// Resizable BAR / Smart Access Memory, as Direct3D 12 answered.
+    rebar: Option<bool>,
+    /// The driver's release day, from Windows' device records.
+    driver_date: Option<Date>,
 }
 
 /// What the asking process sends.
@@ -221,6 +246,10 @@ struct SeenAdapter {
     mesh_shader_tier: Option<i32>,
     shader_model: Option<i32>,
     ray_tracing_tier: Option<i32>,
+    #[serde(default)]
+    rebar: Option<bool>,
+    #[serde(default)]
+    driver_date: Option<u64>,
 }
 
 impl From<system::Adapter> for SeenAdapter {
@@ -237,6 +266,8 @@ impl From<system::Adapter> for SeenAdapter {
             mesh_shader_tier,
             shader_model,
             ray_tracing_tier,
+            rebar,
+            driver_date,
         } = adapter;
         Self {
             name,
@@ -250,6 +281,8 @@ impl From<system::Adapter> for SeenAdapter {
             mesh_shader_tier,
             shader_model,
             ray_tracing_tier,
+            rebar,
+            driver_date,
         }
     }
 }
@@ -302,6 +335,7 @@ pub fn check(computer: &Computer, needs: &Needs) -> Report {
         None if no_card => problems.push(Problem::NoGraphicsCard),
         None => {}
     }
+    problems.extend(processor_lacks(needs, &facts));
     problems.extend(check::about_memory(facts.memory));
     let tools = needs.data_folder.join(TOOLS);
     let space = Space {
@@ -319,8 +353,23 @@ pub fn check(computer: &Computer, needs: &Needs) -> Report {
     if no_card {
         problems.retain(|problem| !problem.blocks() || *problem == Problem::NoGraphicsCard);
     }
-    // Stable: what blocks stays in its order, and so does the advice.
-    problems.sort_by_key(|problem| !problem.blocks());
+    // Stable: what stops the game, then changeable advice, then what cannot be changed.
+    check::in_order(&mut problems);
+    let system = SystemFacts {
+        processor: facts.processor.clone(),
+        cores: facts.cores,
+        card_family: check::family(card.as_ref()),
+        driver_date: picked.and_then(|asked| asked.driver_date),
+        disk_free: facts.disk_free,
+        windows_build: facts.windows_build,
+        rebar: picked.and_then(|asked| asked.rebar),
+        hags: match facts.gpu_scheduling {
+            Some(SCHEDULING_ON) => Some(true),
+            Some(SCHEDULING_OFF) => Some(false),
+            _ => None,
+        },
+        game_mode: facts.game_mode,
+    };
     Report {
         cards,
         card,
@@ -329,6 +378,7 @@ pub fn check(computer: &Computer, needs: &Needs) -> Report {
         threads: facts.threads,
         // The window knows its display; a start without one plans for none.
         display: None,
+        system,
         problems,
     }
 }
@@ -401,14 +451,34 @@ impl Facts {
         {
             gpu_preferences.insert(larp, value.to_string_lossy().into_owned());
         }
-        let (downloads, shaders) = space(&needs.data_folder);
+        let spaces = space(&needs.data_folder);
+        let memory = system::memory();
+        let processor = system::registry_text(
+            Hive::LocalMachine,
+            r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            OsStr::new("ProcessorNameString"),
+        )
+        .ok()
+        .flatten()
+        .map(|name| name.to_string_lossy().trim().to_owned())
+        .filter(|name| !name.is_empty());
+        // Windows on x86-64 asks the processor's features through CPUID; on another architecture
+        // the x86-64 features do not apply and are unknown here.
+        #[cfg(target_arch = "x86_64")]
+        let features = Some(processor_features());
+        #[cfg(not(target_arch = "x86_64"))]
+        let features: Option<Vec<CpuFeature>> = None;
         Self {
-            memory: system::memory(),
+            memory: memory.map(|memory| memory.total),
             threads: std::thread::available_parallelism()
                 .ok()
                 .and_then(|threads| u32::try_from(threads.get()).ok()),
-            space: downloads,
-            shader_space: shaders,
+            processor,
+            cores: system::physical_cores(),
+            features,
+            space: spaces.downloads,
+            shader_space: spaces.shaders,
+            disk_free: spaces.data,
             system_folder: system::system_folder(),
             gpu_preferences,
             page_file: page_file(),
@@ -419,8 +489,59 @@ impl Facts {
             )
             .ok()
             .flatten(),
+            game_mode: system::registry_number(
+                Hive::CurrentUser,
+                r"Software\Microsoft\GameBar",
+                OsStr::new("AutoGameModeEnabled"),
+            )
+            .ok()
+            .flatten()
+            .map(|value| value != 0),
+            windows_build: build(),
+            windows_edition: system::registry_text(
+                Hive::LocalMachine,
+                CURRENT_VERSION,
+                OsStr::new("EditionID"),
+            )
+            .ok()
+            .flatten()
+            .and_then(|value| value.to_str().map(|value| value.trim().to_owned()))
+            .filter(|edition| !edition.is_empty()),
+            commit_free: memory.map(|memory| memory.commit_available),
         }
     }
+}
+
+/// The processor features this process runs with on x86-64, from the CPUID instruction Rust's
+/// standard library asks.
+#[cfg(target_arch = "x86_64")]
+fn processor_features() -> Vec<CpuFeature> {
+    let mut features = Vec::new();
+    if std::arch::is_x86_feature_detected!("avx2") {
+        features.push(CpuFeature::Avx2);
+    }
+    if std::arch::is_x86_feature_detected!("bmi1") {
+        features.push(CpuFeature::Bmi1);
+    }
+    if std::arch::is_x86_feature_detected!("bmi2") {
+        features.push(CpuFeature::Bmi2);
+    }
+    if std::arch::is_x86_feature_detected!("fma") {
+        features.push(CpuFeature::Fma);
+    }
+    if std::arch::is_x86_feature_detected!("lzcnt") {
+        features.push(CpuFeature::Lzcnt);
+    }
+    if std::arch::is_x86_feature_detected!("movbe") {
+        features.push(CpuFeature::Movbe);
+    }
+    if std::arch::is_x86_feature_detected!("f16c") {
+        features.push(CpuFeature::F16c);
+    }
+    if std::arch::is_x86_feature_detected!("xsave") {
+        features.push(CpuFeature::Xsave);
+    }
+    features
 }
 
 fn build() -> Option<u32> {
@@ -560,14 +681,45 @@ fn asked(adapter: &SeenAdapter, old_runtime: bool) -> Asked {
             maker,
             kind,
             video_memory: adapter.video_memory,
-            driver: driver(maker, adapter.driver),
+            driver: driver(maker, adapter.driver.filter(|version| *version != [0; 4])),
             missing,
             full_ray_tracing: tier.is_some_and(|tier| tier >= FULL_RAY_TRACING),
             uuid: None,
         },
         unknown,
         partial: tier.is_some_and(|tier| (RAY_TRACING..FULL_RAY_TRACING).contains(&tier)),
+        rebar: adapter.rebar,
+        driver_date: adapter.driver_date.and_then(date_from_filetime),
     }
+}
+
+/// The calendar day of a Windows FILETIME: 100 ns ticks since 1601-01-01 UTC.
+fn date_from_filetime(ticks: u64) -> Option<Date> {
+    const TICKS_PER_DAY: u64 = 864_000_000_000;
+    /// Days from 1601-01-01 to 1970-01-01.
+    const DAYS_TO_1970: u64 = 134_774;
+    let days = ticks / TICKS_PER_DAY;
+    civil_from_days(i64::try_from(days.checked_sub(DAYS_TO_1970)?).ok()?)
+}
+
+/// The calendar day `days` after 1970-01-01, after Howard Hinnant's `civil_from_days`.
+fn civil_from_days(days: i64) -> Option<Date> {
+    let z = days.checked_add(719_468)?;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_piece = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_piece + 2) / 5 + 1;
+    let month = month_piece + if month_piece < 10 { 3 } else { -9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    Some(Date {
+        year: u16::try_from(year).ok().filter(|year| *year > 0)?,
+        month: u8::try_from(month).ok()?,
+        day: u8::try_from(day).ok()?,
+    })
 }
 
 /// The driver in its maker's words: NVIDIA's number is `(build % 10) * 10000 + revision` of the
@@ -632,7 +784,28 @@ fn judge(asked: &Asked) -> Vec<Problem> {
             card: card.name.clone(),
         });
     }
+    problems.extend(check::driver_before_2025(
+        asked.card.maker,
+        &asked.card.driver.version,
+        asked.driver_date,
+    ));
+    if asked.rebar == Some(false) && check::can_have_rebar(&asked.card) {
+        problems.push(Problem::ReBarOff);
+    }
     problems
+}
+
+/// What the chosen build's processor need makes of this computer: only features the build's own
+/// documents name, and only where Windows could say which features the processor has.
+fn processor_lacks(needs: &Needs, facts: &Facts) -> Option<Problem> {
+    let have = facts.features.as_ref()?;
+    let missing: Vec<CpuFeature> = needs
+        .cpu_features
+        .iter()
+        .copied()
+        .filter(|feature| !have.contains(feature))
+        .collect();
+    (!missing.is_empty()).then_some(Problem::ProcessorLacks { missing })
 }
 
 /// The larp folder of `needs`, once a release is unpacked there.
@@ -722,18 +895,33 @@ fn about_windows(facts: &Facts, card: Option<&Card>) -> Vec<Problem> {
         }
         Some(_) | None => {}
     }
-    let Some(card) = card.filter(|card| card.maker == Maker::Nvidia) else {
-        return problems;
-    };
     if facts.gpu_scheduling == Some(SCHEDULING_OFF) {
         problems.push(Problem::GpuSchedulingOff);
     }
-    let (oldest, wanted) = DLSS_DRIVER;
-    if !card.driver.version.is_empty() && card.driver.number < oldest {
-        problems.push(Problem::OldDriverForDlss {
-            found: card.driver.version.clone(),
-            wanted,
+    if facts.game_mode == Some(false)
+        && facts
+            .windows_edition
+            .as_deref()
+            .is_some_and(|edition| !check::is_n_edition(edition))
+    {
+        problems.push(Problem::GameModeOff);
+    }
+    if let Some(free) = facts.commit_free
+        && free < LEAST_COMMIT
+    {
+        problems.push(Problem::LowCommitRoom {
+            free,
+            needed: LEAST_COMMIT,
         });
+    }
+    if let Some(card) = card.filter(|card| card.maker == Maker::Nvidia) {
+        let (oldest, wanted) = DLSS_DRIVER;
+        if !card.driver.version.is_empty() && card.driver.number < oldest {
+            problems.push(Problem::OldDriverForDlss {
+                found: card.driver.version.clone(),
+                wanted,
+            });
+        }
     }
     problems
 }
@@ -783,9 +971,15 @@ fn read_heap(text: &str) -> Option<Heap> {
     None
 }
 
-/// The bytes free where the data folder lies, or would lie, and where a junction at its `tools`
-/// leads: for the downloads, and for the shaders where that is another drive.
-fn space(data_folder: &Path) -> (Option<u64>, Option<u64>) {
+/// The bytes free where the data folder lies, or would lie, where the downloads go, and where the
+/// shaders go: a junction at its `tools` may lead to another drive.
+struct Spaces {
+    downloads: Option<u64>,
+    shaders: Option<u64>,
+    data: Option<u64>,
+}
+
+fn space(data_folder: &Path) -> Spaces {
     let rest = data_folder
         .ancestors()
         .find_map(|folder| fs4::available_space(folder).ok());
@@ -793,9 +987,17 @@ fn space(data_folder: &Path) -> (Option<u64>, Option<u64>) {
         .filter(|tools| drive(data_folder).is_some_and(|data| data != *tools))
         .and_then(|drive| fs4::available_space(format!("{drive}:\\")).ok());
     if elsewhere.is_some() {
-        (elsewhere, rest)
+        Spaces {
+            downloads: elsewhere,
+            shaders: rest,
+            data: rest,
+        }
     } else {
-        (rest, None)
+        Spaces {
+            downloads: rest,
+            shaders: None,
+            data: rest,
+        }
     }
 }
 
@@ -901,6 +1103,52 @@ mod tests {
     }
 
     #[test]
+    fn this_computers_missing_facts_stay_absent() {
+        let folder = tempfile::tempdir().expect("a folder for the test");
+        let needs = Needs {
+            sandbox: crate::engine::hardware::Sandbox::Off,
+            data_folder: folder.path().to_owned(),
+            to_download: 0,
+            for_shaders: 0,
+            cpu_features: &[],
+            larp: None,
+        };
+        let facts = Facts::read(&needs);
+        // Values Windows answers are real numbers, never a placeholder of zero.
+        assert!(facts.memory.is_some_and(|memory| memory > 0));
+        assert!(facts.threads.is_some_and(|threads| threads > 0));
+        assert!(facts.cores.is_some_and(|cores| cores > 0));
+        assert!(
+            facts
+                .processor
+                .as_deref()
+                .is_some_and(|name| !name.is_empty())
+        );
+        assert!(facts.disk_free.is_some_and(|free| free > 0));
+        assert!(facts.windows_build.is_some_and(|build| build > 0));
+        assert!(
+            facts
+                .windows_edition
+                .as_deref()
+                .is_some_and(|edition| !edition.is_empty())
+        );
+        assert!(facts.features.is_some());
+        assert!(facts.commit_free.is_some());
+        // A switch this machine's registry does not name stays absent, and its row does not fire.
+        let problems = about_windows(&facts, None);
+        assert_eq!(
+            problems.contains(&Problem::GpuSchedulingOff),
+            facts.gpu_scheduling == Some(SCHEDULING_OFF)
+        );
+        let game_mode_shown = facts.game_mode == Some(false)
+            && facts
+                .windows_edition
+                .as_deref()
+                .is_some_and(|edition| !check::is_n_edition(edition));
+        assert_eq!(problems.contains(&Problem::GameModeOff), game_mode_shown);
+    }
+
+    #[test]
     fn page_files_read_as_windows_keeps_them() {
         let cases = [
             (lines(&[]), Some(Paging::Off)),
@@ -977,6 +1225,43 @@ mod tests {
         ];
         for (text, expected) in cases {
             assert_eq!(read_heap(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_drivers_release_day_is_read_from_its_filetime() {
+        // A real display adapter's record: DriverDate "1-18-2016", DriverDateData its FILETIME.
+        let cases = [
+            (
+                0x01d1_5183_2c86_0000_u64,
+                Some(Date {
+                    year: 2016,
+                    month: 1,
+                    day: 18,
+                }),
+            ),
+            (
+                133_932_096_000_000_000,
+                Some(Date {
+                    year: 2025,
+                    month: 6,
+                    day: 1,
+                }),
+            ),
+            (
+                116_444_736_000_000_000,
+                Some(Date {
+                    year: 1970,
+                    month: 1,
+                    day: 1,
+                }),
+            ),
+            // Before 1970: absent, never a guessed day.
+            (0, None),
+            (86_399_999_999_999, None),
+        ];
+        for (ticks, expected) in cases {
+            assert_eq!(date_from_filetime(ticks), expected, "{ticks:#x}");
         }
     }
 

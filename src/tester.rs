@@ -28,6 +28,8 @@ pub(crate) fn report() -> String {
         data_folder,
         to_download: 0,
         for_shaders: hardware::SHADER_SPACE,
+        // The official larp names no processor feature its Windows build needs.
+        cpu_features: &[],
         // larp's own folder is the window's and `--play`'s to name.
         #[cfg(windows)]
         larp: None,
@@ -97,7 +99,7 @@ fn about_card(card: &Card, picked: bool, unknown: bool) -> Vec<String> {
         format!(
             "    {}, {kind}, {}",
             maker(card.maker),
-            gigabytes(card.video_memory)
+            gigabytes(card.video_memory, Round::Down)
         ),
         format!("    driver: {} {}", card.driver.name, card.driver.version),
         format!("    missing for larp: {missing}"),
@@ -154,13 +156,13 @@ pub(crate) fn sentence(problem: &Problem) -> String {
             needed,
         } => format!(
             "{card} has {} of video memory, at least {} are needed",
-            gigabytes(*found),
-            gigabytes(*needed)
+            gigabytes(*found, Round::Down),
+            gigabytes(*needed, Round::Up)
         ),
         Problem::TooLittleMemory { found, needed } => format!(
             "{} of memory, at least {} are needed",
-            gigabytes(*found),
-            gigabytes(*needed)
+            gigabytes(*found, Round::Down),
+            gigabytes(*needed, Round::Up)
         ),
         Problem::NoWaylandSession => "no Wayland session".to_owned(),
         Problem::FlatpakSandbox { steam: true } => {
@@ -193,7 +195,10 @@ pub(crate) fn sentence(problem: &Problem) -> String {
             format!("{by} does not let bubblewrap make a sandbox")
         }
         Problem::TooLittleSpace { missing, .. } => {
-            format!("{} of free space are missing", gigabytes(*missing))
+            format!(
+                "{} of free space are missing",
+                gigabytes(*missing, Round::Up)
+            )
         }
         Problem::NvidiaModesetOff => {
             "NVIDIA's kernel mode setting (nvidia-drm.modeset) is off, and the sandbox needs it"
@@ -228,18 +233,18 @@ pub(crate) fn sentence(problem: &Problem) -> String {
             recommended,
         } => format!(
             "{card} has {} of video memory, {} are recommended",
-            gigabytes(*found),
-            gigabytes(*recommended)
+            gigabytes(*found, Round::Down),
+            gigabytes(*recommended, Round::Up)
         ),
         Problem::LowMemory { found, tight } => format!(
             "{} of memory, more than {} are recommended",
-            gigabytes(*found),
-            gigabytes(*tight)
+            gigabytes(*found, Round::Down),
+            gigabytes(*tight, Round::Down)
         ),
         Problem::LowSpaceForShaders { left, needed } => format!(
             "{} of free space are left, shaders take up to {}",
-            gigabytes(*left),
-            gigabytes(*needed)
+            gigabytes(*left, Round::Down),
+            gigabytes(*needed, Round::Up)
         ),
         Problem::NoNtsync { old_kernel: true } => {
             "no /dev/ntsync: it needs Linux 6.14 or newer".to_owned()
@@ -259,7 +264,7 @@ pub(crate) fn sentence(problem: &Problem) -> String {
         // The folder names the person's home.
         Problem::FullNvidiaShaderCache { size, .. } => format!(
             "NVIDIA's shader cache holds {}, more than the 4 GB its index covers",
-            gigabytes(*size)
+            gigabytes(*size, Round::Down)
         ),
         Problem::HdrOnNvidia => "HDR is on, which nobody has tried on NVIDIA cards".to_owned(),
         Problem::NoVisualCppRuntime { missing } => format!(
@@ -270,6 +275,28 @@ pub(crate) fn sentence(problem: &Problem) -> String {
         Problem::CapabilitiesUnknown { card } => {
             format!("Windows could not say what {card} can do; larp checks when it starts")
         }
+        Problem::ProcessorLacks { missing } => format!(
+            "the processor lacks {}, which the chosen build needs; choose another build",
+            cpu_features(missing)
+        ),
+        Problem::DriverBefore2025 { maker: of, found } => format!(
+            "the {} driver is {found}, from before 2025; install the latest driver",
+            maker(*of)
+        ),
+        Problem::ReBarOff => {
+            "Resizable BAR / Smart Access Memory is off; turn on Above 4G decoding and Re-Size \
+             BAR in the BIOS"
+                .to_owned()
+        }
+        Problem::GameModeOff => {
+            "Game Mode is off; turn it on in Settings > Gaming > Game Mode".to_owned()
+        }
+        Problem::LowCommitRoom { free, needed } => format!(
+            "{} can still be committed, {} are recommended; close other programs or raise the \
+             page file",
+            gigabytes(*free, Round::Down),
+            gigabytes(*needed, Round::Up)
+        ),
         Problem::SmallShaderHeap {
             found,
             wanted,
@@ -289,15 +316,17 @@ pub(crate) fn sentence(problem: &Problem) -> String {
         Problem::PageFileOff => "Windows has no page file".to_owned(),
         Problem::SmallPageFile { maximum, wanted } => format!(
             "the page file grows to {}, {} are recommended",
-            gigabytes(*maximum),
-            gigabytes(*wanted)
+            gigabytes(*maximum, Round::Down),
+            gigabytes(*wanted, Round::Up)
         ),
         Problem::PageFileDriveFull { free, wanted } => format!(
             "the page file's drive has {} free, {} are recommended",
-            gigabytes(*free),
-            gigabytes(*wanted)
+            gigabytes(*free, Round::Down),
+            gigabytes(*wanted, Round::Up)
         ),
-        Problem::GpuSchedulingOff => "hardware-accelerated GPU scheduling is off".to_owned(),
+        Problem::GpuSchedulingOff => "hardware-accelerated GPU scheduling is off; turn it on in \
+                                      Settings > System > Display > Graphics"
+            .to_owned(),
         Problem::OldDriverForDlss { found, wanted } => format!(
             "the NVIDIA driver is {found}, {wanted} or newer brings DLSS 4 frame generation"
         ),
@@ -329,6 +358,23 @@ fn features(features: &[Feature]) -> String {
     names.join(", ")
 }
 
+fn cpu_features(features: &[hardware::CpuFeature]) -> String {
+    let names: Vec<_> = features
+        .iter()
+        .map(|feature| match feature {
+            hardware::CpuFeature::Avx2 => "AVX2",
+            hardware::CpuFeature::Bmi1 => "BMI1",
+            hardware::CpuFeature::Bmi2 => "BMI2",
+            hardware::CpuFeature::Fma => "FMA",
+            hardware::CpuFeature::Lzcnt => "LZCNT",
+            hardware::CpuFeature::Movbe => "MOVBE",
+            hardware::CpuFeature::F16c => "F16C",
+            hardware::CpuFeature::Xsave => "XSAVE",
+        })
+        .collect();
+    names.join(", ")
+}
+
 fn old(driver: &OldDriver) -> String {
     format!(
         "the graphics driver is {}, {} or newer is needed",
@@ -352,14 +398,29 @@ fn brought_by(package: Option<&str>) -> String {
     package.map_or_else(String::new, |package| format!(" (package {package})"))
 }
 
-fn gigabytes(bytes: u64) -> String {
-    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
-    format!("{:.1} GB", bytes as f64 / GIB)
+/// Which way an amount rounds when it stands beside another, so that the amount found never
+/// reads more than it is and the amount needed never less.
+#[derive(Clone, Copy)]
+enum Round {
+    Down,
+    Up,
+}
+
+/// "7.8 GB" with one decimal, counted in powers of two: `Down` floors a tenth and `Up` ceilings
+/// it, so 7.99 GB against 8 GB never prints as two 8.0 GB.
+fn gigabytes(bytes: u64, round: Round) -> String {
+    const GIB: u128 = 1 << 30;
+    let tenths = match round {
+        Round::Down => u128::from(bytes) * 10 / GIB,
+        Round::Up => (u128::from(bytes) * 10).div_ceil(GIB),
+    };
+    format!("{}.{} GB", tenths / 10, tenths % 10)
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use sixstar::engine::hardware::SystemFacts;
 
     /// Inside a Flatpak sandbox the check names it under what stops the game, Flatpak Steam for
     /// Steam's app, and tells nobody to install bubblewrap.
@@ -376,6 +437,7 @@ mod tests {
                 memory: None,
                 threads: None,
                 display: None,
+                system: SystemFacts::default(),
                 problems: vec![Problem::FlatpakSandbox { steam }],
             };
             assert_eq!(
@@ -386,6 +448,79 @@ mod tests {
                     env!("CARGO_PKG_VERSION")
                 )
             );
+        }
+    }
+
+    /// An amount and a bound that stand in one line never read the same: 8 GiB less one byte is
+    /// "7.9 GB" against "8.0 GB".
+    #[test]
+    fn amounts_and_bounds_never_round_to_the_same_tenth() {
+        const GIB: u64 = 1 << 30;
+        let near = 8 * GIB - 1;
+        let eight = 8 * GIB;
+        let cases = [
+            (
+                Problem::LowCommitRoom {
+                    free: near,
+                    needed: eight,
+                },
+                "7.9 GB can still be committed, 8.0 GB are recommended; close other programs or \
+                 raise the page file",
+            ),
+            (
+                Problem::LowVideoMemory {
+                    card: "Card".to_owned(),
+                    found: near,
+                    recommended: eight,
+                },
+                "Card has 7.9 GB of video memory, 8.0 GB are recommended",
+            ),
+            (
+                Problem::LowMemory {
+                    found: near,
+                    tight: eight,
+                },
+                "7.9 GB of memory, more than 8.0 GB are recommended",
+            ),
+            (
+                Problem::LowSpaceForShaders {
+                    left: near,
+                    needed: eight,
+                },
+                "7.9 GB of free space are left, shaders take up to 8.0 GB",
+            ),
+            (
+                Problem::SmallPageFile {
+                    maximum: near,
+                    wanted: eight,
+                },
+                "the page file grows to 7.9 GB, 8.0 GB are recommended",
+            ),
+            (
+                Problem::PageFileDriveFull {
+                    free: near,
+                    wanted: eight,
+                },
+                "the page file's drive has 7.9 GB free, 8.0 GB are recommended",
+            ),
+            (
+                Problem::TooLittleMemory {
+                    found: 4 * GIB - 1,
+                    needed: 4 * GIB,
+                },
+                "3.9 GB of memory, at least 4.0 GB are needed",
+            ),
+            (
+                Problem::TooLittleVideoMemory {
+                    card: "Card".to_owned(),
+                    found: 4 * GIB - 1,
+                    needed: 4 * GIB,
+                },
+                "Card has 3.9 GB of video memory, at least 4.0 GB are needed",
+            ),
+        ];
+        for (problem, expected) in cases {
+            assert_eq!(sentence(&problem), expected, "{problem:?}");
         }
     }
 }

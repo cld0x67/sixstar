@@ -52,6 +52,7 @@ impl Desk {
                 nvidia_shader_cache: setup::nvidia_shader_cache(&at.join("not/made/yet"), None),
                 to_download: 0,
                 for_shaders: 0,
+                cpu_features: &[],
                 hdr: false,
             },
             computer,

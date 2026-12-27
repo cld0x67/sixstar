@@ -25,7 +25,9 @@ use crate::engine::fetch::Cancel;
 use crate::engine::find;
 #[cfg(target_os = "linux")]
 use crate::engine::hardware::Sandbox;
-use crate::engine::hardware::{Card, Driver, DriverId, Kind as CardKind, Maker, Needs, Report};
+use crate::engine::hardware::{
+    Card, Driver, DriverId, Kind as CardKind, Maker, Needs, Report, SystemFacts,
+};
 use crate::engine::launch;
 use crate::engine::list::Lists;
 use crate::engine::setup::SetupError;
@@ -213,6 +215,7 @@ fn parts_at(
             memory: None,
             threads: Some(16),
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         }),
         #[cfg(target_os = "linux")]

@@ -15,7 +15,9 @@ use super::{CheckRun, Heap, Message, Parts, Worker};
 use crate::engine;
 use crate::engine::builds::{InstallError, LookupError};
 use crate::engine::find;
-use crate::engine::hardware::{Card, Driver, DriverId, Kind, Maker, Needs, Problem, Report};
+use crate::engine::hardware::{
+    Card, Driver, DriverId, Kind, Maker, Needs, Problem, Report, SystemFacts,
+};
 use crate::engine::launch;
 use crate::engine::list::{Lists, Size};
 use crate::engine::setup::{Files, SetupError};
@@ -187,6 +189,7 @@ impl Bench {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems,
         });
         self.worker.forget_other_heap();
