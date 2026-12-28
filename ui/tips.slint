@@ -72,6 +72,8 @@ export global Tips {
     private property <int> control-answer;
     private property <int> glyph-answer;
     private property <int> keyboard-answer;
+    /// Something the window shows changed under a still pointer or the keyboard.
+    callback moved();
 
     /// The glyph's words at the place its control gives them.
     private property <TipAsked> by-glyph: self.on-control.serial == 0 ? self.on-glyph : {
@@ -109,6 +111,13 @@ export global Tips {
 
     pure function waits(asked: TipAsked) -> int {
         asked.serial > self.rested && asked.text != "" ? asked.serial : 0
+    }
+
+    /// Whether the boxed part has left the box that holds it.
+    public pure function boxed-left() -> bool {
+        return self.boxed != 0 && self.boxed == self.now.serial
+            && min(self.box-bottom, self.now.y + self.now.height)
+                - max(self.box-top, self.now.y) <= 2 * Size.px;
     }
 
     /// Takes the place of whatever asked at this level; `put` says what the new ask is.
@@ -152,6 +161,11 @@ export global Tips {
         self.rested = self.count;
     }
 
+    /// What lay under the resting pointer moved: the tip waits for a rest again, at its new place.
+    public function restart() {
+        self.rested = 0;
+    }
+
     /// A press: who acts has read enough, and hears no more until the pointer comes anew.
     public function press() {
         self.on-row = self.nobody;
@@ -193,6 +207,24 @@ export global Tips {
         }
         if (self.keyboard-answer != self.roll) {
             self.on-keyboard = self.nobody;
+        }
+    }
+
+    /// Drops the ask of this serial, whichever level it came from.
+    public function drop(serial: int) {
+        if (serial != 0) {
+            if (self.on-row.serial == serial) {
+                self.on-row = self.nobody;
+            }
+            if (self.on-control.serial == serial) {
+                self.on-control = self.nobody;
+            }
+            if (self.on-glyph.serial == serial) {
+                self.on-glyph = self.nobody;
+            }
+            if (self.on-keyboard.serial == serial) {
+                self.on-keyboard = self.nobody;
+            }
         }
     }
 
@@ -288,7 +320,7 @@ export component TipAsk inherits Rectangle {
     pointer := Asker {
         x: 0;
         level: root.level;
-        on: root.pointed;
+        on: root.visible && root.pointed;
         part: root.part;
     }
 
@@ -296,7 +328,7 @@ export component TipAsk inherits Rectangle {
     keyboard := Asker {
         x: 0;
         level: TipLevel.keyboard;
-        on: root.keyed && root.text != "";
+        on: root.visible && root.keyed && root.text != "";
         part: root.part;
     }
 }
@@ -320,6 +352,9 @@ export component TipBox inherits Rectangle {
             && middle >= self.absolute-position.x
             && middle <= self.absolute-position.x + self.width) {
             Tips.hold(top, bottom);
+        } else if (self.active && Tips.boxed-left()) {
+            // Its control left the box: the tip goes as if the pointer had left it.
+            Tips.drop(Tips.now.serial);
         }
     }
 
@@ -424,7 +459,9 @@ export component TipLayer inherits Rectangle {
     private property <int> called;
 
     changed waiting => {
-        rest.restart();
+        if (Tips.waiting != 0) {
+            rest.restart();
+        }
     }
 
     rest := Timer {
@@ -432,14 +469,6 @@ export component TipLayer inherits Rectangle {
         running: Tips.waiting != 0;
         triggered => {
             Tips.rest();
-        }
-    }
-
-    Timer {
-        interval: 100ms;
-        running: Tips.asked;
-        triggered => {
-            Tips.call-roll();
         }
     }
 

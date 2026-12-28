@@ -18,7 +18,7 @@ import {
 } from "main-view.slint";
 import { PlayBar } from "play-bar.slint";
 import { PresetStepper, PresetWarning } from "preset.slint";
-import { TipBox, TipPlace } from "tips.slint";
+import { TipBox, TipPlace, Tips } from "tips.slint";
 
 /// The letters of a path and the line they stand on.
 global PathSize {
@@ -1029,6 +1029,12 @@ export component MainPage inherits Rectangle {
     // The right column, which the list of builds takes the place of while it is open.
     Rectangle {
         visible: !BuildsView.sheet;
+        // What the column holds goes with it, and its tip goes too.
+        changed visible => {
+            if (!self.visible) {
+                Tips.hide();
+            }
+        }
 
         build := PlayedBuild {
             property <bool> sheet: BuildsView.sheet;

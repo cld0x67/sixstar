@@ -433,6 +433,7 @@ fn watch_display(
                 if let Some(app) = weak.upgrade() {
                     let over = takes_drop(&app);
                     app.global::<DropTarget<'_>>().set_over(over);
+                    app.tips_moved();
                 }
                 return EventResult::Propagate;
             }
@@ -440,12 +441,14 @@ fn watch_display(
                 dropped = Dropped::default();
                 if let Some(app) = weak.upgrade() {
                     app.global::<DropTarget<'_>>().set_over(false);
+                    app.tips_moved();
                 }
                 return EventResult::Propagate;
             }
             WindowEvent::DroppedFile(path) => {
                 if let Some(app) = weak.upgrade() {
                     app.global::<DropTarget<'_>>().set_over(false);
+                    app.tips_moved();
                     if takes_drop(&app) {
                         let kind = drop_kind(path);
                         if let Some((which, chosen)) = dropped.take(path.clone(), kind) {

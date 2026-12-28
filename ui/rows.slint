@@ -1,7 +1,7 @@
 // The building blocks every Settings page shares: a row with its words on the left and room for
 // controls on the right, its parts, a switch and a picker.
 
-import { Size, Theme } from "theme.slint";
+import { Breaks, Size, Theme } from "theme.slint";
 import {
     ArrowButton, BoxLeaving, Control, FittedText, Hairline, Motion, Press, SwitchBox
 } from "controls.slint";
@@ -25,6 +25,8 @@ export component Line inherits Text {
     line-height-factor: 17 / 15.6;
     letter-spacing: Theme.dashes(self.text);
     wrap: word-wrap;
+    // The marks that give a line its breaks belong in what is drawn only.
+    accessible-label: Breaks.plain(self.text);
 }
 
 /// Where a row's name stands, measured from the row, and the free ground right of it: every tip of
@@ -186,7 +188,7 @@ export component Row inherits Rectangle {
         room: root.spot.room;
         lined: root.spot.lined;
         level: TipLevel.row;
-        pointed: root.tip != "" && hover.has-hover;
+        pointed: root.visible && root.tip != "" && hover.has-hover;
     }
 
     hairline := Hairline {

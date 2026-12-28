@@ -120,6 +120,13 @@ export component ListView inherits Rectangle {
         FocusSpot.take();
     }
 
+    // The rows moved under a still pointer: a tip they held goes with them.
+    changed content-y => {
+        if (root.active) {
+            Tips.press();
+        }
+    }
+
     /// Whether the point at `x` and `y`, in window coordinates, lies on this list.
     pure function holds(x: length, y: length) -> bool {
         x >= root.absolute-position.x - root.ring-room
@@ -1669,6 +1676,8 @@ export component GraphicsSection inherits Rectangle {
         triggered => {
             root.laid-out-again = false;
             root.settled += 1;
+            // The rows stand where the new size put them.
+            Tips.moved();
         }
     }
 

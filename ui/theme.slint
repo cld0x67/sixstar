@@ -14,7 +14,8 @@ export global Theme {
     /// hyphen pair ligature never joins a command's `--` into one dash. The tiny spacing changes
     /// nothing visible.
     public pure function dashes(text: string) -> length {
-        text.replace-all("--", "") == text ? 0px : 0.001px;
+        let bare = text.replace-all("\u{200b}", "").replace-all("\u{2060}", "");
+        bare.replace-all("--", "") == bare ? 0px : 0.001px;
     }
 
     out property <color> white: #F9F9F9;
@@ -66,6 +67,12 @@ export global Breaks {
     /// A list of values: after each comma.
     public pure function list(text: string) -> string {
         text.replace-all(",", ",\u{200b}")
+    }
+
+    /// The text without the marks that give it its breaks, as a screen reader reads it.
+    public pure function plain(text: string) -> string {
+        text.replace-all("\u{200b}", "").replace-all("\u{2060}", "")
+            .replace-all("\u{a0}", " ")
     }
 }
 

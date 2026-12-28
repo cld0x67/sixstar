@@ -12,7 +12,8 @@ use sixstar::engine::list::Overrides;
 use sixstar::engine::preset::{Computer, graphics as preset_graphics};
 use sixstar::engine::state::{Settings, history};
 use sixstar::ui::{
-    GraphicsForm, GraphicsSettings, Match, ModTyping, Origin, Screen, Section, Slot,
+    GraphicsForm, GraphicsSettings, Match, ModTyping, Origin, Screen, Section, Slot, SourceKind,
+    VariableRow,
 };
 use slint::platform::Key;
 
@@ -2113,6 +2114,220 @@ fn places_states_test() {
 #[test]
 fn questions_states_test() {
     run(&question_states());
+}
+/// T1: a control that goes under the resting pointer takes its tip with it within a quarter of a
+/// second, and once the pointer leaves the window is as the new screen rests.
+#[test]
+fn a_control_that_goes_under_the_pointer_takes_its_tip_with_it() {
+    let (width, height) = SIZES[0];
+    let mut sheet = screens::found();
+    sheet.builds.sheet = true;
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for (what, before, control, after) in [
+        (
+            "the cross when work ends",
+            screens::getting(),
+            "Cancel",
+            screens::found(),
+        ),
+        (
+            "the gear when the build list opens",
+            screens::found(),
+            "Graphics settings",
+            sheet,
+        ),
+    ] {
+        opened.display(&before);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let at = opened.control(control).edges.centre();
+        opened.headless.point_at(at);
+        opened.headless.advance(Duration::from_millis(450));
+        assert!(
+            opened.tip().is_some(),
+            "{what}: no tip under the resting pointer"
+        );
+        // The control goes, without the pointer moving.
+        opened.window.display(&after);
+        opened.headless.advance(Duration::from_millis(250));
+        assert_eq!(
+            opened.tip(),
+            None,
+            "{what}: the tip stayed after its control went"
+        );
+        // Once the pointer leaves, the window is as the new screen rests.
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let left = opened.headless.picture(width, height);
+        opened.display(&after);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let rest = opened.headless.picture(width, height);
+        assert!(
+            left == rest,
+            "{what}: the window differs from its rest after the pointer left"
+        );
+    }
+}
+
+/// The one box the Settings page scrolls its sections in.
+fn view_box(opened: &Opened) -> Edges {
+    tree::scroll_boxes(&opened.window)
+        .into_iter()
+        .max_by(|one, other| (one.right - one.left).total_cmp(&(other.right - other.left)))
+        .expect("the page's scroll box")
+}
+
+/// Scrolls the Settings page until the control of `name` lies wholly in its view.
+fn scroll_into_view(opened: &Opened, name: &str) {
+    // The page opens its sections and scrolls to the one asked for over two turns.
+    opened.settle();
+    opened.settle();
+    for _ in 0..80 {
+        let node = only_control(opened, name);
+        let view = view_box(opened);
+        if view.top <= node.edges.top && node.edges.bottom <= view.bottom {
+            return;
+        }
+        let delta = if node.edges.top < view.top {
+            220.0
+        } else {
+            -220.0
+        };
+        opened.headless.scroll(view.centre(), delta);
+    }
+    panic!("{name} never came wholly into view");
+}
+
+fn only_control(opened: &Opened, name: &str) -> Node {
+    let mut nodes: Vec<Node> = opened
+        .controls()
+        .into_iter()
+        .filter(|node| node.name == name)
+        .collect();
+    assert_eq!(
+        nodes.len(),
+        1,
+        "not exactly one control named {name}: {nodes:?}"
+    );
+    nodes.remove(0)
+}
+
+/// Check 2: a control that an `if` takes out, and that no watcher names, takes its tip within a
+/// quarter of a second: a row of a list that goes while the pointer rests on its bin, and a
+/// crash panel's button on Play that goes when the panel does.
+#[test]
+fn a_control_taken_out_by_an_unnamed_if_takes_its_tip_with_it() {
+    let mut with_address = screens::settings(Section::Sources);
+    with_address
+        .more
+        .sources
+        .rows
+        .iter_mut()
+        .find(|row| row.kind == SourceKind::Proton)
+        .expect("the Proton row")
+        .added
+        .push("https://mirror.example/proton/extra-one.tar.gz".to_owned());
+    let mut without_address = with_address.clone();
+    for row in &mut without_address.more.sources.rows {
+        row.added.clear();
+    }
+    let opened = Opened::new(&with_address, SIZES[0]);
+    let remove = "Remove https://mirror.example/proton/extra-one.tar.gz from Proton";
+    scroll_into_view(&opened, remove);
+    opened
+        .headless
+        .point_at(only_control(&opened, remove).edges.centre());
+    opened.headless.advance(Duration::from_millis(450));
+    assert!(opened.tip().is_some(), "no tip on the address's bin");
+    opened.window.display(&without_address);
+    opened.headless.advance(Duration::from_millis(250));
+    assert_eq!(
+        opened.tip(),
+        None,
+        "the address row went and its bin's tip stayed"
+    );
+
+    // Another page: the crash panel's buttons go when the panel does.
+    opened.display(&screens::crash());
+    opened
+        .headless
+        .point_at(only_control(&opened, "Copy report").edges.centre());
+    opened.headless.advance(Duration::from_millis(450));
+    assert!(opened.tip().is_some(), "no tip on the panel's button");
+    opened.window.display(&screens::found());
+    opened.headless.advance(Duration::from_millis(250));
+    assert_eq!(
+        opened.tip(),
+        None,
+        "the crash panel went and its button's tip stayed"
+    );
+}
+
+/// Check 3: a list that gains or loses a row while the pointer rests on a control that stays
+/// where it is leaves that control's tip standing.
+#[test]
+fn a_list_changing_beside_a_resting_tip_leaves_the_tip_standing() {
+    let variable = |name: &str| VariableRow {
+        name: name.into(),
+        value: "1".into(),
+        line: String::new(),
+        dimmed: false,
+    };
+    let mut one = screens::settings(Section::Proton);
+    one.more.proton.variables = vec![variable("LARP_HDR")];
+    let mut two = one.clone();
+    two.more.proton.variables.push(variable("LARP_FRAME_RATE"));
+    let opened = Opened::new(&one, SIZES[0]);
+    scroll_into_view(&opened, "Raw mouse input");
+    opened
+        .headless
+        .point_at(only_control(&opened, "Raw mouse input").edges.centre());
+    opened.headless.advance(Duration::from_millis(450));
+    assert!(opened.tip().is_some(), "no tip on the switch");
+    opened.window.display(&two);
+    opened.headless.advance(Duration::from_millis(250));
+    assert!(
+        opened.tip().is_some(),
+        "a row that came took the tip of a control that stayed"
+    );
+    opened.window.display(&one);
+    opened.headless.advance(Duration::from_millis(250));
+    assert!(
+        opened.tip().is_some(),
+        "a row that went took the tip of a control that stayed"
+    );
+}
+
+/// Check 5: display arriving every 50 ms for a second, while a control goes, does not push its
+/// tip's round off: the tip is gone within 250 ms. Takes a second because the display repeats.
+#[test]
+fn displays_every_fifty_milliseconds_do_not_push_the_tip_round_off() {
+    let opened = Opened::new(&screens::crash(), SIZES[0]);
+    opened
+        .headless
+        .point_at(only_control(&opened, "Copy report").edges.centre());
+    opened.headless.advance(Duration::from_millis(450));
+    assert!(opened.tip().is_some(), "no tip on the panel's button");
+    let after = screens::found();
+    opened.window.display(&after);
+    for step in 1..=20 {
+        opened.headless.advance(Duration::from_millis(50));
+        if step == 5 {
+            assert_eq!(
+                opened.tip(),
+                None,
+                "the tip stood 250 ms after the panel went"
+            );
+        }
+        if step < 20 {
+            opened.window.display(&after);
+        }
+    }
+    assert_eq!(opened.tip(), None, "the tip stood after a second");
 }
 // Made-up cases: one input each rule must report and the nearest one it must let through.
 

@@ -1,21 +1,23 @@
 //! Puts a [`Screen`] into words and hands it to the markup, and turns what the markup reports into
 //! [`Event`]s.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
+use slint::private_unstable_api::re_exports::{ChangeTracker, WindowInner};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{
     CloseRequestResponse, ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc,
-    PhysicalPosition, PhysicalSize, SharedString, VecModel,
+    PhysicalPosition, PhysicalSize, SharedString, Timer, VecModel,
 };
 
 use crate::engine::watch;
 use crate::markup::{
     AccessView, AppWindow, Asking, BoxLeaving, Cut, DropTarget, Elevation, MainView, MatchView,
     Panel, PathView, Question, ReplaceView, SettingsView, Size, SlotState, SlotView, StepState,
-    StepView, SwitchView,
+    StepView, SwitchView, Tips,
 };
 use crate::ui::screen::{
     Access, CrashNews, Elevate, Event, Getting, INTERFACE_SIZES, Origin, Page, Phase, Picture,
@@ -38,6 +40,14 @@ const SWITCHES: [Access; 3] = [Access::Sound, Access::Controller, Access::Microp
 const FULL_STAR: u16 = 1000;
 /// The last three stars, which the bytes of the first Play's parts fill as one span.
 const BYTES_SPAN: u16 = 3 * FULL_STAR;
+/// How long after the window moves under a tip its round runs: long enough for a layout to take
+/// out what went, short enough that a gone control's tip goes at once.
+const TIPS_ROUND: Duration = Duration::from_millis(100);
+
+std::thread_local! {
+    /// A round of the tips is due for this window's thread.
+    static TIPS_ROUND_DUE: Cell<bool> = const { Cell::new(false) };
+}
 
 impl AppWindow {
     /// Shows `screen` in place of what the window showed before.
@@ -281,6 +291,34 @@ impl AppWindow {
             self.leave_for_close();
             let _shown = self.hide();
         }
+        self.tips_moved();
+    }
+
+    /// Something the window shows changed: a tip of a control that went follows its round.
+    pub(super) fn tips_moved(&self) {
+        if !self.global::<Tips<'_>>().get_asked() {
+            return;
+        }
+        TIPS_ROUND_DUE.with(|due| {
+            if due.replace(true) {
+                return;
+            }
+            let window = self.as_weak();
+            Timer::single_shot(TIPS_ROUND, move || {
+                TIPS_ROUND_DUE.with(|due| due.set(false));
+                if let Some(window) = window.upgrade() {
+                    // The change handlers answer the change first, as the event loop would before
+                    // a layout, and then Slint takes out what went, so the round sees the tree
+                    // as the next frame would.
+                    ChangeTracker::run_change_handlers();
+                    WindowInner::from_pub(window.window()).ensure_tree_instantiated();
+                    let tips = window.global::<Tips<'_>>();
+                    if tips.get_asked() {
+                        tips.invoke_call_roll();
+                    }
+                }
+            });
+        });
     }
 
     /// Whether closing may go on now: asks first while the game runs, and tells the launcher.
@@ -341,6 +379,14 @@ impl AppWindow {
         });
         cut.on_rest(move |text, count| {
             text.chars().skip(letters(count)).collect::<String>().into()
+        });
+        self.global::<Tips<'_>>().on_moved({
+            let window = self.as_weak();
+            move || {
+                if let Some(window) = window.upgrade() {
+                    window.tips_moved();
+                }
+            }
         });
         let report: Rc<dyn Fn(Event)> = Rc::new(report);
         pages::on_event(self, &report);

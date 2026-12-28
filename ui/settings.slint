@@ -15,7 +15,7 @@ import { LogsPage } from "logs.slint";
 import { StorageSection, StorageView } from "storage.slint";
 import { SteamSection } from "steam.slint";
 import { Label, Line, Picker, Row, Switch } from "rows.slint";
-import { TipPlace } from "tips.slint";
+import { TipPlace, Tips } from "tips.slint";
 
 /// The place of the window that is in front. Logs is a tab of Settings.
 export enum PageView { main, builds, mods, saves, settings, logs }
@@ -610,7 +610,7 @@ component ProtonSection inherits VerticalLayout {
         }
     }
 
-    Row {
+    winecfg-row := Row {
         glyph: Glyphs.settings;
         label: "Windows settings";
         tip: "Opens winecfg, where Wine keeps them.";
@@ -624,6 +624,14 @@ component ProtonSection inherits VerticalLayout {
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             text: "OPEN";
             name: "Open winecfg";
+            tip: winecfg-row.tip;
+            tip-place: TipPlace.beside;
+            tip-x: winecfg-row.spot.x - self.x;
+            tip-y: winecfg-row.spot.y - self.y;
+            tip-width: winecfg-row.spot.width;
+            tip-height: winecfg-row.spot.height;
+            tip-room: winecfg-row.spot.room;
+            tip-lined: winecfg-row.spot.lined;
             enabled: SettingsView.tools-unavailable == "";
             activated => {
                 SettingsView.open-winecfg();
@@ -631,7 +639,7 @@ component ProtonSection inherits VerticalLayout {
         }
     }
 
-    Row {
+    reset-row := Row {
         glyph: Glyphs.folder;
         label: "Windows folder";
         tip: "RESET makes it anew when the game stops starting. Saves stay.";
@@ -646,6 +654,14 @@ component ProtonSection inherits VerticalLayout {
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             text: "RESET";
             name: "Reset Windows folder";
+            tip: reset-row.tip;
+            tip-place: TipPlace.beside;
+            tip-x: reset-row.spot.x - self.x;
+            tip-y: reset-row.spot.y - self.y;
+            tip-width: reset-row.spot.width;
+            tip-height: reset-row.spot.height;
+            tip-room: reset-row.spot.room;
+            tip-lined: reset-row.spot.lined;
             enabled: SettingsView.tools-unavailable == "";
             property <bool> asking: Question.asking == Asking.reset;
             // The answer gives the keyboard back here, and another question in its place does not.
@@ -1179,6 +1195,9 @@ export component SettingsPage inherits Rectangle {
         interval: 0ms;
         running: root.to-group;
         triggered => {
+            // A group that opens here, and the page that scrolls to it, move what lies under
+            // the pointer.
+            Tips.moved();
             // A group that opens here is laid out before the next turn scrolls to it.
             if (root.shown-section == SectionView.sources && !root.sources-open) {
                 root.sources-open = true;

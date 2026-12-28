@@ -237,7 +237,7 @@ export component Control {
     /// A pointer's button is held down on it.
     out property <bool> pressed: self.usable && touch.pressed;
     /// Off or not: turned off and on again under a still pointer, it does not explain itself anew.
-    private property <bool> pointer-over: touch.has-hover || idle.has-hover;
+    private property <bool> pointer-over: root.visible && (touch.has-hover || idle.has-hover);
     out property <ControlPointer> pointing: {
         given: true,
         over: root.pointer-over,
@@ -528,6 +528,8 @@ export component TextBox inherits Rectangle {
             }
         }
         cursor-position-changed(position) => {
+            // A press lands here: the typing box takes the mouse before the control around it.
+            Tips.press();
             root.caret = position.x;
             root.follow();
         }

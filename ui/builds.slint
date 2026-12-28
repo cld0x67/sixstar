@@ -11,7 +11,7 @@ import {
     Badge, Cut, GlyphTextButton, IconButton, MarkTile, MiddleLine, ProblemLine, RowGround,
     StateGlyph, TipSpot, WorkLine
 } from "pieces.slint";
-import { TipBox, TipLevel, TipPlace } from "tips.slint";
+import { TipBox, TipLevel, TipPlace, Tips } from "tips.slint";
 
 /// A box whose content scrolls when it is taller: a bar right of the box shows the part in view,
 /// the wheel and a drag along the bar move it, and the keyboard's control is brought into view.
@@ -35,6 +35,13 @@ export component Scroller inherits Rectangle {
             root.reveal(FocusSpot.top, FocusSpot.height);
         }
         FocusSpot.take();
+    }
+
+    // The rows moved under a still pointer: a tip they held goes with them.
+    changed content-y => {
+        if (root.active) {
+            Tips.press();
+        }
     }
 
     /// Whether the point at `x` and `y`, in window coordinates, lies on its content, in view or

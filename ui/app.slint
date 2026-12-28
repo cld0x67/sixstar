@@ -225,13 +225,15 @@ export component AppWindow inherits Window {
     changed interface-size => { self.refresh-opening(); }
     changed width => {
         Size.window-width = self.width;
-        // What lay under a still pointer lies elsewhere now.
-        Tips.press();
+        // What lay under a still pointer lies elsewhere now: its tip waits for a rest again.
+        Tips.restart();
+        Tips.moved();
         self.refresh-opening();
     }
     changed height => {
         Size.window-height = self.height;
-        Tips.press();
+        Tips.restart();
+        Tips.moved();
         self.refresh-opening();
     }
     function refresh-opening() {
@@ -297,6 +299,8 @@ export component AppWindow inherits Window {
         visible: root.show-page;
         // Before whatever else Escape does: it takes the tip away that stands over the page.
         capture-key-pressed(event) => {
+            // A key can take a control away under a still pointer or the keyboard.
+            Tips.moved();
             Press.moving = event.text == Key.Tab || event.text == Key.Backtab
                 || event.text == Key.UpArrow || event.text == Key.DownArrow
                 || event.text == Key.Home || event.text == Key.End

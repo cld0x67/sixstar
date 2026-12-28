@@ -5,6 +5,7 @@ import { Size, Theme } from "theme.slint";
 import { BoxLeaving, Chevron, Control, Motion, SelectedBar } from "controls.slint";
 import { Glyphs, Spinner } from "glyphs.slint";
 import { IconButton } from "pieces.slint";
+import { Tips } from "tips.slint";
 
 /// The measures the bar's two forms share.
 global BarSize {
@@ -189,6 +190,8 @@ export component PlayBar inherits Rectangle {
         running: root.since != "";
         triggered => {
             root.length = root.run-length(root.since);
+            // The running time beside the bar changed.
+            Tips.moved();
         }
     }
 

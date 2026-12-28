@@ -774,6 +774,12 @@ fn assert_two_hyphens(opened: &Opened, text: &str, width: u16, height: u16, what
     );
 }
 
+/// A text without the marks that give it its line breaks.
+fn plain(text: &str) -> String {
+    text.replace(['\u{200b}', '\u{2060}'], "")
+        .replace('\u{a0}', " ")
+}
+
 /// Rest-dashes: a shown text holding `--` draws its two hyphens as two, in the crash panel and
 /// elsewhere, and the text it holds stays `--`.
 #[test]
@@ -839,4 +845,49 @@ fn a_shown_text_with_two_hyphens_draws_two() {
             );
         }
     }
+    // A long path that breaks gets marks: the tip and the label that show it whole still draw
+    // its two hyphens as two.
+    let long = format!(
+        "/mnt/{}/a--b/game.exe",
+        "0123456789/abcdefgh/".repeat(19) + "012345"
+    );
+    let mut play = screens::found();
+    play.exe = screens::filled(&long, Origin::FoundBeside);
+    opened.display(&play);
+    opened.headless.resize(1000, 680);
+    opened.headless.point_at((1.0, 1.0));
+    opened.clear_focus();
+    opened.settle();
+    let field = opened.control("Change game exe").edges;
+    opened
+        .headless
+        .point_at((field.left + 40.0, field.centre().1));
+    opened.settle();
+    let in_tip = opened
+        .texts()
+        .into_iter()
+        .find(|text| plain(&text.text) == long)
+        .unwrap_or_else(|| panic!("no tipped path in {:?}", opened.words()));
+    assert!(
+        in_tip.letter_spacing > 0.0,
+        "the tip draws a marked path without spacing: {in_tip:?}"
+    );
+    let extra = "/run/media/someone/a--drive-with-a-long-name/games/launchers/sixstar/data-folder";
+    let mut folders = screens::settings(Section::Storage);
+    folders.more.folders.extra[0].path = extra.into();
+    opened.display(&folders);
+    opened.headless.resize(760, 560);
+    opened.headless.point_at((1.0, 1.0));
+    opened.clear_focus();
+    opened.settle();
+    drop(opened.headless.picture(760, 560));
+    let label = opened
+        .texts()
+        .into_iter()
+        .find(|text| plain(&text.text) == extra)
+        .unwrap_or_else(|| panic!("no extra folder label in {:?}", opened.words()));
+    assert!(
+        label.letter_spacing > 0.0,
+        "the label draws a marked path without spacing: {label:?}"
+    );
 }

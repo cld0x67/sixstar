@@ -250,6 +250,47 @@ fn the_longest_path_stays_in_the_window() {
     }
 }
 
+/// T2: a resize under a pointer resting on a still-cut path hides the tip, and it comes back at
+/// the new place after the usual 400 ms of rest.
+#[test]
+fn a_resize_under_the_resting_pointer_brings_the_tip_back_after_a_rest() {
+    let path = long_path();
+    let opened = Opened::new(&with_exe(&path), SIZES[0]);
+    let at = path_text(&opened).edges.centre();
+    opened.headless.point_at(at);
+    opened.headless.advance(Duration::from_millis(450));
+    assert!(
+        tip(&opened).is_some(),
+        "no tip under the pointer before the resize"
+    );
+    // Ten pixels wider, with the pointer resting on the still-cut field.
+    opened.headless.resize(1010, 680);
+    opened.headless.advance(Duration::from_millis(300));
+    assert_eq!(tip(&opened), None, "a tip before the rest was over");
+    opened.headless.advance(Duration::from_millis(150));
+    let field = opened.control("Change game exe").edges;
+    assert!(
+        field.left <= at.0 && at.0 <= field.right && field.top <= at.1 && at.1 <= field.bottom,
+        "the pointer left the field: {at:?} in {field:?}"
+    );
+    assert_whole_under(&opened, &path, field, (1010, 680), "after the resize");
+}
+
+/// T17: a tip that only stands there wakes the window for nothing.
+#[test]
+fn a_standing_tip_wakes_the_window_for_nothing() {
+    let path = long_path();
+    let opened = Opened::new(&with_exe(&path), SIZES[0]);
+    opened.headless.point_at(path_text(&opened).edges.centre());
+    opened.headless.advance(Duration::from_millis(450));
+    assert!(tip(&opened).is_some(), "no tip under the resting pointer");
+    assert_eq!(
+        slint::platform::duration_until_next_timer_update(),
+        None,
+        "a timer wakes the window while the tip only stands"
+    );
+}
+
 /// Where a list's paths start: long enough that no row of either size shows past it.
 const DRIVE: &str = "/run/media/someone/Games Drive/Collected Copies Sorted By Date Of Copying";
 

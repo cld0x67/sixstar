@@ -1,11 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{
-    BuildCard, BuildRef, BuildSource, Event, Page, ProtonBuild, ProtonSwitch, Screen, Section,
-    Source, Spot, StorageClear, StorageKind, Variable, VariableRow,
+    BuildCard, BuildRef, BuildSource, Event, FolderBox, Page, ProtonBuild, ProtonSwitch, Screen,
+    Section, Source, Spot, StorageBuild, StorageClear, StorageKind, Variable, VariableRow,
 };
 use slint::platform::Key;
 
@@ -2015,6 +2015,217 @@ fn a_long_variable_value_breaks_after_its_commas() {
         );
         assert!(!drawn.is_cut, "{what}: the value is cut: {drawn:?}");
     }
+    // A screen reader reads the value itself, without marks for the breaks.
+    let names: Vec<String> = opened
+        .nodes()
+        .into_iter()
+        .filter(|node| node.role == AccessibleRole::Text)
+        .map(|node| node.name)
+        .collect();
+    assert!(
+        names.iter().any(|name| name == value),
+        "no text node reads the value without marks: {names:?}"
+    );
+    assert!(
+        names.iter().all(|name| !name.contains('\u{200b}')),
+        "a text node carries a break mark: {names:?}"
+    );
+}
+
+/// T4: Tab to OPEN or RESET of a Proton row shows that row's tip at once, where the pointer
+/// shows it, and the button's accessible description is that tip too.
+#[test]
+fn the_keyboard_reaches_the_proton_buttons_with_their_rows_tip() {
+    let opened = Opened::new(&screens::settings(Section::Proton), SIZES[0]);
+    for (name, tip_words) in [
+        ("Open winecfg", "Opens winecfg, where Wine keeps them."),
+        (
+            "Reset Windows folder",
+            "RESET makes it anew when the game stops starting. Saves stay.",
+        ),
+    ] {
+        let what = name;
+        opened.display(&screens::settings(Section::Proton));
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let button = opened.control(name);
+        assert_eq!(
+            button.description, tip_words,
+            "{what}: the button's accessible description is not its row's tip"
+        );
+        opened.headless.point_at(button.edges.centre());
+        opened.settle();
+        let pointer = opened
+            .tip()
+            .unwrap_or_else(|| panic!("{what}: no tip under the pointer"));
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        opened.tab_to(name);
+        opened.settle();
+        assert_eq!(opened.focused().as_deref(), Some(name), "{what}");
+        let keyboard = opened
+            .tip()
+            .unwrap_or_else(|| panic!("{what}: no tip on the keyboard's arrival"));
+        assert_eq!(
+            keyboard, pointer,
+            "{what}: the keyboard's tip stands elsewhere than the pointer's"
+        );
+        let said: String = opened.words().pop().expect("the tip's words");
+        assert_eq!(
+            said.split_whitespace().collect::<Vec<_>>().join(" "),
+            tip_words,
+            "{what}: the tip's words"
+        );
+    }
+}
+
+/// T3: a press into a box to type in puts the tip of its row or field away, as with every press.
+#[test]
+fn a_press_into_a_box_puts_the_tip_of_its_row_or_field_away() {
+    let folders = screens::settings(Section::Folders);
+    let mut typing = folders.clone();
+    typing.more.folders.typing = Some((
+        FolderBox::Data,
+        "No window to choose in opened. Type the path.".to_owned(),
+    ));
+    let opened = Opened::new(&screens::settings(Section::Folders), SIZES[0]);
+    for (what, screen, field, tip_text) in [
+        (
+            "a custom setting's value box",
+            crate::tour::own_settings(),
+            "Value of bloom_scale",
+            "In larp's Picture settings.",
+        ),
+        (
+            "the data folder box while typing",
+            typing,
+            "Data folder",
+            "Builds, saves and caches go here.",
+        ),
+    ] {
+        let custom = what.starts_with("a custom");
+        if custom {
+            opened.display(&screen);
+            opened.headless.point_at((1.0, 1.0));
+            opened.clear_focus();
+            opened.settle();
+            let body = |opened: &Opened| {
+                crate::common::tree::scroll_boxes(&opened.window)
+                    .into_iter()
+                    .max_by(|one, other| {
+                        (one.right - one.left).total_cmp(&(other.right - other.left))
+                    })
+                    .expect("the tab's box")
+            };
+            for _ in 0..120 {
+                if opened
+                    .nodes()
+                    .iter()
+                    .any(|node| node.role == AccessibleRole::TextInput && node.name == field)
+                {
+                    break;
+                }
+                opened.headless.scroll(body(&opened).centre(), -250.0);
+            }
+        } else {
+            // Open the box as a person does: press the field, then the launcher shows the box.
+            opened.display(&folders);
+            opened.headless.point_at((1.0, 1.0));
+            opened.clear_focus();
+            opened.settle();
+            opened
+                .headless
+                .click(opened.control("Change data folder").edges.centre());
+            assert_eq!(
+                opened.events(),
+                [Event::ChooseDataFolder],
+                "{what}: the field was not pressed"
+            );
+            opened.display(&screen);
+            assert_eq!(
+                opened.focused().as_deref(),
+                Some("Data folder"),
+                "{what}: the box did not take the typing"
+            );
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+        }
+        let box_ = opened.field(field).edges;
+        opened.headless.point_at(box_.centre());
+        opened.settle();
+        opened.saying(tip_text);
+        opened.headless.click(box_.centre());
+        opened.settle();
+        assert_eq!(opened.tip(), None, "{what}: the tip stayed after the press");
+    }
+}
+
+/// T19a: a tip whose part a scroll leaves out of its box is gone like one whose pointer left: the
+/// first Escape goes to the page though the pointer still stands where the part stood.
+#[test]
+fn a_tip_scrolled_out_of_its_box_lets_escape_leave_the_page() {
+    let mut screen = screens::settings(Section::Storage);
+    for index in 0..16 {
+        screen.storage.parts[0].builds.push(StorageBuild {
+            name: format!("Build {index}"),
+            bytes: 1_000_000,
+        });
+    }
+    screen.more.folders.typing = Some((
+        FolderBox::Extra,
+        "No window to choose in opened. Type the path.".to_owned(),
+    ));
+    let (width, height) = SIZES[1];
+    let opened = Opened::new(&screen, SIZES[1]);
+    opened.display(&screen);
+    opened.headless.resize(width, height);
+    opened.headless.point_at((1.0, 1.0));
+    opened.clear_focus();
+    opened.settle();
+    let body = crate::common::tree::scroll_boxes(&opened.window)
+        .into_iter()
+        .max_by(|one, other| (one.right - one.left).total_cmp(&(other.right - other.left)))
+        .expect("the tab's box");
+    // The pointer rests on the data folder box's tip at the top of the tab.
+    let data = opened.control("Change data folder").edges;
+    opened.headless.point_at(data.centre());
+    opened.headless.advance(Duration::from_millis(450));
+    assert!(
+        opened.tip().is_some(),
+        "no tip under the pointer on the data folder"
+    );
+    // The keyboard goes to the extra folder box far below, which the tab scrolls into view.
+    opened.clear_focus();
+    opened.tab_to("Choose folder");
+    opened.settle();
+    assert_eq!(opened.focused().as_deref(), Some("Choose folder"));
+    let entry = opened.control("Choose folder").edges;
+    assert!(
+        body.contains(entry),
+        "the extra folder box did not come into view: {entry:?} in {body:?}"
+    );
+    assert!(
+        opened
+            .nodes()
+            .iter()
+            .all(|node| node.name != "Change data folder"),
+        "the data folder control stayed in view: {data:?} in {body:?}"
+    );
+    assert_eq!(
+        opened.tip(),
+        None,
+        "a tip shows though its part left the box"
+    );
+    // The walk through the page may have closed the box; only the Escape after it counts.
+    opened.events();
+    opened.headless.press(Key::Escape);
+    assert_eq!(
+        opened.events(),
+        [Event::Back],
+        "the first Escape went to the tip that is not on the screen"
+    );
 }
 
 /// The writable toggle shows a ground under the pointer while it is on, as a glyph button does.
