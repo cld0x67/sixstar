@@ -393,10 +393,7 @@ fn a_layout_without_mods_of_its_own_gains_one_link_and_follows_every_switch() {
         assert_eq!(fault::hits(), flags & RenameFlags::NOREPLACE);
         let view = start_bare(&data);
         assert_eq!(fault::hits(), flags & RenameFlags::NOREPLACE);
-        assert_eq!(
-            fs::read_link(&view).unwrap(),
-            root.join("data/tools/.mods/current/active")
-        );
+        assert_eq!(fs::read_link(&view).unwrap(), root.join("data/game/mods"));
         assert_eq!(loaded(&view), bundle());
         let off = mods::set_enabled(&data, &on.installed()[0], false).unwrap();
         assert_eq!(fault::hits(), refused_by_a_swap(flags));
@@ -553,7 +550,7 @@ fn a_release_that_drops_or_adds_its_mods_folders_in_place_still_starts() {
         (
             "a mod turned on",
             &["cfg", "extra.asi"],
-            &["base.dll", "cfg", "extra.asi"],
+            &["base.dll", "cfg", "extra.asi", "top.dll"],
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -581,9 +578,18 @@ fn a_release_that_drops_or_adds_its_mods_folders_in_place_still_starts() {
         if what == "a person's own mod" {
             fs::write(&mine, b"mine").unwrap();
         }
-        for (has_mods, expected, above) in
-            [(false, without, &[][..]), (true, with, &["top.dll"][..])]
-        {
+        for (has_mods, expected, above) in [
+            (false, without, &[][..]),
+            (
+                true,
+                with,
+                if what == "a mod turned on" {
+                    &[][..]
+                } else {
+                    &["top.dll"][..]
+                },
+            ),
+        ] {
             for _ in 0..2 {
                 assert_eq!(start(has_mods), beside, "{what}");
                 assert_eq!(listed(&beside), expected, "{what}, {has_mods}");
@@ -630,10 +636,7 @@ fn a_linked_tools_folder_takes_mods_and_every_link_leads_to_its_place() {
             observe(&data, &builds, &on, true);
             let view = start_bare(&data);
             assert_eq!(loaded(&view), bundle());
-            assert_eq!(
-                fs::read_link(&view).unwrap(),
-                far.join(".mods/current/active")
-            );
+            assert_eq!(fs::read_link(&view).unwrap(), data.path().join("game/mods"));
             for (name, target) in [("lone.exe", "bare/lone.exe"), ("SDL3.dll", "SDL3.dll")] {
                 assert_eq!(
                     fs::read_link(view.with_file_name(name)).unwrap(),
@@ -1165,6 +1168,7 @@ fn two_reopens_after_a_kill_select_one_complete_generation() {
         {
             if matches!(action, "import" | "first") && point == Point::Detached
                 || flags != BOTH && point == Point::Reserved
+                || action == "prepare" && point == Point::Reserved
             {
                 continue;
             }

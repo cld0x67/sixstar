@@ -165,14 +165,23 @@ fn assert_inside(fixture: &Fixture, path: &Path, present: bool) {
         "read {exe}\nlist {view}\nread {view}/beam.asi\nread {view}/prefs/size.ini\n\
          write {view}/beam.asi\nwrite {view}/prefs/size.ini\nwrite {exe}\nwrite {view}"
     ));
-    let (list, bytes, companion, write_file) = if present {
-        ("beam.asi prefs", "sample", "small", "Read-only file system")
+    let (list, bytes, companion, write_code, write_copy, write_view) = if present {
+        (
+            "beam.asi prefs",
+            "sample",
+            "small",
+            "Read-only file system",
+            "ok",
+            "ok",
+        )
     } else {
         (
             "",
             "No such file or directory",
             "No such file or directory",
             "No such file or directory",
+            "No such file or directory",
+            "Read-only file system",
         )
     };
     let mut sandbox = fixture.sandbox(&asked);
@@ -188,9 +197,10 @@ fn assert_inside(fixture: &Fixture, path: &Path, present: bool) {
         fixture.answers(),
         format!(
             "read {exe} = MZ\nlist {view} = {list}\nread {view}/beam.asi = {bytes}\n\
-             read {view}/prefs/size.ini = {companion}\nwrite {view}/beam.asi = {write_file}\n\
-             write {view}/prefs/size.ini = {write_file}\nwrite {exe} = Read-only file system\n\
-             write {view} = Read-only file system"
+             read {view}/prefs/size.ini = {companion}\nwrite {view}/beam.asi = {write_code}\n\
+             write {view}/prefs/size.ini = {write_copy}\nwrite {exe} = Read-only file system\n\
+             write {view} = {write_view}"
         )
     );
+    drop(fs::remove_file(data.join("game/mods/written")));
 }

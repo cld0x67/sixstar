@@ -20,6 +20,10 @@ pub(in crate::engine) enum Point {
     Undo,
     Payload,
     Restored,
+    GamePrepared,
+    GameMarked,
+    GameWritten,
+    GameDone,
 }
 
 impl Point {
@@ -35,6 +39,10 @@ impl Point {
             Self::Undo => "undo",
             Self::Payload => "payload",
             Self::Restored => "restored",
+            Self::GamePrepared => "game_prepared",
+            Self::GameMarked => "game_marked",
+            Self::GameWritten => "game_written",
+            Self::GameDone => "game_done",
         }
     }
 }
@@ -48,6 +56,7 @@ thread_local! {
     static OCCUPY: Cell<bool> = const { Cell::new(false) };
     static REPLACE: Cell<Option<Replace>> = const { Cell::new(None) };
     static BROKEN: Cell<Option<Point>> = const { Cell::new(None) };
+    static FULL: Cell<Option<Point>> = const { Cell::new(None) };
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,6 +74,7 @@ pub(in crate::engine) fn reset() {
     STOP.with_borrow_mut(String::clear);
     OCCUPY.set(false);
     REPLACE.set(None);
+    FULL.set(None);
 }
 
 pub(in crate::engine) fn deny(flags: RenameFlags, error: Errno) {
@@ -141,6 +151,10 @@ pub(in crate::engine) fn fail_at(point: Point) {
     BROKEN.set(Some(point));
 }
 
+pub(in crate::engine) fn fail_full_at(point: Point) {
+    FULL.set(Some(point));
+}
+
 /// The point of [`fail_at`] that no call has reached yet.
 pub(in crate::engine) fn unreached() -> Option<Point> {
     BROKEN.get()
@@ -156,6 +170,10 @@ pub(in crate::engine::mods) fn stop(name: &str) {
 
 pub(in crate::engine::mods) fn point(point: Point) -> io::Result<()> {
     stop(point.name());
+    if FULL.get() == Some(point) {
+        FULL.set(None);
+        return Err(io::ErrorKind::StorageFull.into());
+    }
     if BROKEN.get() == Some(point) {
         BROKEN.set(None);
         return Err(Errno::IO.into());
