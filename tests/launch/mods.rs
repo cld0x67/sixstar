@@ -789,3 +789,59 @@ fn window_play_reaches_the_same_prepared_files_after_a_switch() {
         fs::remove_file(observed).unwrap();
     }
 }
+
+#[test]
+fn the_command_and_the_window_load_the_same_mod_and_helper_files() {
+    let fixture = installed();
+    let mut state = State::open(folders(&fixture)).unwrap();
+    let data = state.judge().unwrap();
+    let hook_file = fixture.path("ViceHook.dll");
+    fs::write(&hook_file, b"hook").unwrap();
+    mods::inspect(&hook_file)
+        .unwrap()
+        .import(&data, &Cancel::default())
+        .unwrap();
+    let index = fixture.path("data/tools/.mods/current/installed.json");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&index).unwrap()).unwrap();
+    {
+        let installed = value["installed"].as_array_mut().unwrap();
+        let hook = installed.remove(1);
+        installed[0]["origin"] =
+            serde_json::json!({"Listed": {"id": "beam", "package": "0".repeat(64)}});
+        installed[0]["needs"] = serde_json::json!(["hook"]);
+        value["helpers"] = serde_json::json!([{
+            "id": "hook",
+            "name": "ViceHook",
+            "package": "1".repeat(64),
+            "slot": hook["slot"],
+            "contents": hook["contents"],
+        }]);
+    }
+    fs::write(&index, value.to_string()).unwrap();
+    let store = Store::read(data.path()).unwrap();
+    let [item] = store.installed() else {
+        panic!("one listed mod")
+    };
+    assert_eq!(item.id(), Some("beam"));
+    mods::set_enabled(&data, item, true).unwrap();
+    drop(data);
+    drop(state);
+    let mut loaded = play_both_ways(&fixture).expect("both start");
+    loaded.sort();
+    assert_eq!(
+        loaded,
+        [
+            ("ViceHook.dll".to_owned(), b"hook".to_vec()),
+            ("beam.asi".to_owned(), b"light".to_vec()),
+        ]
+    );
+    fs::write(fixture.path(ACTIVE).join("ViceHook.dll"), b"other").unwrap();
+    let refused = play_both_ways(&fixture).expect_err("a changed helper refuses both");
+    for sentence in refused {
+        assert!(sentence.contains("ViceHook"), "{sentence}");
+        assert!(!sentence.contains("permission"), "{sentence}");
+    }
+    fs::write(fixture.path(ACTIVE).join("ViceHook.dll"), b"hook").unwrap();
+    assert_eq!(play_both_ways(&fixture).unwrap().len(), 2);
+}

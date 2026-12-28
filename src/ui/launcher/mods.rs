@@ -8,7 +8,7 @@ use std::thread;
 
 use crate::engine::fetch::{self, Cancel};
 use crate::engine::launch;
-use crate::engine::list::Mod;
+use crate::engine::list::{Helper, Mod};
 use crate::engine::mods::{self, Error, Installed, ListedKey, Selection, Store};
 use crate::engine::state::{DataFolder, State};
 use crate::ui::portal::PortalError;
@@ -81,7 +81,7 @@ pub(super) enum Reply {
 }
 
 enum Change {
-    Install(Mod),
+    Install(Mod, Vec<Helper>),
     Import(Selection),
     Enable(Installed, bool),
     Remove(Installed),
@@ -422,8 +422,9 @@ impl Worker {
                         .iter()
                         .find(|entry| self.library.listed_key(list.serial, entry) == key)
                         .cloned()
+                        .map(|entry| (entry, list.helpers.clone()))
                 });
-                if let Some(entry) = offered
+                if let Some((entry, helpers)) = offered
                     && !self
                         .library
                         .store
@@ -431,7 +432,7 @@ impl Worker {
                         .iter()
                         .any(|item| item.matches(&entry))
                 {
-                    self.change_mod(key, Change::Install(entry));
+                    self.change_mod(key, Change::Install(entry, helpers));
                 }
             }
             ModAction::Enable(key, on) => {
@@ -618,7 +619,7 @@ impl Worker {
 
     fn change_mod(&mut self, key: String, change: Change) {
         let listed = match &change {
-            Change::Install(entry) => Some(ListedKey::of(entry)),
+            Change::Install(entry, _) => Some(ListedKey::of(entry)),
             Change::Import(_) | Change::Enable(..) | Change::Remove(_) => None,
         };
         let Some(state) = self.state.as_mut() else {
@@ -652,7 +653,7 @@ impl Worker {
         let cancel = Cancel::default();
         let stop = cancel.clone();
         let sender = self.sender.clone();
-        let downloading = matches!(change, Change::Install(_));
+        let downloading = matches!(change, Change::Install(..));
         let conduct = fetch::Conduct::RELEASED;
         #[cfg(test)]
         let conduct = self.library.server.map_or(conduct, fetch::Conduct::through);
@@ -661,7 +662,7 @@ impl Worker {
             Change::Enable(_, true) => "Turning on…",
             Change::Enable(_, false) => "Turning off…",
             Change::Remove(_) => "Removing…",
-            Change::Install(_) => "Starting the download…",
+            Change::Install(..) => "Starting the download…",
         }
         .to_owned();
         match thread::Builder::new()
@@ -754,8 +755,8 @@ impl Change {
         conduct: &fetch::Conduct,
     ) -> Result<Store, Error> {
         match self {
-            Self::Install(entry) => {
-                mods::install_with(conduct, data, &entry, cancel, &mut |progress| {
+            Self::Install(entry, helpers) => {
+                mods::install_with(conduct, data, &entry, &helpers, cancel, &mut |progress| {
                     deliver(sender, Message::Mod(Reply::Progress(progress)));
                 })
             }

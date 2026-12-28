@@ -510,16 +510,33 @@ fn a_mod_that_lost_a_file_is_named_and_can_be_switched_off_or_removed() {
     }
 }
 
+/// The index as the launcher of `e13b12f` wrote it: format 1 or without the number, without
+/// `needs` and without a helper part.
+fn old_index(text: &str, numbered: bool) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(text).unwrap();
+    let object = value.as_object_mut().unwrap();
+    object.remove("helpers");
+    if numbered {
+        object.insert("format".to_owned(), 1.into());
+    } else {
+        object.remove("format");
+    }
+    for item in object["installed"].as_array_mut().unwrap() {
+        item.as_object_mut().unwrap().remove("needs");
+    }
+    value.to_string()
+}
+
 #[test]
 fn an_index_of_a_newer_launcher_is_told_from_a_damaged_one() {
     let fixture = Fixture::new();
     let store = fixture.add(&write(&fixture.root, "one.dll", b"one"));
     let view = prepared_view(&fixture.data, &fixture.root);
     let text = fs::read_to_string(index(&fixture.data)).unwrap();
-    assert!(text.starts_with(r#"{"format":1,"#), "{text}");
-    let newer = text.replacen(r#""format":1"#, r#""format":2,"groups":[]"#, 1);
-    let unknown = text.replacen(r#""format":1"#, r#""format":1,"groups":[]"#, 1);
-    let nothing = text.replacen(r#""format":1"#, r#""format":0"#, 1);
+    assert!(text.starts_with(r#"{"format":2,"#), "{text}");
+    let newer = text.replacen(r#""format":2"#, r#""format":3,"groups":[]"#, 1);
+    let unknown = text.replacen(r#""format":2"#, r#""format":2,"groups":[]"#, 1);
+    let nothing = text.replacen(r#""format":2"#, r#""format":0"#, 1);
     for (changed, is_newer) in [
         (newer.as_str(), true),
         (&unknown, false),
@@ -547,11 +564,13 @@ fn an_index_of_a_newer_launcher_is_told_from_a_damaged_one() {
         }
         assert_eq!(fs::read_to_string(index(&fixture.data)).unwrap(), changed);
     }
-    // An index from before the number was written has the first format.
-    fs::write(index(&fixture.data), text.replacen(r#""format":1,"#, "", 1)).unwrap();
-    assert_eq!(fixture.store(), store);
-    prepared_view(&fixture.data, &fixture.root);
-    assert_eq!(fs::read(view.join("one.dll")).unwrap(), b"one");
+    // An index from before the number was written or of the first format still reads.
+    for numbered in [false, true] {
+        fs::write(index(&fixture.data), old_index(&text, numbered)).unwrap();
+        assert_eq!(fixture.store(), store);
+        prepared_view(&fixture.data, &fixture.root);
+        assert_eq!(fs::read(view.join("one.dll")).unwrap(), b"one");
+    }
 }
 
 /// Whether an error is the expected one and names this path.
@@ -829,4 +848,86 @@ fn a_link_in_the_destination_never_publishes_to_the_originals() {
         assert_eq!(fs::read(original.join("start.exe")).unwrap(), b"MZ");
         fs::remove_file(link).unwrap();
     }
+}
+
+fn with_listed_origin(index: &Path, origins: &[(usize, &str, String)], numbered: bool) {
+    let text = fs::read_to_string(index).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for (at, id, package) in origins {
+        value["installed"][*at]["origin"] = serde_json::json!({
+            "Listed": {"id": id, "package": package}
+        });
+    }
+    fs::write(index, old_index(&value.to_string(), numbered)).unwrap();
+}
+
+#[test]
+fn records_of_the_old_launcher_read_work_and_write_the_new_format() {
+    let fixture = Fixture::new();
+    fixture.add(&write(&fixture.root, "first.dll", b"first"));
+    let index_path = index(&fixture.data);
+    with_listed_origin(&index_path, &[(0, "sample", "0".repeat(64))], true);
+    let store = fixture.add(&write(&fixture.root, "second.dll", b"second"));
+    let listed = store.installed()[0].clone();
+    let local = store.installed()[1].clone();
+    assert_eq!(listed.id(), Some("sample"));
+    assert_eq!(local.id(), None);
+    let store = mods::set_enabled(&fixture.data, &listed, false).unwrap();
+    assert!(!store.installed()[0].enabled());
+    assert!(store.installed()[1].enabled());
+    let text = fs::read_to_string(&index_path).unwrap();
+    assert!(text.starts_with(r#"{"format":2,"#), "{text}");
+    let view = prepared_view(&fixture.data, &fixture.root);
+    assert_eq!(fs::read(view.join("second.dll")).unwrap(), b"second");
+    assert!(!view.join("first.dll").try_exists().unwrap());
+    let mut text = text;
+    for numbered in [false, true] {
+        fs::write(&index_path, old_index(&text, numbered)).unwrap();
+        let read = fixture.store();
+        assert_eq!(read, store);
+        let listed = read.installed()[0].clone();
+        let on = mods::set_enabled(&fixture.data, &listed, true).unwrap();
+        assert!(on.installed().iter().all(mods::Installed::enabled));
+        let view = prepared_view(&fixture.data, &fixture.root);
+        assert_eq!(fs::read(view.join("first.dll")).unwrap(), b"first");
+        assert_eq!(fs::read(view.join("second.dll")).unwrap(), b"second");
+        let written = fs::read_to_string(&index_path).unwrap();
+        assert!(written.starts_with(r#"{"format":2,"#), "{written}");
+        assert!(written.contains(r#","helpers":[]"#), "{written}");
+        let listed = on.installed()[0].clone();
+        let back = mods::set_enabled(&fixture.data, &listed, false).unwrap();
+        assert_eq!(back, store);
+        text = fs::read_to_string(&index_path).unwrap();
+    }
+
+    // Two listed items of one id: the enabled one is the card, else the later one, and the other
+    // stays a card of its own that can be removed.
+    let fixture = Fixture::new();
+    fixture.add(&write(&fixture.root, "one.dll", b"one"));
+    let both = fixture.add(&write(&fixture.root, "two.dll", b"two"));
+    let second = both.installed()[1].clone();
+    mods::set_enabled(&fixture.data, &second, false).unwrap();
+    let index_path = index(&fixture.data);
+    with_listed_origin(
+        &index_path,
+        &[(0, "sample", "1".repeat(64)), (1, "sample", "2".repeat(64))],
+        true,
+    );
+    let store = fixture.store();
+    assert_eq!(store.installed().len(), 2);
+    let card = store.listed("sample").unwrap();
+    assert_eq!(*card, store.installed()[0]);
+    assert!(card.enabled());
+    let card = card.clone();
+    let off = mods::set_enabled(&fixture.data, &card, false).unwrap();
+    let later = off.listed("sample").unwrap();
+    assert_eq!(*later, off.installed()[1]);
+    let later = later.clone();
+    let removed = mods::remove(&fixture.data, &later).unwrap();
+    assert_eq!(removed.installed().len(), 1);
+    assert_eq!(removed.installed()[0].name(), "one.dll");
+    assert_eq!(removed.installed()[0].id(), Some("sample"));
+    assert!(!removed.installed()[0].enabled());
+    let written = fs::read_to_string(&index_path).unwrap();
+    assert!(written.starts_with(r#"{"format":2,"#), "{written}");
 }

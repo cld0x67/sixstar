@@ -1,7 +1,7 @@
 //! The package is durable before any index can name it. Builds share a stable target for
 //! the index and all the loader's links. Removal keeps a complete copy until cleanup commits.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -13,8 +13,8 @@ use tempfile::TempDir;
 
 use super::publish::{self, Identity, Slot, identity};
 use super::{
-    ACTIVE, CURRENT, Cancel, Contents, Error, GameLock, INDEX, Installed, Origin, Sha256, Store,
-    Tools, directory, fetch, files, lock,
+    ACTIVE, CURRENT, Cancel, Contents, Error, GameLock, INDEX, Installed, InstalledHelper, Names,
+    Origin, Sha256, Store, Tools, directory, fetch, files, folded, lock,
 };
 use crate::engine::state::DataFolder;
 
@@ -88,15 +88,42 @@ pub(in crate::engine) fn gone(tools: &Tools) -> Result<bool, Error> {
     Ok(true)
 }
 
+fn target(slot: &str, name: &str) -> PathBuf {
+    let mut target = PathBuf::from("../..");
+    for _ in name.match_indices('/') {
+        target.push("..");
+    }
+    target.join(slot).join(name)
+}
+
+/// The links of the loading view: the enabled mods' files, and each helper's files for a path no
+/// enabled mod brings itself.
 fn links(store: &Store) -> BTreeMap<&str, PathBuf> {
     let mut links = BTreeMap::new();
+    let mut mods = Names::default();
+    let mut taken = HashSet::new();
     for item in store.installed.iter().filter(|item| item.enabled) {
         for name in item.contents.keys() {
-            let mut target = PathBuf::from("../..");
-            for _ in name.match_indices('/') {
-                target.push("..");
+            mods.insert(name, item);
+            taken.insert(folded(name));
+            links.insert(name.as_str(), target(&item.slot, name));
+        }
+    }
+    let needed: HashSet<&str> = store
+        .installed
+        .iter()
+        .filter(|item| item.enabled)
+        .flat_map(|item| item.needs.iter().map(String::as_str))
+        .collect();
+    for helper in &store.helpers {
+        if !needed.contains(helper.id.as_str()) {
+            continue;
+        }
+        for name in helper.contents.keys() {
+            if !mods.owners(name).is_empty() || !taken.insert(folded(name)) {
+                continue;
             }
-            links.insert(name.as_str(), target.join(&item.slot).join(name));
+            links.insert(name.as_str(), target(&helper.slot, name));
         }
     }
     links
@@ -167,8 +194,17 @@ pub(super) fn active(tools: &Tools) -> Result<Option<PathBuf>, Error> {
     }
     let view = super::active_path(tools);
     check_view(&view, &store).map_err(damaged)?;
+    let cancel = Cancel::default();
     for item in store.installed.iter().filter(|item| item.enabled) {
-        loadable(&root, item, &Cancel::default())?;
+        loadable(&root, item, &cancel)?;
+        for id in &item.needs {
+            let helper = store
+                .helpers
+                .iter()
+                .find(|helper| helper.id == *id)
+                .ok_or(Error::Store)?;
+            helper_loadable(&root, helper, &cancel)?;
+        }
     }
     Ok(Some(view))
 }
@@ -176,6 +212,30 @@ pub(super) fn active(tools: &Tools) -> Result<Option<PathBuf>, Error> {
 /// Whether the game would get this mod whole.
 pub(super) fn loads(tools: &Tools, item: &Installed) -> bool {
     loadable(&tools.store(), item, &Cancel::default()).is_ok()
+}
+
+/// Whether a helper's installed files are whole still.
+pub(super) fn helper_whole(root: &Path, helper: &InstalledHelper) -> bool {
+    helper_loadable(root, helper, &Cancel::default()).is_ok()
+}
+
+/// Whether the helper named in a refusal is still needed by an enabled mod and damaged.
+pub(super) fn helper_damaged(tools: &Tools, name: &str) -> bool {
+    let Ok(store) = read(tools) else {
+        return true;
+    };
+    let root = tools.store();
+    store
+        .helpers
+        .iter()
+        .filter(|helper| helper.name == name)
+        .any(|helper| {
+            let needed = store
+                .installed
+                .iter()
+                .any(|item| item.enabled && item.needs.contains(&helper.id));
+            needed && helper_loadable(&root, helper, &Cancel::default()).is_err()
+        })
 }
 
 /// Refuses an enabled mod the game would not get whole. The person may edit a mod they added; a
@@ -202,6 +262,27 @@ fn loadable(root: &Path, item: &Installed, cancel: &Cancel) -> Result<(), Error>
         return Err(Error::Edited(item.name.clone()));
     }
     files::refuse_unrecorded(&package, &item.contents)
+}
+
+/// Refuses a helper needed by an enabled mod whose files were changed, deleted or added to.
+fn helper_loadable(root: &Path, helper: &InstalledHelper, cancel: &Cancel) -> Result<(), Error> {
+    let package = root.join(&helper.slot);
+    let damaged = || Error::Helper {
+        name: helper.name.clone(),
+    };
+    let now = match files::payload(&package, &helper.contents, None, cancel) {
+        Ok(now) => now,
+        Err(Error::File(source)) => return Err(Error::File(source)),
+        Err(_) => return Err(damaged()),
+    };
+    if now != helper.contents {
+        return Err(damaged());
+    }
+    match files::refuse_unrecorded(&package, &helper.contents) {
+        Ok(()) => Ok(()),
+        Err(Error::File(source)) => Err(Error::File(source)),
+        Err(_) => Err(damaged()),
+    }
 }
 
 /// What a removal copied, in the few bytes a recovery record has room for.
@@ -418,7 +499,7 @@ impl Staged {
         &self.path
     }
 
-    fn name(&self) -> Result<&str, Error> {
+    pub(super) fn name(&self) -> Result<&str, Error> {
         self.path
             .file_name()
             .and_then(|name| name.to_str())
@@ -543,11 +624,40 @@ impl Transaction {
     /// not hold each other on.
     fn check_enabled(&self, cancel: &Cancel) -> Result<(), Error> {
         let mut enabled = self.store.installed.iter().filter(|item| item.enabled);
-        enabled.try_for_each(|item| loadable(&self.root, item, cancel))
+        enabled.try_for_each(|item| loadable(&self.root, item, cancel))?;
+        let needed: HashSet<&str> = self
+            .store
+            .installed
+            .iter()
+            .filter(|item| item.enabled)
+            .flat_map(|item| item.needs.iter().map(String::as_str))
+            .collect();
+        self.store
+            .helpers
+            .iter()
+            .filter(|helper| needed.contains(helper.id.as_str()))
+            .try_for_each(|helper| helper_loadable(&self.root, helper, cancel))
+    }
+
+    /// Publishes one new store with every package it names made durable first.
+    pub(super) fn apply(
+        mut self,
+        store: Store,
+        packages: Vec<Staged>,
+        cancel: &Cancel,
+    ) -> Result<Store, Error> {
+        self.store = store;
+        self.store.validate()?;
+        self.check_enabled(cancel)?;
+        for package in &packages {
+            sync_tree(package.path())?;
+        }
+        directory(&self.root)?.sync_all()?;
+        self.publish(packages, cancel)
     }
 
     pub(super) fn install(
-        mut self,
+        self,
         folder: Staged,
         name: String,
         origin: Origin,
@@ -561,16 +671,15 @@ impl Transaction {
             origin,
             contents,
             enabled: false,
+            needs: Vec::new(),
         };
         item.enabled = self.store.conflicts(&item).is_empty();
         if files::local(folder.path(), None, cancel)? != item.contents {
             return Err(Error::Changed);
         }
-        self.store.installed.push(item);
-        self.check_enabled(cancel)?;
-        sync_tree(folder.path())?;
-        directory(&self.root)?.sync_all()?;
-        self.publish(Some(folder), cancel)
+        let mut store = self.store.clone();
+        store.installed.push(item);
+        self.apply(store, vec![folder], cancel)
     }
 
     pub(super) fn toggle(mut self, item: &Installed, enabled: bool) -> Result<Store, Error> {
@@ -582,7 +691,7 @@ impl Transaction {
             self.store.validate()?;
             self.check_enabled(&cancel)?;
         }
-        self.publish(None, &cancel)
+        self.publish(Vec::new(), &cancel)
     }
 
     /// Removes the files the record names, as they are by now. Whatever else a person put beside
@@ -596,7 +705,7 @@ impl Transaction {
             // The person deleted the package themselves: only its record is left to remove.
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 self.store.installed.remove(index);
-                return self.publish(None, &cancel);
+                return self.publish(Vec::new(), &cancel);
             }
             Err(error) if error.kind() == ErrorKind::NotADirectory => {
                 return Err(Error::Stray(package));
@@ -629,7 +738,7 @@ impl Transaction {
         };
         is_unchanged()?;
         self.store.installed.remove(index);
-        let previous = self.switch(None, &cancel)?.ok_or(Error::Store)?;
+        let previous = self.switch(Vec::new(), &cancel)?.ok_or(Error::Store)?;
         let current = self.root.join(CURRENT);
         let removal = Removal {
             root: identity(&self.folder)?,
@@ -698,14 +807,14 @@ impl Transaction {
         Ok(self.store)
     }
 
-    fn publish(self, package: Option<Staged>, cancel: &Cancel) -> Result<Store, Error> {
-        if let Some(previous) = self.switch(package, cancel)? {
+    fn publish(self, packages: Vec<Staged>, cancel: &Cancel) -> Result<Store, Error> {
+        if let Some(previous) = self.switch(packages, cancel)? {
             previous.retire()?;
         }
         Ok(self.store)
     }
 
-    fn switch(&self, package: Option<Staged>, cancel: &Cancel) -> Result<Option<Staged>, Error> {
+    fn switch(&self, mut packages: Vec<Staged>, cancel: &Cancel) -> Result<Option<Staged>, Error> {
         self.store.validate()?;
         self.check()?;
         let mut work = Staged::new(&self.root, "view-")?;
@@ -729,7 +838,7 @@ impl Transaction {
         sync_tree(next)?;
         check_view(&active, &self.store)?;
         work.check()?;
-        if let Some(package) = &package {
+        for package in &packages {
             package.check()?;
         }
         self.check()?;
@@ -743,7 +852,7 @@ impl Transaction {
         #[cfg(test)]
         fault::check(fault::Step::Rename)?;
         // Even a failed parent sync can leave the new generation visible.
-        if let Some(mut package) = package {
+        for package in &mut packages {
             package.keep = true;
         }
         work.keep = true;
@@ -815,11 +924,25 @@ pub(super) mod fault {
         Removed,
     }
 
+    impl Step {
+        pub(in crate::engine::mods) fn name(self) -> &'static str {
+            match self {
+                Self::Write => "write",
+                Self::Sync => "sync",
+                Self::Rename => "rename",
+                Self::Published => "published",
+                Self::Cleanup => "cleanup",
+                Self::Removed => "removed",
+            }
+        }
+    }
+
     thread_local! {
         pub(in crate::engine::mods) static FAIL: Cell<Option<Step>> = const { Cell::new(None) };
     }
 
     pub(super) fn check(step: Step) -> io::Result<()> {
+        super::super::publish::fault::stop(step.name());
         if FAIL.get() == Some(step) {
             FAIL.set(None);
             return Err(io::ErrorKind::StorageFull.into());
