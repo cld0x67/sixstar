@@ -278,6 +278,25 @@ fn every_host_is_checked_for_a_serial_already_served() {
 }
 
 #[test]
+fn a_host_list_over_a_megabyte_is_checked() {
+    let home = Scratch::new("host-large");
+    let server = Server::new();
+    serve(&server);
+    let mut served = before(0);
+    served["padding"] = json!("x".repeat(1_100_000));
+    let text = served.to_string();
+    assert!(text.len() > 1 << 20);
+    server.put("/github/sixstar.json", text.as_bytes());
+    let mut draft_value = draft();
+    draft_value["hosts"] = json!([GITHUB_HOST]);
+    let draft_path = write_json(home.path(), "draft.json", &draft_value);
+    let out = home.path().join("out");
+    let local = Local::new(&server);
+
+    run_with(&options(&draft_path, &out), &local).expect("a host list over a megabyte");
+}
+
+#[test]
 fn a_draft_whose_build_or_mod_would_be_left_out_is_refused_with_the_reasons() {
     let home = Scratch::new("offer-left-out");
     let server = Server::new();
@@ -446,7 +465,7 @@ fn a_list_larger_than_the_launchers_limit_is_refused_before_any_download() {
     let server = Server::new();
     serve(&server);
     let mut draft_value = draft();
-    draft_value["blob"] = json!("x".repeat(1_100_000));
+    draft_value["blob"] = json!("x".repeat(LIMIT + 10_000));
     let draft_path = write_json(home.path(), "draft.json", &draft_value);
     let out = home.path().join("out");
     let local = Local::new(&server);
@@ -456,7 +475,7 @@ fn a_list_larger_than_the_launchers_limit_is_refused_before_any_download() {
         .to_string();
     assert!(failure.starts_with("the list is "), "{failure}");
     assert!(
-        failure.contains("larger than the launcher's 1048576 bytes"),
+        failure.contains(&format!("larger than the launcher's {LIMIT} bytes")),
         "{failure}"
     );
     assert_eq!(server.requests(), Vec::<(String, String)>::new());
@@ -514,7 +533,7 @@ fn an_explicit_list_before_sets_the_raised_serial_and_the_report_label() {
 }
 
 /// The launcher's `MAX_LIST` in `src/engine/list.rs`.
-const LIMIT: usize = 1 << 20;
+const LIMIT: usize = 4 << 20;
 
 fn provisional_size(blob_len: usize) -> usize {
     let mut root = draft();
@@ -542,7 +561,7 @@ fn a_pretty_list_over_the_limit_is_refused_after_downloads() {
     let server = Server::new();
     serve(&server);
     let mut draft_value = draft();
-    draft_value["blob"] = json!(vec![0_u8; 160_000]);
+    draft_value["blob"] = json!(vec![0_u8; 640_000]);
     assert!(serde_json::to_string(&draft_value).unwrap().len() < LIMIT);
     let draft_path = write_json(home.path(), "draft.json", &draft_value);
     let out = home.path().join("out");
@@ -553,7 +572,7 @@ fn a_pretty_list_over_the_limit_is_refused_after_downloads() {
         .to_string();
     assert!(failure.starts_with("the list is "), "{failure}");
     assert!(
-        failure.contains("larger than the launcher's 1048576 bytes"),
+        failure.contains(&format!("larger than the launcher's {LIMIT} bytes")),
         "{failure}"
     );
     assert_ne!(server.requests(), Vec::<(String, String)>::new());
@@ -577,7 +596,7 @@ fn a_compact_list_at_the_exact_limit_still_downloads() {
         .expect_err("the pretty list is over the limit")
         .to_string();
     assert!(
-        failure.contains("larger than the launcher's 1048576 bytes"),
+        failure.contains(&format!("larger than the launcher's {LIMIT} bytes")),
         "{failure}"
     );
     assert_ne!(server.requests(), Vec::<(String, String)>::new());

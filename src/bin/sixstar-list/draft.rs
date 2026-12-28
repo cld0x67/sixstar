@@ -26,7 +26,7 @@ const NOWHERE: &str = "nul";
 const BUILT_IN: &str = include_str!("../../engine/list/built-in.json");
 /// The launcher's `MAX_LIST` in `src/engine/list.rs`: its signature check refuses a larger list
 /// before reading it.
-const MAX_LIST: usize = 1 << 20;
+const MAX_LIST: usize = 4 << 20;
 
 #[derive(Debug)]
 pub(crate) struct Options {
@@ -567,7 +567,7 @@ fn check_hosts(serial: u64, hosts: &[String], remote: &dyn Remote) -> Result<(),
     for host in hosts {
         let address = format!("{host}sixstar.json");
         let served = remote
-            .served(&address)
+            .served(&address, MAX_LIST)
             .map_err(|detail| Failure::HostRead {
                 address: address.clone(),
                 detail,

@@ -473,3 +473,500 @@ fn a_full_disk_refuses_the_start_with_its_reason_and_the_next_start_finishes() {
     start(&data, &build).unwrap();
     assert_right(&root, b"v2-note");
 }
+
+fn bundle(root: &Path, data: &DataFolder, name: &str, files: &[(&str, &[u8])]) {
+    let source = root.join(name);
+    for (path, bytes) in files {
+        let path = source.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    mods::inspect(&source)
+        .unwrap()
+        .import(data, &Cancel::default())
+        .unwrap();
+}
+
+fn turn(data: &DataFolder, name: &str, on: bool) {
+    let store = Store::read(data.path()).unwrap();
+    let item = store
+        .installed()
+        .iter()
+        .find(|item| item.name() == name)
+        .unwrap();
+    mods::set_enabled(data, item, on).unwrap();
+}
+
+fn drop_mod(data: &DataFolder, name: &str) {
+    let store = Store::read(data.path()).unwrap();
+    let item = store
+        .installed()
+        .iter()
+        .find(|item| item.name() == name)
+        .unwrap();
+    mods::remove(data, item).unwrap();
+}
+
+/// After each kill the record still knows what SixStar put there.
+#[test]
+fn after_each_kill_the_next_update_and_the_removal_still_reach_the_file() {
+    for point in [
+        Point::GamePrepared,
+        Point::GameMarked,
+        Point::GameWritten,
+        Point::GameDone,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        {
+            let data = claim(&root);
+            let build = plane(&root);
+            add_bundle(&root, &data);
+            start(&data, &build).unwrap();
+            writes_game_files(&data, true);
+        }
+        interrupted(&root, "update", point);
+        let data = claim(&root);
+        let build = plane(&root);
+        start(&data, &build).unwrap();
+        assert_right(&root, b"v2-note");
+        let package = Store::read(data.path()).unwrap().installed()[0].folder(&data);
+        fs::write(package.join("m/note.txt"), b"v3-note").unwrap();
+        start(&data, &build).unwrap();
+        assert_right(&root, b"v3-note");
+        turn(&data, "source", false);
+        start(&data, &build).unwrap();
+        assert_eq!(
+            game_tree(&root).keys().cloned().collect::<Vec<_>>(),
+            ["m/data.txt".to_owned(), "m/settings.ini".to_owned()],
+            "{point:?}"
+        );
+    }
+}
+
+/// The disk fills up at each step.
+#[test]
+fn a_full_disk_at_each_step_loses_nothing() {
+    for point in [
+        Point::GamePrepared,
+        Point::GameMarked,
+        Point::GameWritten,
+        Point::GameDone,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let data = claim(&root);
+        let build = plane(&root);
+        add_bundle(&root, &data);
+        start(&data, &build).unwrap();
+        writes_game_files(&data, true);
+        fault::reset();
+        fault::fail_full_at(point);
+        let failed = start(&data, &build).unwrap_err();
+        assert!(
+            matches!(&failed, SetupError::Mods(mods::Error::Space(_))),
+            "{point:?}: {failed:?}"
+        );
+        fault::reset();
+        start(&data, &build).unwrap();
+        assert_right(&root, b"v2-note");
+    }
+}
+
+/// Two mods ship one settings file and are on in turn.
+#[test]
+fn two_mods_in_turn_keep_their_own_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let data = claim(&root);
+    let build = plane(&root);
+    let file = root.join("data/game/mods/config.ini");
+    bundle(
+        &root,
+        &data,
+        "one",
+        &[("one.asi", b"1"), ("config.ini", b"one default")],
+    );
+    start(&data, &build).unwrap();
+    fs::write(&file, b"one set").unwrap();
+    turn(&data, "one", false);
+    bundle(
+        &root,
+        &data,
+        "two",
+        &[("two.asi", b"2"), ("config.ini", b"two default")],
+    );
+    start(&data, &build).unwrap();
+    let two = fs::read_to_string(&file).unwrap();
+    fs::write(&file, b"two set").unwrap();
+    turn(&data, "two", false);
+    turn(&data, "one", true);
+    start(&data, &build).unwrap();
+    let one = fs::read_to_string(&file).unwrap();
+    assert_eq!((two.as_str(), one.as_str()), ("two default", "one set"));
+}
+
+/// A newer version spells a changed file or its folder in other letters.
+#[test]
+fn a_version_in_other_letters_keeps_the_settings() {
+    let mut seen = Vec::new();
+    for (old, new) in [("m/Data.txt", "m/data.txt"), ("M/data.txt", "m/data.txt")] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let data = claim(&root);
+        let build = plane(&root);
+        bundle(
+            &root.join("1"),
+            &data,
+            "kit",
+            &[("m.asi", b"1"), (old, b"v1 default")],
+        );
+        start(&data, &build).unwrap();
+        fs::write(root.join("data/game/mods").join(old), b"set").unwrap();
+        drop_mod(&data, "kit");
+        bundle(
+            &root.join("2"),
+            &data,
+            "kit",
+            &[("m.asi", b"2"), (new, b"v2 default")],
+        );
+        start(&data, &build).unwrap();
+        let mut tree = game_tree(&root);
+        tree.remove("m.asi");
+        seen.push(
+            tree.into_iter()
+                .map(|(name, bytes)| (name, String::from_utf8(bytes).unwrap()))
+                .collect::<Vec<_>>(),
+        );
+    }
+    let right = vec![("m/data.txt".to_owned(), "set".to_owned())];
+    assert_eq!(seen, [right.clone(), right]);
+}
+
+/// A kill while a name gets its other letters keeps the changed file, and the next start ends
+/// with it under the new letters.
+#[test]
+fn a_kill_inside_a_respelling_keeps_the_changed_file() {
+    for (old, new) in [("m/Data.txt", "m/data.txt"), ("M/data.txt", "m/data.txt")] {
+        for point in [Point::GameMarked, Point::GameWritten] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            {
+                let data = claim(&root);
+                let build = plane(&root);
+                bundle(
+                    &root.join("1"),
+                    &data,
+                    "kit",
+                    &[("m.asi", b"1"), (old, b"v1 default")],
+                );
+                start(&data, &build).unwrap();
+                fs::write(root.join("data/game/mods").join(old), b"set").unwrap();
+                drop_mod(&data, "kit");
+                bundle(
+                    &root.join("2"),
+                    &data,
+                    "kit",
+                    &[("m.asi", b"2"), (new, b"v2 default")],
+                );
+            }
+            interrupted(&root, "respell", point);
+            let data = claim(&root);
+            let build = plane(&root);
+            let mods = root.join("data/game/mods");
+            let old_there = fs::symlink_metadata(mods.join(old)).is_ok();
+            let new_there = fs::symlink_metadata(mods.join(new)).is_ok();
+            assert!(old_there ^ new_there, "{old} {point:?}");
+            let found = if old_there {
+                fs::read(mods.join(old)).unwrap()
+            } else {
+                fs::read(mods.join(new)).unwrap()
+            };
+            assert_eq!(found, b"set", "{old} {point:?}");
+            start(&data, &build).unwrap();
+            let mut tree = game_tree(&root);
+            tree.remove("m.asi");
+            let seen: Vec<_> = tree
+                .into_iter()
+                .map(|(name, bytes)| (name, String::from_utf8(bytes).unwrap()))
+                .collect();
+            assert_eq!(
+                seen,
+                [("m/data.txt".to_owned(), "set".to_owned())],
+                "{old} {point:?}"
+            );
+        }
+    }
+}
+
+/// A newer version has a file where the old one had a folder.
+#[test]
+fn a_file_in_the_place_of_an_old_folder_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let data = claim(&root);
+    let build = plane(&root);
+    bundle(&root, &data, "v1", &[("m.asi", b"1"), ("conf/x.ini", b"x")]);
+    start(&data, &build).unwrap();
+    drop_mod(&data, "v1");
+    bundle(&root, &data, "v2", &[("m.asi", b"2"), ("conf", b"x")]);
+    start(&data, &build).unwrap();
+}
+
+/// A person's file lands in the build's own `mods` after the look for such files.
+#[test]
+fn a_file_added_after_the_look_is_not_loaded() {
+    let fixture = Fixture::new("late-file");
+    let mut files = fixture.files();
+    files.larp = fixture.larp_carrying(
+        "v1",
+        vec![super::file("Larp/bin/mods/own.asi", b"own", 0o644)],
+    );
+    let mut state = State::open(Folders {
+        config: fixture.host().config,
+        data: fixture.data.clone(),
+    })
+    .unwrap();
+    state.settings_mut().game_folder = Some(fixture.scratch.0.join("original"));
+    state.settings_mut().game_exe = Some(fixture.scratch.0.join("original/test.exe"));
+    let data = state.judge().unwrap();
+    let first = fixture.prepare(&files, &mut Vec::new()).unwrap();
+    let own = fs::read_link(first.larp_exe.with_file_name("mods/own.asi")).unwrap();
+    let late = own.with_file_name("late.asi");
+    let source = fixture.scratch.0.join("beacon.asi");
+    fs::write(&source, b"inert").unwrap();
+    mods::inspect(&source)
+        .unwrap()
+        .import(&data, &Cancel::default())
+        .unwrap();
+    // The look itself works: a file there before it is refused.
+    fs::write(&late, b"late").unwrap();
+    let refused = fixture.prepare(&files, &mut Vec::new());
+    assert!(
+        matches!(&refused, Err(SetupError::Mods(mods::Error::Stray(at))) if *at == late),
+        "{refused:?}"
+    );
+    fs::remove_file(&late).unwrap();
+    *super::super::larp::LATE.lock().unwrap() = Some(late);
+    match fixture.prepare(&files, &mut Vec::new()) {
+        Ok(again) => {
+            let view = again.larp_exe.with_file_name("mods");
+            assert_eq!(fs::read(view.join("own.asi")).unwrap(), b"own");
+            assert!(!view.join("late.asi").exists(), "the late file is loaded");
+        }
+        Err(error) => assert!(
+            matches!(&error, SetupError::Mods(mods::Error::Stray(_))),
+            "{error:?}"
+        ),
+    }
+}
+
+/// A person's own link beside the executable, to a folder of theirs that ends in `game/mods`.
+#[test]
+fn a_link_made_by_hand_to_a_folder_called_game_mods_stays() {
+    let mut seen = Vec::new();
+    for target in ["own/mine", "own/game/mods"] {
+        for on in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let data = claim(&root);
+            let build = plane(&root);
+            let exe = start(&data, &build).unwrap();
+            let own = root.join(target);
+            fs::create_dir_all(&own).unwrap();
+            fs::write(own.join("own.asi"), b"own").unwrap();
+            let place = exe.with_file_name("mods");
+            symlink(&own, &place).unwrap();
+            if on {
+                add_bundle(&root, &data);
+            }
+            let result = start(&data, &build);
+            let refused = matches!(
+                &result,
+                Err(SetupError::Mods(mods::Error::OwnFolder(at))) if *at == place
+            );
+            let stays = fs::read_link(&place).is_ok_and(|now| now == own);
+            seen.push((target, on, refused, stays));
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            ("own/mine", false, false, true),
+            ("own/mine", true, true, true),
+            ("own/game/mods", false, false, true),
+            ("own/game/mods", true, true, true),
+        ]
+    );
+}
+
+/// The fix of finding 1 under a kill at each step of both changes.
+#[test]
+fn two_mods_in_turn_keep_their_own_settings_through_a_kill() {
+    for point in [
+        Point::GamePrepared,
+        Point::GameMarked,
+        Point::GameWritten,
+        Point::GameDone,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = root.join("data/game/mods/config.ini");
+        {
+            let data = claim(&root);
+            let build = plane(&root);
+            bundle(
+                &root,
+                &data,
+                "one",
+                &[("one.asi", b"1"), ("config.ini", b"one default")],
+            );
+            start(&data, &build).unwrap();
+            fs::write(&file, b"one set").unwrap();
+            turn(&data, "one", false);
+            bundle(
+                &root,
+                &data,
+                "two",
+                &[("config.ini", b"two default"), ("two.asi", b"2")],
+            );
+        }
+        interrupted(&root, "there", point);
+        {
+            let data = claim(&root);
+            let build = plane(&root);
+            start(&data, &build).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), b"two default", "{point:?}");
+            fs::write(&file, b"two set").unwrap();
+            turn(&data, "two", false);
+            turn(&data, "one", true);
+        }
+        interrupted(&root, "back", point);
+        let data = claim(&root);
+        let build = plane(&root);
+        start(&data, &build).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"one set", "{point:?}");
+        turn(&data, "one", false);
+        turn(&data, "two", true);
+        start(&data, &build).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"two set", "{point:?}");
+    }
+}
+
+/// The same link while no mod is on, when the start folder is made anew.
+#[test]
+fn a_link_made_by_hand_outlives_a_new_start_folder() {
+    let mut seen = Vec::new();
+    for target in ["own/mine", "own/game/mods"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let data = claim(&root);
+        let build = plane(&root);
+        let exe = start(&data, &build).unwrap();
+        let own = root.join(target);
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("own.asi"), b"own").unwrap();
+        let place = exe.with_file_name("mods");
+        symlink(&own, &place).unwrap();
+        let newer = data.path().join("tools/newer");
+        fs::create_dir_all(&newer).unwrap();
+        fs::write(newer.join("SDL3.dll"), b"newer").unwrap();
+        prepare_build(&data, &build, &newer).unwrap();
+        seen.push((target, fs::read_link(&place).is_ok_and(|now| now == own)));
+    }
+    assert_eq!(seen, [("own/mine", true), ("own/game/mods", true)]);
+}
+
+/// What the game puts in the places SixStar wants is never deleted and never loaded.
+#[test]
+fn what_lies_in_a_wanted_place_is_kept_and_not_loaded() {
+    for case in [
+        "file at code",
+        "folder at code",
+        "folder at data",
+        "file at folder",
+        "link at folder",
+        "link at data",
+        "link at mods",
+        "code in other letters",
+        "file at mods",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let data = claim(&root);
+        let build = plane(&root);
+        add_bundle(&root, &data);
+        start(&data, &build).unwrap();
+        let mods = data.path().join("game/mods");
+        let away = root.join("away");
+        fs::create_dir_all(&away).unwrap();
+        fs::write(away.join("own.txt"), b"made by the game").unwrap();
+        let folder = |at: &Path| {
+            fs::create_dir_all(at).unwrap();
+            fs::write(at.join("own.txt"), b"made by the game").unwrap();
+        };
+        let made = b"made by the game";
+        match case {
+            "file at code" => {
+                fs::remove_file(mods.join("m.asi")).unwrap();
+                fs::write(mods.join("m.asi"), made).unwrap();
+            }
+            "folder at code" => {
+                fs::remove_file(mods.join("m.asi")).unwrap();
+                folder(&mods.join("m.asi"));
+            }
+            "folder at data" => {
+                fs::remove_file(mods.join("m/data.txt")).unwrap();
+                folder(&mods.join("m/data.txt"));
+            }
+            "file at folder" => {
+                fs::remove_dir_all(mods.join("m")).unwrap();
+                fs::write(mods.join("m"), made).unwrap();
+            }
+            "link at folder" => {
+                fs::remove_dir_all(mods.join("m")).unwrap();
+                symlink(&away, mods.join("m")).unwrap();
+            }
+            "link at data" => {
+                fs::remove_file(mods.join("m/data.txt")).unwrap();
+                symlink(away.join("own.txt"), mods.join("m/data.txt")).unwrap();
+            }
+            "link at mods" => {
+                fs::remove_dir_all(&mods).unwrap();
+                symlink(&away, &mods).unwrap();
+            }
+            "file at mods" => {
+                fs::remove_dir_all(&mods).unwrap();
+                fs::write(&mods, made).unwrap();
+            }
+            _ => fs::write(mods.join("M.ASI"), made).unwrap(),
+        }
+        for _ in 0..2 {
+            let result = start(&data, &build);
+            if let Ok(exe) = &result {
+                let view = exe.with_file_name("mods");
+                assert_eq!(fs::read(view.join("m.asi")).unwrap(), b"code", "{case}");
+                assert_eq!(
+                    fs::read(view.join("m/data.txt")).unwrap(),
+                    b"v1-data",
+                    "{case}"
+                );
+                assert!(!view.join("M.ASI").exists(), "{case}");
+            }
+            assert_eq!(fs::read(away.join("own.txt")).unwrap(), made, "{case}");
+        }
+        let game = data.path().join("game");
+        assert!(holds(&game, made), "{case}: gone");
+    }
+}
+
+fn holds(folder: &Path, made: &[u8]) -> bool {
+    fs::read_dir(folder).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        if fs::symlink_metadata(&path).unwrap().is_dir() {
+            holds(&path, made)
+        } else {
+            fs::read(&path).is_ok_and(|bytes| bytes == made) || path.is_symlink()
+        }
+    })
+}

@@ -194,8 +194,8 @@ impl Remote for Local {
         self.http.text(&self.local(address))
     }
 
-    fn served(&self, address: &str) -> Result<Option<String>, String> {
-        self.http.served(&self.local(address))
+    fn served(&self, address: &str, limit: usize) -> Result<Option<String>, String> {
+        self.http.served(&self.local(address), limit)
     }
 }
 
