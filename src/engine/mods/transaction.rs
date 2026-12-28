@@ -639,13 +639,15 @@ impl Transaction {
             .try_for_each(|helper| helper_loadable(&self.root, helper, cancel))
     }
 
-    /// Publishes one new store with every package it names made durable first.
+    /// Publishes one new store with every package it names made durable first, then deletes the
+    /// packages its records replaced.
     pub(super) fn apply(
         mut self,
         store: Store,
         packages: Vec<Staged>,
         cancel: &Cancel,
     ) -> Result<Store, Error> {
+        let displaced = displaced(&self.store, &store);
         self.store = store;
         self.store.validate()?;
         self.check_enabled(cancel)?;
@@ -653,7 +655,11 @@ impl Transaction {
             sync_tree(package.path())?;
         }
         directory(&self.root)?.sync_all()?;
-        self.publish(packages, cancel)
+        self.publish(packages, cancel)?;
+        for (slot, contents) in displaced {
+            self.discard(&slot, &contents)?;
+        }
+        Ok(self.store)
     }
 
     pub(super) fn install(
@@ -691,7 +697,8 @@ impl Transaction {
             self.store.validate()?;
             self.check_enabled(&cancel)?;
         }
-        self.publish(Vec::new(), &cancel)
+        self.publish(Vec::new(), &cancel)?;
+        Ok(self.store)
     }
 
     /// Removes the files the record names, as they are by now. Whatever else a person put beside
@@ -705,7 +712,8 @@ impl Transaction {
             // The person deleted the package themselves: only its record is left to remove.
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 self.store.installed.remove(index);
-                return self.publish(Vec::new(), &cancel);
+                self.publish(Vec::new(), &cancel)?;
+                return Ok(self.store);
             }
             Err(error) if error.kind() == ErrorKind::NotADirectory => {
                 return Err(Error::Stray(package));
@@ -807,11 +815,57 @@ impl Transaction {
         Ok(self.store)
     }
 
-    fn publish(self, packages: Vec<Staged>, cancel: &Cancel) -> Result<Store, Error> {
+    fn publish(&self, packages: Vec<Staged>, cancel: &Cancel) -> Result<(), Error> {
         if let Some(previous) = self.switch(packages, cancel)? {
             previous.retire()?;
         }
-        Ok(self.store)
+        Ok(())
+    }
+
+    /// Deletes a package that no record names any more, when it holds only the files its record
+    /// did. Anything else in it keeps the whole folder.
+    fn discard(&self, slot: &str, contents: &Contents) -> Result<(), Error> {
+        let package = self.root.join(slot);
+        let Ok(original) = directory(&package) else {
+            return Ok(());
+        };
+        if files::refuse_unrecorded(&package, contents).is_err() {
+            return Ok(());
+        }
+        let mut present = Vec::new();
+        for name in contents.keys() {
+            match fs::symlink_metadata(package.join(name)) {
+                Ok(meta) if meta.is_file() => present.push(name.clone()),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Ok(_) | Err(_) => return Ok(()),
+            }
+        }
+        let mut folders = vec![package.clone()];
+        for folder in files::folders(contents.keys().map(String::as_str)) {
+            let path = package.join(folder);
+            if path.try_exists().unwrap_or(false) {
+                folders.push(path);
+            }
+        }
+        let check = || -> Result<(), Error> {
+            self.guard()?;
+            files::same_origin(&package, &original)?;
+            Ok(())
+        };
+        for name in &present {
+            check()?;
+            unlink(&package.join(name), AtFlags::empty())?;
+            #[cfg(test)]
+            fault::check(fault::Step::Cleanup)?;
+        }
+        for folder in folders.iter().rev() {
+            check()?;
+            unlink(folder, AtFlags::REMOVEDIR)?;
+        }
+        #[cfg(test)]
+        fault::check(fault::Step::Removed)?;
+        self.folder.sync_all()?;
+        Ok(())
     }
 
     fn switch(&self, mut packages: Vec<Staged>, cancel: &Cancel) -> Result<Option<Staged>, Error> {
@@ -873,6 +927,27 @@ impl Transaction {
         work.folder = previous.try_clone()?;
         Ok(Some(work))
     }
+}
+
+/// The packages an old store names that a new one does not, with the files of their records.
+fn displaced(old: &Store, new: &Store) -> Vec<(String, Contents)> {
+    let kept: HashSet<&str> = new
+        .installed
+        .iter()
+        .map(|item| item.slot.as_str())
+        .chain(new.helpers.iter().map(|helper| helper.slot.as_str()))
+        .collect();
+    old.installed
+        .iter()
+        .map(|item| (&item.slot, &item.contents))
+        .chain(
+            old.helpers
+                .iter()
+                .map(|helper| (&helper.slot, &helper.contents)),
+        )
+        .filter(|(slot, _)| !kept.contains(slot.as_str()))
+        .map(|(slot, contents)| (slot.clone(), contents.clone()))
+        .collect()
 }
 
 fn unlink(path: &Path, flags: AtFlags) -> Result<(), Error> {

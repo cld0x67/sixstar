@@ -634,7 +634,7 @@ fn huge_and_deep_lists_end_in_a_reason() {
     huge["padding"] = "x".repeat(5_000_000).into();
     assert_eq!(
         Bench::refuse(&huge),
-        "the list is larger than 1048576 bytes"
+        "the list is larger than 4194304 bytes"
     );
 
     let deep = format!("{}{}", "[".repeat(200_000), "]".repeat(200_000));
@@ -2403,7 +2403,7 @@ fn hostile_build_and_mod_text_and_addresses_cost_their_entry_alone() {
     );
 }
 
-/// The list's own limit of 1 MiB holds the reading: memory itself is not measured here.
+/// The list's own limit of 4 MiB holds the reading: memory itself is not measured here.
 #[test]
 fn megabyte_of_big_builds_and_mods_ends_in_reasons() {
     let mut big = list(11);

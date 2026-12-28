@@ -71,6 +71,16 @@ fn add(worker: &mut Worker, rx: &mpsc::Receiver<Message>, number: i32, path: &Pa
     finish(worker, rx);
 }
 
+/// Adds the folder at `path`, as a person does who chooses it and answers the warning.
+fn add_folder(worker: &mut Worker, rx: &mpsc::Receiver<Message>, number: i32, path: &Path) {
+    worker.event(Event::Mod(ModAction::ChooseFolder(number)));
+    worker.chosen(worker.choices, Ok(Some(path.to_owned())));
+    worker.mod_reply(Reply::Inspected(number, inspected(path)));
+    worker.event(Event::Mod(ModAction::Confirm(number)));
+    assert!(worker.changing_mod(), "{}", path.display());
+    finish(worker, rx);
+}
+
 /// Presses Play and lets the start end, which these tests let fail.
 fn play(worker: &mut Worker, rx: &mpsc::Receiver<Message>) -> Stage {
     worker.event(Event::Play);
@@ -107,7 +117,7 @@ fn local_mods_of_one_name_are_numbered_in_the_list_and_in_every_sentence() {
     assert_eq!(names(&worker), ["lamp.asi", "LAMP.asi (2)", "lamp.asi (3)"]);
     assert_eq!(
         problem(&worker, 2).as_deref(),
-        Some("lamp.asi (local) already uses lamp.asi.")
+        Some("lamp.asi already uses lamp.asi.")
     );
 
     // The second one on in place of the first: the sentence names that one.
@@ -118,7 +128,7 @@ fn local_mods_of_one_name_are_numbered_in_the_list_and_in_every_sentence() {
     }
     assert_eq!(
         problem(&worker, 2).as_deref(),
-        Some("LAMP.asi (2) (local) already uses lamp.asi.")
+        Some("LAMP.asi (2) already uses lamp.asi.")
     );
 
     let first = worker.screen.mods.cards[0].key.clone();
@@ -745,5 +755,146 @@ fn a_helper_gets_no_card_and_a_listed_mod_keeps_its_group_and_maker() {
         cards
             .iter()
             .all(|card| card.name != "Shared hook" && card.id != "hook")
+    );
+}
+
+/// An old record with two listed items of one id: the leftover card shows the listed name and
+/// maker and offers no UPDATE.
+#[test]
+fn an_old_duplicate_record_of_a_listed_id_keeps_the_listed_name_and_maker() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut lamp = entry("light", b"listed");
+    lamp["name"] = "Lamp kit".into();
+    lamp["maker"] = "Alder Works".into();
+    let mut list: Value = serde_json::from_str(LIST).unwrap();
+    list["serial"] = 1.into();
+    list["mods"] = json!([lamp]);
+    let built_in = list.to_string();
+    let lists = Lists::open_from(
+        &root.join("config"),
+        "RWSZwDJk0FKRKeOBNYzU5v6BJ5kQqff5l7X8W8pV6bH9y5nfC7BLWVby",
+        &built_in,
+    )
+    .unwrap();
+    let (mut worker, rx) = worker(&root, lists);
+    let server = Server::of(b"listed");
+    worker.library.server = Some(server.door);
+    let install = worker.screen.mods.cards[0].key.clone();
+    worker.event(Event::Mod(ModAction::Install(install)));
+    finish(&mut worker, &rx);
+    assert_eq!(
+        Store::read(&root.join("data")).unwrap().installed().len(),
+        1
+    );
+
+    let index = root.join("data/tools/.mods/current/installed.json");
+    let mut value: Value = serde_json::from_str(&fs::read_to_string(&index).unwrap()).unwrap();
+    let slot = value["installed"][0]["slot"].as_str().unwrap().to_owned();
+    let mut older = value["installed"][0].clone();
+    older["slot"] = json!("pkg-old");
+    older["enabled"] = json!(false);
+    older["name"] = json!("Old name");
+    for record in [&mut value["installed"][0], &mut older] {
+        record["origin"]["Listed"]["package"] = json!("00".repeat(32));
+    }
+    value["installed"].as_array_mut().unwrap().push(older);
+    fs::write(&index, value.to_string()).unwrap();
+    let old_package = root.join("data/tools/.mods/pkg-old");
+    fs::create_dir_all(&old_package).unwrap();
+    fs::copy(
+        root.join("data/tools/.mods").join(&slot).join("beam.asi"),
+        old_package.join("beam.asi"),
+    )
+    .unwrap();
+
+    worker.event(Event::OpenMods);
+    worker.show();
+    let cards = &worker.screen.mods.cards;
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    let paired = &cards[0];
+    let leftover = &cards[1];
+    assert_eq!((paired.name.as_str(), paired.update), ("Lamp kit", true));
+    assert_eq!(paired.maker, "Alder Works");
+    assert_eq!(leftover.id, "light");
+    assert_eq!(
+        (leftover.name.as_str(), leftover.maker.as_str()),
+        ("Lamp kit", "Alder Works")
+    );
+    assert_eq!(leftover.source, crate::ui::words::MOD_CURATED);
+    assert_ne!(leftover.source, crate::ui::words::MOD_DELISTED);
+    assert!(!leftover.update);
+    assert_eq!(leftover.enabled, Some(false));
+
+    let remove = leftover.key.clone();
+    worker.event(Event::Mod(ModAction::Remove(remove)));
+    finish(&mut worker, &rx);
+    assert_eq!(worker.screen.mods.cards.len(), 1);
+}
+
+/// A conflict is one sentence per owner, naming the first file and how many more; turning the
+/// blocked mod on shows that sentence alone; the origin shows only when two installed mods share a
+/// name.
+#[test]
+fn a_conflict_names_its_owner_once_with_the_first_file_and_more() {
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (mut worker, rx) = worker(&root, Lists::open(&root.join("config")));
+        for (number, name) in [(1, "one"), (2, "two")] {
+            let folder = root.join(name);
+            fs::create_dir_all(&folder).unwrap();
+            for file in ["shared.asi", "z1.txt", "z2.txt"] {
+                fs::write(folder.join(file), format!("{name} {file}")).unwrap();
+            }
+            add_folder(&mut worker, &rx, number, &folder);
+        }
+        let problem = |worker: &Worker, at: usize| worker.screen.mods.cards[at].problem.clone();
+        let sentence = "one already uses shared.asi and 2 more of its files.";
+        assert_eq!(problem(&worker, 1).as_deref(), Some(sentence));
+        let key = worker.screen.mods.cards[1].key.clone();
+        worker.event(Event::Mod(ModAction::Enable(key, true)));
+        finish(&mut worker, &rx);
+        assert_eq!(worker.screen.mods.cards[1].enabled, Some(false));
+        assert_eq!(problem(&worker, 1).as_deref(), Some(sentence));
+    }
+
+    // Two installed mods with one name: the sentence says whose files hold the place.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut lamp = entry("light", b"listed");
+    lamp["name"] = "kit".into();
+    lamp["files"][0]["installed"] = json!(["shared.asi"]);
+    let mut list: Value = serde_json::from_str(LIST).unwrap();
+    list["serial"] = 1.into();
+    list["mods"] = json!([lamp]);
+    let lists = Lists::open_from(
+        &root.join("config"),
+        "RWSZwDJk0FKRKeOBNYzU5v6BJ5kQqff5l7X8W8pV6bH9y5nfC7BLWVby",
+        &list.to_string(),
+    )
+    .unwrap();
+    let (mut worker, rx) = worker(&root, lists);
+    let folder = root.join("kit");
+    fs::create_dir_all(&folder).unwrap();
+    for file in ["shared.asi", "local.txt"] {
+        fs::write(folder.join(file), format!("local {file}")).unwrap();
+    }
+    add_folder(&mut worker, &rx, 1, &folder);
+    let server = Server::of(b"listed");
+    worker.library.server = Some(server.door);
+    let install = worker.screen.mods.cards[0].key.clone();
+    worker.event(Event::Mod(ModAction::Install(install)));
+    finish(&mut worker, &rx);
+    let listed = worker
+        .screen
+        .mods
+        .cards
+        .iter()
+        .find(|card| card.id == "light")
+        .expect("the listed card");
+    assert_eq!(
+        listed.problem.as_deref(),
+        Some("kit (local) already uses shared.asi.")
     );
 }

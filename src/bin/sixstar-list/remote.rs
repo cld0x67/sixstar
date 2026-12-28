@@ -33,8 +33,9 @@ pub(crate) trait Remote {
 
     fn text(&self, address: &str) -> Result<String, String>;
 
-    /// The text at `address`, or `None` when the host answers that nothing is there.
-    fn served(&self, address: &str) -> Result<Option<String>, String>;
+    /// The text at `address` up to `limit` bytes, or `None` when the host answers that nothing is
+    /// there.
+    fn served(&self, address: &str, limit: usize) -> Result<Option<String>, String>;
 }
 
 pub(crate) struct Http {
@@ -165,11 +166,11 @@ impl Remote for Http {
     }
 
     fn text(&self, address: &str) -> Result<String, String> {
-        self.served(address)?
+        self.served(address, MAX_TEXT)?
             .ok_or_else(|| format!("{address} answered {}", StatusCode::NOT_FOUND.as_u16()))
     }
 
-    fn served(&self, address: &str) -> Result<Option<String>, String> {
+    fn served(&self, address: &str, limit: usize) -> Result<Option<String>, String> {
         let client = &self.client;
         let work = async {
             let mut response = client.get(address).send().await.map_err(detail_of)?;
@@ -180,8 +181,8 @@ impl Remote for Http {
             }
             let mut body = Vec::new();
             while let Some(piece) = response.chunk().await.map_err(detail_of)? {
-                if body.len().saturating_add(piece.len()) > MAX_TEXT {
-                    return Err(format!("{address} is larger than {MAX_TEXT} bytes"));
+                if body.len().saturating_add(piece.len()) > limit {
+                    return Err(format!("{address} is larger than {limit} bytes"));
                 }
                 body.extend_from_slice(&piece);
             }

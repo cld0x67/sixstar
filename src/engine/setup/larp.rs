@@ -21,6 +21,8 @@ use crate::engine::mods::{
 const BIN: &str = "bin";
 const EXE: &str = "larp.exe";
 const LEFT_OUT: &str = "D3D12";
+#[cfg(test)]
+pub(super) static LATE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 pub(super) const SDL3: &str = "SDL3.dll";
 
 /// Makes the folder below `folders` for this larp and this `SDL3.dll`, when it is not there yet,
@@ -77,16 +79,28 @@ pub(super) fn prepare_build(
     };
     let game_mods = tools.data().join("game").join("mods");
     let layout = ModLayout::for_release(root, parent, active, &game_mods);
-    // [`owner`] takes a file that a person put into the release itself for one of the release. The
-    // look comes after the links were chosen, so that none of them leads to a file it missed.
-    if any_on
-        && let Some(file) =
-            fetch::added(root, mod_folders(parent)).map_err(|source| on_disk(root, source))?
-    {
-        return Err(mods::Error::Stray(file).into());
-    }
+    // [`owner`] takes a file that a person put into the release itself for one of the release.
+    let look = || -> Result<(), SetupError> {
+        if any_on
+            && let Some(file) =
+                fetch::added(root, mod_folders(parent)).map_err(|source| on_disk(root, source))?
+        {
+            return Err(mods::Error::Stray(file).into());
+        }
+        Ok(())
+    };
+    look()?;
     let layout = layout?;
+    #[cfg(test)]
+    {
+        let late = LATE.lock().unwrap().take();
+        if let Some(late) = late {
+            fs::write(late, b"late").unwrap();
+        }
+    }
     mods::sync_game(tools, root, executable, any_on)?;
+    // Again after the links were chosen, so that none of them leads to a file the first look missed.
+    look()?;
     let top_layout = if any_on {
         ModLayout::Empty
     } else {
@@ -371,9 +385,8 @@ fn owner(
     };
     if meta.is_symlink() {
         let target = fs::read_link(view).map_err(|source| on_disk(view, source))?;
-        let ours_mods = target == game_mods || target.ends_with(Path::new("game").join("mods"));
         return Ok(
-            if target == release || Some(target.as_path()) == current || ours_mods {
+            if target == release || Some(target.as_path()) == current || target == game_mods {
                 Owner::Launcher
             } else {
                 Owner::Person
@@ -387,10 +400,7 @@ fn owner(
     let mut other = None;
     for entry in entries(view)? {
         let from = [Some(release), current].into_iter().flatten();
-        let to_mods = fs::read_link(entry.path()).is_ok_and(|target| {
-            target == game_mods || target.ends_with(Path::new("game").join("mods"))
-        });
-        if leads_into(&entry, from) || to_mods {
+        if leads_into(&entry, from) {
             any_link = true;
         } else {
             other = Some(entry.path());
@@ -828,6 +838,16 @@ impl Prepared {
                 })
             })
         };
+        // The `game/mods` of the data folder this release lies in, also from before a move.
+        let is_game_mods = |target: &Path| {
+            target.is_absolute()
+                && target.ends_with(Path::new("game").join("mods"))
+                && target.ancestors().nth(2).is_some_and(|data| {
+                    let tools = data.join("tools");
+                    release.starts_with(&tools)
+                        || fs::canonicalize(tools).is_ok_and(|place| release.starts_with(place))
+                })
+        };
         let is_own = |link: &Path| {
             let (Ok(target), Ok(inside)) = (fs::read_link(link), link.strip_prefix(ready)) else {
                 return false;
@@ -835,7 +855,7 @@ impl Prepared {
             target == release.join(inside)
                 || in_other(&target, inside)
                 || inside == parent.join(SDL3)
-                || inside == own_mods && target.ends_with(Path::new("game").join("mods"))
+                || inside == own_mods && is_game_mods(&target)
                 || inside
                     .strip_prefix(&own_mods)
                     .is_ok_and(|name| target.ends_with(Path::new(mods::VIEW).join(name)))
