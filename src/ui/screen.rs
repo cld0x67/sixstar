@@ -292,10 +292,22 @@ pub struct ModTyping {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModCard {
     pub key: String,
+    /// The card's own name across a change of the list: the list id of a listed mod, or the slot
+    /// of a local one.
+    pub id: String,
     pub name: String,
     pub line: String,
     pub source: String,
+    /// The licence and the credits of a listed mod, for the maker line's tip.
     pub credits: String,
+    /// Who made a listed mod; empty when the list names none.
+    pub maker: String,
+    /// The heading a listed mod stands under; "Other" without one.
+    pub group: String,
+    /// The list says the mod was tried in the real game and works.
+    pub tested: bool,
+    /// A listed card whose installed version is not the list's, or whose needs differ.
+    pub update: bool,
     pub enabled: Option<bool>,
     pub problem: Option<String>,
     pub work: Option<String>,
@@ -321,6 +333,7 @@ pub enum ModAction {
     Discard(i32),
     Confirm(i32),
     Install(String),
+    Update(String),
     Enable(String, bool),
     Remove(String),
     Cancel(String),

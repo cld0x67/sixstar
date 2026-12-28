@@ -931,15 +931,20 @@ pub(crate) fn mod_page() -> Screen {
     screen.mods.cards = vec![
         ModCard {
             key: "listed:1".into(),
+            id: "night-lights".into(),
             name: "Night lights".into(),
             line: "Adds a softer glow to street lights.".into(),
             source: "Curated".into(),
             credits: "MIT  /  Light kit".into(),
+            maker: "Light kit".into(),
+            group: "Lights".into(),
+            tested: true,
             enabled: Some(true),
             ..ModCard::default()
         },
         ModCard {
             key: "local:1".into(),
+            id: "shade".into(),
             name: "shade.dll".into(),
             source: "Local".into(),
             enabled: Some(false),
@@ -947,10 +952,14 @@ pub(crate) fn mod_page() -> Screen {
         },
         ModCard {
             key: "listed:2".into(),
+            id: "clear-water".into(),
             name: "Clear water".into(),
             line: "Removes the foam from slow rivers.".into(),
             source: "Curated".into(),
             credits: "MIT  /  Water kit".into(),
+            maker: "Water kit".into(),
+            group: "Water".into(),
+            tested: true,
             ..ModCard::default()
         },
     ];
