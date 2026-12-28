@@ -28,6 +28,9 @@ pub(crate) struct Fetched {
 pub(crate) trait Remote {
     fn fetch(&self, address: &str) -> Result<Fetched, String>;
 
+    /// Downloads a file and keeps its bytes, for reading an archive.
+    fn load(&self, address: &str) -> Result<(Fetched, Vec<u8>), String>;
+
     fn text(&self, address: &str) -> Result<String, String>;
 
     /// The text at `address`, or `None` when the host answers that nothing is there.
@@ -113,11 +116,52 @@ impl Http {
         };
         self.work(work)
     }
+
+    /// Downloads and hashes one file and keeps its bytes, refusing a body past `limit` bytes.
+    pub(crate) fn load_with_limit(
+        &self,
+        address: &str,
+        limit: u64,
+    ) -> Result<(Fetched, Vec<u8>), String> {
+        let client = &self.client;
+        let work = async {
+            let mut response = client.get(address).send().await.map_err(detail_of)?;
+            if response.status() != StatusCode::OK {
+                return Err(format!("{address} answered {}", response.status().as_u16()));
+            }
+            let mut context = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+            let mut size: u64 = 0;
+            let mut bytes = Vec::new();
+            while let Some(piece) = response.chunk().await.map_err(detail_of)? {
+                size = size
+                    .checked_add(piece.len() as u64)
+                    .filter(|size| *size <= limit)
+                    .ok_or_else(|| format!("{address} is larger than {limit} bytes"))?;
+                context.update(&piece);
+                bytes.extend_from_slice(&piece);
+            }
+            let mut sum = [0_u8; 32];
+            sum.copy_from_slice(context.finish().as_ref());
+            Ok((
+                Fetched {
+                    size,
+                    sha256: Sha256::from(sum),
+                    address: address.to_owned(),
+                },
+                bytes,
+            ))
+        };
+        self.work(work)
+    }
 }
 
 impl Remote for Http {
     fn fetch(&self, address: &str) -> Result<Fetched, String> {
         self.fetch_with_limit(address, MAX_FILE)
+    }
+
+    fn load(&self, address: &str) -> Result<(Fetched, Vec<u8>), String> {
+        self.load_with_limit(address, MAX_FILE)
     }
 
     fn text(&self, address: &str) -> Result<String, String> {

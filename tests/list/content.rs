@@ -1440,10 +1440,14 @@ fn builds_and_mods_come_back_as_written() {
                 line: text("Spawns cars and changes the weather."),
                 licence: text("GPL-3.0-or-later"),
                 credits: text("Made by the trainer's makers."),
+                group: None,
+                maker: None,
+                needs: vec![],
                 files: vec![
                     ModFile {
                         file: zip(1234, Kind::Zip),
                         installed: vec![text("Trainer/trainer.asi"), text("Trainer/trainer.ini")],
+                        within: None,
                     },
                     ModFile {
                         file: File {
@@ -1453,6 +1457,7 @@ fn builds_and_mods_come_back_as_written() {
                             kind: Kind::Plain,
                         },
                         installed: vec![text("menu.dll")],
+                        within: None,
                     },
                 ],
             },
@@ -1462,9 +1467,13 @@ fn builds_and_mods_come_back_as_written() {
                 line: text("Opens a menu in the game."),
                 licence: text("MIT OR Apache-2.0"),
                 credits: text("Thanks to the menu's makers and testers."),
+                group: None,
+                maker: None,
+                needs: vec![],
                 files: vec![ModFile {
                     file: zip(1, Kind::TarZst),
                     installed: vec![text("menu v2 (beta)/menu.asi")],
+                    within: None,
                 }],
             },
         ]
@@ -2308,22 +2317,23 @@ fn list_whose_builds_and_mods_are_all_broken_still_counts() {
 
 #[test]
 fn crowd_of_builds_or_mods_is_refused_whole() {
-    let entry = build as fn(&str) -> Value;
-    for (sort, part, entry) in [("builds", "build", entry), ("mods", "mod", curated)] {
-        let mut crowd = list(11);
-        crowd[sort] = vec![0; 257].into();
-        assert_eq!(
-            Bench::refuse(&crowd),
-            format!(
-                "the {part} entry of the list cannot be used: it has 257 entries, more than 256"
-            )
-        );
-        let mut full = list(11);
-        full[sort] = (0..256).map(|n| entry(&format!("e{n}"))).collect();
-        let read = Bench::read(&full);
-        assert_eq!(read.left_out, [], "{sort}");
-        assert_eq!(read.builds.len() + read.mods.len(), 256, "{sort}");
-    }
+    let mut crowd = list(11);
+    crowd["builds"] = vec![0; 257].into();
+    assert_eq!(
+        Bench::refuse(&crowd),
+        "the build entry of the list cannot be used: it has 257 entries, more than 256"
+    );
+    let mut full = list(11);
+    full["builds"] = (0..256).map(|n| build(&format!("e{n}"))).collect();
+    let read = Bench::read(&full);
+    assert_eq!(read.left_out, []);
+    assert_eq!(read.builds.len(), 256);
+    let mut crowd = list(11);
+    crowd["mods"] = vec![0; 1025].into();
+    assert_eq!(
+        Bench::refuse(&crowd),
+        "the mod entry of the list cannot be used: it has 1025 entries, more than 1024"
+    );
 }
 
 #[test]
@@ -2447,4 +2457,278 @@ fn megabyte_of_big_builds_and_mods_ends_in_reasons() {
             .collect();
         assert_eq!(left, [(part, Some(1), None)], "{sort}");
     }
+}
+
+/// A helper with one zip whose file lies under `bin/` in its archive.
+fn helper(id: &str) -> Value {
+    let mut zip = file("vicehook.zip", "zip");
+    zip["within"] = json!("bin/");
+    zip["installed"] = json!(["ViceHook.dll"]);
+    json!({
+        "id": id,
+        "name": "ViceHook",
+        "licence": "MIT",
+        "credits": "Made by ViceHook's makers.",
+        "files": [zip],
+    })
+}
+
+/// A list with the helper `vicehook`, a mod `trainer` that needs it, and a good mod `good`.
+fn with_helper() -> Value {
+    let mut full = list(11);
+    full["helpers"] = json!([helper("vicehook")]);
+    let mut trainer = curated("trainer");
+    trainer["needs"] = json!(["vicehook"]);
+    full["mods"] = json!([trainer, curated("good")]);
+    full
+}
+
+type Change = Box<dyn Fn(&mut Value)>;
+
+#[test]
+fn helpers_and_new_mod_fields_come_back_as_written() {
+    let mut full = with_helper();
+    full["mods"][0]["group"] = json!("Better driving");
+    full["mods"][0]["maker"] = json!("The Trainer Makers");
+    full["mods"][0]["files"][0]["within"] = json!("Trainer/");
+    full["mods"][0]["files"][0]["installed"] = json!(["trainer.asi", "trainer.ini"]);
+    let read = Bench::read(&full);
+    assert_eq!(read.left_out, []);
+    assert_eq!(read.helpers.len(), 1);
+    let helper = &read.helpers[0];
+    assert_eq!(
+        (
+            helper.id.as_str(),
+            helper.name.as_str(),
+            helper.licence.as_str(),
+            helper.credits.as_str()
+        ),
+        ("vicehook", "ViceHook", "MIT", "Made by ViceHook's makers.")
+    );
+    assert_eq!(helper.files[0].within.as_deref(), Some("bin/"));
+    assert_eq!(helper.files[0].installed, ["ViceHook.dll"]);
+    let trainer = &read.mods[0];
+    assert_eq!(trainer.group.as_deref(), Some("Better driving"));
+    assert_eq!(trainer.maker.as_deref(), Some("The Trainer Makers"));
+    assert_eq!(trainer.needs, ["vicehook"]);
+    assert_eq!(trainer.files[0].within.as_deref(), Some("Trainer/"));
+    assert_eq!(
+        trainer.files[0].source("trainer.asi"),
+        "Trainer/trainer.asi"
+    );
+    assert_eq!(trainer.files[0].installed, ["trainer.asi", "trainer.ini"]);
+}
+
+#[test]
+fn an_old_list_has_no_helpers_and_no_new_mod_fields() {
+    let mut old = list(11);
+    old["mods"] = json!([curated("trainer")]);
+    let read = Bench::read(&old);
+    assert_eq!(read.left_out, []);
+    assert_eq!(read.helpers, []);
+    let entry = &read.mods[0];
+    assert_eq!(
+        (entry.group.as_deref(), entry.maker.as_deref()),
+        (None, None)
+    );
+    assert_eq!(entry.needs, Vec::<String>::new());
+    assert!(entry.files.iter().all(|file| file.within.is_none()));
+}
+
+#[test]
+fn wrong_new_fields_cost_their_entry_and_its_dependants() {
+    let read = |change: &dyn Fn(&mut Value)| {
+        let mut full = with_helper();
+        change(&mut full);
+        Bench::read(&full)
+    };
+    let reasons = |full: &Value| -> Vec<String> {
+        Bench::read(full)
+            .left_out
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    };
+    let cases: Vec<(&str, Change)> = vec![
+        (
+            "the group has 25 characters, more than 24",
+            Box::new(|full: &mut Value| full["mods"][0]["group"] = json!("x".repeat(25))),
+        ),
+        (
+            "the group is empty",
+            Box::new(|full: &mut Value| full["mods"][0]["group"] = json!(" ")),
+        ),
+        (
+            "the group has a character that cannot be shown",
+            Box::new(|full: &mut Value| full["mods"][0]["group"] = json!("a\u{202e}b")),
+        ),
+        (
+            "it does not have the form this launcher reads: invalid type: null",
+            Box::new(|full: &mut Value| full["mods"][0]["group"] = json!(null)),
+        ),
+        (
+            "it does not have the form this launcher reads: invalid type: null",
+            Box::new(|full: &mut Value| full["mods"][0]["maker"] = json!(null)),
+        ),
+        (
+            "it does not have the form this launcher reads: invalid type: null",
+            Box::new(|full: &mut Value| full["mods"][0]["needs"] = json!(null)),
+        ),
+        (
+            "the maker has 41 characters, more than 40",
+            Box::new(|full: &mut Value| full["mods"][0]["maker"] = json!("x".repeat(41))),
+        ),
+        (
+            "the maker is empty",
+            Box::new(|full: &mut Value| full["mods"][0]["maker"] = json!("")),
+        ),
+        (
+            "it needs the helper \"missing\", which no usable helper of the list has",
+            Box::new(|full: &mut Value| full["mods"][0]["needs"] = json!(["missing"])),
+        ),
+        (
+            "it needs the helper \"vicehook\" twice",
+            Box::new(|full: &mut Value| full["mods"][0]["needs"] = json!(["vicehook", "vicehook"])),
+        ),
+    ];
+    for (reason, change) in &cases {
+        let mut full = with_helper();
+        change(&mut full);
+        let left = reasons(&full);
+        let prefix = format!("mod 1 (trainer) is left out: {reason}");
+        assert!(
+            left.len() == 1 && left[0].starts_with(&prefix),
+            "{reason}: {left:?}"
+        );
+        assert_eq!(Bench::read(&full).mods.len(), 1, "{reason}");
+    }
+    let long_group = read(&|full| full["mods"][0]["group"] = json!("x".repeat(24)));
+    assert_eq!(long_group.left_out, []);
+    let long_maker = read(&|full| full["mods"][0]["maker"] = json!("x".repeat(40)));
+    assert_eq!(long_maker.left_out, []);
+    let same_spelling = read(&|full| {
+        let mut second = curated("second");
+        second["group"] = json!("Better driving");
+        full["mods"][0]["group"] = json!("Better driving");
+        let first = full["mods"][0].clone();
+        full["mods"] = json!([first, second]);
+    });
+    assert_eq!(same_spelling.left_out, []);
+    assert_eq!(same_spelling.mods.len(), 2);
+    assert_eq!(same_spelling.mods[0].group, same_spelling.mods[1].group);
+
+    for within in ["../mods/", "/mods/", "mods", "mods//", "mods/../other/"] {
+        let mut full = with_helper();
+        full["mods"][0]["files"][0]["within"] = json!(within);
+        assert_eq!(
+            reasons(&full),
+            [format!(
+                "mod 1 (trainer) is left out: \"{within}\" is not a plain folder inside its file, ending in /"
+            )],
+            "{within}"
+        );
+    }
+    let mut full = with_helper();
+    full["mods"][0]["files"][0]["within"] = json!(null);
+    assert!(
+        reasons(&full)[0]
+            .contains("it does not have the form this launcher reads: invalid type: null"),
+        "{:?}",
+        reasons(&full)
+    );
+    let mut full = with_helper();
+    let mut plain_file = plain(&["trainer.dll"]);
+    plain_file["within"] = json!("bin/");
+    full["mods"][0]["files"] = json!([plain_file]);
+    assert_eq!(
+        reasons(&full),
+        [
+            "mod 1 (trainer) is left out: a plain file is installed from the top of its file and has no within"
+        ]
+    );
+    let mut full = with_helper();
+    full["mods"][0]["files"][0]["within"] = json!("bin/");
+    assert_eq!(reasons(&full), Vec::<String>::new());
+
+    let mut full = with_helper();
+    full["helpers"][0]["group"] = json!("Menus");
+    let left = reasons(&full);
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(
+        left[0].starts_with(
+            "helper 1 (vicehook) is left out: it does not have the form this launcher reads: unknown field `group`"
+        ),
+        "{left:?}"
+    );
+    assert_eq!(
+        left[1],
+        "mod 1 (trainer) is left out: it needs the helper \"vicehook\", which no usable helper of the list has"
+    );
+    assert_eq!(Bench::read(&full).mods.len(), 1);
+    let mut full = with_helper();
+    full["helpers"][0]["files"] = json!([]);
+    assert_eq!(
+        reasons(&full),
+        [
+            "helper 1 (vicehook) is left out: it has no file",
+            "mod 1 (trainer) is left out: it needs the helper \"vicehook\", which no usable helper of the list has",
+        ]
+    );
+    let mut full = with_helper();
+    full["helpers"] = json!([helper("vicehook"), helper("vicehook")]);
+    assert_eq!(
+        reasons(&full),
+        ["helper 2 (vicehook) is left out: an entry before it is for the same"]
+    );
+    assert_eq!(Bench::read(&full).helpers.len(), 1);
+    assert_eq!(Bench::read(&full).mods.len(), 2);
+}
+
+#[test]
+fn a_helper_with_a_bad_checksum_leaves_out_only_itself_and_its_mods() {
+    let mut full = list(11);
+    full["helpers"] = json!([helper("vicehook")]);
+    full["helpers"][0]["files"][0]["sha256"] = json!("not a hash");
+    let mut first = curated("trainer");
+    first["needs"] = json!(["vicehook"]);
+    let mut second = curated("second");
+    second["needs"] = json!(["vicehook"]);
+    full["mods"] = json!([first, second, curated("good")]);
+    let read = Bench::read(&full);
+    let reasons: Vec<String> = read.left_out.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        reasons,
+        [
+            "helper 1 (vicehook) is left out: \"not a hash\" is not a SHA-256",
+            "mod 1 (trainer) is left out: it needs the helper \"vicehook\", which no usable helper of the list has",
+            "mod 2 (second) is left out: it needs the helper \"vicehook\", which no usable helper of the list has",
+        ]
+    );
+    assert_eq!(read.mods.len(), 1);
+    assert_eq!(read.mods[0].id, "good");
+    assert_eq!(read.larp.len(), 1);
+    assert_eq!(read.proton.version, "GE-Proton11-17");
+}
+
+#[test]
+fn a_list_may_hold_a_thousand_and_twenty_four_mods_but_no_more() {
+    let many = |count: usize| {
+        let mut full = list(11);
+        full["mods"] = (0..count).map(|n| curated(&format!("m{n}"))).collect();
+        full
+    };
+    let read = Bench::read(&many(300));
+    assert_eq!((read.mods.len(), read.left_out.len()), (300, 0));
+    let read = Bench::read(&many(1024));
+    assert_eq!((read.mods.len(), read.left_out.len()), (1024, 0));
+    assert_eq!(
+        Bench::refuse(&many(1025)),
+        "the mod entry of the list cannot be used: it has 1025 entries, more than 1024"
+    );
+    let mut helpers = list(11);
+    helpers["helpers"] = (0..257).map(|n| helper(&format!("h{n}"))).collect();
+    assert_eq!(
+        Bench::refuse(&helpers),
+        "the helper entry of the list cannot be used: it has 257 entries, more than 256"
+    );
 }

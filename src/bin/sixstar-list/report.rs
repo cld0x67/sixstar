@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use sixstar::engine::fetch::Sha256;
 use sixstar::engine::list::{
-    Build, CardMaker, Choice, Component, Crash, Date, File, Fix, Kind, Larp, Launcher, List,
-    Measurement, Mod, Preset, Recompile, Remedy, Soon, Source, System, When,
+    Build, CardMaker, Choice, Component, Crash, Date, File, Fix, Helper, Kind, Larp, Launcher,
+    List, Measurement, Mod, ModFile, Preset, Recompile, Remedy, Soon, Source, System, When,
 };
 
 /// The list hosts the built-in list names, in order: GitHub, gtahub, Tangled and GitFlic.
@@ -146,6 +146,14 @@ pub(crate) fn changes(
         &mut out,
     );
     diff_by_id(
+        "helper",
+        &before.helpers,
+        &after.helpers,
+        |helper| helper.id.as_str(),
+        HELPER_FIELDS,
+        &mut out,
+    );
+    diff_by_id(
         "mod",
         &before.mods,
         &after.mods,
@@ -196,19 +204,45 @@ const SOON_FIELDS: &[Field<Soon>] = &[
     }),
 ];
 
+const HELPER_FIELDS: &[Field<Helper>] = &[
+    ("name", |helper| quote(&helper.name)),
+    ("licence", |helper| quote(&helper.licence)),
+    ("credits", |helper| quote(&helper.credits)),
+    ("files", |helper| mod_files_text(&helper.files)),
+];
+
 const MOD_FIELDS: &[Field<Mod>] = &[
     ("name", |curated| quote(&curated.name)),
     ("line", |curated| quote(&curated.line)),
     ("licence", |curated| quote(&curated.licence)),
     ("credits", |curated| quote(&curated.credits)),
-    ("files", |curated| {
-        let files = curated.files.iter().map(|entry| {
-            let installed = entry.installed.iter().map(|path| quote(path));
-            format!("{} installed {}", file_text(&entry.file), names(installed))
-        });
-        format!("[{}]", files.collect::<Vec<_>>().join("; "))
+    ("group", |curated| {
+        curated.group.as_deref().map_or_else(String::new, quote)
     }),
+    ("maker", |curated| {
+        curated.maker.as_deref().map_or_else(String::new, quote)
+    }),
+    ("needs", |curated| {
+        if curated.needs.is_empty() {
+            String::new()
+        } else {
+            names(curated.needs.iter())
+        }
+    }),
+    ("files", |curated| mod_files_text(&curated.files)),
 ];
+
+fn mod_files_text(files: &[ModFile]) -> String {
+    let listed = files.iter().map(|entry| {
+        let installed = entry.installed.iter().map(|path| quote(path));
+        let text = format!("{} installed {}", file_text(&entry.file), names(installed));
+        match &entry.within {
+            Some(within) => format!("{text} within {}", quote(within)),
+            None => text,
+        }
+    });
+    format!("[{}]", listed.collect::<Vec<_>>().join("; "))
+}
 
 fn names<S: AsRef<str>>(names: impl Iterator<Item = S>) -> String {
     let names: Vec<String> = names.map(|name| name.as_ref().to_owned()).collect();

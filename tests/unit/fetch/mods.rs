@@ -29,6 +29,9 @@ fn package(server: &Server, bytes: &[u8], kind: Kind, names: &[&str]) -> Mod {
         line: "Light kit".to_owned(),
         credits: "Samples".to_owned(),
         licence: "MIT".to_owned(),
+        group: None,
+        maker: None,
+        needs: vec![],
         files: vec![ModFile {
             file: list::File {
                 addresses: vec![server.address("release")],
@@ -40,6 +43,7 @@ fn package(server: &Server, bytes: &[u8], kind: Kind, names: &[&str]) -> Mod {
                     .unwrap(),
             },
             installed: names.iter().map(|name| (*name).to_owned()).collect(),
+            within: None,
         }],
     }
 }
@@ -629,4 +633,177 @@ fn missing_ambiguous_and_special_members_leave_no_partial_install() {
         install(&data, &server, &entry).unwrap_err();
         assert_eq!(Store::read(data.path()).unwrap(), Store::default());
     }
+}
+
+#[test]
+fn within_installs_the_bytes_from_below_its_folder() {
+    let root = Scratch::new("mod-within");
+    let data = data(&root);
+    let members = [
+        ("mods/a.asi", file(b"below-code", 0o644)),
+        ("mods/a/x.txt", file(b"below-data", 0o644)),
+        ("a.asi", file(b"top-code", 0o644)),
+        ("readme.txt", file(b"notes", 0o644)),
+    ];
+    let backslashes = [
+        ("mods\\a.asi", file(b"below-code", 0o644)),
+        ("mods\\a\\x.txt", file(b"below-data", 0o644)),
+        ("a.asi", file(b"top-code", 0o644)),
+        ("readme.txt", file(b"notes", 0o644)),
+    ];
+    for (kind, archive) in [
+        (Kind::Zip, zip(&members)),
+        (Kind::Zip, zip(&backslashes)),
+        (Kind::Tar, tar(&members)),
+        (Kind::TarGz, tar_gz(&members)),
+    ] {
+        let server = Server::of(&archive);
+        let mut entry = package(&server, &archive, kind, &["a.asi", "a/x.txt"]);
+        entry.files[0].within = Some("mods/".to_owned());
+        let store = install(&data, &server, &entry).unwrap();
+        let [item] = store.installed() else {
+            panic!("expected one installation")
+        };
+        let package = item.folder(&data);
+        assert_eq!(fs::read(package.join("a.asi")).unwrap(), b"below-code");
+        assert_eq!(fs::read(package.join("a/x.txt")).unwrap(), b"below-data");
+        assert!(!package.join("mods").try_exists().unwrap());
+        assert!(!package.join("readme.txt").try_exists().unwrap());
+        mods::remove(&data, item).unwrap();
+    }
+}
+
+#[test]
+fn an_unsafe_or_missing_within_leaves_nothing_behind() {
+    let root = Scratch::new("mod-within-bad");
+    let data = data(&root);
+    let archive = zip(&[
+        ("mods/a.asi", file(b"code", 0o644)),
+        ("readme.txt", file(b"notes", 0o644)),
+    ]);
+    let store_root = data.path().join("tools/.mods");
+    for within in ["../mods/", "/mods/", "mods"] {
+        let server = Server::of(&archive);
+        let mut entry = package(&server, &archive, Kind::Zip, &["a.asi"]);
+        entry.files[0].within = Some(within.to_owned());
+        assert!(matches!(
+            install(&data, &server, &entry),
+            Err(Error::Package)
+        ));
+        assert_eq!(Store::read(data.path()).unwrap(), Store::default());
+        assert!(server.requests().is_empty(), "{within}");
+        if store_root.try_exists().unwrap() {
+            assert_eq!(fs::read_dir(&store_root).unwrap().count(), 0, "{within}");
+        }
+    }
+    let server = Server::of(&archive);
+    let mut entry = package(&server, &archive, Kind::Zip, &["a.asi"]);
+    entry.files[0].within = Some("bin/".to_owned());
+    assert!(matches!(
+        install(&data, &server, &entry),
+        Err(Error::Package)
+    ));
+    assert_eq!(Store::read(data.path()).unwrap(), Store::default());
+    assert!(!server.requests().is_empty());
+    assert_eq!(fs::read_dir(&store_root).unwrap().count(), 0);
+}
+
+/// The package the launcher of `e13b12f` wrote for [`two_file_entry`], measured on its code
+/// before the pin became a set.
+const LEGACY_PIN: &str = "88cfd462e11701d17cf2056cb0f62a2ee17e0349549352c6440048e52fbc51a1";
+
+fn two_file_server() -> Server {
+    Server::start(|_, request, stream| match request.path.as_str() {
+        "/first" => server::send_whole(stream, b"first"),
+        _ => server::send_whole(stream, b"second"),
+    })
+}
+
+fn two_file_entry(server: &Server, reversed: bool) -> Mod {
+    let part = |path: &str, bytes: &[u8], name: &str| ModFile {
+        file: list::File {
+            addresses: vec![server.address(path)],
+            kind: Kind::Plain,
+            size: bytes.len() as u64,
+            sha256: digest::digest(&digest::SHA256, bytes)
+                .as_ref()
+                .try_into()
+                .unwrap(),
+        },
+        installed: vec![name.to_owned()],
+        within: None,
+    };
+    let mut files = vec![
+        part("first", b"first", "a.asi"),
+        part("second", b"second", "b.dll"),
+    ];
+    if reversed {
+        files.reverse();
+    }
+    Mod {
+        id: "light".to_owned(),
+        name: "Light".to_owned(),
+        line: "Light kit".to_owned(),
+        credits: "Samples".to_owned(),
+        licence: "MIT".to_owned(),
+        group: None,
+        maker: None,
+        needs: vec![],
+        files,
+    }
+}
+
+#[test]
+fn a_record_of_e13b12f_still_matches_an_entry_without_within() {
+    let root = Scratch::new("legacy-pin");
+    let data = data(&root);
+    let server = two_file_server();
+    let entry = two_file_entry(&server, false);
+    let store = install(&data, &server, &entry).unwrap();
+    assert_eq!(store.installed().len(), 1);
+    assert!(store.installed()[0].matches(&entry));
+    let index = data.path().join("tools/.mods/current/installed.json");
+    let text = fs::read_to_string(&index).unwrap();
+    let start = text.find("\"package\":\"").expect("a package pin") + "\"package\":\"".len();
+    let end = start + 64;
+    let old = format!("{}{LEGACY_PIN}{}", &text[..start], &text[end..]);
+    fs::write(&index, old).unwrap();
+    let store = Store::read(data.path()).unwrap();
+    assert!(store.installed()[0].matches(&entry));
+    assert!(matches!(
+        install(&data, &server, &entry),
+        Err(Error::Installed)
+    ));
+}
+
+#[test]
+fn a_pin_ignores_the_order_of_files_and_installed_paths() {
+    let root = Scratch::new("pin-order");
+    let data = data(&root);
+    let server = two_file_server();
+    let entry = two_file_entry(&server, false);
+    let store = install(&data, &server, &entry).unwrap();
+    assert!(store.installed()[0].matches(&two_file_entry(&server, true)));
+
+    let members = [
+        ("x.asi", file(b"code", 0o644)),
+        ("y.ini", file(b"data", 0o644)),
+    ];
+    let archive = tar(&members);
+    let server = Server::of(&archive);
+    let mut first = package(&server, &archive, Kind::Tar, &["x.asi", "y.ini"]);
+    first.id = "other".to_owned();
+    install(&data, &server, &first).unwrap();
+    let mut reordered = first.clone();
+    reordered.files[0].installed.reverse();
+    let mut moved = first;
+    moved.files[0].within = Some("sub/".to_owned());
+    let store = Store::read(data.path()).unwrap();
+    assert!(
+        store
+            .installed()
+            .iter()
+            .any(|item| item.matches(&reordered))
+    );
+    assert!(!store.installed().iter().any(|item| item.matches(&moved)));
 }

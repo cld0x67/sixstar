@@ -1,13 +1,15 @@
 //! Turns one hand-written draft into the list the launcher accepts, with the files measured.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, Cursor, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use minisign_verify::PublicKey;
 use serde_json::{Value, json};
-use sixstar::engine::list::{Date, List, Lists, Refused};
+use sixstar::engine::list::{
+    ArchiveBudget, ArchiveFault, Date, Kind, List, Lists, Refused, archive_members,
+};
 
 use crate::remote::{Fetched, Http, Remote};
 use crate::report;
@@ -117,6 +119,26 @@ pub(crate) enum Failure {
         served: u64,
         serial: u64,
     },
+    #[error("the {entry} cannot be used: {fault}")]
+    Archive { entry: String, fault: ArchiveFault },
+    #[error(
+        "the {entry} names the installed path \"{path}\", which is not in its archive at \"{member}\""
+    )]
+    MissingFile {
+        entry: String,
+        path: String,
+        member: String,
+    },
+    #[error("the {entry} names the folder \"{path}\", which holds no files in its archive")]
+    EmptyFolder { entry: String, path: String },
+    #[error(
+        "the {entry} leaves no .dll or .asi at the top of the loading folder (installed {paths})"
+    )]
+    NoLibrary { entry: String, paths: String },
+    #[error(
+        "the {entry} names the folder \"{path}\" for a plain file, which is installed under one name"
+    )]
+    PlainFolder { entry: String, path: String },
     #[error("cannot write {}: {source}", .path.display())]
     Write { path: PathBuf, source: io::Error },
     #[error("network setup failed: {0}")]
@@ -128,6 +150,7 @@ enum Part {
     Launcher,
     Larp,
     Component(&'static str),
+    Helper,
     Mod,
 }
 
@@ -135,7 +158,20 @@ enum Part {
 struct Download {
     pointer: String,
     part: Part,
+    kind: String,
     addresses: Vec<String>,
+}
+
+impl Download {
+    fn reads_archive(&self) -> bool {
+        matches!(self.part, Part::Mod | Part::Helper) && self.kind != "plain"
+    }
+
+    /// The entry this file belongs to, as a JSON pointer like `/mods/0`.
+    fn entry_pointer(&self) -> String {
+        let at = self.pointer.rfind("/files/").unwrap_or(self.pointer.len());
+        self.pointer[..at].to_owned()
+    }
 }
 
 pub(crate) fn run(options: &Options) -> Result<String, Failure> {
@@ -194,7 +230,8 @@ pub(crate) fn run_with(options: &Options, remote: &dyn Remote) -> Result<String,
         file.insert("sha256".to_owned(), json!("0".repeat(64)));
     }
 
-    let provisional = serde_json::to_string(&root)
+    let provisional_root = provisional_draft(&root)?;
+    let provisional = serde_json::to_string(&provisional_root)
         .map_err(|error| Failure::Draft(format!("cannot write the draft as JSON: {error}")))?;
     if provisional.len() > MAX_LIST {
         return Err(Failure::TooLarge {
@@ -263,8 +300,12 @@ pub(crate) fn run_with(options: &Options, remote: &dyn Remote) -> Result<String,
     let entries = download_entries(&root, &pointers)?;
     let mut cache: HashMap<String, Result<Fetched, String>> = HashMap::new();
     let mut larp_files: Vec<(Vec<String>, Fetched)> = Vec::new();
+    let mut download_budgets: HashMap<String, ArchiveBudget> = HashMap::new();
+    let mut member_budgets: HashMap<String, ArchiveBudget> = HashMap::new();
+    let mut libraries: HashMap<String, bool> = HashMap::new();
     for entry in &entries {
-        let (fetched, served) = measure(entry, remote, &mut cache)?;
+        let (fetched, served, loaded) = measure(entry, remote, &mut cache)?;
+        let label = entry_label(&root, entry);
         let Some(file) = root
             .pointer_mut(&entry.pointer)
             .and_then(Value::as_object_mut)
@@ -276,10 +317,49 @@ pub(crate) fn run_with(options: &Options, remote: &dyn Remote) -> Result<String,
         };
         file.insert("size".to_owned(), json!(fetched.size));
         file.insert("sha256".to_owned(), json!(fetched.sha256.to_string()));
+        if matches!(entry.part, Part::Mod | Part::Helper) {
+            let key = entry.entry_pointer();
+            {
+                let budget = download_budgets.entry(key.clone()).or_default();
+                budget
+                    .entry(fetched.size)
+                    .map_err(|fault| Failure::Archive {
+                        entry: label.clone(),
+                        fault,
+                    })?;
+            }
+            let library = match loaded {
+                Some(bytes) => {
+                    let budget = member_budgets.entry(key.clone()).or_default();
+                    check_archive(
+                        &mut root,
+                        &entry.pointer,
+                        &label,
+                        &entry.kind,
+                        bytes,
+                        budget,
+                    )?
+                }
+                None => {
+                    {
+                        let budget = member_budgets.entry(key.clone()).or_default();
+                        budget
+                            .entry(fetched.size)
+                            .map_err(|fault| Failure::Archive {
+                                entry: label.clone(),
+                                fault,
+                            })?;
+                    }
+                    plain_library(&root, &entry.pointer, fetched.size)?
+                }
+            };
+            *libraries.entry(key).or_insert(false) |= library;
+        }
         if entry.part == Part::Larp {
             larp_files.push((served, fetched));
         }
     }
+    check_libraries(&root, &libraries)?;
 
     let mut sums_cache: HashMap<String, Result<String, String>> = HashMap::new();
     for (served, fetched) in &larp_files {
@@ -431,14 +511,16 @@ fn file_pointers(root: &Value) -> Vec<(String, Part)> {
             }
         }
     }
-    if let Some(mods) = object.get("mods").and_then(Value::as_array) {
-        for (place, entry) in mods.iter().enumerate() {
-            let Some(files) = entry.get("files").and_then(Value::as_array) else {
-                continue;
-            };
-            for (index, item) in files.iter().enumerate() {
-                if item.is_object() {
-                    found.push((format!("/mods/{place}/files/{index}"), Part::Mod));
+    for (sort, part) in [("helpers", Part::Helper), ("mods", Part::Mod)] {
+        if let Some(entries) = object.get(sort).and_then(Value::as_array) {
+            for (place, entry) in entries.iter().enumerate() {
+                let Some(files) = entry.get("files").and_then(Value::as_array) else {
+                    continue;
+                };
+                for (index, item) in files.iter().enumerate() {
+                    if item.is_object() {
+                        found.push((format!("/{sort}/{place}/files/{index}"), part));
+                    }
                 }
             }
         }
@@ -464,9 +546,15 @@ fn download_entries(root: &Value, pointers: &[(String, Part)]) -> Result<Vec<Dow
             };
             addresses.push(address.to_owned());
         }
+        let kind = file
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
         entries.push(Download {
             pointer: pointer.clone(),
             part: *part,
+            kind,
             addresses,
         });
     }
@@ -503,26 +591,40 @@ fn check_hosts(serial: u64, hosts: &[String], remote: &dyn Remote) -> Result<(),
 
 /// The file from every address of the entry: the first that answers gives its size and SHA-256,
 /// and each other that answers has to bring the same file, because the launcher falls back to it.
-/// The addresses that answered come back with the file.
+/// The addresses that answered come back with the file, and an archive's bytes with an address
+/// that answered first.
+type Measured = (Fetched, Vec<String>, Option<Vec<u8>>);
+
 fn measure(
     entry: &Download,
     remote: &dyn Remote,
     cache: &mut HashMap<String, Result<Fetched, String>>,
-) -> Result<(Fetched, Vec<String>), Failure> {
+) -> Result<Measured, Failure> {
+    let reads_archive = entry.reads_archive();
     let mut attempts = Vec::new();
-    let mut measured: Option<Fetched> = None;
+    let mut measured: Option<(Fetched, Option<Vec<u8>>)> = None;
     let mut served = Vec::new();
     for address in &entry.addresses {
-        let outcome = match cache.get(address) {
-            Some(cached) => cached.clone(),
-            None => {
-                let result = remote.fetch(address);
-                cache.insert(address.clone(), result.clone());
-                result
+        let outcome: Result<(Fetched, Option<Vec<u8>>), String> = if reads_archive {
+            if measured.is_some() {
+                remote.fetch(address).map(|fetched| (fetched, None))
+            } else {
+                remote
+                    .load(address)
+                    .map(|(fetched, bytes)| (fetched, Some(bytes)))
+            }
+        } else {
+            match cache.get(address) {
+                Some(cached) => cached.clone().map(|fetched| (fetched, None)),
+                None => {
+                    let result = remote.fetch(address);
+                    cache.insert(address.clone(), result.clone());
+                    result.map(|fetched| (fetched, None))
+                }
             }
         };
-        let fetched = match outcome {
-            Ok(fetched) => fetched,
+        let (fetched, bytes) = match outcome {
+            Ok(pair) => pair,
             Err(detail) => {
                 attempts.push(format!("{address}: {detail}"));
                 continue;
@@ -530,9 +632,9 @@ fn measure(
         };
         served.push(address.clone());
         match &measured {
-            None => measured = Some(fetched),
-            Some(first) if first.size == fetched.size && first.sha256 == fetched.sha256 => {}
-            Some(first) => {
+            None => measured = Some((fetched, bytes)),
+            Some((first, _)) if first.size == fetched.size && first.sha256 == fetched.sha256 => {}
+            Some((first, _)) => {
                 return Err(Failure::AddressesDiffer {
                     first: first.address.clone(),
                     other: address.clone(),
@@ -540,8 +642,8 @@ fn measure(
             }
         }
     }
-    if let Some(fetched) = measured {
-        return Ok((fetched, served));
+    if let Some((fetched, bytes)) = measured {
+        return Ok((fetched, served, bytes));
     }
     let what = entry
         .addresses
@@ -562,8 +664,240 @@ fn part_label(part: Part) -> &'static str {
         Part::Launcher => "the launcher file",
         Part::Larp => "a larp file",
         Part::Component(name) => name,
+        Part::Helper => "a helper file",
         Part::Mod => "a mod file",
     }
+}
+
+/// A copy of the draft the launcher can read as a list, with each installed folder standing for
+/// one file of its own; the real folder is expanded after its archive is read.
+fn provisional_draft(root: &Value) -> Result<Value, Failure> {
+    let mut draft = root.clone();
+    let Some(object) = draft.as_object_mut() else {
+        return Err(Failure::DraftNotObject);
+    };
+    for (sort, word) in [("helpers", "helper"), ("mods", "mod")] {
+        let Some(entries) = object.get_mut(sort).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for (place, entry) in entries.iter_mut().enumerate() {
+            let id = entry
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let label = format!("{word} {} ({id})", place + 1);
+            let Some(files) = entry.get_mut("files").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for (index, file) in files.iter_mut().enumerate() {
+                let Some(file) = file.as_object_mut() else {
+                    continue;
+                };
+                let plain = file.get("kind").and_then(Value::as_str) == Some("plain");
+                let Some(installed) = file.get_mut("installed").and_then(Value::as_array_mut)
+                else {
+                    continue;
+                };
+                for (at, path) in installed.iter_mut().enumerate() {
+                    let Some(text) = path.as_str() else {
+                        continue;
+                    };
+                    if !text.ends_with('/') {
+                        continue;
+                    }
+                    if plain {
+                        return Err(Failure::PlainFolder {
+                            entry: label,
+                            path: text.to_owned(),
+                        });
+                    }
+                    *path = json!(format!("sixstar-list-{sort}-{place}-{index}-{at}.asi"));
+                }
+            }
+        }
+    }
+    Ok(draft)
+}
+
+fn entry_label(root: &Value, entry: &Download) -> String {
+    let word = match entry.part {
+        Part::Helper => "helper",
+        _ => "mod",
+    };
+    let entry_pointer = entry.entry_pointer();
+    let place = entry_pointer
+        .rsplit('/')
+        .next()
+        .and_then(|place| place.parse::<usize>().ok())
+        .map_or(0, |place| place + 1);
+    let id = root
+        .pointer(&format!("{entry_pointer}/id"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    format!("{word} {place} ({id})")
+}
+
+fn archive_kind(kind: &str) -> Option<Kind> {
+    match kind {
+        "plain" => Some(Kind::Plain),
+        "zip" => Some(Kind::Zip),
+        "tar" => Some(Kind::Tar),
+        "tar.gz" => Some(Kind::TarGz),
+        "tar.xz" => Some(Kind::TarXz),
+        "tar.zst" => Some(Kind::TarZst),
+        _ => None,
+    }
+}
+
+/// Reads a mod's or helper's archive with the installer's rules, expands any installed folder into
+/// the files below it, and says whether the file leaves a `.dll` or `.asi` at the top of the
+/// loading folder.
+fn check_archive(
+    root: &mut Value,
+    pointer: &str,
+    label: &str,
+    kind: &str,
+    bytes: Vec<u8>,
+    budget: &mut ArchiveBudget,
+) -> Result<bool, Failure> {
+    let Some(archive_kind) = archive_kind(kind) else {
+        return Err(Failure::Archive {
+            entry: label.to_owned(),
+            fault: ArchiveFault::Package,
+        });
+    };
+    let Some(file) = root.pointer(pointer).and_then(Value::as_object) else {
+        return Err(Failure::Draft(format!("{pointer} is not an object")));
+    };
+    let installed: Vec<String> = file
+        .get("installed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let within = file
+        .get("within")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let mut members: BTreeMap<String, u64> = BTreeMap::new();
+    archive_members(
+        archive_kind,
+        Cursor::new(bytes),
+        budget,
+        |name, size, _reader| {
+            members.insert(name.to_owned(), size);
+            Ok::<(), ArchiveFault>(())
+        },
+    )
+    .map_err(|fault| Failure::Archive {
+        entry: label.to_owned(),
+        fault,
+    })?;
+    let mut expanded = Vec::new();
+    let mut library = false;
+    for path in installed {
+        if path.ends_with('/') {
+            let mut found = false;
+            for (name, size) in &members {
+                let relative = match &within {
+                    Some(prefix) => match name.strip_prefix(prefix.as_str()) {
+                        Some(relative) => relative,
+                        None => continue,
+                    },
+                    None => name.as_str(),
+                };
+                if let Some(rest) = relative.strip_prefix(path.as_str())
+                    && !rest.is_empty()
+                {
+                    expanded.push(relative.to_owned());
+                    library |= library_file(relative, *size);
+                    found = true;
+                }
+            }
+            if !found {
+                return Err(Failure::EmptyFolder {
+                    entry: label.to_owned(),
+                    path,
+                });
+            }
+        } else {
+            let source = match &within {
+                Some(prefix) => format!("{prefix}{path}"),
+                None => path.clone(),
+            };
+            let Some(size) = members.get(&source) else {
+                return Err(Failure::MissingFile {
+                    entry: label.to_owned(),
+                    path,
+                    member: source,
+                });
+            };
+            library |= library_file(&path, *size);
+            expanded.push(path);
+        }
+    }
+    expanded.sort_unstable();
+    if let Some(file) = root.pointer_mut(pointer).and_then(Value::as_object_mut) {
+        file.insert("installed".to_owned(), json!(expanded));
+    }
+    Ok(library)
+}
+
+fn plain_library(root: &Value, pointer: &str, size: u64) -> Result<bool, Failure> {
+    let file = root
+        .pointer(pointer)
+        .and_then(Value::as_object)
+        .ok_or_else(|| Failure::Draft(format!("{pointer} is not an object")))?;
+    let name = file
+        .get("installed")
+        .and_then(Value::as_array)
+        .and_then(|paths| paths.first())
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    Ok(library_file(name, size))
+}
+
+/// Every mod and helper must leave a `.dll` or `.asi` at the top of the loading folder.
+fn check_libraries(root: &Value, libraries: &HashMap<String, bool>) -> Result<(), Failure> {
+    for (sort, word) in [("mods", "mod"), ("helpers", "helper")] {
+        let Some(entries) = root.get(sort).and_then(Value::as_array) else {
+            continue;
+        };
+        for (place, entry) in entries.iter().enumerate() {
+            let key = format!("/{sort}/{place}");
+            if libraries.get(&key).copied().unwrap_or(false) {
+                continue;
+            }
+            let id = entry.get("id").and_then(Value::as_str).unwrap_or_default();
+            let paths: Vec<String> = entry
+                .get("files")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|file| file.get("installed").and_then(Value::as_array))
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let shown = serde_json::to_string(&paths).unwrap_or_default();
+            return Err(Failure::NoLibrary {
+                entry: format!("{word} {} ({id})", place + 1),
+                paths: shown,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn library_file(path: &str, size: u64) -> bool {
+    size != 0
+        && !path.contains('/')
+        && Path::new(path).extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("dll") || extension.eq_ignore_ascii_case("asi")
+        })
 }
 
 fn check_larp_sums(
