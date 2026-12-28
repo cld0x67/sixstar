@@ -31,6 +31,7 @@ fn package(server: &Server, bytes: &[u8], kind: Kind, names: &[&str]) -> Mod {
         licence: "MIT".to_owned(),
         group: None,
         maker: None,
+        tested: false,
         needs: vec![],
         files: vec![ModFile {
             file: list::File {
@@ -748,6 +749,7 @@ fn two_file_entry(server: &Server, reversed: bool) -> Mod {
         licence: "MIT".to_owned(),
         group: None,
         maker: None,
+        tested: false,
         needs: vec![],
         files,
     }

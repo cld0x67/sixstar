@@ -222,6 +222,9 @@ const MOD_FIELDS: &[Field<Mod>] = &[
     ("maker", |curated| {
         curated.maker.as_deref().map_or_else(String::new, quote)
     }),
+    ("tested", |curated| {
+        if curated.tested { "yes" } else { "" }.to_owned()
+    }),
     ("needs", |curated| {
         if curated.needs.is_empty() {
             String::new()
