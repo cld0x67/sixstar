@@ -1,17 +1,29 @@
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aws_lc_rs::digest;
+use rustix::fs::RenameFlags;
+use rustix::io::Errno;
 use tar::EntryType;
 
 use super::archives::{file, folder, link, second_name, tar, tar_gz, zip};
 use super::server::{self, Server};
 use super::{Cancel, FetchError, Scratch, fs, quick};
+use crate::engine::builds;
 use crate::engine::list::{self, Kind, Mod, ModFile};
+use crate::engine::mods::publish::fault;
 use crate::engine::mods::{self, Error, Store};
+use crate::engine::setup::{self, SetupError};
 use crate::engine::state::{DataFolder, Folders, State};
 
 fn data(root: &Scratch) -> DataFolder {
+    open_data(root)
+}
+
+fn open_data(root: &Path) -> DataFolder {
     let mut state = State::open(Folders {
         config: root.join("config"),
         data: root.join("data"),
@@ -54,9 +66,331 @@ fn install(data: &DataFolder, server: &Server, entry: &Mod) -> Result<Store, Err
         &quick(server.door),
         data,
         entry,
+        &[],
         &Cancel::default(),
         &mut |_| {},
     )
+}
+
+fn install_helpers(
+    data: &DataFolder,
+    server: &Server,
+    entry: &Mod,
+    helpers: &[list::Helper],
+) -> Result<Store, Error> {
+    mods::install_with(
+        &quick(server.door),
+        data,
+        entry,
+        helpers,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+}
+
+const A_NAME: &str = "Alpha.asi";
+const B_NAME: &str = "Beta.asi";
+const H_NAME: &str = "ViceHook.dll";
+const H_ID: &str = "hook";
+const H_DISPLAY: &str = "ViceHook";
+const A_ONE: &[u8] = b"alpha first";
+const A_TWO: &[u8] = b"alpha second";
+const B_ONE: &[u8] = b"beta first";
+const H_ONE: &[u8] = b"hook first";
+const H_TWO: &[u8] = b"hook second";
+
+fn address(door: std::net::SocketAddr, path: &str) -> String {
+    format!("http://{door}/{}", path.trim_start_matches('/'))
+}
+
+fn file_at(address: String, bytes: &[u8], installed: &[&str]) -> ModFile {
+    ModFile {
+        file: list::File {
+            addresses: vec![address],
+            kind: Kind::Plain,
+            size: bytes.len() as u64,
+            sha256: digest::digest(&digest::SHA256, bytes)
+                .as_ref()
+                .try_into()
+                .unwrap(),
+        },
+        installed: installed.iter().map(|name| (*name).to_owned()).collect(),
+        within: None,
+    }
+}
+
+fn mod_entry(id: &str, name: &str, needs: &[&str], files: Vec<ModFile>) -> Mod {
+    Mod {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        line: "A line".to_owned(),
+        credits: "Samples".to_owned(),
+        licence: "MIT".to_owned(),
+        group: None,
+        maker: None,
+        needs: needs.iter().map(|id| (*id).to_owned()).collect(),
+        files,
+    }
+}
+
+fn helper_def(id: &str, name: &str, files: Vec<ModFile>) -> list::Helper {
+    list::Helper {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        licence: "MIT".to_owned(),
+        credits: "Samples".to_owned(),
+        files,
+    }
+}
+
+fn alpha(door: std::net::SocketAddr, bytes: &[u8], path: &str) -> Mod {
+    mod_entry(
+        "alpha",
+        "Alpha",
+        &[H_ID],
+        vec![file_at(address(door, path), bytes, &[A_NAME])],
+    )
+}
+
+fn beta(door: std::net::SocketAddr, bytes: &[u8], path: &str) -> Mod {
+    mod_entry(
+        "beta",
+        "Beta",
+        &[H_ID],
+        vec![file_at(address(door, path), bytes, &[B_NAME])],
+    )
+}
+
+fn hook(door: std::net::SocketAddr, bytes: &[u8], path: &str) -> list::Helper {
+    helper_def(
+        H_ID,
+        H_DISPLAY,
+        vec![file_at(address(door, path), bytes, &[H_NAME])],
+    )
+}
+
+fn answer(path: &str, stream: &mut std::net::TcpStream) -> std::io::Result<()> {
+    let body: &[u8] = match path {
+        "/a-one" => A_ONE,
+        "/a-two" => A_TWO,
+        "/b-one" => B_ONE,
+        "/h-one" => H_ONE,
+        "/h-two" => H_TWO,
+        _ => return server::head(stream, "404 Not Found", "Content-Length: 0\r\n"),
+    };
+    server::send_whole(stream, body)
+}
+
+fn world() -> Server {
+    Server::start(|_, request, stream| answer(&request.path, stream))
+}
+
+fn gated() -> (Server, Arc<AtomicBool>) {
+    let bad = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&bad);
+    let server = Server::start(move |_, request, stream| {
+        if flag.load(Ordering::Acquire) && request.path == "/h-two" {
+            return server::head(stream, "500 Internal Server Error", "Content-Length: 0\r\n");
+        }
+        answer(&request.path, stream)
+    });
+    (server, bad)
+}
+
+fn dead_world() -> Server {
+    Server::of(b"")
+}
+
+fn view_files(data: &DataFolder) -> Vec<(String, Vec<u8>)> {
+    match mods::active(&mods::Tools::find(data.path()).unwrap()).unwrap() {
+        Some(folder) => view_files_at(&folder),
+        None => Vec::new(),
+    }
+}
+
+fn view_files_at(folder: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name, fs::read(entry.path()).unwrap())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn pairs(expected: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
+    expected
+        .iter()
+        .map(|(name, bytes)| ((*name).to_owned(), (*bytes).to_vec()))
+        .collect()
+}
+
+/// The raw index text, and the helper records it holds.
+fn index_value(data: &DataFolder) -> Option<serde_json::Value> {
+    let text = fs::read_to_string(data.path().join("tools/.mods/current/installed.json")).ok()?;
+    Some(serde_json::from_str(&text).unwrap())
+}
+
+fn helper_records(data: &DataFolder) -> usize {
+    let Some(value) = index_value(data) else {
+        return 0;
+    };
+    let Some(helpers) = value.get("helpers").and_then(serde_json::Value::as_array) else {
+        return 0;
+    };
+    helpers.len()
+}
+
+fn helper_file(data: &DataFolder, name: &str) -> PathBuf {
+    let value = index_value(data).expect("an index");
+    let slot = value["helpers"][0]["slot"].as_str().expect("a helper slot");
+    data.path().join("tools/.mods").join(slot).join(name)
+}
+
+/// The start folder of a build prepared from the real preparation path, with the files of its
+/// `mods` folder as the game would load them.
+fn prepared(data: &DataFolder, root: &Path) -> Result<Vec<(String, Vec<u8>)>, SetupError> {
+    let sdl = root.join("controller");
+    if !sdl.join("SDL3.dll").is_file() {
+        fs::create_dir_all(&sdl).unwrap();
+        fs::write(sdl.join("SDL3.dll"), b"controller").unwrap();
+    }
+    let release = root.join("release/files");
+    if !release.join("game.exe").is_file() {
+        fs::create_dir_all(&release).unwrap();
+        fs::write(release.join("game.exe"), b"MZ").unwrap();
+    }
+    let build = builds::Installed {
+        source: [1; 32].into(),
+        sha256: [0; 32].into(),
+        id: "test".to_owned(),
+        version: "v1".to_owned(),
+        published: 1,
+        fraction: String::new(),
+        root: release,
+        executable: "game.exe".into(),
+        damaged: false,
+    };
+    let exe = setup::prepare_build(data, &build, &sdl)?;
+    let folder = exe.with_file_name("mods");
+    match fs::read_dir(&folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(SetupError::Mods(Error::File(error))),
+        Ok(_) => Ok(view_files_at(&folder)),
+    }
+}
+
+fn interrupted(root: &Path, door: std::net::SocketAddr, action: &str, point: &str, deny: bool) {
+    let status = Command::new(env::current_exe().unwrap())
+        .args([
+            "engine::fetch::tests::mods::interrupted_mod_change",
+            "--exact",
+            "--ignored",
+        ])
+        .env("MOD_ROOT", root)
+        .env("MOD_DOOR", door.to_string())
+        .env("MOD_ACTION", action)
+        .env("MOD_POINT", point)
+        .env("MOD_FLAGS", if deny { "deny" } else { "open" })
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73), "{action} at {point}, deny={deny}");
+}
+
+fn first_len(action: &str) -> u64 {
+    match action {
+        "install" => A_ONE.len() as u64,
+        "update" => A_TWO.len() as u64,
+        _ => panic!("no download for {action}"),
+    }
+}
+
+#[test]
+#[ignore = "started by the interrupted mod tests"]
+fn interrupted_mod_change() {
+    let root = PathBuf::from(env::var_os("MOD_ROOT").unwrap());
+    let door: std::net::SocketAddr = env::var("MOD_DOOR").unwrap().parse().unwrap();
+    let action = env::var("MOD_ACTION").unwrap();
+    let point = env::var("MOD_POINT").unwrap();
+    let deny = env::var("MOD_FLAGS").unwrap() == "deny";
+    if deny {
+        fault::deny(
+            RenameFlags::NOREPLACE.union(RenameFlags::EXCHANGE),
+            Errno::INVAL,
+        );
+    }
+    fault::stop_at(point.clone());
+    let data = open_data(&root);
+    let hooks_one = [hook(door, H_ONE, "/h-one")];
+    let hooks_two = [hook(door, H_TWO, "/h-two")];
+    match action.as_str() {
+        "install" => {
+            let first = first_len("install");
+            let mut reached = 0;
+            let result = mods::install_with(
+                &quick(door),
+                &data,
+                &alpha(door, A_ONE, "/a-one"),
+                &hooks_one,
+                &Cancel::default(),
+                &mut |progress| {
+                    if progress.step == super::Step::Downloading
+                        && progress.total > first
+                        && progress.done == first
+                    {
+                        reached += 1;
+                        if point == "between" && reached == 2 {
+                            #[expect(
+                                clippy::exit,
+                                reason = "the child must not run cleanup destructors"
+                            )]
+                            process::exit(73);
+                        }
+                    }
+                },
+            );
+            result.unwrap();
+        }
+        "update" => {
+            let first = first_len("update");
+            let mut reached = 0;
+            let result = mods::install_with(
+                &quick(door),
+                &data,
+                &alpha(door, A_TWO, "/a-two"),
+                &hooks_two,
+                &Cancel::default(),
+                &mut |progress| {
+                    if progress.step == super::Step::Downloading
+                        && progress.total > first
+                        && progress.done == first
+                    {
+                        reached += 1;
+                        if point == "between" && reached == 2 {
+                            #[expect(
+                                clippy::exit,
+                                reason = "the child must not run cleanup destructors"
+                            )]
+                            process::exit(73);
+                        }
+                    }
+                },
+            );
+            result.unwrap();
+        }
+        "remove" => {
+            let store = Store::read(data.path()).unwrap();
+            let [item] = store.installed() else {
+                panic!("one mod to remove");
+            };
+            mods::remove(&data, item).unwrap();
+        }
+        _ => panic!("unknown action {action}"),
+    }
+    panic!("the point {point} was not reached");
 }
 
 #[test]
@@ -176,6 +510,7 @@ fn a_replacement_after_verification_cannot_supply_a_plain_file_or_an_archive() {
             &quick(server.door),
             &data,
             &entry,
+            &[],
             &Cancel::default(),
             &mut |progress| {
                 if progress.step == super::Step::Checking
@@ -208,6 +543,7 @@ fn replacing_the_store_during_a_download_never_redirects_publication_or_cleanup(
         &quick(server.door),
         &data,
         &entry,
+        &[],
         &Cancel::default(),
         &mut |progress| {
             if progress.step == super::Step::Checking
@@ -261,6 +597,7 @@ fn a_tools_folder_that_changes_during_a_download_gets_no_mod() {
             &quick(server.door),
             &data,
             &entry,
+            &[],
             &Cancel::default(),
             &mut |progress| {
                 if progress.step == super::Step::Checking
@@ -394,6 +731,7 @@ fn a_replaced_game_lock_stops_publication() {
         &quick(server.door),
         &data,
         &entry,
+        &[],
         &Cancel::default(),
         &mut |progress| {
             if progress.step == super::Step::Checking && held.is_none() {
@@ -529,11 +867,10 @@ fn plain_publication_needs_only_download_space_and_never_replaces_a_file() {
     let dest = root.join("dest");
     fs::create_dir_all(&dest).unwrap();
     fs::write(dest.join("kit.dll"), b"keep").unwrap();
-    let change = super::super::mod_files(
+    let change = super::super::mod_files_many(
         &quick(server.door),
         &data.path().join("tools/.mods"),
-        &dest,
-        &entry,
+        &[(&entry.files, dest.as_path())],
         &Cancel::default(),
         &mut |_| {},
     );
@@ -808,4 +1145,869 @@ fn a_pin_ignores_the_order_of_files_and_installed_paths() {
             .any(|item| item.matches(&reordered))
     );
     assert!(!store.installed().iter().any(|item| item.matches(&moved)));
+}
+
+#[test]
+fn a_mod_and_the_helper_it_needs_install_together_with_one_progress() {
+    let root = Scratch::new("helper-install");
+    let data = data(&root);
+    let server = world();
+    let a = alpha(server.door, A_ONE, "/a-one");
+    let b = beta(server.door, B_ONE, "/b-one");
+    let hooks = [hook(server.door, H_ONE, "/h-one")];
+    let mut seen = Vec::new();
+    let store = mods::install_with(
+        &quick(server.door),
+        &data,
+        &a,
+        &hooks,
+        &Cancel::default(),
+        &mut |progress| seen.push(progress),
+    )
+    .unwrap();
+    assert_eq!(store.installed().len(), 1);
+    assert!(store.installed()[0].enabled());
+    assert_eq!(helper_records(&data), 1);
+    let total = (A_ONE.len() + H_ONE.len()) as u64;
+    assert!(
+        seen.iter().all(|progress| progress.total == total),
+        "{seen:?}"
+    );
+    let downloading: Vec<_> = seen
+        .iter()
+        .filter(|progress| progress.step == super::Step::Downloading)
+        .collect();
+    assert!(
+        downloading
+            .windows(2)
+            .all(|pair| pair[0].done <= pair[1].done)
+    );
+    assert_eq!(downloading.first().unwrap().done, 0);
+    assert_eq!(downloading.last().unwrap().done, total);
+    let full = downloading
+        .iter()
+        .position(|progress| progress.done == total)
+        .expect("a full bar");
+    assert!(
+        downloading[..full]
+            .iter()
+            .all(|progress| progress.done < total)
+    );
+    let boundary = downloading
+        .iter()
+        .position(|progress| progress.done == A_ONE.len() as u64)
+        .expect("the first download's end");
+    assert!(boundary < full);
+    assert_eq!(
+        view_files(&data),
+        pairs(&[(A_NAME, A_ONE), (H_NAME, H_ONE)])
+    );
+    let paths: Vec<_> = server.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, ["/a-one", "/h-one"]);
+    let closed = dead_world();
+    let hooks_closed = [hook(closed.door, H_ONE, "/h")];
+    let store = mods::install_with(
+        &quick(server.door),
+        &data,
+        &b,
+        &hooks_closed,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(store.installed().len(), 2);
+    assert!(store.installed().iter().all(mods::Installed::enabled));
+    assert_eq!(helper_records(&data), 1);
+    assert!(closed.requests().is_empty());
+    let paths: Vec<_> = server.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, ["/a-one", "/h-one", "/b-one"]);
+    assert_eq!(
+        view_files(&data),
+        pairs(&[(A_NAME, A_ONE), (B_NAME, B_ONE), (H_NAME, H_ONE)])
+    );
+    let packages = fs::read_dir(data.path().join("tools/.mods"))
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .is_ok_and(|entry| entry.file_name().to_string_lossy().starts_with("pkg-"))
+        })
+        .count();
+    assert_eq!(packages, 3);
+}
+
+#[test]
+fn helper_files_follow_the_mods_that_are_on_and_stay_on_disk() {
+    let root = Scratch::new("helper-follow");
+    let data = data(&root);
+    let server = world();
+    let hooks = [hook(server.door, H_ONE, "/h-one")];
+    install_helpers(&data, &server, &alpha(server.door, A_ONE, "/a-one"), &hooks).unwrap();
+    let store =
+        install_helpers(&data, &server, &beta(server.door, B_ONE, "/b-one"), &hooks).unwrap();
+    assert_eq!(
+        view_files(&data),
+        pairs(&[(A_NAME, A_ONE), (B_NAME, B_ONE), (H_NAME, H_ONE)])
+    );
+    let a = store.installed()[0].clone();
+    let store = mods::set_enabled(&data, &a, false).unwrap();
+    assert_eq!(
+        view_files(&data),
+        pairs(&[(B_NAME, B_ONE), (H_NAME, H_ONE)])
+    );
+    let b = store.installed()[1].clone();
+    let store = mods::set_enabled(&data, &b, false).unwrap();
+    assert_eq!(view_files(&data), []);
+    assert_eq!(helper_records(&data), 1);
+    // A on online or offline, with A gone from any list: its needs stay with the record.
+    let a = store.installed()[0].clone();
+    let store = mods::set_enabled(&data, &a, true).unwrap();
+    assert_eq!(
+        view_files(&data),
+        pairs(&[(A_NAME, A_ONE), (H_NAME, H_ONE)])
+    );
+    let a = store.installed()[0].clone();
+    let store = mods::remove(&data, &a).unwrap();
+    let b = store.installed()[0].clone();
+    let store = mods::remove(&data, &b).unwrap();
+    assert_eq!(store.installed(), []);
+    assert_eq!(view_files(&data), []);
+    assert_eq!(helper_records(&data), 1);
+    // A later INSTALL of A asks no server for H.
+    let closed = dead_world();
+    let hooks_closed = [hook(closed.door, H_ONE, "/h")];
+    let before = server.requests().len();
+    let store = mods::install_with(
+        &quick(server.door),
+        &data,
+        &alpha(server.door, A_ONE, "/a-one"),
+        &hooks_closed,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(store.installed().len(), 1);
+    assert!(closed.requests().is_empty());
+    let paths: Vec<_> = server.requests()[before..]
+        .iter()
+        .map(|r| r.path.clone())
+        .collect();
+    assert_eq!(paths, ["/a-one"]);
+    assert_eq!(helper_records(&data), 1);
+    assert_eq!(
+        view_files(&data),
+        pairs(&[(A_NAME, A_ONE), (H_NAME, H_ONE)])
+    );
+}
+
+#[test]
+fn a_failed_cancelled_or_killed_install_leaves_no_mod_without_its_helper() {
+    {
+        let root = Scratch::new("helper-failed");
+        let data = data(&root);
+        let server = world();
+        let dead = dead_world();
+        let a = alpha(server.door, A_ONE, "/a-one");
+        let hooks = [hook(dead.door, H_ONE, "/h")];
+        let result = mods::install_with(
+            &quick(server.door),
+            &data,
+            &a,
+            &hooks,
+            &Cancel::default(),
+            &mut |_| {},
+        );
+        assert!(matches!(result, Err(Error::Download(_))), "{result:?}");
+        assert_eq!(Store::read(data.path()).unwrap(), Store::default());
+        assert_eq!(helper_records(&data), 0);
+        assert!(
+            mods::active(&mods::Tools::find(data.path()).unwrap())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(prepared(&data, &root).unwrap(), []);
+    }
+    {
+        let root = Scratch::new("helper-cancelled");
+        let data = data(&root);
+        let server = world();
+        let a = alpha(server.door, A_ONE, "/a-one");
+        let hooks = [hook(server.door, H_ONE, "/h-one")];
+        let cancel = Cancel::default();
+        let mut reached = 0;
+        let result = mods::install_with(
+            &quick(server.door),
+            &data,
+            &a,
+            &hooks,
+            &cancel,
+            &mut |progress| {
+                if progress.step == super::Step::Downloading
+                    && progress.total > A_ONE.len() as u64
+                    && progress.done == A_ONE.len() as u64
+                {
+                    reached += 1;
+                    if reached == 2 {
+                        cancel.cancel();
+                    }
+                }
+            },
+        );
+        assert!(
+            matches!(
+                result,
+                Err(Error::Cancelled | Error::Download(FetchError::Cancelled))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(Store::read(data.path()).unwrap(), Store::default());
+        assert_eq!(helper_records(&data), 0);
+        assert_eq!(prepared(&data, &root).unwrap(), []);
+    }
+    // A kill between the downloads and at each durable step after them.
+    for point in ["between", "write", "sync", "rename", "published"] {
+        let root = Scratch::new(&format!("helper-kill-{point}"));
+        let data = data(&root);
+        let server = world();
+        drop(data);
+        interrupted(&root, server.door, "install", point, false);
+        let data = open_data(&root);
+        let store = Store::read(data.path()).unwrap();
+        match store.installed() {
+            [] => {
+                assert_eq!(view_files(&data), [], "{point}");
+                assert_eq!(prepared(&data, &root).unwrap(), [], "{point}");
+                assert_eq!(helper_records(&data), 0, "{point}");
+            }
+            [item] => {
+                assert!(
+                    item.matches(&alpha(server.door, A_ONE, "/a-one")),
+                    "{point}"
+                );
+                assert_eq!(
+                    view_files(&data),
+                    pairs(&[(A_NAME, A_ONE), (H_NAME, H_ONE)]),
+                    "{point}"
+                );
+                assert_eq!(
+                    prepared(&data, &root).unwrap(),
+                    pairs(&[(A_NAME, A_ONE), (H_NAME, H_ONE)]),
+                    "{point}"
+                );
+                assert_eq!(helper_records(&data), 1, "{point}");
+            }
+            many => panic!("{point}: {} installed", many.len()),
+        }
+    }
+}
+
+/// Spawns a child for each step it cuts, so it takes seconds: every end state is reopened
+/// through the real start path.
+#[test]
+fn a_killed_removal_of_the_last_mod_that_needs_a_helper_keeps_a_whole_record() {
+    let points: [(&[&str], bool); 2] = [
+        (
+            &[
+                "write",
+                "sync",
+                "rename",
+                "published",
+                "noted",
+                "cleanup",
+                "removed",
+            ],
+            false,
+        ),
+        (
+            &["pending", "detached", "reserved", "linked", "committed"],
+            true,
+        ),
+    ];
+    for (steps, deny) in points {
+        for point in steps {
+            let root = Scratch::new(&format!("helper-remove-{point}-{deny}"));
+            let data = data(&root);
+            let server = world();
+            let hooks = [hook(server.door, H_ONE, "/h-one")];
+            install_helpers(&data, &server, &alpha(server.door, A_ONE, "/a-one"), &hooks).unwrap();
+            let store =
+                install_helpers(&data, &server, &beta(server.door, B_ONE, "/b-one"), &hooks)
+                    .unwrap();
+            let a = store.installed()[0].clone();
+            mods::remove(&data, &a).unwrap();
+            let before = Store::read(data.path()).unwrap();
+            let b = before.installed()[0].clone();
+            drop(data);
+            interrupted(&root, server.door, "remove", point, deny);
+            let data = open_data(&root);
+            // The store reads cleanly, at the generation before or after.
+            let after = Store::read(data.path()).unwrap();
+            match after.installed() {
+                [] => {}
+                [item] => assert_eq!(item.slot(), b.slot(), "{point}"),
+                many => panic!("{point}: {} installed", many.len()),
+            }
+            let expected = match after.installed() {
+                [] => vec![],
+                _ => pairs(&[(B_NAME, B_ONE), (H_NAME, H_ONE)]),
+            };
+            for _ in 0..2 {
+                assert_eq!(prepared(&data, &root).unwrap(), expected, "{point}");
+            }
+            assert_eq!(helper_records(&data), 1, "{point}");
+            // A later change still works.
+            if after.installed().is_empty() {
+                let store =
+                    install_helpers(&data, &server, &alpha(server.door, A_ONE, "/a-one"), &hooks)
+                        .unwrap();
+                assert_eq!(store.installed().len(), 1);
+                assert_eq!(helper_records(&data), 1);
+            } else {
+                let item = after.installed()[0].clone();
+                let left = mods::remove(&data, &item).unwrap();
+                assert_eq!(left.installed(), []);
+                assert_eq!(helper_records(&data), 1);
+            }
+        }
+    }
+}
+
+fn import_local(data: &DataFolder, folder: &Path) -> Store {
+    mods::inspect(folder)
+        .unwrap()
+        .import(data, &Cancel::default())
+        .unwrap()
+}
+
+#[test]
+fn a_local_copy_of_a_helpers_file_wins_and_the_helper_returns_when_it_goes() {
+    let root = Scratch::new("helper-local");
+    let data = data(&root);
+    let server = world();
+    let hooks = [hook(server.door, H_ONE, "/h-one")];
+    let a = alpha(server.door, A_ONE, "/a-one");
+    let local_folder = root.join("local");
+    fs::create_dir_all(&local_folder).unwrap();
+    fs::write(local_folder.join(H_NAME), b"local hook").unwrap();
+    let store = import_local(&data, &local_folder);
+    let local = store.installed()[0].clone();
+    assert!(local.enabled());
+    assert_eq!(view_files(&data), pairs(&[(H_NAME, b"local hook")]));
+    let store = install_helpers(&data, &server, &a, &hooks).unwrap();
+    let a_item = store
+        .installed()
+        .iter()
+        .find(|item| !item.is_local())
+        .unwrap()
+        .clone();
+    assert_eq!(
+        view_files(&data),
+        pairs(&[(A_NAME, A_ONE), (H_NAME, b"local hook")])
+    );
+    assert!(store.conflicts(&a_item).is_empty());
+    assert!(store.conflicts(&local).is_empty());
+    // L off: H's file takes its place in that same change.
+    let store = mods::set_enabled(&data, &local, false).unwrap();
+    assert_eq!(
+        view_files(&data),
+        pairs(&[(A_NAME, A_ONE), (H_NAME, H_ONE)])
+    );
+    assert!(store.conflicts(&local).is_empty());
+    // L on again, then removed: H's file takes its place in that change too.
+    let local = store
+        .installed()
+        .iter()
+        .find(|item| item.is_local())
+        .unwrap()
+        .clone();
+    let store = mods::set_enabled(&data, &local, true).unwrap();
+    assert_eq!(
+        view_files(&data),
+        pairs(&[(A_NAME, A_ONE), (H_NAME, b"local hook")])
+    );
+    let local = store
+        .installed()
+        .iter()
+        .find(|item| item.is_local())
+        .unwrap()
+        .clone();
+    let store = mods::remove(&data, &local).unwrap();
+    assert_eq!(
+        view_files(&data),
+        pairs(&[(A_NAME, A_ONE), (H_NAME, H_ONE)])
+    );
+    assert!(store.conflicts(&store.installed()[0]).is_empty());
+
+    // A and H on, then L added: L is on, its file is loaded.
+    let root = Scratch::new("helper-local-added");
+    let data = open_data(&root);
+    let server = world();
+    let hooks = [hook(server.door, H_ONE, "/h-one")];
+    install_helpers(&data, &server, &alpha(server.door, A_ONE, "/a-one"), &hooks).unwrap();
+    assert_eq!(
+        view_files(&data),
+        pairs(&[(A_NAME, A_ONE), (H_NAME, H_ONE)])
+    );
+    let folder = root.join("local");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(H_NAME), b"local hook").unwrap();
+    let store = import_local(&data, &folder);
+    let local = store
+        .installed()
+        .iter()
+        .find(|i| i.is_local())
+        .unwrap()
+        .clone();
+    assert!(local.enabled());
+    assert_eq!(
+        view_files(&data),
+        pairs(&[(A_NAME, A_ONE), (H_NAME, b"local hook")])
+    );
+    assert!(store.conflicts(&local).is_empty());
+    assert!(store.installed().iter().all(mods::Installed::enabled));
+}
+
+#[test]
+fn two_mods_bringing_one_file_keep_both_packages_and_the_second_goes_on_later() {
+    let root = Scratch::new("mod-conflict");
+    let data = data(&root);
+    let server = world();
+    let first = mod_entry(
+        "alpha",
+        "Alpha",
+        &[],
+        vec![file_at(
+            address(server.door, "/a-one"),
+            A_ONE,
+            &["Shared.dll"],
+        )],
+    );
+    let second = mod_entry(
+        "beta",
+        "Beta",
+        &[],
+        vec![file_at(
+            address(server.door, "/b-one"),
+            B_ONE,
+            &["Shared.dll"],
+        )],
+    );
+    install_helpers(&data, &server, &first, &[]).unwrap();
+    let store = install_helpers(&data, &server, &second, &[]).unwrap();
+    let [one, two] = store.installed() else {
+        panic!("both packages stay")
+    };
+    assert!(one.enabled());
+    assert!(!two.enabled());
+    let clashes = store.conflicts(two);
+    assert_eq!(
+        clashes
+            .iter()
+            .map(|clash| (clash.owner.name(), clash.path))
+            .collect::<Vec<_>>(),
+        [("Alpha", "Shared.dll")]
+    );
+    assert_eq!(two.name(), "Beta");
+    assert_eq!(
+        fs::read(one.folder(&data).join("Shared.dll")).unwrap(),
+        A_ONE
+    );
+    assert_eq!(
+        fs::read(two.folder(&data).join("Shared.dll")).unwrap(),
+        B_ONE
+    );
+    assert_eq!(view_files(&data), pairs(&[("Shared.dll", A_ONE)]));
+    assert!(matches!(
+        mods::set_enabled(&data, two, true),
+        Err(Error::Conflict)
+    ));
+    let store = mods::set_enabled(&data, one, false).unwrap();
+    let store = mods::set_enabled(&data, &store.installed()[1], true).unwrap();
+    assert_eq!(view_files(&data), pairs(&[("Shared.dll", B_ONE)]));
+    assert!(
+        store.installed()[0]
+            .folder(&data)
+            .join("Shared.dll")
+            .is_file()
+    );
+}
+
+/// Spawns a child for each durable step it cuts, so it takes seconds: the old or the new pair
+/// must be reopened through the real start path.
+#[test]
+fn an_update_replaces_the_mod_and_helper_in_one_switch() {
+    let new_files = || pairs(&[(A_NAME, A_TWO), (H_NAME, H_TWO)]);
+    let old_files = || pairs(&[(A_NAME, A_ONE), (H_NAME, H_ONE)]);
+    // A on: loaded at once.
+    {
+        let root = Scratch::new("update-on");
+        let data = data(&root);
+        let server = world();
+        let a_one = alpha(server.door, A_ONE, "/a-one");
+        let a_two = alpha(server.door, A_TWO, "/a-two");
+        let hooks_one = [hook(server.door, H_ONE, "/h-one")];
+        let hooks_two = [hook(server.door, H_TWO, "/h-two")];
+        let old = install_helpers(&data, &server, &a_one, &hooks_one).unwrap();
+        assert!(old.waits(&a_two, &hooks_two));
+        assert!(!old.waits(&a_one, &hooks_one));
+        let before = server.requests().len();
+        let store = install_helpers(&data, &server, &a_two, &hooks_two).unwrap();
+        assert_eq!(store.installed().len(), 1);
+        assert!(store.installed()[0].enabled());
+        assert!(store.installed()[0].matches(&a_two));
+        assert!(!store.waits(&a_two, &hooks_two));
+        assert!(store.waits(&a_one, &hooks_one));
+        let paths: Vec<_> = server.requests()[before..]
+            .iter()
+            .map(|request| request.path.clone())
+            .collect();
+        assert_eq!(paths, ["/a-two", "/h-two"]);
+        assert_eq!(helper_records(&data), 1);
+        assert_eq!(view_files(&data), new_files());
+        assert_eq!(prepared(&data, &root).unwrap(), new_files());
+        assert_eq!(
+            fs::read(store.installed()[0].folder(&data).join(A_NAME)).unwrap(),
+            A_TWO
+        );
+        assert_eq!(fs::read(helper_file(&data, H_NAME)).unwrap(), H_TWO);
+    }
+    // A off: the switch stays off, and turning it on loads the new bytes.
+    {
+        let root = Scratch::new("update-off");
+        let data = data(&root);
+        let server = world();
+        let a_one = alpha(server.door, A_ONE, "/a-one");
+        let a_two = alpha(server.door, A_TWO, "/a-two");
+        let hooks_one = [hook(server.door, H_ONE, "/h-one")];
+        let hooks_two = [hook(server.door, H_TWO, "/h-two")];
+        let store = install_helpers(&data, &server, &a_one, &hooks_one).unwrap();
+        let item = store.installed()[0].clone();
+        mods::set_enabled(&data, &item, false).unwrap();
+        let store = install_helpers(&data, &server, &a_two, &hooks_two).unwrap();
+        assert!(!store.installed()[0].enabled());
+        assert!(store.installed()[0].matches(&a_two));
+        assert_eq!(view_files(&data), []);
+        let item = store.installed()[0].clone();
+        mods::set_enabled(&data, &item, true).unwrap();
+        assert_eq!(view_files(&data), new_files());
+    }
+    // L on: its own copy stays loaded; turning it off loads the new helper.
+    {
+        let root = Scratch::new("update-local");
+        let data = data(&root);
+        let server = world();
+        let a_one = alpha(server.door, A_ONE, "/a-one");
+        let a_two = alpha(server.door, A_TWO, "/a-two");
+        let hooks_one = [hook(server.door, H_ONE, "/h-one")];
+        let hooks_two = [hook(server.door, H_TWO, "/h-two")];
+        install_helpers(&data, &server, &a_one, &hooks_one).unwrap();
+        let folder = root.join("local");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(H_NAME), b"local hook").unwrap();
+        let store = import_local(&data, &folder);
+        let local = store
+            .installed()
+            .iter()
+            .find(|item| item.is_local())
+            .unwrap()
+            .clone();
+        let store = install_helpers(&data, &server, &a_two, &hooks_two).unwrap();
+        assert_eq!(
+            view_files(&data),
+            pairs(&[(A_NAME, A_TWO), (H_NAME, b"local hook")])
+        );
+        assert!(store.conflicts(&local).is_empty());
+        mods::set_enabled(&data, &local, false).unwrap();
+        assert_eq!(view_files(&data), new_files());
+    }
+    // A failed download, a cancel and a kill at each durable step leave the old or the new pair.
+    {
+        let root = Scratch::new("update-failed");
+        let data = data(&root);
+        let (server, bad) = gated();
+        let a_one = alpha(server.door, A_ONE, "/a-one");
+        let a_two = alpha(server.door, A_TWO, "/a-two");
+        let hooks_one = [hook(server.door, H_ONE, "/h-one")];
+        let hooks_two = [hook(server.door, H_TWO, "/h-two")];
+        let old = install_helpers(&data, &server, &a_one, &hooks_one).unwrap();
+        bad.store(true, Ordering::Release);
+        let result = install_helpers(&data, &server, &a_two, &hooks_two);
+        assert!(matches!(result, Err(Error::Download(_))), "{result:?}");
+        assert_eq!(Store::read(data.path()).unwrap(), old);
+        assert_eq!(view_files(&data), old_files());
+        bad.store(false, Ordering::Release);
+        let store = install_helpers(&data, &server, &a_two, &hooks_two).unwrap();
+        assert!(!store.waits(&a_two, &hooks_two));
+        assert_eq!(view_files(&data), new_files());
+    }
+    {
+        let root = Scratch::new("update-cancelled");
+        let data = data(&root);
+        let server = world();
+        let a_one = alpha(server.door, A_ONE, "/a-one");
+        let a_two = alpha(server.door, A_TWO, "/a-two");
+        let hooks_one = [hook(server.door, H_ONE, "/h-one")];
+        let hooks_two = [hook(server.door, H_TWO, "/h-two")];
+        let old = install_helpers(&data, &server, &a_one, &hooks_one).unwrap();
+        let cancel = Cancel::default();
+        let mut reached = 0;
+        let result = mods::install_with(
+            &quick(server.door),
+            &data,
+            &a_two,
+            &hooks_two,
+            &cancel,
+            &mut |progress| {
+                if progress.step == super::Step::Downloading
+                    && progress.total > A_TWO.len() as u64
+                    && progress.done == A_TWO.len() as u64
+                {
+                    reached += 1;
+                    if reached == 2 {
+                        cancel.cancel();
+                    }
+                }
+            },
+        );
+        assert!(
+            matches!(
+                result,
+                Err(Error::Cancelled | Error::Download(FetchError::Cancelled))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(Store::read(data.path()).unwrap(), old);
+        assert_eq!(view_files(&data), old_files());
+        let store = install_helpers(&data, &server, &a_two, &hooks_two).unwrap();
+        assert!(!store.waits(&a_two, &hooks_two));
+        assert_eq!(view_files(&data), new_files());
+    }
+    for point in ["between", "write", "sync", "rename", "published"] {
+        let root = Scratch::new(&format!("update-kill-{point}"));
+        let data = data(&root);
+        let server = world();
+        let a_one = alpha(server.door, A_ONE, "/a-one");
+        let a_two = alpha(server.door, A_TWO, "/a-two");
+        let hooks_one = [hook(server.door, H_ONE, "/h-one")];
+        let hooks_two = [hook(server.door, H_TWO, "/h-two")];
+        install_helpers(&data, &server, &a_one, &hooks_one).unwrap();
+        drop(data);
+        interrupted(&root, server.door, "update", point, false);
+        let data = open_data(&root);
+        let after = Store::read(data.path()).unwrap();
+        let old = !after.waits(&a_one, &hooks_one);
+        let new = !after.waits(&a_two, &hooks_two);
+        assert_ne!(old, new, "{point}: a mixture");
+        assert_eq!(old, point != "published", "{point}");
+        let expected = if old { old_files() } else { new_files() };
+        assert_eq!(view_files(&data), expected, "{point}");
+        assert_eq!(prepared(&data, &root).unwrap(), expected, "{point}");
+        assert_eq!(helper_records(&data), 1, "{point}");
+        if old {
+            let store = install_helpers(&data, &server, &a_two, &hooks_two).unwrap();
+            assert!(!store.waits(&a_two, &hooks_two), "{point}");
+            assert_eq!(view_files(&data), new_files(), "{point}");
+        } else {
+            let item = after.installed()[0].clone();
+            mods::set_enabled(&data, &item, false).unwrap();
+            assert_eq!(view_files(&data), [], "{point}");
+        }
+    }
+}
+
+#[test]
+fn an_update_downloads_only_what_is_missing_and_handles_a_new_need_and_a_conflict() {
+    // A later list changes only H: one press on A downloads H alone and clears both cards.
+    {
+        let root = Scratch::new("update-helper");
+        let data = data(&root);
+        let server = world();
+        let a = alpha(server.door, A_ONE, "/a-one");
+        let b = beta(server.door, B_ONE, "/b-one");
+        let hooks_one = [hook(server.door, H_ONE, "/h-one")];
+        let hooks_two = [hook(server.door, H_TWO, "/h-two")];
+        install_helpers(&data, &server, &a, &hooks_one).unwrap();
+        let store = install_helpers(&data, &server, &b, &hooks_one).unwrap();
+        let slots: Vec<String> = store
+            .installed()
+            .iter()
+            .map(|item| item.slot().to_owned())
+            .collect();
+        assert!(store.waits(&a, &hooks_two));
+        assert!(store.waits(&b, &hooks_two));
+        let before = server.requests().len();
+        let store = install_helpers(&data, &server, &a, &hooks_two).unwrap();
+        let paths: Vec<_> = server.requests()[before..]
+            .iter()
+            .map(|request| request.path.clone())
+            .collect();
+        assert_eq!(paths, ["/h-two"]);
+        assert!(!store.waits(&a, &hooks_two));
+        assert!(!store.waits(&b, &hooks_two));
+        assert_eq!(
+            store
+                .installed()
+                .iter()
+                .map(|item| item.slot().to_owned())
+                .collect::<Vec<_>>(),
+            slots
+        );
+        assert!(store.installed().iter().all(mods::Installed::enabled));
+        assert_eq!(
+            view_files(&data),
+            pairs(&[(A_NAME, A_ONE), (B_NAME, B_ONE), (H_NAME, H_TWO)])
+        );
+        assert_eq!(helper_records(&data), 1);
+    }
+    // A later list adds H to the needs of an installed C: UPDATE gets H.
+    {
+        let root = Scratch::new("update-needs");
+        let data = data(&root);
+        let server = world();
+        let c_one = mod_entry(
+            "gamma",
+            "Gamma",
+            &[],
+            vec![file_at(
+                address(server.door, "/a-two"),
+                A_TWO,
+                &["Gamma.asi"],
+            )],
+        );
+        let c_two = mod_entry(
+            "gamma",
+            "Gamma",
+            &[H_ID],
+            vec![file_at(
+                address(server.door, "/a-two"),
+                A_TWO,
+                &["Gamma.asi"],
+            )],
+        );
+        let hooks = [hook(server.door, H_ONE, "/h-one")];
+        let store = install_helpers(&data, &server, &c_one, &[]).unwrap();
+        assert!(!store.waits(&c_one, &[]));
+        assert!(store.waits(&c_two, &hooks));
+        let slot = store.installed()[0].slot().to_owned();
+        let before = server.requests().len();
+        let store = install_helpers(&data, &server, &c_two, &hooks).unwrap();
+        let paths: Vec<_> = server.requests()[before..]
+            .iter()
+            .map(|request| request.path.clone())
+            .collect();
+        assert_eq!(paths, ["/h-one"]);
+        assert!(!store.waits(&c_two, &hooks));
+        assert_eq!(store.installed()[0].slot(), slot.as_str());
+        assert!(store.installed()[0].enabled());
+        assert_eq!(
+            view_files(&data),
+            pairs(&[("Gamma.asi", A_TWO), (H_NAME, H_ONE)])
+        );
+        let item = store.installed()[0].clone();
+        mods::set_enabled(&data, &item, false).unwrap();
+        assert_eq!(view_files(&data), []);
+    }
+    // New files of A meet a file of D, which is on: the new version is installed, off.
+    {
+        let root = Scratch::new("update-conflict");
+        let data = data(&root);
+        let server = world();
+        let d = mod_entry(
+            "delta",
+            "Delta",
+            &[],
+            vec![file_at(
+                address(server.door, "/a-one"),
+                A_ONE,
+                &["Shared.dll"],
+            )],
+        );
+        let a_one = mod_entry(
+            "alpha",
+            "Alpha",
+            &[],
+            vec![file_at(address(server.door, "/a-one"), A_ONE, &[A_NAME])],
+        );
+        let a_two = mod_entry(
+            "alpha",
+            "Alpha",
+            &[],
+            vec![file_at(
+                address(server.door, "/a-two"),
+                A_TWO,
+                &["Shared.dll"],
+            )],
+        );
+        install_helpers(&data, &server, &d, &[]).unwrap();
+        let store = install_helpers(&data, &server, &a_one, &[]).unwrap();
+        assert!(store.installed()[1].enabled());
+        let store = install_helpers(&data, &server, &a_two, &[]).unwrap();
+        let item = &store.installed()[1];
+        assert!(!item.enabled());
+        assert!(item.matches(&a_two));
+        assert_eq!(item.name(), "Alpha");
+        let clashes = store.conflicts(item);
+        assert_eq!(
+            clashes
+                .iter()
+                .map(|clash| (clash.owner.name(), clash.path))
+                .collect::<Vec<_>>(),
+            [("Delta", "Shared.dll")]
+        );
+        assert_eq!(view_files(&data), pairs(&[("Shared.dll", A_ONE)]));
+        assert_eq!(
+            fs::read(item.folder(&data).join("Shared.dll")).unwrap(),
+            A_TWO
+        );
+        let d_item = store.installed()[0].clone();
+        mods::set_enabled(&data, &d_item, false).unwrap();
+        mods::set_enabled(&data, item, true).unwrap();
+        assert_eq!(view_files(&data), pairs(&[("Shared.dll", A_TWO)]));
+    }
+}
+
+#[test]
+fn a_changed_helper_refuses_play_while_needed_and_install_restores_it() {
+    let root = Scratch::new("helper-edited");
+    let data = data(&root);
+    let server = world();
+    let a_one = alpha(server.door, A_ONE, "/a-one");
+    let hooks = [hook(server.door, H_ONE, "/h-one")];
+    let store = install_helpers(&data, &server, &a_one, &hooks).unwrap();
+    let item = store.installed()[0].clone();
+    assert_eq!(
+        prepared(&data, &root).unwrap(),
+        pairs(&[(A_NAME, A_ONE), (H_NAME, H_ONE)])
+    );
+    let file = helper_file(&data, H_NAME);
+    fs::write(&file, b"hacked hook").unwrap();
+    let refused = || match prepared(&data, &root) {
+        Err(SetupError::Mods(Error::Helper { name })) => name,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(refused(), H_DISPLAY);
+    assert!(matches!(
+        mods::active(&mods::Tools::find(data.path()).unwrap()),
+        Err(Error::Helper { name }) if name == H_DISPLAY
+    ));
+    // Turning A off works and Play starts; turning it on refuses again.
+    let store = mods::set_enabled(&data, &item, false).unwrap();
+    assert_eq!(prepared(&data, &root).unwrap(), []);
+    let item = store.installed()[0].clone();
+    assert!(matches!(
+        mods::set_enabled(&data, &item, true),
+        Err(Error::Helper { name }) if name == H_DISPLAY
+    ));
+    // Remove A, INSTALL A: H is whole again.
+    let store = mods::remove(&data, &item).unwrap();
+    assert_eq!(store.installed(), []);
+    assert_eq!(prepared(&data, &root).unwrap(), []);
+    let store = install_helpers(&data, &server, &a_one, &hooks).unwrap();
+    assert_eq!(store.installed().len(), 1);
+    let restored = helper_file(&data, H_NAME);
+    assert_eq!(fs::read(&restored).unwrap(), H_ONE);
+    assert_eq!(
+        prepared(&data, &root).unwrap(),
+        pairs(&[(A_NAME, A_ONE), (H_NAME, H_ONE)])
+    );
 }

@@ -18,7 +18,7 @@ use super::list;
 use super::state::DataFolder;
 use files::{Contents, validate};
 pub use tools::Tools;
-use transaction::Transaction;
+use transaction::{Staged, Transaction};
 pub(super) use transaction::{gone, recover};
 
 pub(super) use crate::engine::fetch::unpack::folded;
@@ -32,7 +32,7 @@ const PACKAGES: usize = 256;
 /// The bytes a mod's name may have, which are those of a file's name.
 const NAME: usize = 255;
 /// The index format this launcher writes. An index of a higher one is a newer launcher's.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// Why an operation could not complete. Only a game lock can authorize a change.
 ///
@@ -71,6 +71,10 @@ pub enum Error {
     Edited(String),
     #[error("the mod {name:?} has lost its file {file:?}: remove it and add it again")]
     Missing { name: String, file: String },
+    #[error(
+        "the helper {name:?} was changed or is missing: remove one of its mods and install it again"
+    )]
+    Helper { name: String },
     #[error("{} is a link that cannot be followed", .0.display())]
     Linked(PathBuf),
     #[error("the link {} leads to {}, which is no folder", link.display(), target.display())]
@@ -109,6 +113,7 @@ impl Error {
             Self::Missing { name, .. } | Self::Edited(name) => {
                 any_on(&|item| item.name == *name && !transaction::loads(&tools, item))
             }
+            Self::Helper { name } => transaction::helper_damaged(&tools, name),
             // A build that has an entry `mods` of another kind takes no mod at all.
             Self::BuildConflict(name) => any_on(&|item| {
                 let mut paths = item.contents.keys();
@@ -151,6 +156,9 @@ pub struct Store {
     #[serde(default)]
     format: Format,
     installed: Vec<Installed>,
+    /// The helpers' packages, without a switch: the links of a helper follow the mods that
+    /// are on and need it.
+    helpers: Vec<InstalledHelper>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +170,26 @@ impl Default for Format {
     }
 }
 
+/// Records from before the number was written, or of the first format: no helper part and no
+/// `needs` on a mod.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OldStore {
+    #[serde(default, rename = "format")]
+    _format: Option<Format>,
+    installed: Vec<OldInstalled>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OldInstalled {
+    name: String,
+    origin: Origin,
+    slot: String,
+    enabled: bool,
+    contents: Contents,
+}
+
 /// A local package and a listed one never share an identity, even with the same name and id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,6 +198,19 @@ pub struct Installed {
     origin: Origin,
     slot: String,
     enabled: bool,
+    contents: Contents,
+    /// The ids of the helpers a listed mod needs; empty for a local one.
+    needs: Vec<String>,
+}
+
+/// A helper's installed files, shared by the mods that need it. It has no switch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstalledHelper {
+    id: String,
+    name: String,
+    package: Sha256,
+    slot: String,
     contents: Contents,
 }
 
@@ -199,6 +240,14 @@ impl Installed {
         self.origin == Origin::Local
     }
 
+    /// The list id of a listed mod, none for a local one.
+    pub fn id(&self) -> Option<&str> {
+        match &self.origin {
+            Origin::Listed { id, .. } => Some(id),
+            Origin::Local => None,
+        }
+    }
+
     /// The package's own files, also while disabled.
     pub fn folder(&self, data: &DataFolder) -> PathBuf {
         data.path().join(ROOT).join(&self.slot)
@@ -224,54 +273,62 @@ fn kind_name(kind: list::Kind) -> &'static str {
     }
 }
 
-impl Origin {
-    /// The licence, the credits, the addresses and the order of the entries' lists may change
-    /// while the files stay the same: the pin is the set of installed paths, each with where it
-    /// comes from in its archive and the checksum of the file that holds it.
-    fn package(entry: &list::Mod) -> Sha256 {
-        let mut files = Vec::new();
-        for part in &entry.files {
-            for path in &part.installed {
-                files.push((
-                    path.as_str(),
-                    part.within.as_deref().unwrap_or(""),
-                    &part.file.sha256,
-                    part.file.size,
-                    kind_name(part.file.kind),
-                ));
-            }
+/// The licence, the credits, the addresses and the order of the entries' lists may change
+/// while the files stay the same: the pin is the set of installed paths, each with where it
+/// comes from in its archive and the checksum of the file that holds it.
+fn pin(files: &[list::ModFile]) -> Sha256 {
+    let mut parts = Vec::new();
+    for part in files {
+        for path in &part.installed {
+            parts.push((
+                path.as_str(),
+                part.within.as_deref().unwrap_or(""),
+                &part.file.sha256,
+                part.file.size,
+                kind_name(part.file.kind),
+            ));
         }
-        files.sort_unstable();
-        let mut hash = fetch::Hasher::new();
-        for (path, within, sha256, size, kind) in files {
+    }
+    parts.sort_unstable();
+    let mut hash = fetch::Hasher::new();
+    for (path, within, sha256, size, kind) in parts {
+        hash.update(path.as_bytes());
+        hash.update(&[0]);
+        hash.update(within.as_bytes());
+        hash.update(&[0]);
+        hash.update(sha256);
+        hash.update(&size.to_le_bytes());
+        hash.update(kind.as_bytes());
+        hash.update(&[0]);
+    }
+    hash.finish()
+}
+
+/// The pin as the launcher of `e13b12f` computed it: parts and paths in the order the list
+/// wrote them. Kept only to recognise records it installed.
+fn legacy_pin(files: &[list::ModFile]) -> Sha256 {
+    let mut hash = fetch::Hasher::new();
+    for part in files {
+        hash.update(&part.file.sha256);
+        hash.update(&part.file.size.to_le_bytes());
+        hash.update(kind_name(part.file.kind).as_bytes());
+        hash.update(&[0]);
+        for path in &part.installed {
             hash.update(path.as_bytes());
             hash.update(&[0]);
-            hash.update(within.as_bytes());
-            hash.update(&[0]);
-            hash.update(sha256);
-            hash.update(&size.to_le_bytes());
-            hash.update(kind.as_bytes());
-            hash.update(&[0]);
         }
-        hash.finish()
+        hash.update(&[0]);
+    }
+    hash.finish()
+}
+
+impl Origin {
+    fn package(entry: &list::Mod) -> Sha256 {
+        pin(&entry.files)
     }
 
-    /// The pin as the launcher of `e13b12f` computed it: parts and paths in the order the list
-    /// wrote them. Kept only to recognise records it installed.
     fn legacy_package(entry: &list::Mod) -> Sha256 {
-        let mut hash = fetch::Hasher::new();
-        for part in &entry.files {
-            hash.update(&part.file.sha256);
-            hash.update(&part.file.size.to_le_bytes());
-            hash.update(kind_name(part.file.kind).as_bytes());
-            hash.update(&[0]);
-            for path in &part.installed {
-                hash.update(path.as_bytes());
-                hash.update(&[0]);
-            }
-            hash.update(&[0]);
-        }
-        hash.finish()
+        legacy_pin(&entry.files)
     }
 
     fn matches_entry(&self, entry: &list::Mod) -> bool {
@@ -320,25 +377,87 @@ impl Store {
 
     /// The format is looked at first: a newer index can hold what this launcher cannot read.
     fn parse(bytes: &[u8]) -> Result<Self, Error> {
-        #[derive(Deserialize)]
-        struct Header {
-            #[serde(default)]
-            format: Format,
+        let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| Error::Store)?;
+        let Some(value) = raw.get("format") else {
+            return Self::parse_old(bytes);
+        };
+        let Format(found) = serde_json::from_value(value.clone()).map_err(|_| Error::Store)?;
+        if found == FORMAT {
+            let store: Self = serde_json::from_slice(bytes).map_err(|_| Error::Store)?;
+            // What an index of this launcher never holds is damage, not a fault of the mod.
+            store.validate().map_err(|_| Error::Store)?;
+            Ok(store)
+        } else if found > FORMAT {
+            Err(Error::Newer)
+        } else if found == 1 {
+            Self::parse_old(bytes)
+        } else {
+            Err(Error::Store)
         }
-        let header: Header = serde_json::from_slice(bytes).map_err(|_| Error::Store)?;
-        match header.format {
-            Format(FORMAT) => {}
-            Format(newer) if newer > FORMAT => return Err(Error::Newer),
-            Format(_) => return Err(Error::Store),
-        }
-        let store: Self = serde_json::from_slice(bytes).map_err(|_| Error::Store)?;
-        // What an index of this launcher never holds is damage, not a fault of the mod.
+    }
+
+    /// Reads the records of `e13b12f`, with or without their `format` key.
+    fn parse_old(bytes: &[u8]) -> Result<Self, Error> {
+        let old: OldStore = serde_json::from_slice(bytes).map_err(|_| Error::Store)?;
+        let store = Self {
+            format: Format(FORMAT),
+            installed: old
+                .installed
+                .into_iter()
+                .map(|item| Installed {
+                    name: item.name,
+                    origin: item.origin,
+                    slot: item.slot,
+                    enabled: item.enabled,
+                    contents: item.contents,
+                    needs: Vec::new(),
+                })
+                .collect(),
+            helpers: Vec::new(),
+        };
         store.validate().map_err(|_| Error::Store)?;
         Ok(store)
     }
 
     pub fn installed(&self) -> &[Installed] {
         &self.installed
+    }
+
+    fn listed_at(&self, id: &str) -> Option<usize> {
+        self.installed
+            .iter()
+            .rposition(|item| item.id() == Some(id) && item.enabled)
+            .or_else(|| {
+                self.installed
+                    .iter()
+                    .rposition(|item| item.id() == Some(id))
+            })
+    }
+
+    /// The one card of a listed mod: the enabled record of that id, else the later one.
+    pub fn listed(&self, id: &str) -> Option<&Installed> {
+        self.listed_at(id).map(|at| &self.installed[at])
+    }
+
+    /// Whether pressing UPDATE on this entry would bring anything: the installed mod of that id
+    /// is not at the list's version, names other needs, or a helper it needs is not at the list's
+    /// version. False when none of that id is installed.
+    pub fn waits(&self, entry: &list::Mod, helpers: &[list::Helper]) -> bool {
+        let Some(item) = self.listed(&entry.id) else {
+            return false;
+        };
+        if !item.matches(entry) || !same_needs(&item.needs, &entry.needs) {
+            return true;
+        }
+        entry.needs.iter().any(|id| {
+            let Some(helper) = helpers.iter().find(|helper| helper.id == *id) else {
+                return true;
+            };
+            let Some(record) = self.helpers.iter().find(|record| record.id == *id) else {
+                return true;
+            };
+            record.package != pin(&helper.files)
+        })
     }
 
     /// All destinations already in use, not just the first collision.
@@ -383,10 +502,26 @@ impl Store {
     }
 
     fn validate(&self) -> Result<(), Error> {
-        if self.installed.len() > PACKAGES {
+        if self.installed.len() + self.helpers.len() > PACKAGES {
             return Err(Error::Limit);
         }
         let mut slots = HashSet::new();
+        let mut helper_ids = HashSet::new();
+        for helper in &self.helpers {
+            if !fetch::is_plain_name(&helper.slot)
+                || !helper.slot.starts_with("pkg-")
+                || !slots.insert(folded(&helper.slot))
+                || !list::is_word(&helper.id)
+                || helper.id.len() > NAME
+                || !helper_ids.insert(helper.id.as_str())
+                || helper.name.is_empty()
+                || helper.name.len() > NAME
+                || helper.name.chars().any(files::hidden)
+            {
+                return Err(Error::Store);
+            }
+            validate(&helper.contents)?;
+        }
         let mut active = Names::default();
         for item in &self.installed {
             if !fetch::is_plain_name(&item.slot)
@@ -396,6 +531,15 @@ impl Store {
                 || item.name.len() > NAME
                 || item.name.chars().any(files::hidden)
             {
+                return Err(Error::Store);
+            }
+            let mut needs = HashSet::new();
+            for id in &item.needs {
+                if !needs.insert(id.as_str()) || !helper_ids.contains(id.as_str()) {
+                    return Err(Error::Store);
+                }
+            }
+            if item.is_local() && !item.needs.is_empty() {
                 return Err(Error::Store);
             }
             validate(&item.contents)?;
@@ -410,6 +554,11 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// Whether two lists name the same helper ids, whatever their order.
+fn same_needs(left: &[String], right: &[String]) -> bool {
+    left.len() == right.len() && left.iter().all(|id| right.contains(id))
 }
 
 /// What was inspected for one warning. No file is copied before confirmation.
@@ -487,40 +636,141 @@ impl Selection {
     }
 }
 
-/// Installs exactly the files named by the selected signed entry.
+/// Installs exactly the files named by the selected signed entry, and each helper it needs that
+/// is not installed whole at the list's version. An installed mod of the same id is replaced by a
+/// single switch.
 ///
 /// # Errors
 /// A missing file, wrong download or unsafe archive refuses the entire installation.
 pub fn install(
     data: &DataFolder,
     entry: &list::Mod,
+    helpers: &[list::Helper],
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Store, Error> {
-    install_with(&Conduct::RELEASED, data, entry, cancel, progress)
+    install_with(&Conduct::RELEASED, data, entry, helpers, cancel, progress)
 }
 
 pub(crate) fn install_with(
     conduct: &Conduct,
     data: &DataFolder,
     entry: &list::Mod,
+    helpers: &[list::Helper],
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Store, Error> {
     let change = Transaction::new(data, Tools::judged(data)?)?;
-    let origin = Origin::of(entry);
-    if change
-        .store
-        .installed
-        .iter()
-        .any(|item| item.origin.matches_entry(entry))
-    {
+    let mut chosen: Vec<&list::Helper> = Vec::new();
+    let mut needed: Vec<String> = Vec::new();
+    for id in &entry.needs {
+        if needed.contains(id) {
+            return Err(Error::Package);
+        }
+        let helper = helpers
+            .iter()
+            .find(|helper| helper.id == *id)
+            .ok_or(Error::Package)?;
+        needed.push(id.clone());
+        chosen.push(helper);
+    }
+    let at = change.store.listed_at(&entry.id);
+    let installed = at.map(|at| &change.store.installed[at]);
+    let keeps_files = installed.is_some_and(|item| item.matches(entry));
+    let keeps_needs = installed.is_some_and(|item| same_needs(&item.needs, &entry.needs));
+    let mut helper_packages: Vec<(usize, Staged)> = Vec::new();
+    let mut helpers_ready = true;
+    for (index, helper) in chosen.iter().enumerate() {
+        let ready = change
+            .store
+            .helpers
+            .iter()
+            .find(|record| record.id == helper.id)
+            .is_some_and(|record| {
+                record.package == pin(&helper.files)
+                    && transaction::helper_whole(&change.root, record)
+            });
+        if ready {
+            continue;
+        }
+        helpers_ready = false;
+        helper_packages.push((index, change.package()?));
+    }
+    if keeps_files && keeps_needs && helpers_ready {
         return Err(Error::Installed);
     }
-    let dest = change.package()?;
-    fetch::mod_files(conduct, &change.root, dest.path(), entry, cancel, progress)?;
-    let contents = files::local(dest.path(), None, cancel)?;
-    change.install(dest, entry.name.clone(), origin, contents, cancel)
+    let mod_package = if keeps_files {
+        None
+    } else {
+        Some(change.package()?)
+    };
+    {
+        let mut units: Vec<(&[list::ModFile], &Path)> = Vec::new();
+        if let Some(package) = &mod_package {
+            units.push((&entry.files, package.path()));
+        }
+        for (index, package) in &helper_packages {
+            units.push((&chosen[*index].files, package.path()));
+        }
+        if !units.is_empty() {
+            fetch::mod_files_many(conduct, &change.root, &units, cancel, progress)?;
+        }
+    }
+    let was_enabled = installed.is_some_and(|item| item.enabled);
+    let mut store = change.store.clone();
+    let mut item = match (installed, &mod_package) {
+        (Some(old), None) => {
+            let mut item = old.clone();
+            item.name.clone_from(&entry.name);
+            item.needs = needed;
+            item
+        }
+        (_, Some(package)) => Installed {
+            name: entry.name.clone(),
+            origin: Origin::of(entry),
+            slot: package.name()?.to_owned(),
+            enabled: false,
+            contents: files::local(package.path(), None, cancel)?,
+            needs: needed,
+        },
+        (None, None) => return Err(Error::Changed),
+    };
+    let index = match at {
+        Some(index) => {
+            item.enabled = was_enabled;
+            store.installed[index] = item;
+            index
+        }
+        None => {
+            item.enabled = true;
+            store.installed.push(item);
+            store.installed.len() - 1
+        }
+    };
+    let blocked = !store.conflicts(&store.installed[index]).is_empty();
+    store.installed[index].enabled &= !blocked;
+    for (helper_index, package) in &helper_packages {
+        let helper = chosen[*helper_index];
+        let record = InstalledHelper {
+            id: helper.id.clone(),
+            name: helper.name.clone(),
+            package: pin(&helper.files),
+            slot: package.name()?.to_owned(),
+            contents: files::local(package.path(), None, cancel)?,
+        };
+        match store.helpers.iter_mut().find(|known| known.id == helper.id) {
+            Some(known) => *known = record,
+            None => store.helpers.push(record),
+        }
+    }
+    let mut packages = Vec::new();
+    if let Some(package) = mod_package {
+        packages.push(package);
+    }
+    for (_, package) in helper_packages {
+        packages.push(package);
+    }
+    change.apply(store, packages, cancel)
 }
 
 /// Changes only the loading view, without a download.

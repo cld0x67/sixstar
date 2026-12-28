@@ -1920,6 +1920,12 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
                 "The files of {name} were changed. Turn it off, or remove it and install it again."
             );
         }
+        Error::Helper { name } => {
+            // PLACEHOLDER(copy)
+            return format!(
+                "{name} is damaged or missing. Remove one of the mods that needs it and install it again."
+            );
+        }
         Error::Missing { name, file } => {
             return format!(
                 "{name} is missing its file {file}. Turn it off, or remove it and add it again."

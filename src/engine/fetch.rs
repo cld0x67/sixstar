@@ -9,7 +9,7 @@ mod download;
 mod mods;
 mod multipart;
 #[cfg(target_os = "linux")]
-pub(crate) use mods::mod_files;
+pub(crate) use mods::mod_files_many;
 #[cfg(test)]
 pub(super) use record::fault;
 #[cfg(any(target_os = "linux", windows))]

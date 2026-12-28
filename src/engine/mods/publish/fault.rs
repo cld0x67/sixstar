@@ -146,11 +146,16 @@ pub(in crate::engine) fn unreached() -> Option<Point> {
     BROKEN.get()
 }
 
-pub(in crate::engine::mods) fn point(point: Point) -> io::Result<()> {
-    if STOP.with_borrow(|stop| stop == point.name()) {
+/// Ends the child process when it reaches the step or point called `name`.
+pub(in crate::engine::mods) fn stop(name: &str) {
+    if STOP.with_borrow(|stop| stop == name) {
         #[expect(clippy::exit, reason = "the child must not run cleanup destructors")]
         std::process::exit(73);
     }
+}
+
+pub(in crate::engine::mods) fn point(point: Point) -> io::Result<()> {
+    stop(point.name());
     if BROKEN.get() == Some(point) {
         BROKEN.set(None);
         return Err(Errno::IO.into());
