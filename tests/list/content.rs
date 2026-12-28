@@ -1442,6 +1442,7 @@ fn builds_and_mods_come_back_as_written() {
                 credits: text("Made by the trainer's makers."),
                 group: None,
                 maker: None,
+                tested: false,
                 needs: vec![],
                 files: vec![
                     ModFile {
@@ -1469,6 +1470,7 @@ fn builds_and_mods_come_back_as_written() {
                 credits: text("Thanks to the menu's makers and testers."),
                 group: None,
                 maker: None,
+                tested: false,
                 needs: vec![],
                 files: vec![ModFile {
                     file: zip(1, Kind::TarZst),
@@ -2490,6 +2492,7 @@ fn helpers_and_new_mod_fields_come_back_as_written() {
     let mut full = with_helper();
     full["mods"][0]["group"] = json!("Better driving");
     full["mods"][0]["maker"] = json!("The Trainer Makers");
+    full["mods"][0]["tested"] = json!(true);
     full["mods"][0]["files"][0]["within"] = json!("Trainer/");
     full["mods"][0]["files"][0]["installed"] = json!(["trainer.asi", "trainer.ini"]);
     let read = Bench::read(&full);
@@ -2510,6 +2513,7 @@ fn helpers_and_new_mod_fields_come_back_as_written() {
     let trainer = &read.mods[0];
     assert_eq!(trainer.group.as_deref(), Some("Better driving"));
     assert_eq!(trainer.maker.as_deref(), Some("The Trainer Makers"));
+    assert!(trainer.tested);
     assert_eq!(trainer.needs, ["vicehook"]);
     assert_eq!(trainer.files[0].within.as_deref(), Some("Trainer/"));
     assert_eq!(
@@ -2532,6 +2536,7 @@ fn an_old_list_has_no_helpers_and_no_new_mod_fields() {
         (None, None)
     );
     assert_eq!(entry.needs, Vec::<String>::new());
+    assert!(!entry.tested, "nobody said that it was tried");
     assert!(entry.files.iter().all(|file| file.within.is_none()));
 }
 

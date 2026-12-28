@@ -636,6 +636,9 @@ pub struct Mod {
     pub group: Option<String>,
     /// Who made it; `None` shows no maker line.
     pub maker: Option<String>,
+    /// It was seen working in the game. Without a word on it nobody has tried it, and its card
+    /// says so.
+    pub tested: bool,
     /// The ids of the helpers it needs.
     pub needs: Vec<String>,
     /// At least one; no two install the same path.
@@ -942,6 +945,8 @@ struct RawMod {
     group: Option<String>,
     #[serde(default, deserialize_with = "present")]
     maker: Option<String>,
+    #[serde(default)]
+    tested: bool,
     #[serde(default, deserialize_with = "present")]
     needs: Option<Vec<String>>,
     files: Vec<RawModFile>,
@@ -1648,6 +1653,7 @@ fn curated(entry: &str, helpers: &[Helper]) -> Result<Mod, Fault> {
         credits,
         group,
         maker,
+        tested: raw.tested,
         needs,
         files,
     })
