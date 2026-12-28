@@ -22,10 +22,13 @@ use std::path::{Path, PathBuf};
 
 use content::Key;
 pub(in crate::engine) use content::excerpt;
+#[cfg(target_os = "linux")]
+pub(crate) use content::is_within;
 pub use content::{
-    Build, CardMaker, Choice, Component, Crash, Date, Fault, File, Fix, Kind, Larp, Launcher,
-    LauncherFile, LeftOut, List, Measurement, Mod, ModFile, Need, Preset, Recompile, Remedy, Size,
-    Soon, Source, System, When, is_address, is_host_base, is_local_host, is_repository_link,
+    ArchiveBudget, ArchiveFault, Build, CardMaker, Choice, Component, Crash, Date, Fault, File,
+    Fix, Helper, Kind, Larp, Launcher, LauncherFile, LeftOut, List, Measurement, Mod, ModFile,
+    Need, Preset, Recompile, Remedy, Size, Soon, Source, System, When, archive_members, is_address,
+    is_host_base, is_local_host, is_repository_link,
 };
 pub(crate) use content::{is_hidden, is_inside, is_own_build_id, is_word};
 use minisign_verify::{Error as SignatureError, PublicKey, Signature};
@@ -288,6 +291,7 @@ fn is_earlier_built_in(recorded: &List, built_in: &List) -> bool {
     recorded.hosts.clear();
     built_in.hosts.clear();
     if recorded.larp.len() != built_in.larp.len()
+        || recorded.helpers.len() != built_in.helpers.len()
         || recorded.mods.len() != built_in.mods.len()
         || !same_component(&mut recorded.proton, &built_in.proton)
         || !same_component(&mut recorded.umu, &built_in.umu)

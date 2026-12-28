@@ -22,7 +22,7 @@ use transaction::Transaction;
 pub(super) use transaction::{gone, recover};
 
 pub(super) use crate::engine::fetch::unpack::folded;
-pub(super) use files::{Budget, Names, component, create, directory, open_file, path, same_origin};
+pub(super) use files::{Names, component, create, directory, open_file, path, same_origin};
 
 const ROOT: &str = "tools/.mods";
 const CURRENT: &str = "current";
@@ -205,8 +205,7 @@ impl Installed {
     }
 
     pub(crate) fn matches(&self, entry: &list::Mod) -> bool {
-        matches!(&self.origin, Origin::Listed { id, .. } if *id == entry.id)
-            && self.origin == Origin::of(entry)
+        self.origin.matches_entry(entry)
     }
 
     pub(crate) fn slot(&self) -> &str {
@@ -214,21 +213,57 @@ impl Installed {
     }
 }
 
+fn kind_name(kind: list::Kind) -> &'static str {
+    match kind {
+        list::Kind::Plain => "plain",
+        list::Kind::Zip => "zip",
+        list::Kind::Tar => "tar",
+        list::Kind::TarGz => "tar.gz",
+        list::Kind::TarXz => "tar.xz",
+        list::Kind::TarZst => "tar.zst",
+    }
+}
+
 impl Origin {
-    /// The licence, the credits and the addresses may change while the files stay the same.
+    /// The licence, the credits, the addresses and the order of the entries' lists may change
+    /// while the files stay the same: the pin is the set of installed paths, each with where it
+    /// comes from in its archive and the checksum of the file that holds it.
     fn package(entry: &list::Mod) -> Sha256 {
+        let mut files = Vec::new();
+        for part in &entry.files {
+            for path in &part.installed {
+                files.push((
+                    path.as_str(),
+                    part.within.as_deref().unwrap_or(""),
+                    &part.file.sha256,
+                    part.file.size,
+                    kind_name(part.file.kind),
+                ));
+            }
+        }
+        files.sort_unstable();
+        let mut hash = fetch::Hasher::new();
+        for (path, within, sha256, size, kind) in files {
+            hash.update(path.as_bytes());
+            hash.update(&[0]);
+            hash.update(within.as_bytes());
+            hash.update(&[0]);
+            hash.update(sha256);
+            hash.update(&size.to_le_bytes());
+            hash.update(kind.as_bytes());
+            hash.update(&[0]);
+        }
+        hash.finish()
+    }
+
+    /// The pin as the launcher of `e13b12f` computed it: parts and paths in the order the list
+    /// wrote them. Kept only to recognise records it installed.
+    fn legacy_package(entry: &list::Mod) -> Sha256 {
         let mut hash = fetch::Hasher::new();
         for part in &entry.files {
             hash.update(&part.file.sha256);
             hash.update(&part.file.size.to_le_bytes());
-            hash.update(match part.file.kind {
-                list::Kind::Plain => b"plain",
-                list::Kind::Zip => b"zip",
-                list::Kind::Tar => b"tar",
-                list::Kind::TarGz => b"tar.gz",
-                list::Kind::TarXz => b"tar.xz",
-                list::Kind::TarZst => b"tar.zst",
-            });
+            hash.update(kind_name(part.file.kind).as_bytes());
             hash.update(&[0]);
             for path in &part.installed {
                 hash.update(path.as_bytes());
@@ -237,6 +272,16 @@ impl Origin {
             hash.update(&[0]);
         }
         hash.finish()
+    }
+
+    fn matches_entry(&self, entry: &list::Mod) -> bool {
+        let Self::Listed { id, package } = self else {
+            return false;
+        };
+        id == &entry.id
+            && (*package == Self::package(entry)
+                || !entry.files.iter().any(|part| part.within.is_some())
+                    && *package == Self::legacy_package(entry))
     }
 
     fn of(entry: &list::Mod) -> Self {
@@ -468,7 +513,7 @@ pub(crate) fn install_with(
         .store
         .installed
         .iter()
-        .any(|item| item.origin == origin)
+        .any(|item| item.origin.matches_entry(entry))
     {
         return Err(Error::Installed);
     }

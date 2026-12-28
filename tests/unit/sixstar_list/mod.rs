@@ -4,6 +4,7 @@
 mod minisign_support;
 
 mod addresses;
+mod drafts;
 mod git_steps;
 mod handover;
 mod making;
@@ -22,6 +23,29 @@ use serde_json::{Value, json};
 
 use crate::Options;
 use crate::remote::{Fetched, Http, Remote};
+
+/// A zip of the given members, stored with default options.
+pub(crate) fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write as _;
+
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in files {
+        writer
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .expect("start a zip member");
+        writer.write_all(bytes).expect("write a zip member");
+    }
+    writer.finish().expect("finish the zip").into_inner()
+}
+
+/// The lowercase hexadecimal SHA-256 of the bytes.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 
 pub(crate) use server::Server;
 
@@ -158,6 +182,12 @@ impl Remote for Local {
         let mut fetched = self.http.fetch(&self.local(address))?;
         fetched.address = address.to_owned();
         Ok(fetched)
+    }
+
+    fn load(&self, address: &str) -> Result<(Fetched, Vec<u8>), String> {
+        let (mut fetched, bytes) = self.http.load(&self.local(address))?;
+        fetched.address = address.to_owned();
+        Ok((fetched, bytes))
     }
 
     fn text(&self, address: &str) -> Result<String, String> {

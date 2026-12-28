@@ -6,15 +6,22 @@
 //! still works; so does a sort with more entries than reading is worth.
 
 use std::collections::HashSet;
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, SystemTime};
 
+use flate2::bufread::MultiGzDecoder;
+use lzma_rust2::XzReader;
 use minisign_verify::PublicKey;
+use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
+use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::Refused;
 use super::setting::Setting;
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::fetch::unpack::{device_name, folded};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::hardware::{Card, Maker};
 
@@ -22,6 +29,10 @@ use crate::engine::hardware::{Card, Maker};
 const FORMAT: u64 = 1;
 /// Past this many entries of one sort, reading them costs more memory than any real list is worth.
 const MAX_ENTRIES: usize = 256;
+/// The curated mods alone may be this many: a large harvest is one list.
+const MAX_MODS: usize = 1024;
+const MAX_GROUP: usize = 24;
+const MAX_MAKER: usize = 40;
 const MAX_ADDRESS: usize = 2048;
 /// A mod's file lies at its maker's host and a mirror or two.
 const MAX_ADDRESSES: usize = 16;
@@ -56,6 +67,8 @@ pub struct List {
     pub builds: Vec<Build>,
     /// Builds the list names that this launcher cannot start yet; empty in a list without them.
     pub soon: Vec<Soon>,
+    /// The files mods load through; empty in a list written before helpers were offered.
+    pub helpers: Vec<Helper>,
     /// The curated mods; empty in a list written before mods were offered.
     pub mods: Vec<Mod>,
     /// Official list hosts; empty in a list written before hosts were named.
@@ -113,9 +126,14 @@ impl List {
             });
         }
         let mut left_out = Vec::new();
-        let larp = entries("larp", &raw.larp, &mut left_out, larp, |old, new| {
-            (old.system, old.maker) == (new.system, new.maker)
-        })
+        let larp = entries(
+            "larp",
+            &raw.larp,
+            MAX_ENTRIES,
+            &mut left_out,
+            larp,
+            |old, new| (old.system, old.maker) == (new.system, new.maker),
+        )
         .and_then(|larp| {
             if larp.is_empty() {
                 Err(Fault::NoEntry)
@@ -138,28 +156,65 @@ impl List {
             }
         };
         left_out.append(&mut files);
-        let presets = entries("preset", &raw.presets, &mut left_out, preset, |old, new| {
-            old.id == new.id
-        })
+        let presets = entries(
+            "preset",
+            &raw.presets,
+            MAX_ENTRIES,
+            &mut left_out,
+            preset,
+            |old, new| old.id == new.id,
+        )
         .map_err(|why| Refused::Broken {
             part: "preset",
             why,
         })?;
-        let fixes = entries("fix", &raw.fixes, &mut left_out, fix, |old, new| {
-            old.id == new.id
-        })
+        let fixes = entries(
+            "fix",
+            &raw.fixes,
+            MAX_ENTRIES,
+            &mut left_out,
+            fix,
+            |old, new| old.id == new.id,
+        )
         .map_err(|why| Refused::Broken { part: "fix", why })?;
-        let builds = entries("build", &raw.builds, &mut left_out, build, |old, new| {
-            old.id == new.id
-        })
+        let builds = entries(
+            "build",
+            &raw.builds,
+            MAX_ENTRIES,
+            &mut left_out,
+            build,
+            |old, new| old.id == new.id,
+        )
         .map_err(|why| Refused::Broken { part: "build", why })?;
-        let soon = entries("soon", &raw.soon, &mut left_out, soon, |old, new| {
-            old.id == new.id
-        })
+        let soon = entries(
+            "soon",
+            &raw.soon,
+            MAX_ENTRIES,
+            &mut left_out,
+            soon,
+            |old, new| old.id == new.id,
+        )
         .map_err(|why| Refused::Broken { part: "soon", why })?;
-        let mods = entries("mod", &raw.mods, &mut left_out, curated, |old, new| {
-            old.id == new.id
-        })
+        let helpers = entries(
+            "helper",
+            &raw.helpers,
+            MAX_ENTRIES,
+            &mut left_out,
+            helper,
+            |old, new| old.id == new.id,
+        )
+        .map_err(|why| Refused::Broken {
+            part: "helper",
+            why,
+        })?;
+        let mods = entries(
+            "mod",
+            &raw.mods,
+            MAX_MODS,
+            &mut left_out,
+            |entry| curated(entry, &helpers),
+            |old, new| old.id == new.id,
+        )
         .map_err(|why| Refused::Broken { part: "mod", why })?;
         Ok(Self {
             serial: raw.serial,
@@ -175,6 +230,7 @@ impl List {
             fixes,
             builds,
             soon,
+            helpers,
             mods,
             hosts: raw.hosts,
             left_out,
@@ -552,6 +608,19 @@ pub struct Soon {
     pub line: Option<String>,
 }
 
+/// A file another mod loads through, downloaded from its maker's releases.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Helper {
+    pub id: String,
+    pub name: String,
+    /// As its maker names it.
+    pub licence: String,
+    /// One line on who made it.
+    pub credits: String,
+    /// At least one; no two install the same path.
+    pub files: Vec<ModFile>,
+}
+
 /// A mod of the curated list, downloaded from its maker's releases.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mod {
@@ -563,17 +632,35 @@ pub struct Mod {
     pub licence: String,
     /// One line on who made it.
     pub credits: String,
+    /// The heading it stands under; `None` stands under "Other".
+    pub group: Option<String>,
+    /// Who made it; `None` shows no maker line.
+    pub maker: Option<String>,
+    /// The ids of the helpers it needs.
+    pub needs: Vec<String>,
     /// At least one; no two install the same path.
     pub files: Vec<ModFile>,
 }
 
-/// One download of a mod and what of it is installed.
+/// One download of a mod or helper and what of it is installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModFile {
     pub file: File,
     /// The paths inside an archive, or the one name a plain file is installed under: at least
     /// one, each relative, without `.` or `..`, and no character Windows refuses in a file name.
     pub installed: Vec<String>,
+    /// The folder inside the archive that `installed` counts from, ending in `/`.
+    pub within: Option<String>,
+}
+
+impl ModFile {
+    /// The name the archive holds the installed path `installed` at.
+    pub fn source(&self, installed: &str) -> String {
+        match &self.within {
+            Some(within) => format!("{within}{installed}"),
+            None => installed.to_owned(),
+        }
+    }
 }
 
 /// An entry of the list that does not count.
@@ -670,6 +757,14 @@ pub enum Fault {
     PlainInstalled,
     #[error("\"{0}\" is installed twice")]
     InstalledTwice(String),
+    #[error("\"{0}\" is not a plain folder inside its file, ending in /")]
+    Within(String),
+    #[error("a plain file is installed from the top of its file and has no within")]
+    PlainWithin,
+    #[error("it needs the helper \"{0}\", which no usable helper of the list has")]
+    Needs(String),
+    #[error("it needs the helper \"{0}\" twice")]
+    NeedsTwice(String),
 }
 
 #[derive(Deserialize)]
@@ -705,6 +800,8 @@ struct RawList<'a> {
     builds: Vec<&'a RawValue>,
     #[serde(borrow, default)]
     soon: Vec<&'a RawValue>,
+    #[serde(borrow, default)]
+    helpers: Vec<&'a RawValue>,
     #[serde(borrow, default)]
     mods: Vec<&'a RawValue>,
 }
@@ -841,6 +938,22 @@ struct RawMod {
     line: String,
     licence: String,
     credits: String,
+    #[serde(default, deserialize_with = "present")]
+    group: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    maker: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    needs: Option<Vec<String>>,
+    files: Vec<RawModFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHelper {
+    id: String,
+    name: String,
+    licence: String,
+    credits: String,
     files: Vec<RawModFile>,
 }
 
@@ -852,20 +965,23 @@ struct RawModFile {
     sha256: String,
     kind: Kind,
     installed: Vec<String>,
+    #[serde(default, deserialize_with = "present")]
+    within: Option<String>,
 }
 
 /// Reads every entry of one sort and leaves out the ones that break a rule or repeat another.
 fn entries<T>(
     part: &'static str,
     raw: &[&RawValue],
+    limit: usize,
     left_out: &mut Vec<LeftOut>,
     read: impl Fn(&str) -> Result<T, Fault>,
     same: impl Fn(&T, &T) -> bool,
 ) -> Result<Vec<T>, Fault> {
-    if raw.len() > MAX_ENTRIES {
+    if raw.len() > limit {
         return Err(Fault::TooMany {
             count: raw.len(),
-            limit: MAX_ENTRIES,
+            limit,
         });
     }
     let mut kept: Vec<T> = Vec::new();
@@ -906,6 +1022,7 @@ fn launcher(entry: &str, left_out: &mut Vec<LeftOut>) -> Result<Launcher, Fault>
         files: entries(
             "launcher file",
             &raw.files,
+            MAX_ENTRIES,
             left_out,
             launcher_file,
             |old, new| old.system == new.system,
@@ -1479,16 +1596,66 @@ fn build(entry: &str) -> Result<Build, Fault> {
     })
 }
 
-fn curated(entry: &str) -> Result<Mod, Fault> {
+fn helper(entry: &str) -> Result<Helper, Fault> {
+    let raw: RawHelper = shape(entry)?;
+    if raw.files.is_empty() {
+        return Err(Fault::NoFile);
+    }
+    let files = mod_files(raw.files)?;
+    Ok(Helper {
+        id: word("id", raw.id)?,
+        name: text("name", raw.name, MAX_NAME)?,
+        licence: text("licence", raw.licence, MAX_NAME)?,
+        credits: text("credits line", raw.credits, MAX_SENTENCE)?,
+        files,
+    })
+}
+
+fn curated(entry: &str, helpers: &[Helper]) -> Result<Mod, Fault> {
     let raw: RawMod = shape(entry)?;
     if raw.files.is_empty() {
         return Err(Fault::NoFile);
     }
-    let files: Vec<ModFile> = raw
-        .files
-        .into_iter()
-        .map(mod_file)
-        .collect::<Result<_, _>>()?;
+    let files = mod_files(raw.files)?;
+    let id = word("id", raw.id)?;
+    let name = text("name", raw.name, MAX_NAME)?;
+    let line = text("line under the name", raw.line, MAX_SENTENCE)?;
+    let licence = text("licence", raw.licence, MAX_NAME)?;
+    let credits = text("credits line", raw.credits, MAX_SENTENCE)?;
+    let group = raw
+        .group
+        .map(|group| text("group", group, MAX_GROUP))
+        .transpose()?;
+    let maker = raw
+        .maker
+        .map(|maker| text("maker", maker, MAX_MAKER))
+        .transpose()?;
+    let needs = raw.needs.unwrap_or_default();
+    let mut seen = HashSet::new();
+    for needed in &needs {
+        if !seen.insert(needed.as_str()) {
+            return Err(Fault::NeedsTwice(excerpt(needed)));
+        }
+        if !helpers.iter().any(|helper| helper.id == *needed) {
+            return Err(Fault::Needs(excerpt(needed)));
+        }
+    }
+    Ok(Mod {
+        id,
+        name,
+        line,
+        licence,
+        credits,
+        group,
+        maker,
+        needs,
+        files,
+    })
+}
+
+/// Every file of an entry, none installing a path another does.
+fn mod_files(raw: Vec<RawModFile>) -> Result<Vec<ModFile>, Fault> {
+    let files: Vec<ModFile> = raw.into_iter().map(mod_file).collect::<Result<_, _>>()?;
     // Windows and macOS do not tell names apart by case.
     let mut seen = HashSet::new();
     if let Some(twice) = files
@@ -1498,14 +1665,7 @@ fn curated(entry: &str) -> Result<Mod, Fault> {
     {
         return Err(Fault::InstalledTwice(excerpt(twice)));
     }
-    Ok(Mod {
-        id: word("id", raw.id)?,
-        name: text("name", raw.name, MAX_NAME)?,
-        line: text("line under the name", raw.line, MAX_SENTENCE)?,
-        licence: text("licence", raw.licence, MAX_NAME)?,
-        credits: text("credits line", raw.credits, MAX_SENTENCE)?,
-        files,
-    })
+    Ok(files)
 }
 
 fn mod_file(raw: RawModFile) -> Result<ModFile, Fault> {
@@ -1527,6 +1687,14 @@ fn mod_file(raw: RawModFile) -> Result<ModFile, Fault> {
     if let Some(bad) = raw.installed.iter().find(|path| !is_inside(path)) {
         return Err(Fault::Installed(excerpt(bad)));
     }
+    if let Some(within) = &raw.within {
+        if file.kind == Kind::Plain {
+            return Err(Fault::PlainWithin);
+        }
+        if !is_within(within) {
+            return Err(Fault::Within(excerpt(within)));
+        }
+    }
     let one_name = matches!(raw.installed.as_slice(), [name] if !name.contains('/'));
     if file.kind == Kind::Plain && !one_name {
         return Err(Fault::PlainInstalled);
@@ -1534,7 +1702,14 @@ fn mod_file(raw: RawModFile) -> Result<ModFile, Fault> {
     Ok(ModFile {
         file,
         installed: raw.installed,
+        within: raw.within,
     })
+}
+
+/// A folder path inside an archive: relative, ending in `/`, without `.` or `..`.
+pub(crate) fn is_within(text: &str) -> bool {
+    text.strip_suffix('/')
+        .is_some_and(|folder| !folder.is_empty() && is_inside(folder))
 }
 
 pub(super) fn public_key(part: &'static str, text: &str) -> Result<Key, Refused> {
@@ -1637,4 +1812,359 @@ pub(in crate::engine) fn excerpt(text: &str) -> String {
         start.push_str("...");
     }
     start
+}
+
+/// The most members an archive may hold, and the most bytes it may unpack to, as the installer
+/// bounds them.
+const ARCHIVE_ENTRIES: usize = 4096;
+const ARCHIVE_FILE: u64 = 128 << 20;
+const ARCHIVE_TOTAL: u64 = 512 << 20;
+const ARCHIVE_DEPTH: usize = 16;
+
+/// Why an archive or one of its members cannot be installed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ArchiveFault {
+    #[error("its archive cannot be read")]
+    Unreadable,
+    #[error("its archive holds more entries or bytes than the launcher allows")]
+    Limit,
+    #[error("the member \"{0}\" is too long or too deep")]
+    Deep(String),
+    #[error("\"{0}\" is not a safe path inside the loading folder")]
+    Path(String),
+    #[error("\"{0}\" appears twice in the archive")]
+    Duplicate(String),
+    #[error("\"{0}\" is a link or a special file")]
+    Special(String),
+    #[error("the folder \"{0}\" holds bytes")]
+    FolderSize(String),
+    #[error("its archive is damaged or holds a member that cannot be installed")]
+    Package,
+}
+
+/// The entries and bytes an archive has spent so far.
+#[derive(Debug, Default)]
+pub struct ArchiveBudget {
+    bytes: u64,
+    entries: usize,
+}
+
+impl ArchiveBudget {
+    /// Charges one member to the archive's bounds.
+    pub fn entry(&mut self, size: u64) -> Result<(), ArchiveFault> {
+        if self.entries == ARCHIVE_ENTRIES
+            || size > ARCHIVE_FILE
+            || size > ARCHIVE_TOTAL - self.bytes
+        {
+            return Err(ArchiveFault::Limit);
+        }
+        self.entries += 1;
+        self.bytes += size;
+        Ok(())
+    }
+}
+
+/// Reads every member of a mod's or helper's archive as the installer does, calling `visit` for
+/// each file that passes the archive's checks; folders are checked and not visited.
+pub fn archive_members<R, E>(
+    kind: Kind,
+    source: R,
+    budget: &mut ArchiveBudget,
+    mut visit: impl FnMut(&str, u64, &mut dyn Read) -> Result<(), E>,
+) -> Result<(), E>
+where
+    R: Read + Seek,
+    E: From<ArchiveFault>,
+{
+    let mut seen = HashSet::new();
+    match kind {
+        Kind::Plain => return Err(ArchiveFault::Package.into()),
+        Kind::Zip => {
+            let mut zip = zip::ZipArchive::new(source).map_err(|_| ArchiveFault::Unreadable)?;
+            if zip.len() > ARCHIVE_ENTRIES || zip.has_duplicate_names() {
+                return Err(ArchiveFault::Package.into());
+            }
+            zip.validate_header_consistency()
+                .map_err(|_| ArchiveFault::Package)?;
+            for index in 0..zip.len() {
+                let mut entry = zip.by_index(index).map_err(|_| ArchiveFault::Package)?;
+                let mode = entry.unix_mode().unwrap_or_default() & 0o170_000;
+                let folder = entry.is_dir();
+                let name = entry
+                    .name()
+                    .map_err(|_| ArchiveFault::Package)?
+                    .replace('\\', "/");
+                if entry.is_symlink() || !matches!(mode, 0 | 0o100_000 | 0o040_000) {
+                    return Err(ArchiveFault::Special(excerpt(&name)).into());
+                }
+                budget.entry(entry.size())?;
+                member(
+                    &name,
+                    folder,
+                    entry.size(),
+                    &mut seen,
+                    &mut visit,
+                    &mut entry,
+                )?;
+            }
+        }
+        _ => {
+            let reader = BufReader::new(source);
+            let decoded: Box<dyn Read> = match kind {
+                Kind::Tar => Box::new(reader),
+                Kind::TarGz => Box::new(MultiGzDecoder::new(reader)),
+                Kind::TarXz => Box::new(XzReader::new_mem_limit(reader, true, 64 << 10)),
+                Kind::TarZst => Box::new(ZstdReader::new(reader)),
+                Kind::Plain | Kind::Zip => return Err(ArchiveFault::Package.into()),
+            };
+            let mut archive = tar::Archive::new(decoded);
+            let mut extension = Extension::default();
+            for entry in archive
+                .entries()
+                .map_err(|_| ArchiveFault::Package)?
+                .raw(true)
+            {
+                let mut entry = entry.map_err(|_| ArchiveFault::Package)?;
+                let kind = entry.header().entry_type();
+                let size = entry.size();
+                budget.entry(size)?;
+                if kind.is_pax_global_extensions()
+                    || kind.is_pax_local_extensions()
+                    || kind.is_gnu_longname()
+                    || kind.is_gnu_longlink()
+                {
+                    extension.read(kind, size, &mut entry)?;
+                    continue;
+                }
+                let raw = entry.path_bytes();
+                let name = extension.path.as_deref().unwrap_or(&raw);
+                let is_folder = kind.is_dir()
+                    || kind.is_file()
+                        && entry.header().as_ustar().is_none()
+                        && name.ends_with(b"/");
+                if !is_folder && !kind.is_file()
+                    || extension.size.is_some_and(|value| value != size)
+                {
+                    return Err(ArchiveFault::Package.into());
+                }
+                let name = str::from_utf8(name)
+                    .map_err(|_| ArchiveFault::Path(excerpt(&String::from_utf8_lossy(name))))?
+                    .to_owned();
+                member(&name, is_folder, size, &mut seen, &mut visit, &mut entry)?;
+                extension = Extension::default();
+            }
+            if extension.local || extension.path.is_some() {
+                return Err(ArchiveFault::Package.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn member<E: From<ArchiveFault>>(
+    name: &str,
+    folder: bool,
+    size: u64,
+    seen: &mut HashSet<String>,
+    visit: &mut impl FnMut(&str, u64, &mut dyn Read) -> Result<(), E>,
+    reader: &mut dyn Read,
+) -> Result<(), E> {
+    let name = if folder {
+        name.strip_suffix('/').unwrap_or(name)
+    } else {
+        name
+    };
+    archive_path(name)?;
+    if !seen.insert(folded(name)) {
+        return Err(ArchiveFault::Duplicate(excerpt(name)).into());
+    }
+    if folder {
+        if size != 0 {
+            return Err(ArchiveFault::FolderSize(excerpt(name)).into());
+        }
+        return Ok(());
+    }
+    visit(name, size, reader)
+}
+
+/// The installer's rule for a member's path, without the loading folder's own name.
+pub(crate) fn archive_path(name: &str) -> Result<(), ArchiveFault> {
+    if name.len() > MAX_PATH || name.split('/').count() > ARCHIVE_DEPTH {
+        return Err(ArchiveFault::Deep(excerpt(name)));
+    }
+    for component in name.split('/') {
+        let normalized = folded(component);
+        let stem = normalized.split('.').next().unwrap_or_default().trim_end();
+        if component.is_empty()
+            || component.len() > MAX_PATH
+            || normalized.ends_with(['.', ' '])
+            || normalized.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+            || component.chars().any(component_hidden)
+            || device_name(stem)
+        {
+            return Err(ArchiveFault::Path(excerpt(name)));
+        }
+    }
+    Ok(())
+}
+
+/// A character the installer refuses in a member's name.
+fn component_hidden(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// The folded name and Windows device names, where the installer does not compile them.
+#[cfg(not(any(target_os = "linux", windows)))]
+fn folded(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+
+    name.nfkc()
+        .flat_map(char::to_lowercase)
+        .flat_map(char::to_uppercase)
+        .nfc()
+        .collect()
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn device_name(stem: &str) -> bool {
+    matches!(
+        stem,
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) || matches!(
+        stem.as_bytes(),
+        [b'C', b'O', b'M', b'0'..=b'9'] | [b'L', b'P', b'T', b'0'..=b'9']
+    )
+}
+
+#[derive(Default)]
+struct Extension {
+    local: bool,
+    path: Option<Vec<u8>>,
+    size: Option<u64>,
+}
+
+impl Extension {
+    fn read(
+        &mut self,
+        kind: tar::EntryType,
+        size: u64,
+        reader: &mut dyn Read,
+    ) -> Result<(), ArchiveFault> {
+        if size > 64 << 10 {
+            return Err(ArchiveFault::Limit);
+        }
+        if kind.is_gnu_longlink() {
+            return Err(ArchiveFault::Package);
+        }
+        let mut bytes = vec![0; usize::try_from(size).map_err(|_| ArchiveFault::Limit)?];
+        reader
+            .read_exact(&mut bytes)
+            .map_err(|_| ArchiveFault::Package)?;
+        if kind.is_gnu_longname() {
+            if self.path.is_some() {
+                return Err(ArchiveFault::Package);
+            }
+            if bytes.last() == Some(&0) {
+                bytes.pop();
+            }
+            self.path = Some(bytes);
+            return Ok(());
+        }
+        let global = kind.is_pax_global_extensions();
+        if self.local
+            || !bytes.is_empty()
+                && (!bytes.ends_with(b"\n")
+                    || bytes.starts_with(b"\n")
+                    || bytes.windows(2).any(|pair| pair == b"\n\n"))
+        {
+            return Err(ArchiveFault::Package);
+        }
+        self.local = !global;
+        for field in tar::PaxExtensions::new(&bytes) {
+            let field = field.map_err(|_| ArchiveFault::Package)?;
+            match field.key_bytes() {
+                b"path" if !global && self.path.is_none() => {
+                    self.path = Some(field.value_bytes().to_vec());
+                }
+                b"size" if !global && self.size.is_none() => {
+                    let size = field.value().map_err(|_| ArchiveFault::Package)?;
+                    self.size = Some(size.parse().map_err(|_| ArchiveFault::Package)?);
+                }
+                b"path" | b"size" | b"linkpath" | b"" => return Err(ArchiveFault::Package),
+                key if key.starts_with(b"GNU.sparse.") => return Err(ArchiveFault::Package),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Reads all frames of a zstd file, where [`FrameDecoder`] knows one at a time, as the installer
+/// does for a tar.zst.
+struct ZstdReader<R> {
+    source: R,
+    frame: FrameDecoder,
+}
+
+impl<R: BufRead> ZstdReader<R> {
+    fn new(source: R) -> Self {
+        Self {
+            source,
+            frame: FrameDecoder::new(),
+        }
+    }
+
+    fn skip(&mut self, length: u32) -> io::Result<()> {
+        let length = u64::from(length);
+        let skipped = io::copy(&mut self.source.by_ref().take(length), &mut io::sink())?;
+        if skipped < length {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        Ok(())
+    }
+}
+
+impl<R: BufRead> Read for ZstdReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.frame.can_collect() > 0 {
+                return self.frame.read(buf);
+            }
+            if !self.frame.is_finished() {
+                self.frame
+                    .decode_blocks(&mut self.source, BlockDecodingStrategy::UptoBlocks(1))
+                    .map_err(io::Error::other)?;
+                continue;
+            }
+            if self.source.fill_buf()?.is_empty() {
+                return Ok(0);
+            }
+            match self.frame.init(&mut self.source) {
+                Ok(()) => {}
+                Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
+                    length,
+                    ..
+                })) => self.skip(length)?,
+                Err(error) => return Err(io::Error::other(error)),
+            }
+        }
+    }
 }
