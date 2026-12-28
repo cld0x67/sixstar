@@ -98,7 +98,7 @@ fn target(slot: &str, name: &str) -> PathBuf {
 
 /// The links of the loading view: the enabled mods' files, and each helper's files for a path no
 /// enabled mod brings itself.
-fn links(store: &Store) -> BTreeMap<&str, PathBuf> {
+pub(super) fn links(store: &Store) -> BTreeMap<&str, PathBuf> {
     let mut links = BTreeMap::new();
     let mut mods = Names::default();
     let mut taken = HashSet::new();

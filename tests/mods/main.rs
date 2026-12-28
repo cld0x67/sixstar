@@ -693,7 +693,7 @@ fn a_tools_link_through_more_links_is_followed_once_and_held() {
         assert_eq!(fs::read(view.join("one.dll")).unwrap(), b"one");
         assert_eq!(
             fs::read_link(&view).unwrap(),
-            place.join(".mods/current/active"),
+            fixture.data.path().join("game/mods"),
             "{through}"
         );
         assert_eq!(
@@ -731,7 +731,7 @@ fn a_tools_link_through_more_links_is_followed_once_and_held() {
     assert_eq!(fs::read(view.join("one.dll")).unwrap(), b"one");
     assert_eq!(
         fs::read_link(&view).unwrap(),
-        second.join(".mods/current/active")
+        fixture.data.path().join("game/mods")
     );
     assert_eq!(entries(&far), untouched);
     assert_eq!(
@@ -827,6 +827,7 @@ fn a_removal_that_cannot_clear_the_package_keeps_the_copy_and_record() {
     fs::remove_dir(unrecorded).unwrap();
     assert_eq!(mods::remove(&fixture.data, item).unwrap(), Store::default());
     assert!(!package.try_exists().unwrap());
+    let view = prepared_view(&fixture.data, &fixture.root);
     assert_eq!(fs::read_dir(view).unwrap().count(), 0);
     assert_eq!(fs::read_dir(active).unwrap().count(), 0);
 }

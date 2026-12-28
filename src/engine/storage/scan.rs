@@ -660,4 +660,42 @@ mod tests {
         });
         assert_eq!(result.expect("a vanished file is no error").total, 10);
     }
+
+    #[test]
+    fn the_game_mods_folder_and_its_set_aside_count_as_game_data() {
+        let data = tempfile::tempdir().expect("a data folder");
+        for (path, bytes) in [
+            ("game/mods/m/data.txt", "four"),
+            ("game/mods-set-aside/evil.asi", "seven!!"),
+        ] {
+            let file = data.path().join(path);
+            fs::create_dir_all(file.parent().expect("a parent")).expect("make the folder");
+            fs::write(file, bytes).expect("write the file");
+        }
+        let settings = Settings::default();
+        let context = Context {
+            updates: None,
+            card: None,
+            settings: &settings,
+        };
+        let cancel = Cancel::default();
+        let mut reports = Vec::new();
+        let measured = measure_every(
+            Duration::ZERO,
+            data.path(),
+            &context,
+            &cancel,
+            &mut |progress| reports.push(progress),
+        )
+        .expect("the measurement");
+        assert_eq!(measured.total, 11);
+        assert_eq!(
+            reports
+                .iter()
+                .filter(|progress| progress.part == Part::GameData)
+                .map(|progress| progress.bytes)
+                .next_back(),
+            Some(11)
+        );
+    }
 }

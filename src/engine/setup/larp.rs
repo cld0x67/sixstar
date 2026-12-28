@@ -68,11 +68,15 @@ pub(super) fn prepare_build(
     mods::recover(tools, lock)?;
     let active = mods::active(tools)?;
     let has_store = active.is_some();
+    if !has_store && mods::game_record_present(tools) {
+        return Err(mods::Error::Store.into());
+    }
     let any_on = match &active {
         Some(active) => !entries(active)?.is_empty(),
         None => false,
     };
-    let layout = ModLayout::for_release(root, parent, active);
+    let game_mods = tools.data().join("game").join("mods");
+    let layout = ModLayout::for_release(root, parent, active, &game_mods);
     // [`owner`] takes a file that a person put into the release itself for one of the release. The
     // look comes after the links were chosen, so that none of them leads to a file it missed.
     if any_on
@@ -82,6 +86,12 @@ pub(super) fn prepare_build(
         return Err(mods::Error::Stray(file).into());
     }
     let layout = layout?;
+    mods::sync_game(tools, root, executable, any_on)?;
+    let top_layout = if any_on {
+        ModLayout::Empty
+    } else {
+        ModLayout::as_released(root)?
+    };
     let controller = sdl3.join(SDL3);
     if !controller.is_file() {
         return Err(SetupError::Incomplete {
@@ -118,7 +128,15 @@ pub(super) fn prepare_build(
         if let Some(old) = others()? {
             // Another folder in this one's place would take the person's files along.
             slot.check()?;
-            relink(&ready, &old, root, executable, &controller, &current)?;
+            relink(
+                &ready,
+                &old,
+                root,
+                executable,
+                &controller,
+                &current,
+                &game_mods,
+            )?;
             superseded = false;
         }
     }
@@ -137,14 +155,14 @@ pub(super) fn prepare_build(
             unlink_store(&view, &current, tools, &left)?;
         }
         let target = named(Slot::open(tools, lock, &view), &ready)?;
-        let beside = judged(&view, &release, Some(&current), any_on, &target)?;
+        let beside = judged(&view, &release, Some(&current), any_on, &target, &game_mods)?;
         // The loader checks the root before the directory beside the executable.
         let (at_root, released) = (ready.join("mods"), root.join("mods"));
         let top = named(Slot::open(tools, lock, &at_root), &ready)?;
         let above = if ready == folder {
             Owner::Launcher
         } else {
-            judged(&at_root, &released, None, any_on, &top)?
+            judged(&at_root, &released, None, any_on, &top, &game_mods)?
         };
         if any_on {
             for (owner, folder) in [(above, &at_root), (beside, &view)] {
@@ -155,10 +173,10 @@ pub(super) fn prepare_build(
         }
         if old == controller {
             if above == Owner::Launcher && ready != folder {
-                ModLayout::as_released(root)?.refresh(&at_root, &released, &current, &top)?;
+                top_layout.refresh(&at_root, &released, &current, &top, &game_mods)?;
             }
             if beside == Owner::Launcher {
-                layout.refresh(&view, &release, &current, &target)?;
+                layout.refresh(&view, &release, &current, &target, &game_mods)?;
             }
             slot.check()?;
             return Ok(exe);
@@ -173,6 +191,7 @@ pub(super) fn prepare_build(
         executable,
         &controller,
         &layout,
+        &game_mods,
     )?;
     Ok(exe)
 }
@@ -340,18 +359,26 @@ enum Owner {
 }
 
 /// A file among the links is refused by its name: the game would load it with them.
-fn owner(view: &Path, release: &Path, current: Option<&Path>) -> Result<Owner, SetupError> {
+fn owner(
+    view: &Path,
+    release: &Path,
+    current: Option<&Path>,
+    game_mods: &Path,
+) -> Result<Owner, SetupError> {
     let meta = match fs::symlink_metadata(view) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Owner::Launcher),
         meta => meta.map_err(|source| on_disk(view, source))?,
     };
     if meta.is_symlink() {
         let target = fs::read_link(view).map_err(|source| on_disk(view, source))?;
-        return Ok(if target == release || Some(target.as_path()) == current {
-            Owner::Launcher
-        } else {
-            Owner::Person
-        });
+        let ours_mods = target == game_mods || target.ends_with(Path::new("game").join("mods"));
+        return Ok(
+            if target == release || Some(target.as_path()) == current || ours_mods {
+                Owner::Launcher
+            } else {
+                Owner::Person
+            },
+        );
     }
     if !meta.is_dir() {
         return Ok(Owner::Person);
@@ -360,7 +387,10 @@ fn owner(view: &Path, release: &Path, current: Option<&Path>) -> Result<Owner, S
     let mut other = None;
     for entry in entries(view)? {
         let from = [Some(release), current].into_iter().flatten();
-        if leads_into(&entry, from) {
+        let to_mods = fs::read_link(entry.path()).is_ok_and(|target| {
+            target == game_mods || target.ends_with(Path::new("game").join("mods"))
+        });
+        if leads_into(&entry, from) || to_mods {
             any_link = true;
         } else {
             other = Some(entry.path());
@@ -381,8 +411,9 @@ fn judged(
     current: Option<&Path>,
     any_on: bool,
     slot: &Slot<'_>,
+    game_mods: &Path,
 ) -> Result<Owner, SetupError> {
-    match owner(view, release, current) {
+    match owner(view, release, current, game_mods) {
         Err(SetupError::Mods(mods::Error::Stray(_))) if !any_on => {
             if let Some(current) = current {
                 unlink(&links_into(view, current)?, slot)?;
@@ -489,6 +520,7 @@ impl ModLayout {
         root: &Path,
         parent: &Path,
         active: Option<PathBuf>,
+        game_mods: &Path,
     ) -> Result<Self, SetupError> {
         use crate::engine::mods;
 
@@ -527,12 +559,14 @@ impl ModLayout {
                 }
             }
         }
-        for entry in enabled {
+        for entry in &enabled {
             let name = entry.file_name();
             if reserved.contains(&mods::folded(&name.to_string_lossy())) {
                 return Err(mods::Error::BuildConflict(name.to_string_lossy().into_owned()).into());
             }
-            links.insert(name, entry.path());
+        }
+        if !enabled.is_empty() {
+            return Ok(Self::Link(game_mods.to_owned()));
         }
         Ok(if beside {
             Self::Together(links)
@@ -573,6 +607,7 @@ impl ModLayout {
         release: &Path,
         current: &Path,
         slot: &Slot<'_>,
+        game_mods: &Path,
     ) -> Result<(), SetupError> {
         if self.matches(view)? {
             slot.check()?;
@@ -584,6 +619,7 @@ impl ModLayout {
                 // The links to a deleted store are gone by now, so these lead to a release that
                 // no longer brings what they name, and load nothing.
                 unlink(&links_into(view, release)?, slot)?;
+                unlink(&links_into(view, game_mods)?, slot)?;
                 return if self.matches(view)? {
                     Ok(())
                 } else {
@@ -626,7 +662,7 @@ impl ModLayout {
             } else {
                 // Link by link: a file can have been dropped there until the switch.
                 for entry in entries(&old)? {
-                    if leads_into(&entry, [release, current]) {
+                    if leads_into(&entry, [release, current, game_mods]) {
                         let link = entry.path();
                         fs::remove_file(&link).map_err(|e| on_disk(&link, e))?;
                     }
@@ -671,6 +707,10 @@ fn entries(folder: &Path) -> Result<Vec<fs::DirEntry>, SetupError> {
     Ok(entries)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call site in the preparation"
+)]
 fn place(
     ready: &Path,
     folders: &Path,
@@ -679,13 +719,19 @@ fn place(
     executable: &Path,
     sdl3: &Path,
     mods: &ModLayout,
+    game_mods: &Path,
 ) -> Result<(), SetupError> {
     slot.check()?;
     let work = tempfile::TempDir::with_prefix_in(".layout-", folders)
         .map_err(|source| on_disk(folders, source))?
         .keep();
     let stage = mods::directory(&work).map_err(|source| on_disk(&work, source))?;
-    lay(&work, release, executable, sdl3, Some(mods))?;
+    let top = if matches!(mods, ModLayout::Link(path) if path == game_mods) {
+        ModLayout::Empty
+    } else {
+        ModLayout::as_released(release)?
+    };
+    lay(&work, release, executable, sdl3, Some(mods), &top)?;
     mods::same_origin(&work, &stage)?;
     let staged = publish::identity(&stage).map_err(|source| on_disk(&work, source))?;
     let old = slot.switch(&work, staged)?;
@@ -706,6 +752,7 @@ fn lay(
     executable: &Path,
     sdl3: &Path,
     mods: Option<&ModLayout>,
+    top: &ModLayout,
 ) -> Result<(), SetupError> {
     let (mut from, mut into) = (release.to_owned(), work.to_owned());
     // The list's rules leave nothing but names on the way.
@@ -721,8 +768,7 @@ fn lay(
         let left_out: Vec<&OsStr> = left_out.into_iter().flatten().collect();
         link_all(&from, &into, &left_out).map_err(|source| on_disk(&into, source))?;
         if at_top && mods.is_some() {
-            ModLayout::as_released(release)?
-                .place(&into.join("mods"))
+            top.place(&into.join("mods"))
                 .map_err(|source| on_disk(&into, source))?;
         }
         from.push(part);
@@ -789,6 +835,7 @@ impl Prepared {
             target == release.join(inside)
                 || in_other(&target, inside)
                 || inside == parent.join(SDL3)
+                || inside == own_mods && target.ends_with(Path::new("game").join("mods"))
                 || inside
                     .strip_prefix(&own_mods)
                     .is_ok_and(|name| target.ends_with(Path::new(mods::VIEW).join(name)))
@@ -849,6 +896,7 @@ fn relink(
     executable: &Path,
     sdl3: &Path,
     current: &Path,
+    game_mods: &Path,
 ) -> Result<(), SetupError> {
     let changed = || mods::Error::Prepared(ready.to_owned());
     let folders = ready.parent().ok_or(mods::Error::Path)?;
@@ -856,7 +904,14 @@ fn relink(
     let (own_mods, mod_folders) = (parent.join("mods"), mod_folders(parent));
     let work = tempfile::TempDir::with_prefix_in(".layout-", folders)
         .map_err(|source| on_disk(folders, source))?;
-    lay(work.path(), release, executable, sdl3, None)?;
+    lay(
+        work.path(),
+        release,
+        executable,
+        sdl3,
+        None,
+        &ModLayout::Empty,
+    )?;
     let next = Prepared::read(work.path(), executable)?.ok_or_else(changed)?;
     let inside = |link: &Path, folder: &Path| {
         link.strip_prefix(folder)
@@ -898,7 +953,7 @@ fn relink(
         if mod_folders.iter().any(|place| name.starts_with(place)) {
             let target = fs::read_link(link).map_err(|source| on_disk(link, source))?;
             let entry = name.strip_prefix(&own_mods);
-            if entry.is_ok_and(|entry| target == current.join(entry)) {
+            if entry.is_ok_and(|entry| target == current.join(entry)) || target == game_mods {
                 continue;
             }
             let wanted = release.join(&name);

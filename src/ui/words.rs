@@ -1967,13 +1967,20 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
             );
         }
         Error::Cancelled | Error::Download(FetchError::Cancelled) => "Cancelled.",
+        Error::Space(path) => {
+            // PLACEHOLDER(copy)
+            return format!(
+                "The disk is full at {}. Free up space, then press Play again.",
+                mod_place(path)
+            );
+        }
         Error::Download(FetchError::WrongSize { .. } | FetchError::WrongSha256 { .. }) => {
             "The download doesn't match the signed list."
         }
         Error::Download(FetchError::DiskFull { .. } | FetchError::NoSpace { .. }) => {
             "Not enough space for this mod. Free up space and try again."
         }
-        Error::Download(FetchError::File { .. }) | Error::File(_) => {
+        Error::GameFile { .. } | Error::Download(FetchError::File { .. }) | Error::File(_) => {
             "Can't read or save the mod files. Check file permissions and free space."
         }
         Error::Download(_) => "The mod download failed. Check your connection and try again.",
