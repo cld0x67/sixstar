@@ -38,6 +38,9 @@ export component Scroller inherits Rectangle {
     private property <length> hidden-height: max(0px, self.extent - self.height);
     private property <int> spot: FocusSpot.serial;
 
+    /// The person moved the list: the wheel, a finger or its bar.
+    callback scrolled();
+
     changed spot => {
         if (root.active && root.holds(FocusSpot.left, FocusSpot.top + FocusSpot.height / 2)) {
             root.reveal(FocusSpot.top, FocusSpot.height);
@@ -80,6 +83,11 @@ export component Scroller inherits Rectangle {
         flick.content-y = 0;
     }
 
+    /// Moves the content down by `delta` on the screen: positive shows what lay above.
+    public function shift-by(delta: length) {
+        root.scroll-to(-flick.content-y - delta);
+    }
+
     /// Scrolls as far as its end allows until what begins at `top` of its content is the first
     /// thing in view.
     public function to(top: length) {
@@ -95,6 +103,9 @@ export component Scroller inherits Rectangle {
         height: parent.height + root.ring-room;
         content-width: self.width;
         content-height: root.content-height + root.ring-room;
+        flicked => {
+            root.scrolled();
+        }
 
         Rectangle {
             x: root.ring-room;
@@ -121,6 +132,7 @@ export component Scroller inherits Rectangle {
         hidden-above: -flick.content-y;
         scroll-to(hidden-above) => {
             root.scroll-to(hidden-above);
+            root.scrolled();
         }
     }
 }
