@@ -397,7 +397,7 @@ impl Job {
             cause: Cause::of_start(error),
         })?;
         let played = history::Played {
-            build: history::BuildInfo::of(&build),
+            build: history::BuildInfo::of(session.build()),
             preset: self.preset_info.clone(),
             log: log
                 .path()
@@ -483,7 +483,7 @@ impl Job {
             },
         })?;
         let played = history::Played {
-            build: history::BuildInfo::of(&build),
+            build: history::BuildInfo::of(session.build()),
             preset: self.preset_info.clone(),
             log: log
                 .path()

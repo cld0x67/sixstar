@@ -32,8 +32,6 @@ export enum UpdateStateView { none, current, unknown, waiting, own }
 export struct UpdateRowView {
     kind: UpdateKindView,
     name: string,
-    /// The repository larp comes from while a link of the person's is set.
-    note: string,
     /// The version in use, and the newer one on offer; empty without one.
     from: string,
     to: string,
@@ -54,6 +52,10 @@ export struct UpdateRowView {
     id: string,
     consent: string,
     ask-first: bool,
+    /// The build is an own build, and its question before INSTALL: its title and text.
+    own: bool,
+    ask-title: string,
+    ask-text: string,
 }
 
 export global UpdatesView {
@@ -133,7 +135,8 @@ component UpdateRow inherits Rectangle {
     /// keyboard back itself.
     in property <bool> in-view;
     private property <UpdateActView> act: self.item.act;
-    private property <bool> asking: Question.asking == Asking.install-build
+    private property <bool> asking: (Question.asking == Asking.install-build
+            || (Question.asking == Asking.confirm-own && Question.own-install))
         && !Question.build-official && Question.build-id == self.item.id;
     private property <length> line-height: Size.at(36, 40);
     private property <length> act-width: words.visible ? words.width
@@ -147,7 +150,7 @@ component UpdateRow inherits Rectangle {
     private property <length> line-right:
         root.width - (root.act-width > 0px ? root.act-width + 12 * Size.px : 0px);
     private property <length> name-room: max(0px, root.line-right - 28 * Size.px
-        - 10 * Size.px - (root.item.to == "" ? 44 * Size.px : 70 * Size.px));
+        - 10 * Size.px - root.version-width);
     private property <length> name-width: min(name.full-width, root.name-room);
     private property <length> version-start: max(root.version-x,
         28 * Size.px + root.name-width + 10 * Size.px);
@@ -203,9 +206,16 @@ component UpdateRow inherits Rectangle {
         } else if (self.item.ask-first) {
             Question.build-official = false;
             Question.build-id = self.item.id;
-            Question.build-name = self.item.name;
             Question.build-consent = self.item.consent;
-            Question.ask(Asking.install-build);
+            if (self.item.own) {
+                Question.own-title = self.item.ask-title;
+                Question.own-text = self.item.ask-text;
+                Question.own-install = true;
+                Question.ask(Asking.confirm-own);
+            } else {
+                Question.build-name = self.item.name;
+                Question.ask(Asking.install-build);
+            }
         } else {
             BuildsView.install(false, self.item.id, self.item.consent, false);
         }
@@ -228,6 +238,8 @@ component UpdateRow inherits Rectangle {
         font-size: Size.at(14, 15);
         font-weight: 400;
         tint: Theme.white;
+        // A cut name's tip stands under the whole row, clear of its second line.
+        tip-height: root.height - self.y;
     }
 
     from-measure := Text {
@@ -358,11 +370,6 @@ component UpdateRow inherits Rectangle {
         width: parent.width - self.x;
         height: self.preferred-height;
         spacing: 2 * Size.px;
-
-        if root.item.note != "": Line {
-            text: root.item.note;
-            wrap: char-wrap;
-        }
 
         if root.item.line != "": Line {
             text: root.item.line;

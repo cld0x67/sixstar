@@ -697,8 +697,8 @@ fn the_unlisted_settings_question_names_only_what_the_system_has() {
     }
 }
 
-/// Sources shows only the parts each system downloads, and only where larp is downloaded does
-/// the larp repository stand there.
+/// Sources shows only the parts each system downloads, and the repository link row is gone on
+/// every system.
 #[test]
 fn sources_show_only_the_parts_each_system_downloads() {
     // Tall enough for every part of Linux, the longest list, to stand in view.
@@ -719,14 +719,21 @@ fn sources_show_only_the_parts_each_system_downloads() {
         let words = opened.words();
         let shown = |word: &str| words.iter().any(|text| text == word);
         assert!(shown("Update hosts"), "{platform:?}: {words:?}");
-        assert_eq!(shown("larp repository"), larp, "{platform:?}: {words:?}");
+        assert!(!shown("larp repository"), "{platform:?}: {words:?}");
         assert_eq!(shown("larp (official)"), larp, "{platform:?}: {words:?}");
         assert_eq!(shown("SDL3.dll"), larp, "{platform:?}: {words:?}");
         assert_eq!(shown("d3dcompiler_47.dll"), larp, "{platform:?}: {words:?}");
-        let link = opened
-            .controls()
+        let link = opened.controls().iter().any(|node| {
+            matches!(
+                node.name.as_str(),
+                "Use this larp source" | "Use the official larp"
+            )
+        });
+        assert!(!link, "{platform:?}: {:?}", opened.controls());
+        let field = opened
+            .nodes()
             .iter()
-            .any(|node| node.name == "Use this larp source");
-        assert_eq!(link, larp, "{platform:?}: {:?}", opened.controls());
+            .any(|node| node.name == "Larp repository link");
+        assert!(!field, "{platform:?}: {:?}", opened.nodes());
     }
 }

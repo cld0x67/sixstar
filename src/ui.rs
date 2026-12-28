@@ -69,6 +69,7 @@ pub use screen::{
     SteamLine, SteamPage, Step, StorageBuild, StorageClear, StorageKind, StorageLine, StoragePage,
     StoragePart, UntestedCard, UpdateSettings, Variable, VariableRow, Which, WindowSettings,
 };
+pub use screen::{AddBuild, BuildQuestion, FileChoice, FileRow, OwnCard};
 
 const APP_ID: &str = "io.github.uwuclxdy.sixstar";
 

@@ -88,7 +88,7 @@ export component Heading inherits Text {
 }
 
 /// The question that stands in place of the page, when one does.
-export enum Asking { nothing, sandbox-off, lists-off, reset, close, install-build, remove-build, try-build, import-mod, remove-mod, delete-preset, larp-source, replace-file }
+export enum Asking { nothing, sandbox-off, lists-off, reset, close, install-build, remove-build, try-build, import-mod, remove-mod, delete-preset, replace-file, add-build, confirm-own, remove-own }
 
 export global Question {
     in-out property <Asking> asking;
@@ -102,9 +102,10 @@ export global Question {
     in-out property <int> mod-request;
     /// The own preset that a delete question names.
     in-out property <string> preset-name;
-    /// The larp source question: the link to save, and what its body says.
-    in-out property <string> larp-link;
-    in-out property <string> larp-warning;
+    /// An own build's question: its title, text and whether asked by INSTALL.
+    in-out property <string> own-title;
+    in-out property <string> own-text;
+    in-out property <bool> own-install: true;
     callback discard-mod(int);
 
     public function discard-selection() {
@@ -131,6 +132,46 @@ export global Press {
     /// list's arrow and page keys. A control the keyboard arrives at this way shows its tip at
     /// once; one the program gives the keyboard back to waits until the person moves on.
     in-out property <bool> moving: false;
+}
+
+/// After a question is answered with the pointer, presses wait until its button is up and a
+/// double click's time is over, so the second press reaches nothing under the question.
+export global AnswerGuard {
+    /// The wait stands: a press does nothing.
+    in-out property <bool> blocking: false;
+    /// The double click's time since the pointer's answer still counts.
+    out property <bool> timing: self.blocking && !self.over;
+    /// The double click's time since the pointer's answer has passed.
+    private property <bool> over: false;
+    /// The pointer's button is held on the shield.
+    private property <bool> down: false;
+
+    /// A question was answered with the pointer.
+    public function arm() {
+        self.over = false;
+        self.blocking = true;
+    }
+
+    /// The pointer's button went down on the shield.
+    public function held() {
+        self.down = true;
+    }
+
+    /// The double click's time has passed; the wait ends once the button is up too.
+    public function passed() {
+        self.over = true;
+        if (!self.down) {
+            self.blocking = false;
+        }
+    }
+
+    /// The pointer's button came up.
+    public function released() {
+        self.down = false;
+        if (self.over) {
+            self.blocking = false;
+        }
+    }
 }
 
 /// What closes a box to type a path in that nobody pressed a key in: the box watches both counts.
@@ -264,6 +305,8 @@ export component Control {
     private property <length> ring-reach: self.ring-gap + self.ring-border;
 
     callback activated();
+    /// The pointer pressed the control, not the keyboard or a screen reader.
+    callback pointer-activated();
     /// The keyboard came to it, whatever brought it there.
     callback came();
     /// The keyboard left it for another control or for the window.
@@ -360,6 +403,7 @@ export component Control {
                 Press.by-pointer = true;
                 Press.moving = false;
                 focus.focus();
+                root.pointer-activated();
                 root.activated();
             }
 
@@ -421,6 +465,29 @@ export component Control {
         border-width: root.ring-border;
         border-color: Theme.white;
         border-radius: root.ring-radius;
+    }
+}
+
+/// Swallows the presses that follow a question answered with the pointer until its button is up
+/// and a double click's time is over.
+export component AnswerShield inherits TouchArea {
+    visible: AnswerGuard.blocking;
+    enabled: AnswerGuard.blocking;
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down) {
+            AnswerGuard.held();
+        } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+            AnswerGuard.released();
+        }
+    }
+
+    // The time a double click has: a press within it does nothing.
+    Timer {
+        interval: 400ms;
+        running: AnswerGuard.timing;
+        triggered => {
+            AnswerGuard.passed();
+        }
     }
 }
 
@@ -537,6 +604,7 @@ export component TextBox inherits Rectangle {
             root.follow();
         }
         key-pressed(event) => {
+            Press.by-pointer = false;
             event.text == Key.Escape ? root.escaped() : EventResult.reject
         }
         accepted => {

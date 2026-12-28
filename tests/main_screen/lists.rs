@@ -202,6 +202,7 @@ fn the_advanced_switch_asks_first_and_says_what_it_does() {
             .all(|node| node.name != "Turn on" && node.name != "Keep off"),
         "the question stayed after KEEP OFF"
     );
+    opened.settle();
 
     // Escape leaves it off too, and Space on the switch asks.
     opened

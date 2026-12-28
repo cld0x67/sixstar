@@ -125,13 +125,13 @@ pub struct BuildInfo {
 }
 
 impl BuildInfo {
-    /// The build `build` names, without any repository link.
+    /// The build `build` names, in one line, without any repository link.
     #[cfg(any(target_os = "linux", windows))]
     #[must_use]
     pub fn of(build: &Build) -> Self {
         Self {
             id: build.id.clone(),
-            name: build.name.clone(),
+            name: build.one_line(),
             version: build.version.clone(),
         }
     }
@@ -573,6 +573,8 @@ impl Running {
 /// A group of sessions of one build and one preset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Group {
+    /// The build's id, which tells two own builds of one name apart; `None` for the official larp.
+    pub build_id: Option<String>,
     /// The build's name.
     pub build_name: String,
     /// The build's version.
@@ -609,30 +611,40 @@ pub struct Comparison {
     pub differences: Vec<Difference>,
 }
 
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SessionKey {
+    build_id: Option<String>,
+    build_name: String,
+    build_version: String,
+    preset: Option<PresetInfo>,
+}
+
 impl Comparison {
     fn of<'a>(sessions: impl Iterator<Item = &'a Run>) -> Self {
-        let mut grouped: BTreeMap<(String, String, Option<PresetInfo>), Vec<f64>> = BTreeMap::new();
+        let mut grouped: BTreeMap<SessionKey, Vec<f64>> = BTreeMap::new();
         for run in sessions {
             if let (Some(average), Some(_)) = (run.average, run.lowest) {
                 grouped
-                    .entry((
-                        run.build.name.clone(),
-                        run.build.version.clone(),
-                        run.preset.clone(),
-                    ))
+                    .entry(SessionKey {
+                        build_id: run.build.id.clone(),
+                        build_name: run.build.name.clone(),
+                        build_version: run.build.version.clone(),
+                        preset: run.preset.clone(),
+                    })
                     .or_default()
                     .push(average);
             }
         }
         let mut groups: Vec<Group> = Vec::with_capacity(grouped.len());
-        for ((build_name, build_version, preset), mut averages) in grouped {
+        for (key, mut averages) in grouped {
             let lowest = averages.iter().copied().fold(f64::INFINITY, f64::min);
             let highest = averages.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             let middle = median(&mut averages);
             groups.push(Group {
-                build_name,
-                build_version,
-                preset,
+                build_id: key.build_id,
+                build_name: key.build_name,
+                build_version: key.build_version,
+                preset: key.preset,
                 count: averages.len(),
                 lowest,
                 highest,
@@ -664,11 +676,11 @@ impl Comparison {
     }
 }
 
-/// Whether two groups can be set against each other: those of one build, with its name and
+/// Whether two groups can be set against each other: those of one build, with its id and
 /// version, or those of one preset. A group without a preset names none to share.
 #[must_use]
 pub fn comparable(one: &Group, other: &Group) -> bool {
-    (one.build_name == other.build_name && one.build_version == other.build_version)
+    (one.build_id == other.build_id && one.build_version == other.build_version)
         || (one.preset.is_some() && one.preset == other.preset)
 }
 

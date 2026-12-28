@@ -141,8 +141,50 @@ pub(super) enum Entry {
     },
 }
 
-/// What a version holds, by its place below the files folder.
-pub(super) type Entries = BTreeMap<PathBuf, Entry>;
+/// What a version holds, by its place below the files folder, in the archive's order: the order a
+/// later read asks for the programs of a release.
+#[derive(Debug, Default)]
+pub(super) struct Entries {
+    order: Vec<(PathBuf, Entry)>,
+    at: BTreeMap<PathBuf, usize>,
+}
+
+impl Entries {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    pub(super) fn get(&self, name: &Path) -> Option<&Entry> {
+        self.at.get(name).map(|&index| &self.order[index].1)
+    }
+
+    /// Puts `entry` at `name`: a later entry of the same name takes the place of the earlier one.
+    pub(super) fn insert(&mut self, name: PathBuf, entry: Entry) {
+        match self.at.get(&name) {
+            Some(&index) => self.order[index].1 = entry,
+            None => {
+                self.at.insert(name.clone(), self.order.len());
+                self.order.push((name, entry));
+            }
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a Entries {
+    type Item = (&'a PathBuf, &'a Entry);
+    type IntoIter = std::iter::Map<
+        std::slice::Iter<'a, (PathBuf, Entry)>,
+        fn(&'a (PathBuf, Entry)) -> (&'a PathBuf, &'a Entry),
+    >;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.order.iter().map(|(name, entry)| (name, entry))
+    }
+}
 
 pub(super) fn write(
     version: &Path,
@@ -154,6 +196,7 @@ pub(super) fn write(
         sha256,
         kind: kind.clone(),
         entries: entries
+            .order
             .into_iter()
             .map(|(path, entry)| (path.into_os_string(), entry))
             .collect(),
@@ -165,6 +208,20 @@ pub(super) fn write(
         file.flush()
     };
     write().map_err(|source| on_disk(&path, source))
+}
+
+/// The files a complete version holds, in the archive's order, by their place below its files
+/// folder.
+pub(crate) fn files_of(version: &Path) -> Option<Vec<PathBuf>> {
+    Some(
+        read(version)?
+            .entries
+            .into_iter()
+            .filter_map(|(name, entry)| {
+                matches!(entry, Entry::File { .. }).then(|| PathBuf::from(name))
+            })
+            .collect(),
+    )
 }
 
 /// Whether the version was made from this very package, and on a check also whether everything

@@ -606,12 +606,12 @@ mod windows {
         (home, run)
     }
 
-    /// A saved repository link changes nothing outside its own row on Windows: no permanent
-    /// line, the official larp's version and offers on Updates and Play, and the row says a
-    /// repository's larp cannot start here and that the official larp starts. A larp of the link
-    /// that lies installed in the data folder changes nothing either.
+    /// A settings file of 0.1.0 with a repository link gives an own card on Windows that is not
+    /// the played one and whose yes does not count: no permanent line, the official larp starts
+    /// and its version and offers stand on Updates and Play. A larp of the link that lies
+    /// installed in the data folder changes nothing either.
     #[test]
-    fn a_saved_repository_link_changes_only_its_own_row_on_windows() {
+    fn an_old_repository_link_gives_an_unconfirmed_card_and_the_official_larp_plays() {
         let home = Home::new("windows-link-unsupported");
         let game = home.game_folder("my-game");
         let exe = home.exe("my-game/game.exe");
@@ -619,15 +619,17 @@ mod windows {
         settings.game_folder = Some(game);
         settings.game_exe = Some(exe);
         let link = "https://forge.example/maker/larp";
-        settings
-            .sources
-            .set_larp_repository(link)
-            .expect("a repository link");
         let build = builds::larp_build(link).expect("the link's build");
-        settings.confirm_larp(&build);
-        settings
-            .save(&home.folders().config)
-            .expect("save the settings");
+        let mut stored = serde_json::to_value(&settings).expect("the settings as JSON");
+        stored["sources"]["larp_repository"] = json!(link);
+        stored["confirmed_larp"] =
+            serde_json::to_value(builds::Source::of(&build)).expect("the link's source");
+        fs::create_dir_all(home.folders().config).expect("the config folder");
+        fs::write(
+            home.folders().config.join("settings.json"),
+            stored.to_string(),
+        )
+        .expect("write the old link settings");
         // The link's larp installed here under the name Windows looks for.
         let source = builds::Source::of(&build);
         let key = source.key().to_string();
@@ -665,8 +667,13 @@ mod windows {
         assert!(builds::installed(&home.folders().data, &build).is_some());
         let check = nvidia_check(Vec::new());
         let mut run = Run::start(&home, &check);
-        let screen = run.until("the check answered", |screen| {
+        let screen = run.until("the check answered and the card found its larp", |screen| {
             screen.stage != Stage::Checking
+                && screen
+                    .builds
+                    .cards
+                    .iter()
+                    .any(|card| card.source == BuildSource::Own && card.installed)
         });
         assert_eq!(screen.stage, Stage::Ready, "the official larp starts");
         let asked = check.wait_asked(2);
@@ -674,19 +681,22 @@ mod windows {
             asked.last().is_some_and(|needs| needs.larp.is_some()),
             "the check saw the official larp of the card: {asked:?}"
         );
-        assert!(
-            !screen.more.sources.unchecked,
-            "no permanent line on Windows"
-        );
-        assert_eq!(screen.more.sources.repository.as_deref(), Some(link));
+        assert_eq!(screen.builds.cards[0].source, BuildSource::Official);
         assert_eq!(
-            screen.more.sources.line,
-            "A larp from a repository can't start on this system yet. The official larp starts \
-             instead."
+            screen.builds.cards[screen.builds.chosen].source,
+            BuildSource::Official,
+            "the old link's card is not the played one"
         );
-        assert!(!screen.more.sources.line.contains("Not downloaded yet"));
-        assert_eq!(screen.more.sources.problem, None);
-        assert_eq!(screen.more.updates.larp_source, None);
+        let own = screen
+            .builds
+            .cards
+            .iter()
+            .find(|card| card.source == BuildSource::Own)
+            .expect("the old link's card");
+        assert_eq!(own.name, "larp");
+        assert_eq!(own.line, "forge.example/maker");
+        assert!(own.ask_first, "its old yes does not count on Windows");
+        assert!(own.installed, "its installed larp is still found");
         assert!(
             screen
                 .more
@@ -697,24 +707,6 @@ mod windows {
             "the official larp's version stands: {:?}",
             screen.more.updates.larp
         );
-        assert!(
-            screen
-                .more
-                .updates
-                .offers
-                .iter()
-                .all(|offer| !offer.source_larp)
-        );
-        assert!(
-            !screen
-                .more
-                .updates
-                .news
-                .as_deref()
-                .unwrap_or("")
-                .contains("can't start")
-        );
-        assert_eq!(screen.builds.cards[0].source, BuildSource::Official);
         assert_eq!(screen.saves.build, "larp (official)");
     }
 

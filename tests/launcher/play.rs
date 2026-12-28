@@ -2675,3 +2675,105 @@ fn a_window_play_records_its_run_and_a_damaged_record_lies_beside_the_new_one() 
     );
     assert_eq!(record.total(), run.length);
 }
+
+/// The fake setup, with the own build's prepared program in larp's place.
+fn prepared_own(
+    data: &DataFolder,
+    files: &Files,
+    host: &Host,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(Setup),
+) -> Result<Ready, SetupError> {
+    let mut ready = prepared(data, files, host, cancel, report)?;
+    ready.larp_exe = data.path().join(
+        "tools/.setup/makers/64be97e313cbac9005a9b7054a6db4b1cd7841bf6f91ebcb94a5dd8dd5f538ce/\
+         v2.0.0/bin/larp.exe",
+    );
+    Ok(ready)
+}
+
+/// Pressing Play with the played own build installed starts exactly its prepared program.
+#[test]
+fn play_starts_the_own_builds_program_from_the_window() {
+    const LINK: &str = "https://forge.example/maker/larp";
+    const ID: &str = "larp-64be97e313cbac9005a9b7054a6db4b1";
+    const PREPARED: &str = "tools/.setup/makers/\
+        64be97e313cbac9005a9b7054a6db4b1cd7841bf6f91ebcb94a5dd8dd5f538ce/v2.0.0/bin/larp.exe";
+
+    let home = Home::new("play-own-program");
+    let data = home.folders().data;
+    let prepared_program = data.join(PREPARED);
+    fs::create_dir_all(prepared_program.parent().expect("parent")).expect("the prepared folder");
+    fs::write(&prepared_program, b"MZ").expect("the prepared program");
+    // The own build is installed under its maker's folder, as the window's install leaves it.
+    let maker =
+        data.join("tools/maker-64be97e313cbac9005a9b7054a6db4b1cd7841bf6f91ebcb94a5dd8dd5f538ce");
+    fs::create_dir_all(maker.join("v2.0.0/files/bin")).expect("the installed files");
+    fs::write(maker.join("v2.0.0/files/bin/larp.exe"), b"MZ").expect("the installed program");
+    fs::write(
+        maker.join("v2.0.0/record.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "sha256": "0".repeat(64),
+            "kind": "Zip",
+            "entries": [[std::ffi::OsString::from("bin/larp.exe"), {
+                "File": {
+                    "size": 2,
+                    "sha256": "9b8db510ef42b8ed54a3712636fda55a4f8cfcd5493e20b74ab00cd4f3979f2d",
+                    "executable": false,
+                }
+            }]],
+        }))
+        .expect("the version's record"),
+    )
+    .expect("the version's record");
+    fs::write(
+        maker.join(".installed.json"),
+        serde_json::json!({
+            "version": "v2.0.0",
+            "published": 100,
+            "fraction": "",
+            "source": {
+                "id": "larp",
+                "repository": LINK,
+                "executable": "bin/larp.exe",
+                "tag_prefix": null,
+                "archive_name": null,
+                "archive_parts": null,
+            },
+            "alternate": false,
+            "sha256": "0".repeat(64),
+            "program": "bin/larp.exe",
+            "file": "larp.zip",
+        })
+        .to_string(),
+    )
+    .expect("the installed record");
+    let mut settings = picked(&home);
+    settings.own_builds.add(LINK, true);
+    settings.own_builds.set_program(ID, "bin/larp.exe");
+    settings.build = Some(ID.to_owned());
+    keep(&home, &settings);
+    say(
+        &home,
+        "stand-in.sh",
+        "printf 'SIXSTAR_LARP=%s\\n' \"$SIXSTAR_LARP\"\necho '[larp exited with code 0]'",
+    );
+    let setup = Parts {
+        prepare: prepared_own,
+        ..parts()
+    };
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    run.play_on_small_display();
+    run.until("closed normally", |screen| screen.stage == Stage::Closed);
+    let log = run_log(&home);
+    let line = log
+        .lines()
+        .find(|line| line.starts_with("SIXSTAR_LARP="))
+        .unwrap_or_else(|| panic!("no SIXSTAR_LARP line in {log:?}"));
+    let absolute = fs::canonicalize(&prepared_program).expect("the prepared program's path");
+    let expected = format!(
+        "SIXSTAR_LARP=Z:{}",
+        absolute.to_string_lossy().replace('/', "\\")
+    );
+    assert_eq!(line, expected, "{log}");
+}

@@ -825,10 +825,8 @@ fn a_damaged_larp_from_a_repository_link_stays_installed_in_storage() {
     );
     let mut settings = Settings::default();
     settings
-        .sources
-        .set_larp_repository("https://forge.example/maker/larp")
-        .expect("the link");
-    settings.confirm_larp(&forge);
+        .own_builds
+        .add("https://forge.example/maker/larp", true);
     let context = context(Some(&updates), &settings);
     fs::write(built.slot.join("files/bin/larp.exe"), b"longer").expect("write another size");
     let slot_bytes = built.slot_bytes + 2;
@@ -843,7 +841,7 @@ fn a_damaged_larp_from_a_repository_link_stays_installed_in_storage() {
     assert_eq!(
         game.builds,
         vec![storage::BuildSize {
-            id: "larp".to_owned(),
+            id: forge.id,
             name: "larp".to_owned(),
             version: "v1.3.1".to_owned(),
             repository: Some("https://forge.example/maker/larp".to_owned()),
@@ -1611,10 +1609,14 @@ fn a_link_not_installed_yet_keeps_storage_showing_and_clearing_the_rest() {
     let old_larp = version(&data, LARP_PACKAGE, "v1.3.0", &[("bin/larp.exe", 20)]);
 
     let mut settings = Settings::default();
+    let link_build = builds::larp_build("https://forge.example/maker/larp").expect("a link");
     settings
-        .sources
-        .set_larp_repository("https://forge.example/maker/larp")
-        .expect("a repository link");
+        .own_builds
+        .add("https://forge.example/maker/larp", false);
+    settings
+        .own_builds
+        .set_program(&link_build.id, "bin/larp.exe");
+    settings.build = Some(link_build.id);
     let context = context(Some(&updates), &settings);
 
     let measured = measure_quiet(&data, &context);
@@ -1662,10 +1664,8 @@ fn two_links_with_one_version_are_told_apart_by_their_repositories() {
     let _other = install_build(&data, &github, "v1.3.1", &[("bin/larp.exe", 4)]);
     let mut settings = Settings::default();
     settings
-        .sources
-        .set_larp_repository("https://forge.example/maker/larp")
-        .expect("the link");
-    settings.confirm_larp(&forge);
+        .own_builds
+        .add("https://forge.example/maker/larp", true);
     let context = context(Some(&updates), &settings);
     let measured = measure_quiet(&data, &context);
     let game = measured
@@ -1688,9 +1688,14 @@ fn two_links_with_one_version_are_told_apart_by_their_repositories() {
         "{repositories:?}"
     );
     for build in &game.builds {
-        assert_eq!(build.id, "larp");
-        assert_eq!(build.name, "larp");
         assert_eq!(build.version, "v1.3.1");
+        if build.repository.as_deref() == Some("https://forge.example/maker/larp") {
+            assert_eq!(build.id, forge.id);
+            assert_eq!(build.name, "larp");
+        } else {
+            assert_eq!(build.id, "larp");
+            assert_eq!(build.name, "larp");
+        }
     }
 }
 
@@ -1709,9 +1714,8 @@ fn an_unfinished_link_download_counts_and_clears_for_the_link_set_or_removed() {
             builds::larp_build("https://forge.example/maker/larp").expect("a repository link");
         if linked {
             settings
-                .sources
-                .set_larp_repository("https://forge.example/maker/larp")
-                .expect("the link");
+                .own_builds
+                .add("https://forge.example/maker/larp", true);
         }
         let context = context(Some(&updates), &settings);
         let maker = data
@@ -1776,6 +1780,258 @@ fn an_unfinished_link_download_counts_and_clears_for_the_link_set_or_removed() {
         fs::read(maker.join(".installed.json")).expect("the record stays"),
         damaged
     );
+}
+
+/// An unpacked version of an own build waiting for its program pick counts to its build and is
+/// never cleared as a leftover, while the official larp's old download still clears.
+#[test]
+fn an_own_builds_pending_program_pick_counts_to_it_and_stays_while_clearing() {
+    let scratch = Scratch::new("own-pending");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let link = "https://forge.example/maker/larp";
+    let build = builds::larp_build(link).expect("a repository link");
+    let source = builds::Source::of(&build);
+    let mut settings = Settings::default();
+    settings.own_builds.add(link, true);
+    let maker = data
+        .join("tools")
+        .join(maker_folder(&source.key().to_string()));
+    let sha = Sha256::from([0xbb; 32]);
+    let (record, files) = write_version(&maker.join("v1.3.1"), sha, &[("bin/larp.exe", 4)]);
+    let pending = json!({
+        "source": &source,
+        "name": "larp",
+        "version": "v1.3.1",
+        "published": 100,
+        "fraction": "",
+        "alternate": false,
+        "sha256": sha,
+        "file": "fast.zip",
+        "programs": ["bin/larp.exe", "game.exe"],
+    });
+    fs::write(maker.join(".pending.json"), pending.to_string()).expect("write the pending record");
+    let old_larp = version(&data, LARP_PACKAGE, "v1.3.0", &[("bin/larp.exe", 20)]);
+    let context = context(Some(&updates), &settings);
+    let measured = measure_quiet(&data, &context);
+    let game = measured
+        .parts
+        .iter()
+        .find(|part| part.part == Part::GameData)
+        .expect("game data");
+    assert_eq!(game.builds.len(), 1, "{:?}", game.builds);
+    assert_eq!(game.builds[0].name, "larp");
+    assert_eq!(game.builds[0].version, "v1.3.1");
+    assert_eq!(game.builds[0].bytes, record + files);
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(cleared.freed, old_larp.bytes());
+    assert!(cleared.stayed.is_empty(), "{:?}", cleared.stayed);
+    assert!(maker.join(".pending.json").is_file());
+    assert!(maker.join("v1.3.1/files/bin/larp.exe").is_file());
+    assert!(!old_larp.path.exists());
+}
+
+/// An update waiting for its program pick beside the version in use counts both to its build and
+/// stays whole while clearing clears the unused downloads.
+#[test]
+fn an_update_waiting_for_its_program_counts_and_stays_while_clearing() {
+    let scratch = Scratch::new("own-pending-update");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let link = "https://forge.example/maker/larp";
+    let build = builds::larp_build(link).expect("a repository link");
+    let source = builds::Source::of(&build);
+    let mut settings = Settings::default();
+    settings.own_builds.add(link, true);
+    settings.own_builds.set_program(&build.id, "game.exe");
+    settings.build = Some(build.id.clone());
+    let maker = data
+        .join("tools")
+        .join(maker_folder(&source.key().to_string()));
+    let installed_sha = Sha256::from([0xaa; 32]);
+    let (installed_record, installed_files) =
+        write_version(&maker.join("v1.3.0"), installed_sha, &[("game.exe", 4)]);
+    fs::write(
+        maker.join(".installed.json"),
+        serde_json::to_vec(&json!({
+            "source": &source,
+            "name": "larp",
+            "version": "v1.3.0",
+            "published": 90,
+            "fraction": "",
+            "alternate": false,
+            "sha256": installed_sha,
+            "program": "game.exe",
+            "file": "fast.zip",
+        }))
+        .expect("the installed record"),
+    )
+    .expect("write the installed record");
+    let pending_sha = Sha256::from([0xbb; 32]);
+    let (pending_record, pending_files) = write_version(
+        &maker.join("v1.3.1"),
+        pending_sha,
+        &[("alpha.exe", 3), ("beta.exe", 3)],
+    );
+    fs::write(
+        maker.join(".pending.json"),
+        json!({
+            "source": &source,
+            "name": "larp",
+            "version": "v1.3.1",
+            "published": 100,
+            "fraction": "",
+            "alternate": false,
+            "sha256": pending_sha,
+            "file": "fast.zip",
+            "programs": ["alpha.exe", "beta.exe"],
+        })
+        .to_string(),
+    )
+    .expect("write the pending record");
+    let old_larp = version(&data, LARP_PACKAGE, "v1.3.0", &[("bin/larp.exe", 20)]);
+    let context = context(Some(&updates), &settings);
+    let measured = measure_quiet(&data, &context);
+    let game = measured
+        .parts
+        .iter()
+        .find(|part| part.part == Part::GameData)
+        .expect("game data");
+    assert_eq!(game.builds.len(), 2, "{:?}", game.builds);
+    assert_eq!(game.builds[0].name, "larp");
+    assert_eq!(game.builds[0].version, "v1.3.0");
+    assert_eq!(game.builds[0].bytes, installed_record + installed_files);
+    assert_eq!(game.builds[1].name, "larp");
+    assert_eq!(game.builds[1].version, "v1.3.1");
+    assert_eq!(game.builds[1].bytes, pending_record + pending_files);
+    assert_eq!(
+        part_bytes(&measured, Part::DownloadedUpdates),
+        old_larp.bytes()
+    );
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(cleared.freed, old_larp.bytes());
+    assert!(cleared.stayed.is_empty(), "{:?}", cleared.stayed);
+    assert!(maker.join(".pending.json").is_file());
+    assert!(maker.join("v1.3.1/files/alpha.exe").is_file());
+    assert!(maker.join("v1.3.0/files/game.exe").is_file());
+    assert!(!old_larp.path.exists());
+}
+
+/// The played own build without its yes, without its program, or not installed leaves Storage
+/// counting and clearing the rest as the link did before it became an own build, and what lies
+/// there of the own build itself still counts as its own.
+#[test]
+fn a_played_own_build_that_cannot_start_keeps_storage_showing_and_clearing_the_rest() {
+    const LINK: &str = "https://forge.example/maker/larp";
+    for what in ["no yes", "no program", "not installed"] {
+        let scratch = Scratch::new("own-refused");
+        let data_folder = claim(&scratch);
+        let data = data_folder.path().to_owned();
+        let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+        let updates = updates_for(&scratch.path().join("updates"), &value);
+        let entry = if what == "no program" {
+            builds::OwnBuild {
+                repository: LINK.to_owned(),
+                confirmed: true,
+                file_rule: Some(builds::FileRule::Larp),
+                program: None,
+            }
+        } else {
+            builds::OwnBuild::migrated(LINK, what != "no yes").expect("the migrated entry")
+        };
+        let id = entry.id();
+        let mut settings = Settings::default();
+        assert!(settings.own_builds.add_migrated(entry));
+        settings.build = Some(id);
+        let files = setup::Files::for_start_chosen(&updates, None, &settings, &data);
+        match (what, files) {
+            ("no yes", Err(error)) => assert!(
+                matches!(
+                    &error,
+                    setup::FilesError::BuildNotConfirmed { name }
+                        if name == "larp (forge.example/maker)"
+                ),
+                "{what}: {error:?}"
+            ),
+            ("no program" | "not installed", Err(error)) => assert!(
+                matches!(
+                    &error,
+                    setup::FilesError::BuildNotInstalled { name: Some(name), .. }
+                        if name == "larp (forge.example/maker)"
+                ),
+                "{what}: {error:?}"
+            ),
+            other => panic!("{what}: {other:?}"),
+        }
+        let link_build = builds::larp_build(LINK).expect("the link's build");
+        let source = builds::Source::of(&link_build);
+        let maker = data
+            .join("tools")
+            .join(maker_folder(&source.key().to_string()));
+        let mut own_bytes = 0;
+        if what != "not installed" {
+            let sha = Sha256::from([0xcc; 32]);
+            let (record, file_bytes) =
+                write_version(&maker.join("v1.3.1"), sha, &[("bin/larp.exe", 6)]);
+            own_bytes = record + file_bytes;
+            fs::write(
+                maker.join(".installed.json"),
+                serde_json::to_vec(&json!({
+                    "source": &source,
+                    "name": "larp",
+                    "version": "v1.3.1",
+                    "published": 100,
+                    "fraction": "",
+                    "alternate": false,
+                    "sha256": sha,
+                }))
+                .expect("the installed record"),
+            )
+            .expect("write the installed record");
+        }
+        let old_larp = version(&data, LARP_PACKAGE, "v1.3.0", &[("bin/larp.exe", 20)]);
+        let context = context(Some(&updates), &settings);
+        let measured = measure_quiet(&data, &context);
+        let game = measured
+            .parts
+            .iter()
+            .find(|part| part.part == Part::GameData)
+            .expect("game data");
+        assert_eq!(
+            part_bytes(&measured, Part::DownloadedUpdates),
+            old_larp.bytes(),
+            "{what}"
+        );
+        if what == "not installed" {
+            assert!(game.builds.is_empty(), "{what}: {:?}", game.builds);
+        } else {
+            let row = game
+                .builds
+                .iter()
+                .find(|build| build.repository.as_deref() == Some(LINK))
+                .unwrap_or_else(|| panic!("{what}: no own row among {:?}", game.builds));
+            assert_eq!(row.name, "larp", "{what}");
+            assert_eq!(row.version, "v1.3.1", "{what}");
+            assert_eq!(row.bytes, own_bytes, "{what}");
+        }
+        let cleared = storage::clear(&data_folder, Clearable::DownloadedUpdates, &context)
+            .unwrap_or_else(|error| panic!("{what}: the clear failed: {error}"));
+        assert_eq!(cleared.freed, old_larp.bytes(), "{what}");
+        assert!(cleared.stayed.is_empty(), "{what}: {:?}", cleared.stayed);
+        assert!(!old_larp.path.exists(), "{what}");
+        if what != "not installed" {
+            assert!(
+                maker.join("v1.3.1/files/bin/larp.exe").is_file(),
+                "{what}: the own build's files stay"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2905,4 +3161,115 @@ fn a_link_or_folder_in_place_of_run_logs_and_version_files_stays_and_is_named() 
         fs::read(old_larp.path.join("files")).expect("the file stays"),
         b"not a folder"
     );
+}
+
+/// The own build has a version `v1` in use when `installed`, and a version `v2` waiting for its
+/// program pick; clears downloaded updates and gives whether each version stayed.
+fn own_versions_after_clearing(
+    scratch: &str,
+    installed: bool,
+    damaged_record: bool,
+    entry: &Value,
+) -> (bool, bool) {
+    const LINK: &str = "https://forge.example/maker/larp";
+    let scratch = Scratch::new(scratch);
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let build = builds::larp_build(LINK).expect("a link");
+    let source = builds::Source::of(&build);
+    let settings: Settings = serde_json::from_value(json!({
+        "version": 1,
+        "build": build.id,
+        "own_builds": [entry],
+    }))
+    .expect("settings");
+    let maker = data
+        .join("tools")
+        .join(maker_folder(&source.key().to_string()));
+    if installed {
+        let sha = Sha256::from([0xaa; 32]);
+        write_version(&maker.join("v1"), sha, &[("bin/larp.exe", 4)]);
+        let mut record = json!({
+            "source": &source,
+            "name": "larp",
+            "version": "v1",
+            "published": 90,
+            "fraction": "",
+            "alternate": false,
+            "sha256": sha,
+            "program": "bin/larp.exe",
+            "file": "fast.zip",
+        });
+        if damaged_record {
+            record["from_a_newer_sixstar"] = json!(1);
+        }
+        fs::write(maker.join(".installed.json"), record.to_string()).expect("record");
+    }
+    let sha = Sha256::from([0xbb; 32]);
+    write_version(&maker.join("v2"), sha, &[("alpha.exe", 3), ("beta.exe", 3)]);
+    fs::write(
+        maker.join(".pending.json"),
+        json!({
+            "source": &source,
+            "name": "larp",
+            "version": "v2",
+            "published": 100,
+            "fraction": "",
+            "alternate": false,
+            "sha256": sha,
+            "file": "fast.zip",
+            "programs": ["alpha.exe", "beta.exe"],
+        })
+        .to_string(),
+    )
+    .expect("pending");
+    let set = data.join("game/saves-builds/keep/me");
+    write_file(&set, b"save");
+    let context = context(Some(&updates), &settings);
+    drop(storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear"));
+    assert_eq!(fs::read(&set).expect("the save"), b"save");
+    (
+        maker.join("v1/files/bin/larp.exe").is_file(),
+        maker.join("v2/files/alpha.exe").is_file(),
+    )
+}
+
+/// Storage clears neither an own build's version in use nor the one waiting for its program pick
+/// when the settings entry or the installed record cannot be read.
+#[test]
+fn clearing_downloaded_updates_keeps_an_own_builds_installed_and_waiting_versions() {
+    let good = json!({
+        "repository": "https://forge.example/maker/larp",
+        "confirmed": true,
+        "program": "bin/larp.exe",
+    });
+    let newer = json!({
+        "repository": "https://forge.example/maker/larp",
+        "confirmed": true,
+        "program": "bin/larp.exe",
+        "later": 1,
+    });
+    for (case, what, installed, damaged, entry) in [
+        (0, "control", true, false, &good),
+        (1, "record not readable", true, true, &good),
+        (2, "entry not readable", true, false, &newer),
+        (
+            3,
+            "entry not readable, nothing installed",
+            false,
+            false,
+            &newer,
+        ),
+        (4, "entry and record not readable", true, true, &newer),
+    ] {
+        let (in_use, waiting) =
+            own_versions_after_clearing(&format!("own-{case}"), installed, damaged, entry);
+        assert_eq!(
+            (in_use, waiting),
+            (installed, true),
+            "{what}: the version in use and the waiting one stay"
+        );
+    }
 }

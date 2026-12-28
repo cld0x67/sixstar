@@ -1,5 +1,5 @@
 import { Size, Theme } from "theme.slint";
-import { Asking, BoxLeaving, PageTitle, Press, Question, RailRow } from "controls.slint";
+import { AnswerShield, Asking, BoxLeaving, PageTitle, Press, Question, RailRow } from "controls.slint";
 import { Glyphs } from "glyphs.slint";
 import { Notice } from "pieces.slint";
 import { TipLayer, Tips } from "tips.slint";
@@ -24,7 +24,7 @@ export { Cut } from "pieces.slint";
 export { Asking, BoxLeaving, DropTarget, Question } from "controls.slint";
 export { Tips } from "tips.slint";
 export { ReplaceView } from "questions.slint";
-export { BuildCardView, BuildsView } from "builds.slint";
+export { BuildCardView, BuildsView, FileRowView } from "builds.slint";
 export { BackupView, SavesView, SetCardView } from "saves.slint";
 export { ModCardView, ModOrigin, ModsView } from "mods.slint";
 export {
@@ -479,24 +479,9 @@ export component AppWindow inherits Window {
                     : MainView.no-sandbox-line + " " + MainView.untested-line;
             }
 
-            // While a larp repository link is set, on every place, under the sandbox's own lines:
-            // the game's larp comes from a source SixStar does not check, and nothing closes it.
-            unchecked-larp := Notice {
-                visible: SettingsView.larp-unchecked;
-                x: root.left-x;
-                y: off.visible ? off.y + off.height + 4 * Size.px
-                    : bare.visible ? bare.y + bare.height + 4 * Size.px : Size.at(8, 10);
-                width: root.right-end - root.left-x;
-                ground: Theme.danger;
-                glyph: Glyphs.shield-alert;
-                text: "This larp comes from a source SixStar doesn't check.";
-            }
-
             title := PageTitle {
                 x: root.left-x;
-                y: unchecked-larp.visible
-                    ? unchecked-larp.y + unchecked-larp.height + Size.at(10, 18)
-                    : bare.visible ? bare.y + bare.height + Size.at(10, 18)
+                y: bare.visible ? bare.y + bare.height + Size.at(10, 18)
                     : off.visible ? off.y + off.height + Size.at(10, 18) : Size.at(20, 24);
                 text: root.page == PageView.builds ? "BUILDS"
                     : root.page == PageView.mods ? "MODS"
@@ -574,6 +559,15 @@ export component AppWindow inherits Window {
                 height: questions.height;
             }
         }
+    }
+
+    // Swallows the presses that follow a question answered with the pointer, so they reach
+    // nothing under it.
+    AnswerShield {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
     }
 
     if !root.opened && !root.capturing: Image {

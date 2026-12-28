@@ -93,11 +93,6 @@ impl Worker {
             Event::Checking => self.news.checking = true,
             Event::Checked(checked) => {
                 self.news.checking = false;
-                // The builds were not checked with it: their next check asks on its own.
-                #[cfg(any(target_os = "linux", windows))]
-                {
-                    self.larp_source.asked_with_updates = false;
-                }
                 if matches!(checked, Checked::New(_)) {
                     self.news.list_taken = true;
                     self.news.list_taken_at = Some((self.parts.clock)());
@@ -243,7 +238,6 @@ impl Worker {
                         .iter()
                         .any(|(waits, taken)| *waits == what && *taken == version),
                     cancels: false,
-                    source_larp: false,
                     problem: (self.news.unsaved == Some(what))
                         .then(|| words::ANSWER_NOT_SAVED.to_owned()),
                     version,
@@ -424,7 +418,7 @@ impl Worker {
             .before
             .larp
             .and(next.larp)
-            .filter(|_| self.more.build.is_none() && self.link_for_start().is_none())
+            .filter(|_| self.more.build.is_none())
             .map(|larp| (Offered::Larp, larp.version));
         let proton = next
             .before

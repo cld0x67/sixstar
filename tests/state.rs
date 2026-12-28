@@ -306,9 +306,8 @@ fn all_changed(root: &Path) -> Settings {
         .add_host("https://host-two.example/list/")
         .expect("a list host");
     settings
-        .sources
-        .set_larp_repository("https://forge.example/maker/larp")
-        .expect("a repository");
+        .own_builds
+        .add("https://forge.example/maker/larp", true);
     settings
 }
 
@@ -801,99 +800,88 @@ fn the_build_choice_and_the_persons_sources_are_kept_side_by_side() {
     for part in ["larp", "sdl3", "hosts"] {
         expected["sources"][part] = serde_json::json!([]);
     }
-    expected["sources"]["larp_repository"] = serde_json::Value::Null;
     assert_eq!(read(), expected);
 }
 
-/// The unchecked larp source the person confirmed comes back across a save, follows another
-/// window's change only where this one did not change it, and goes with the sources section.
+/// The own builds the person added come back across a save, follow another window's change only
+/// where this one did not change it, and stay when the sources section is reset.
 #[test]
-fn the_confirmed_larp_source_is_kept_and_cleared_with_the_sources_section() {
-    use sixstar::engine::builds;
-
+fn the_own_builds_are_kept_and_stay_when_the_sources_section_is_reset() {
     let root = scratch("confirmed-larp");
     let config = root.join("config");
     fs::create_dir_all(&config).expect("create the config folder");
     let file = config.join("settings.json");
     let link = "https://forge.example/maker/larp";
-    let build = builds::larp_build(link).expect("a repository link");
-    let source = builds::Source::of(&build);
-    let other = builds::Source::of(
-        &builds::larp_build("https://forge.example/maker/other").expect("another link"),
-    );
 
     // A settings file from before has none.
     fs::write(&file, r#"{"version": 1, "sound": false}"#).expect("write an older file");
     let loaded = Settings::load(&config);
     assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
-    assert_eq!(loaded.settings.confirmed_larp, None);
+    assert!(loaded.settings.own_builds.is_empty());
 
     let mut settings = Settings::default();
-    settings
-        .choose_larp_source(Some(link))
-        .expect("a repository link");
-    settings.confirm_larp(&build);
-    assert_eq!(settings.confirmed_larp, Some(source.clone()));
-    // Another link forgets the confirmation of the one before, and a bad link changes nothing.
-    settings
-        .choose_larp_source(Some("https://forge.example/maker/other"))
-        .expect("another link");
-    assert_eq!(settings.confirmed_larp, None);
-    assert_eq!(
-        settings.sources.larp_repository(),
-        Some("https://forge.example/maker/other")
+    settings.own_builds.add(link, true);
+    assert!(
+        settings
+            .own_builds
+            .find_repository(link)
+            .is_some_and(|e| e.confirmed)
     );
+    // Adding the same repository in another case changes nothing; a bad link adds nothing.
     assert_eq!(
-        settings.choose_larp_source(Some("not a repository")),
-        Err(SourceError::Repository("not a repository".to_owned()))
+        settings
+            .own_builds
+            .add("https://FORGE.example/maker/larp", false),
+        Some(link.to_owned())
     );
-    assert_eq!(
-        settings.sources.larp_repository(),
-        Some("https://forge.example/maker/other")
-    );
+    assert_eq!(settings.own_builds.iter().count(), 1);
+    assert_eq!(settings.own_builds.add("not a link", true), None);
     settings
-        .choose_larp_source(Some(link))
-        .expect("the first link again");
-    settings.confirm_larp(&build);
+        .own_builds
+        .add("https://forge.example/maker/other", true);
     settings.save(&config).expect("save the settings");
     let saved: serde_json::Value =
         serde_json::from_slice(&fs::read(&file).expect("the saved file")).expect("the JSON");
-    assert_eq!(saved["confirmed_larp"]["repository"], link);
+    assert_eq!(saved["own_builds"][0]["repository"], link);
+    assert_eq!(saved["own_builds"][0]["confirmed"], true);
     let loaded = Settings::load(&config);
     assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
-    assert_eq!(loaded.settings.confirmed_larp, Some(source.clone()));
     assert_eq!(loaded.settings, settings);
 
-    // A window that read none of it takes the file's confirmation; one that changed it keeps its
-    // own over the file's.
+    // A window that read none of it takes the file's builds; one that changed one keeps its own
+    // over the file's.
     let read = Settings::default();
     assert_eq!(
-        read.clone()
-            .on_top_of(&read, settings.clone())
-            .confirmed_larp,
-        Some(source.clone())
+        read.clone().on_top_of(&read, settings.clone()).own_builds,
+        settings.own_builds
     );
     let mut mine = read.clone();
-    mine.confirmed_larp = Some(other.clone());
-    assert_eq!(
-        mine.on_top_of(&read, settings.clone()).confirmed_larp,
-        Some(other)
+    mine.own_builds
+        .add("https://forge.example/maker/mine", true);
+    let joined = mine.on_top_of(&read, settings.clone());
+    assert_eq!(joined.own_builds.iter().count(), 3);
+    assert!(
+        joined
+            .own_builds
+            .find_repository("https://forge.example/maker/mine")
+            .is_some()
     );
 
-    // "Back to recommended" of the sources clears the link and the confirmation, and nothing else.
+    // "Back to recommended" of the sources leaves the builds alone, and nothing else.
     settings.sound = false;
     settings.daily_update_check = false;
+    let before = settings.own_builds.clone();
     assert!(settings.reset(Section::Updates));
-    assert_eq!(settings.confirmed_larp, Some(source));
+    assert_eq!(settings.own_builds, before);
+    settings
+        .sources
+        .add_host("https://host.example/list/")
+        .expect("a host");
     assert!(settings.reset(Section::Sources));
-    assert_eq!(settings.confirmed_larp, None);
-    assert_eq!(settings.sources.larp_repository(), None);
+    assert_eq!(settings.own_builds, before);
+    assert!(settings.sources.is_recommended());
     assert!(!settings.sound);
     assert!(settings.daily_update_check);
-    settings.save(&config).expect("save the reset");
-    let saved: serde_json::Value =
-        serde_json::from_slice(&fs::read(&file).expect("the saved file")).expect("the JSON");
-    assert_eq!(saved.get("confirmed_larp"), None);
 }
 
 // The XDG base directory rule is Linux's.
@@ -1499,9 +1487,8 @@ fn every_source_part_comes_back_in_order_and_reset_clears_only_sources() {
         .add_host("https://host-two.example/list/")
         .expect("a second list host");
     settings
-        .sources
-        .set_larp_repository("https://forge.example/maker/larp")
-        .expect("a repository");
+        .own_builds
+        .add("https://forge.example/maker/larp", true);
     settings.save(&config).expect("save the settings");
 
     let loaded = Settings::load(&config);
@@ -1535,9 +1522,12 @@ fn every_source_part_comes_back_in_order_and_reset_clears_only_sources() {
             "https://host-two.example/list/"
         ]
     );
-    assert_eq!(
-        loaded.settings.sources.larp_repository(),
-        Some("https://forge.example/maker/larp")
+    assert!(
+        loaded
+            .settings
+            .own_builds
+            .find_repository("https://forge.example/maker/larp")
+            .is_some_and(|entry| entry.confirmed)
     );
     assert!(!loaded.settings.sources.is_recommended());
 
@@ -1768,16 +1758,13 @@ fn a_bad_source_value_is_refused_with_its_reason_and_changes_nothing() {
     for bad in [
         "http://host.example/maker/repo",
         "https://host.example/maker",
-        "https://host.example/maker/repo/extra",
         "https://host.example/maker/repo?x=1",
         "https://user@host.example/maker/repo",
         "https://host.example:8443/maker/repo",
     ] {
-        let error = sources
-            .set_larp_repository(bad)
-            .expect_err("a bad repository");
-        assert_eq!(error, SourceError::Repository(bad.to_owned()), "{bad}");
-        assert_eq!(sources, before, "{bad}");
+        let mut settings = Settings::default();
+        assert!(settings.own_builds.add(bad, true).is_none(), "{bad}");
+        assert!(settings.own_builds.is_empty(), "{bad}");
     }
 
     sources
@@ -1786,9 +1773,6 @@ fn a_bad_source_value_is_refused_with_its_reason_and_changes_nothing() {
     sources
         .add_host("https://host.example/list/")
         .expect("a good host after refusals");
-    sources
-        .set_larp_repository("https://host.example/maker/repo")
-        .expect("a good repository after refusals");
     assert_eq!(
         sources
             .addresses(SourcePart::Larp)
@@ -1808,18 +1792,29 @@ fn a_bad_source_value_is_refused_with_its_reason_and_changes_nothing() {
             .collect::<Vec<_>>(),
         vec!["https://host.example/list/"]
     );
+    let mut settings = Settings::default();
     assert_eq!(
-        sources.larp_repository(),
-        Some("https://host.example/maker/repo")
+        settings
+            .own_builds
+            .add("https://host.example/maker/repo", true),
+        Some("https://host.example/maker/repo".to_owned())
     );
     for good in [
-        "https://host.example/maker/repo.git",
+        "https://HOST.example/maker/repo.git",
         "https://host.example/maker/repo/",
     ] {
-        sources
-            .set_larp_repository(good)
-            .expect("a repository link form the launcher accepts");
-        assert_eq!(sources.larp_repository(), Some(good), "{good}");
+        assert_eq!(
+            settings.own_builds.add(good, false),
+            Some("https://host.example/maker/repo".to_owned()),
+            "{good}"
+        );
+        assert!(
+            settings
+                .own_builds
+                .find_repository("https://host.example/maker/repo")
+                .expect("the entry")
+                .confirmed
+        );
     }
 }
 
@@ -1887,10 +1882,6 @@ fn refused_sources_cannot_hide_or_reorder_the_displayed_address() {
             sources.add_host(&bad),
             Err(SourceError::Host(safe.to_owned()))
         );
-        assert_eq!(
-            sources.set_larp_repository(&bad),
-            Err(SourceError::Repository(safe.to_owned()))
-        );
         assert_eq!(sources, Sources::default());
     }
 }
@@ -1900,7 +1891,13 @@ fn a_loopback_http_source_is_refused_and_filtered_in_the_shipped_build() {
     let mut sources = Sources::default();
     let bad_address = "http://127.0.0.1:8080/larp.zip";
     let bad_host = "http://127.0.0.1:8080/";
-    let bad_repository = "http://127.0.0.1:8080/maker/repo";
+    let mut settings = Settings::default();
+    assert!(
+        settings
+            .own_builds
+            .add("http://127.0.0.1:8080/maker/repo", true)
+            .is_none()
+    );
     assert_eq!(
         sources.add_address(SourcePart::Larp, bad_address),
         Err(SourceError::Address(bad_address.to_owned()))
@@ -1908,10 +1905,6 @@ fn a_loopback_http_source_is_refused_and_filtered_in_the_shipped_build() {
     assert_eq!(
         sources.add_host(bad_host),
         Err(SourceError::Host(bad_host.to_owned()))
-    );
-    assert_eq!(
-        sources.set_larp_repository(bad_repository),
-        Err(SourceError::Repository(bad_repository.to_owned()))
     );
     assert_eq!(sources, Sources::default());
 
@@ -1923,7 +1916,7 @@ fn a_loopback_http_source_is_refused_and_filtered_in_the_shipped_build() {
         "sources": {
             "larp": [bad_address, "https://good.example/larp.zip"],
             "hosts": [bad_host, "https://good.example/list/"],
-            "larp_repository": bad_repository
+            "larp_repository": "http://127.0.0.1:8080/maker/repo"
         }
     });
     fs::write(config.join("settings.json"), stored.to_string())
@@ -1945,8 +1938,7 @@ fn a_loopback_http_source_is_refused_and_filtered_in_the_shipped_build() {
 }
 
 #[test]
-fn a_local_or_private_repository_link_is_refused_and_skipped() {
-    let mut sources = Sources::default();
+fn a_local_or_private_repository_link_is_refused_by_the_own_build_entry() {
     for bad in [
         "https://localhost/maker/repo",
         "https://127.0.0.1/maker/repo",
@@ -1960,13 +1952,11 @@ fn a_local_or_private_repository_link_is_refused_and_skipped() {
         "https://0.0.0.0/maker/repo",
         "https://[::1]/maker/repo",
     ] {
-        assert_eq!(
-            sources.set_larp_repository(bad),
-            Err(SourceError::Repository(bad.to_owned())),
-            "{bad}"
-        );
-        assert_eq!(sources, Sources::default(), "{bad}");
+        let mut settings = Settings::default();
+        assert_eq!(settings.own_builds.add(bad, true), None, "{bad}");
+        assert!(settings.own_builds.is_empty(), "{bad}");
     }
+    // An old file's local link is dropped at the first start, and no card is made.
     let root = scratch("sources-local-link");
     let config = root.join("config");
     fs::create_dir_all(&config).expect("create the config folder");
@@ -1975,9 +1965,13 @@ fn a_local_or_private_repository_link_is_refused_and_skipped() {
         "sources": {"larp_repository": "https://192.168.1.1/maker/repo"}
     });
     fs::write(config.join("settings.json"), stored.to_string()).expect("write the stored link");
-    let loaded = Settings::load(&config);
-    assert!(loaded.unreadable.is_none());
-    assert_eq!(loaded.settings.sources.valid_larp_repository(), None);
+    let state = State::open(Folders {
+        config,
+        data: root.join("data"),
+    })
+    .expect("open");
+    assert!(state.settings().own_builds.is_empty());
+    assert_eq!(state.settings().build, None);
 }
 
 #[test]
@@ -1991,10 +1985,6 @@ fn a_refused_source_is_bounded_sanitized_and_keeps_ordinary_text() {
         .sources
         .add_host("https://good.example/list/")
         .expect("a host");
-    settings
-        .sources
-        .set_larp_repository("https://good.example/maker/repo")
-        .expect("a repository");
     let before = settings.clone();
 
     let length_120 = format!("http://{}", "a".repeat(113));
@@ -2011,11 +2001,6 @@ fn a_refused_source_is_bounded_sanitized_and_keeps_ordinary_text() {
         assert_eq!(
             settings.sources.add_host(bad),
             Err(SourceError::Host(safe.clone())),
-            "{bad}"
-        );
-        assert_eq!(
-            settings.sources.set_larp_repository(bad),
-            Err(SourceError::Repository(safe.clone())),
             "{bad}"
         );
     }
@@ -2049,10 +2034,6 @@ fn a_refused_source_is_bounded_sanitized_and_keeps_ordinary_text() {
     assert_eq!(
         settings.sources.add_host(&ordinary),
         Err(SourceError::Host(ordinary.clone()))
-    );
-    assert_eq!(
-        settings.sources.set_larp_repository(&ordinary),
-        Err(SourceError::Repository(ordinary.clone()))
     );
     assert_eq!(settings, before);
 
@@ -4460,6 +4441,66 @@ fn an_older_launcher_keeps_own_presets_and_an_own_choice_through_a_save() {
     assert_eq!(saved["sound"], false);
 }
 
+/// An older launcher, which knows only the fields of 0.1.0, opens a settings file of this
+/// version and saves it again: the own builds, their newer entries and fields stay as written,
+/// and the chosen own build is an id its list does not name, so it starts nothing in its place.
+#[test]
+fn an_older_launcher_keeps_own_builds_and_their_fields_through_a_save() {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct OlderSettings {
+        version: u32,
+        sound: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        build: Option<String>,
+        #[serde(flatten)]
+        unknown: serde_json::Map<String, serde_json::Value>,
+    }
+
+    let root = scratch("own-old-launcher");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let link = "https://forge.example/maker/larp";
+    let mut settings = Settings::default();
+    settings.own_builds.add(link, true);
+    let id = settings
+        .own_builds
+        .find_repository(link)
+        .expect("the entry")
+        .id();
+    settings
+        .own_builds
+        .set_rule(&id, sixstar::engine::builds::FileRule::Larp);
+    settings.own_builds.set_program(&id, "bin/larp.exe");
+    settings.build = Some(id.clone());
+    let mut raw = serde_json::to_value(&settings).expect("the settings as JSON");
+    raw["own_builds"]
+        .as_array_mut()
+        .expect("the own builds")
+        .push(serde_json::json!({"repository": link, "future": 1}));
+    raw["future_setting"] = serde_json::json!({"kept": true});
+    fs::write(config.join("settings.json"), raw.to_string()).expect("write the newer file");
+
+    let mut older: OlderSettings =
+        serde_json::from_value(raw.clone()).expect("an older launcher reads the file");
+    assert_eq!(older.build.as_deref(), Some(id.as_str()));
+    // The signed list 0.1.0 read names no id of an own build.
+    let list: serde_json::Value =
+        serde_json::from_str(include_str!("../src/engine/list/built-in.json"))
+            .expect("the built-in list");
+    assert!(
+        list["builds"]
+            .as_array()
+            .is_none_or(|builds| builds.iter().all(|build| build["id"] != id.as_str())),
+        "a list entry may not take an own build's id"
+    );
+    older.sound = false;
+    let saved = serde_json::to_value(&older).expect("an older launcher writes the file");
+    assert_eq!(saved["sound"], false);
+    assert_eq!(saved["own_builds"], raw["own_builds"]);
+    assert_eq!(saved["build"], id);
+    assert_eq!(saved["future_setting"], raw["future_setting"]);
+}
+
 #[test]
 fn back_to_recommended_of_graphics_clears_changes_and_keeps_own_presets() {
     let root = scratch("graphics-reset");
@@ -4589,24 +4630,34 @@ fn the_record_keeps_each_run_what_was_played_and_how_it_ended() {
         name: "larp".to_owned(),
         version: "v1.3.1".to_owned(),
     };
-    // A larp from a person's own repository keeps its name and id, never its link.
+    // A larp from a person's own repository is named in one line and never keeps its link.
     #[cfg(any(target_os = "linux", windows))]
     {
         let repository_larp = Build {
             id: Some("larp-abc".to_owned()),
             name: "larp".to_owned(),
             version: "v1.3.1".to_owned(),
-            repository: Some("https://user@host.invalid/owner/repo".to_owned()),
+            repository: Some("https://forge.example/owner/repo".to_owned()),
         };
         let info = BuildInfo::of(&repository_larp);
-        assert_eq!(info, build);
+        assert_eq!(
+            info,
+            BuildInfo {
+                id: Some("larp-abc".to_owned()),
+                name: "repo (forge.example/owner)".to_owned(),
+                version: "v1.3.1".to_owned(),
+            }
+        );
         let json = serde_json::to_string(&info).expect("the build as JSON");
         assert!(
-            !json.contains("host.invalid")
-                && !json.contains("user")
-                && !json.contains("repository"),
+            !json.contains("https://") && !json.contains("repository"),
             "{json}"
         );
+        // A run recorded before the one-line name keeps showing what it holds.
+        let old: BuildInfo =
+            serde_json::from_str(r#"{"id":"larp-abc","name":"larp","version":"v1.3.1"}"#)
+                .expect("an old record");
+        assert_eq!(old.name, "larp");
     }
     let preset = Some(PresetInfo {
         id: Some("high".to_owned()),
@@ -5576,6 +5627,54 @@ fn the_comparison_groups_by_build_version_and_preset_and_compares_disjoint_range
     let mut expected = vec![(b, a, 78.0), (c, a, 158.0), (b, e, 29.0)];
     expected.sort_by_key(|&(faster, slower, _)| (faster, slower));
     assert_eq!(differences, expected);
+}
+
+/// Runs of two own builds and the official larp with one name are not compared with each other.
+#[test]
+fn the_comparison_keeps_two_own_builds_of_one_name_apart() {
+    let root = scratch("history-two-own");
+    let data = claimed_data(&root, &root.join("data"));
+    let clock = FakeClock::new(9_100_000, true);
+    let builds = [
+        (
+            Some("larp-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            &[10.0, 11.0, 12.0][..],
+        ),
+        (
+            Some("larp-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            &[50.0, 51.0, 52.0][..],
+        ),
+        (None, &[90.0, 91.0, 92.0][..]),
+    ];
+    for (id, averages) in builds {
+        for &average in averages {
+            let (run, error) = history::begin(
+                &data,
+                Played {
+                    build: BuildInfo {
+                        id: id.map(str::to_owned),
+                        name: "larp".to_owned(),
+                        version: "v1".to_owned(),
+                    },
+                    preset: None,
+                    log: None,
+                },
+                Box::new(clock.clone()),
+            );
+            assert!(error.is_none(), "{error:?}");
+            clock.advance(10);
+            run.end(&Verdict::Ended, Some(&frames(average, average - 5.0, None)))
+                .expect("end the session");
+        }
+    }
+    let record = Record::open(&data).expect("open the record");
+    let comparison = record.comparison();
+    assert_eq!(comparison.groups.len(), 3, "{:?}", comparison.groups);
+    assert!(
+        comparison.differences.is_empty(),
+        "{:?}",
+        comparison.differences
+    );
 }
 
 /// The record is renamed over the old one, never written through a link a person's file sits

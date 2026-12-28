@@ -12,12 +12,12 @@ use sixstar::engine::list::Overrides;
 use sixstar::engine::preset::{Computer, graphics as preset_graphics};
 use sixstar::engine::state::{Settings, SourcePart};
 use sixstar::ui::{
-    BackupRow, BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, ChangedOption,
-    ChangesQuestion, Event, FolderBox, GraphicsControl, GraphicsForm, GraphicsKind,
-    GraphicsSettings, LauncherAction, ModAction, ModCard, ModWarning, NewLauncher, Offer, Offered,
-    Page, PathTyping, Phase, Platform, Progress, ProtonSwitch, SaveQuestion, SaveState, SavesPage,
-    Screen, Section, SetCard, Slot, Spot, Stage, StorageClear, StorageKind, StoragePage,
-    UntestedCard, VariableRow,
+    AddBuild, BackupRow, BuildCard, BuildOffer, BuildQuestion, BuildRef, BuildSource, BuildWork,
+    ChangedOption, ChangesQuestion, Event, FileChoice, FileRow, FolderBox, GraphicsControl,
+    GraphicsForm, GraphicsKind, GraphicsSettings, LauncherAction, ModAction, ModCard, ModWarning,
+    NewLauncher, Offer, Offered, OwnCard, Page, PathTyping, Phase, Platform, Progress,
+    ProtonSwitch, SaveQuestion, SaveState, SavesPage, Screen, Section, SetCard, Slot, Spot, Stage,
+    StorageBuild, StorageClear, StorageKind, StoragePage, UntestedCard, VariableRow,
 };
 use slint::platform::Key;
 
@@ -26,6 +26,15 @@ use crate::opened::Opened;
 
 /// The three windows: measured, smallest, and a large one.
 const WINDOWS: [(u16, u16); 3] = [(1000, 680), (760, 560), (2560, 1440)];
+/// An own card's name of sixty letters, longer than any card has room for.
+const LONG_OWN_NAME: &str = "A build of the person's own with a name of sixty letters now";
+/// An owner name too long for the second line of a card or a row.
+const LONG_OWN_OWNER: &str =
+    "git.example/an-owner-name-that-is-far-too-long-for-the-second-line-of-a-card";
+/// A Storage row of an own build with an owner too long for its line.
+const LONG_STORAGE_ROW: &str = "larp-rtx (github.com/an-owner-name-that-is-far-too-long-for-its-row-at-either-size-of-window-now) v0.5.2";
+/// A file name of sixty letters, in the list of thirty.
+const LONG_FILE_NAME: &str = "larp-fork-of-the-persons-own-with-a-sixty-letter-name-v2.zip";
 
 /// The one text of the walk that no window has room for: it ends in dots, and its tip says it.
 const LONG_NAME: &str = "Alpine for older cards, with every speedup its maker ever found";
@@ -83,6 +92,46 @@ pub(crate) fn play() -> Vec<(&'static str, Screen)> {
     other_build.builds.chosen = 1;
     let mut windows = screens::found();
     windows.platform = Platform::Windows;
+    let forks = || {
+        let mut screen = screens::found();
+        screen.builds.cards = vec![
+            BuildCard::official(Some("v1.3.1".into()), true),
+            own_named(
+                "larp-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "vodka-rdna",
+                "git.example/one",
+                Some("v1.4.2"),
+                true,
+            ),
+            own_named(
+                "larp-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "vodka-rdna",
+                "git.example/two",
+                Some("v1.4.2"),
+                true,
+            ),
+            maker("Alpine", "v5"),
+        ];
+        screen.builds.consents = vec![String::new(); 4];
+        screen.builds.chosen = 1;
+        screen
+    };
+    let own_card_state = forks();
+    let mut own_sheet = forks();
+    own_sheet.builds.sheet = true;
+    let mut own_long = screens::found();
+    own_long.builds.cards = vec![
+        BuildCard::official(Some("v1.3.1".into()), true),
+        own_named(
+            "larp-cccccccccccccccccccccccccccccccc",
+            "larp-rtx",
+            LONG_OWN_OWNER,
+            Some("v0.5.2"),
+            true,
+        ),
+    ];
+    own_long.builds.consents = vec![String::new(); 2];
+    own_long.builds.chosen = 1;
     vec![
         ("empty", screens::empty()),
         ("ready", screens::found()),
@@ -111,6 +160,9 @@ pub(crate) fn play() -> Vec<(&'static str, Screen)> {
         ("builds-open", sheet),
         ("other-build", other_build),
         ("windows", windows),
+        ("own-card", own_card_state),
+        ("own-sheet", own_sheet),
+        ("own-long-owner", own_long),
     ]
 }
 
@@ -248,6 +300,17 @@ pub(crate) fn storage() -> Vec<(&'static str, Screen)> {
     bad.more.folders.extra[0].problem = Some("The folder is gone.".into());
     let mut windows = with(screens::storage_filled());
     windows.platform = Platform::Windows;
+    let mut own_long = with(screens::storage_filled());
+    own_long.storage.parts[0].builds = vec![
+        StorageBuild {
+            name: "larp-rtx (github.com/cixxwastaken) v0.5.2".into(),
+            bytes: 27 << 20,
+        },
+        StorageBuild {
+            name: LONG_STORAGE_ROW.into(),
+            bytes: 10 << 20,
+        },
+    ];
     vec![
         ("filled", with(screens::storage_filled())),
         ("plain", plain),
@@ -259,6 +322,7 @@ pub(crate) fn storage() -> Vec<(&'static str, Screen)> {
         ("typing-extra", typing_extra),
         ("bad-folder", bad),
         ("windows", windows),
+        ("own-long-owner", own_long),
     ]
 }
 
@@ -308,7 +372,6 @@ pub(crate) fn updates() -> Vec<(&'static str, Screen)> {
         size: 480_000_000,
         waits: false,
         cancels: false,
-        source_larp: false,
         problem: None,
     });
     offers.more.updates.news = Some("From the next start: new presets and 2 crash fixes.".into());
@@ -365,12 +428,43 @@ pub(crate) fn updates() -> Vec<(&'static str, Screen)> {
             LauncherAction::Get(screens::launcher_offer()),
         )
     });
-    let mut link = updates_tab();
-    link.more.sources.unchecked = true;
-    link.more.sources.repository = Some("https://forge.example/somebody/larp-fast".into());
-    link.more.updates.larp_source = Some("forge.example/somebody/larp-fast".into());
-    link.more.updates.larp_damaged = true;
-    link.more.updates.larp_current = false;
+    let mut own = offers.clone();
+    own.builds.cards = vec![
+        BuildCard::official(Some("v1.3.0".into()), true),
+        BuildCard {
+            offer: Some(BuildOffer {
+                version: "v0.5.3".into(),
+                size: 96 << 20,
+                repair: false,
+                changed: false,
+            }),
+            ask_first: true,
+            ..own_named(
+                "larp-0123456789abcdef0123456789abcdef",
+                "larp-rtx",
+                "github.com/cixxwastaken",
+                Some("v0.5.2"),
+                true,
+            )
+        },
+        BuildCard {
+            offer: Some(BuildOffer {
+                version: "v2".into(),
+                size: 90 << 20,
+                repair: false,
+                changed: false,
+            }),
+            ..own_named(
+                "larp-fedcba9876543210fedcba9876543210",
+                LONG_OWN_NAME,
+                "git.example/owner",
+                Some("v1"),
+                true,
+            )
+        },
+    ];
+    own.builds.consents = vec![String::new(); 3];
+    own.more.updates.current_builds = vec![];
     vec![
         ("current", current),
         ("never-checked", never),
@@ -382,34 +476,23 @@ pub(crate) fn updates() -> Vec<(&'static str, Screen)> {
         ("own-proton", own_proton),
         ("relaunch", relaunch),
         ("launcher-failed", broken),
-        ("own-larp", link),
+        ("own-builds", own),
     ]
 }
 
 pub(crate) fn sources() -> Vec<(&'static str, Screen)> {
-    let mut link = screens::settings(Section::Sources);
-    let sources = &mut link.more.sources;
-    sources.repository = Some("https://forge.example/somebody/larp-fast".into());
-    sources.unchecked = true;
+    let mut added = screens::settings(Section::Sources);
+    let sources = &mut added.more.sources;
     sources.changed = true;
-    sources.line = "v1.4.0 installed".into();
     sources.rows[1].added = vec![
         "https://mirror.example/a-folder-with-a-long-name/of-many-files/GE-Proton11-19-x86_64.tar.gz"
             .into(),
         "https://mirror.example/proton.tar.gz".into(),
     ];
-    let mut troubled = link.clone();
-    troubled.more.sources.line = "Not downloaded yet".into();
-    troubled.more.sources.problem =
-        Some("forge.example is unreachable. Check your network, then try again.".into());
     let mut locked = screens::settings(Section::Sources);
     locked.more.sources.locked =
         Some("SixStar is open in another window. Close that one first.".into());
-    vec![
-        ("link", link),
-        ("link-failed", troubled),
-        ("locked", locked),
-    ]
+    vec![("added", added), ("locked", locked)]
 }
 
 pub(crate) fn logs() -> Vec<(&'static str, Screen)> {
@@ -590,6 +673,99 @@ fn build_page() -> Screen {
     screen
 }
 
+fn own_entry(confirmed: bool) -> OwnCard {
+    OwnCard {
+        confirmed,
+        remove_title: "Remove larp (forge.example/maker)?".into(),
+        remove_text: "Its files and its card go. Your saves stay.".into(),
+        ..OwnCard::default()
+    }
+}
+
+/// An own build's card on the Builds page, after the official larp.
+fn own_card(name: &str, version: Option<&str>, installed: bool) -> BuildCard {
+    BuildCard {
+        id: BuildRef::Id("larp-0123456789abcdef0123456789abcdef".into()),
+        name: name.into(),
+        line: "forge.example/maker".into(),
+        source: BuildSource::Own,
+        version: version.map(str::to_owned),
+        installed,
+        offer: None,
+        ask_first: false,
+        work: None,
+        problem: None,
+        gray: false,
+        reason: String::new(),
+        sentence: String::new(),
+    }
+}
+
+/// An own build's card with its own id and owner line.
+fn own_named(
+    id: &str,
+    name: &str,
+    line: &str,
+    version: Option<&str>,
+    installed: bool,
+) -> BuildCard {
+    BuildCard {
+        id: BuildRef::Id(id.into()),
+        name: name.into(),
+        line: line.into(),
+        source: BuildSource::Own,
+        version: version.map(str::to_owned),
+        installed,
+        offer: None,
+        ask_first: false,
+        work: None,
+        problem: None,
+        gray: false,
+        reason: String::new(),
+        sentence: String::new(),
+    }
+}
+
+fn own_screen(card: BuildCard, own: OwnCard) -> Screen {
+    let mut screen = screens::found();
+    screen.page = Page::Builds;
+    screen.builds.cards.push(card);
+    screen.builds.consents.push("own-consent".into());
+    screen.builds.own.insert(1, own);
+    screen
+}
+
+/// The ADD BUILD box in the state `label` describes.
+fn add_box(link: &str, refused: &str) -> Screen {
+    let mut screen = screens::found();
+    screen.page = Page::Builds;
+    screen.builds.add = AddBuild {
+        open: true,
+        link: link.into(),
+        refused: refused.into(),
+        question: None,
+    };
+    screen
+}
+
+/// The question before an own build is added, with a sandbox or without one.
+fn add_question(inside_sandbox: bool) -> Screen {
+    let warning = if inside_sandbox {
+        "forge.example/maker/larp isn't on SixStar's list, and nobody checked its files. They run \
+         inside the sandbox."
+    } else {
+        "forge.example/maker/larp isn't on SixStar's list, and nobody checked its files. No \
+         sandbox holds it: it can read and change all your files."
+    };
+    let mut screen = add_box("https://forge.example/maker/larp", "");
+    screen.builds.add.question = Some(BuildQuestion {
+        repository: "https://forge.example/maker/larp".into(),
+        title: "Add larp?".into(),
+        text: warning.into(),
+    });
+    screen
+}
+
 fn builds() -> Vec<(&'static str, Screen)> {
     let mut chosen = build_page();
     chosen.builds.chosen = 1;
@@ -639,6 +815,83 @@ fn builds() -> Vec<(&'static str, Screen)> {
     let mut alone = screens::found();
     alone.page = Page::Builds;
     alone.builds.cards = vec![BuildCard::official(Some("v1.3.1".into()), true)];
+    let long_own = own_screen(
+        BuildCard {
+            offer: Some(offer("v1")),
+            ..own_card(LONG_OWN_NAME, None, false)
+        },
+        own_entry(true),
+    );
+    let two_files = own_screen(
+        own_card("larp", None, false),
+        OwnCard {
+            file_choice: Some(FileChoice {
+                title: "Which file?".into(),
+                rows: vec![
+                    FileRow {
+                        name: "larp-1.3.1-win64.zip".into(),
+                        size: 96 << 20,
+                    },
+                    FileRow {
+                        name: "larp-1.3.1-win64-full.zip".into(),
+                        size: 134 << 20,
+                    },
+                ],
+            }),
+            ..own_entry(true)
+        },
+    );
+    let thirty_files = own_screen(
+        own_card("larp", None, false),
+        OwnCard {
+            file_choice: Some(FileChoice {
+                title: "Which file?".into(),
+                rows: (0..30)
+                    .map(|number| FileRow {
+                        name: if number == 7 {
+                            LONG_FILE_NAME.into()
+                        } else {
+                            format!("larp-1.3.1-part-{number:02}.zip")
+                        },
+                        size: (40 + number) << 20,
+                    })
+                    .collect(),
+            }),
+            ..own_entry(true)
+        },
+    );
+    let two_programs = own_screen(
+        own_card("larp", None, false),
+        OwnCard {
+            program_choice: Some(vec!["bin/larp.exe".into(), "tools/larp-helper.exe".into()]),
+            ..own_entry(true)
+        },
+    );
+    let update = own_screen(
+        BuildCard {
+            offer: Some(offer("v2")),
+            ..own_card("larp", Some("v1"), true)
+        },
+        OwnCard {
+            other_file: true,
+            ..own_entry(true)
+        },
+    );
+    let mut unconfirmed = own_screen(
+        BuildCard {
+            ask_first: true,
+            ..own_card("larp", Some("v1"), true)
+        },
+        own_entry(false),
+    );
+    unconfirmed.builds.chosen = 1;
+    let long_owner = own_screen(
+        BuildCard {
+            line: LONG_OWN_OWNER.into(),
+            ..own_card("larp", Some("v0.5.2"), true)
+        },
+        own_entry(true),
+    );
     vec![
         ("builds", build_page()),
         ("builds-chosen", chosen),
@@ -650,6 +903,25 @@ fn builds() -> Vec<(&'static str, Screen)> {
         ("builds-faults", faults),
         ("builds-long", long),
         ("builds-alone", alone),
+        ("builds-own-long-name", long_own),
+        ("builds-own-file-2", two_files),
+        ("builds-own-file-30", thirty_files),
+        ("builds-own-program-2", two_programs),
+        ("builds-own-update", update),
+        ("builds-own-add-empty", add_box("", "")),
+        (
+            "builds-own-add-typed",
+            add_box("https://forge.example/maker/larp", ""),
+        ),
+        (
+            "builds-own-add-refused",
+            add_box(
+                "https://localhost/a/b",
+                "That isn't a repository link. Use one like https://host/owner/name.",
+            ),
+        ),
+        ("builds-own-unconfirmed-chosen", unconfirmed),
+        ("builds-own-long-owner", long_owner),
     ]
 }
 
@@ -765,6 +1037,8 @@ pub(crate) fn questions() -> Vec<(&'static str, Screen, &'static [&'static str])
     vec![
         ("install-build", asked.clone(), &["Install Wide"]),
         ("remove-build", asked, &["Remove Fast"]),
+        ("add-build-sandbox", add_question(true), &[]),
+        ("add-build-no-sandbox", add_question(false), &[]),
         ("sandbox-off", safety(), &["Sandbox"]),
         ("lists-off", safety(), &["Unlisted settings"]),
         (
@@ -1080,19 +1354,16 @@ fn every_control_of_the_settings_tabs_does_its_own_act() {
         [Event::ClearStorage(StorageClear::Logs)]
     );
 
-    let link = sources().swap_remove(0).1;
-    for (presses, events) in [
-        (["Use the official larp"], vec![Event::ClearLarpSource]),
-        (
-            ["Remove https://mirror.example/proton.tar.gz from Proton"],
-            vec![Event::RemoveSourceAddress(
-                SourcePart::Proton,
-                "https://mirror.example/proton.tar.gz".into(),
-            )],
-        ),
-    ] {
-        assert_eq!(after(&opened, &link, presses), events, "{presses:?}");
-    }
+    let added = sources().swap_remove(0).1;
+    let presses = ["Remove https://mirror.example/proton.tar.gz from Proton"];
+    assert_eq!(
+        after(&opened, &added, presses),
+        [Event::RemoveSourceAddress(
+            SourcePart::Proton,
+            "https://mirror.example/proton.tar.gz".into(),
+        )],
+        "{presses:?}"
+    );
 }
 
 fn walk(part: &str, states: &[(&'static str, Screen)]) {
@@ -1113,7 +1384,14 @@ fn walk(part: &str, states: &[(&'static str, Screen)]) {
             untidy.extend(
                 untidy_beside_groups(&opened, screen, &what)
                     .into_iter()
-                    .filter(|fault| !(fault.contains(": cut: ") && fault.contains(LONG_NAME))),
+                    .filter(|fault| {
+                        !(fault.contains(": cut: ")
+                            && (fault.contains(LONG_NAME)
+                                || fault.contains(LONG_OWN_NAME)
+                                || fault.contains(LONG_OWN_OWNER)
+                                || fault.contains(LONG_STORAGE_ROW)
+                                || fault.contains("larp-rtx (github.com/cixxwastaken)")))
+                    }),
             );
             for control in opened.controls() {
                 // The smallest thing to press is a dot of the presets, 20 px wide and cut to 14

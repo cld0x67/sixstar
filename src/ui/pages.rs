@@ -10,9 +10,10 @@ use std::time::SystemTime;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::markup::{
-    AppWindow, BuildCardView, BuildsView, ChangedRowView, FolderBoxView, FolderView,
-    GraphicsControlKind, GraphicsRowKind, GraphicsRowView, PageView, PartView, PresetFormKind,
-    SectionView, SettingGroupView, SettingsView, SourceView, SourcesView, SpotView, VariableView,
+    AppWindow, Asking, BuildCardView, BuildsView, ChangedRowView, FileRowView, FolderBoxView,
+    FolderView, GraphicsControlKind, GraphicsRowKind, GraphicsRowView, PageView, PartView,
+    PresetFormKind, Question, SectionView, SettingGroupView, SettingsView, SourceView, SpotView,
+    VariableView,
 };
 use crate::ui::launcher::lists::{self, RefusalField};
 use crate::ui::screen::{
@@ -44,6 +45,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
     super::sources::display(window, screen);
     super::updates::display(window, screen);
     show_builds(&window.global::<BuildsView<'_>>(), screen);
+    show_own_question(window, screen);
     let previous_folder = view.get_data_folder();
     show_more(&view, screen);
     mods::display(window, screen, view.get_data_folder() != previous_folder);
@@ -113,21 +115,108 @@ fn show_builds(view: &BuildsView<'_>, screen: &Screen) {
     });
     let busy = builds.busy || card_work;
     let changeable = builds_here && builds.unavailable.is_none() && !busy;
-    replace(
-        &view.get_cards(),
-        builds
-            .cards
-            .iter()
-            .enumerate()
-            .map(|(index, card)| {
-                let consent = builds.consents.get(index).map_or("", String::as_str);
-                build_card(card, consent, changeable, builds_here)
-            })
-            .collect(),
-        |model| view.set_cards(model),
-    );
-    let chosen = builds.chosen.min(builds.cards.len().saturating_sub(1));
-    view.set_chosen(i32::try_from(chosen).unwrap_or(0));
+    let inside_sandbox = screen.platform == Platform::Linux && !screen.more.advanced.sandbox_off;
+    let mut pick_rows: Vec<FileRowView> = Vec::new();
+    let shown_cards: Vec<BuildCardView> = builds
+        .cards
+        .iter()
+        .enumerate()
+        .map(|(index, card)| {
+            let consent = builds.consents.get(index).map_or("", String::as_str);
+            let own = builds.own.get(&index);
+            let mut title = String::new();
+            let start = i32::try_from(pick_rows.len()).unwrap_or(i32::MAX);
+            if let Some(choice) = own.and_then(|owner| owner.file_choice.as_ref()) {
+                title = printable(&choice.title);
+                pick_rows.extend(choice.rows.iter().map(|row| {
+                    FileRowView {
+                        name: printable(&row.name).into(),
+                        size: words::build_install(BuildAct::Install, Some(row.size))
+                            .strip_prefix("INSTALL ")
+                            .unwrap_or_default()
+                            .into(),
+                    }
+                }));
+            } else if let Some(paths) = own.and_then(|owner| owner.program_choice.as_ref()) {
+                pick_rows.extend(paths.iter().map(|path| FileRowView {
+                    name: printable(path).into(),
+                    size: SharedString::new(),
+                }));
+            }
+            let count = i32::try_from(pick_rows.len()).unwrap_or(i32::MAX) - start;
+            let (ask_title, ask_text) = if card.source == BuildSource::Own && card.ask_first {
+                let repository = format!("https://{}/{}", card.line, card.name);
+                (
+                    printable(&words::add_build_title(&card.name)),
+                    printable(&words::add_build_warning(&repository, inside_sandbox)),
+                )
+            } else {
+                (String::new(), String::new())
+            };
+            let mut shown = build_card(card, consent, changeable, builds_here);
+            shown.own_order = if card.source == BuildSource::Own {
+                builds
+                    .own
+                    .keys()
+                    .position(|&key| key == index)
+                    .and_then(|order| i32::try_from(order).ok())
+                    .unwrap_or(0)
+            } else {
+                -1
+            };
+            shown.pick_title = title.into();
+            shown.pick_start = start;
+            shown.pick_count = count;
+            shown.other_file = own.is_some_and(|owner| owner.other_file);
+            if let Some(owner) = own {
+                shown.remove_title = printable(&owner.remove_title).into();
+                shown.remove_text = printable(&owner.remove_text).into();
+            }
+            shown.ask_title = ask_title.into();
+            shown.ask_text = ask_text.into();
+            shown
+        })
+        .collect();
+    let chosen = builds.chosen.min(builds.cards.len());
+    let sheet_own = shown_cards
+        .iter()
+        .enumerate()
+        .any(|(index, shown)| shown.own_order >= 0 && (shown.can_choose || index == chosen));
+    replace(&view.get_cards(), shown_cards, |model| {
+        view.set_cards(model);
+    });
+    replace(&view.get_pick_rows(), pick_rows, |model| {
+        view.set_pick_rows(model);
+    });
+    view.set_own_here(builds_here);
+    view.set_own_count(i32::try_from(builds.own.len()).unwrap_or(i32::MAX));
+    view.set_add_open(builds.add.open);
+    let from_screen = printable(&builds.add.link);
+    if !builds.add.open {
+        view.set_add_link(SharedString::new());
+        view.set_add_link_seen(SharedString::new());
+        view.set_add_refused(SharedString::new());
+    } else if from_screen != view.get_add_link_seen().as_str() {
+        view.set_add_link(from_screen.as_str().into());
+        view.set_add_link_seen(from_screen.into());
+        view.set_add_refused(printable(&builds.add.refused).into());
+    } else if builds.add.refused.is_empty() {
+        view.set_add_refused(SharedString::new());
+    }
+    let (add_title, add_text) = builds.add.question.as_ref().map_or(("", ""), |question| {
+        (question.title.as_str(), question.text.as_str())
+    });
+    view.set_add_question_title(printable(add_title).into());
+    view.set_add_question_text(printable(add_text).into());
+    view.set_reveal(i32::try_from(builds.reveal).unwrap_or(i32::MAX));
+    let reveal_card = builds
+        .reveal_card
+        .and_then(|index| i32::try_from(index).ok());
+    view.set_reveal_card(reveal_card.unwrap_or(-1));
+    view.set_tick(view.get_tick().wrapping_add(1));
+    view.set_chosen(i32::try_from(chosen).unwrap_or(i32::MAX));
+    view.set_sheet_own(sheet_own);
+    view.set_chosen_name(printable(builds.chosen_missing.as_deref().unwrap_or("")).into());
     view.set_sheet(builds.sheet && builds_here);
     view.set_unavailable(text(builds.unavailable.as_deref()));
     view.set_unavailable_is_fault(screen.faults.builds);
@@ -135,8 +224,7 @@ fn show_builds(view: &BuildsView<'_>, screen: &Screen) {
     view.set_checkable(
         builds_here
             && builds.cards.iter().any(|card| {
-                (card.source == BuildSource::Maker && !card.gray)
-                    || (card.source == BuildSource::Link && !card.ask_first)
+                card.source == BuildSource::Own || (card.source == BuildSource::Maker && !card.gray)
             }),
     );
     view.set_busy(busy);
@@ -160,7 +248,7 @@ fn build_card(
 ) -> BuildCardView {
     let (name, line) = match card.source {
         BuildSource::Official => (words::OFFICIAL_BUILD, ""),
-        BuildSource::Link | BuildSource::Maker | BuildSource::Soon | BuildSource::Unlisted => {
+        BuildSource::Own | BuildSource::Maker | BuildSource::Soon | BuildSource::Unlisted => {
             (card.name.as_str(), card.line.as_str())
         }
     };
@@ -190,19 +278,19 @@ fn build_card(
         None
     } else {
         match (card.source, &card.offer, card.installed) {
-            (BuildSource::Maker | BuildSource::Link, _, _) if installing => None,
-            (BuildSource::Maker | BuildSource::Link, Some(offer), _) if repair => {
+            (BuildSource::Maker | BuildSource::Own, _, _) if installing => None,
+            (BuildSource::Maker | BuildSource::Own, Some(offer), _) if repair => {
                 Some((BuildAct::Repair, Some(offer.size)))
             }
-            (BuildSource::Maker | BuildSource::Link, Some(offer), true) => {
+            (BuildSource::Maker | BuildSource::Own, Some(offer), true) => {
                 Some((BuildAct::Update, Some(offer.size)))
             }
-            (BuildSource::Maker | BuildSource::Link, Some(offer), false) => {
+            (BuildSource::Maker | BuildSource::Own, Some(offer), false) => {
                 Some((BuildAct::Install, Some(offer.size)))
             }
             (BuildSource::Maker, None, false) => Some((BuildAct::Install, None)),
             (BuildSource::Maker, None, true)
-            | (BuildSource::Link, None, _)
+            | (BuildSource::Own, None, _)
             | (BuildSource::Official | BuildSource::Soon | BuildSource::Unlisted, ..) => None,
         }
     };
@@ -237,12 +325,12 @@ fn build_card(
         }),
         ask_first: card.ask_first,
         removable: builds_here
-            && matches!(
-                card.source,
-                BuildSource::Link | BuildSource::Maker | BuildSource::Unlisted
-            )
-            && card.installed
-            && !installing,
+            && !installing
+            && match card.source {
+                BuildSource::Own => true,
+                BuildSource::Maker | BuildSource::Unlisted => card.installed,
+                BuildSource::Official | BuildSource::Soon => false,
+            },
         changeable: changeable && card.work.is_none_or(|work| work == BuildWork::LookingUp),
         looking: card.work == Some(BuildWork::LookingUp),
         work: card.work.map_or_else(SharedString::new, |work| {
@@ -258,6 +346,27 @@ fn build_card(
         soon: card.source == BuildSource::Soon,
         reason: printable(&card.reason).into(),
         sentence: printable(&card.sentence).into(),
+        own_order: -1,
+        pick_title: SharedString::new(),
+        pick_start: 0,
+        pick_count: 0,
+        other_file: false,
+        remove_title: SharedString::new(),
+        remove_text: SharedString::new(),
+        ask_title: SharedString::new(),
+        ask_text: SharedString::new(),
+    }
+}
+
+fn show_own_question(window: &AppWindow, screen: &Screen) {
+    let question = window.global::<Question<'_>>();
+    let open = screen.page == Page::Builds
+        && screen.builds.add.open
+        && screen.builds.add.question.is_some();
+    if open && question.get_asking() == Asking::Nothing {
+        question.invoke_ask(Asking::AddBuild);
+    } else if !open && question.get_asking() == Asking::AddBuild {
+        question.set_asking(Asking::Nothing);
     }
 }
 
@@ -285,8 +394,7 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
         }
         // A Graphics row's sentence is put beside it with its row, and the Sources page puts its
         // own beside its controls.
-        None
-        | Some(Spot::Graphics(_) | Spot::LarpSource | Spot::SourcePart(_) | Spot::SourceHosts) => {
+        None | Some(Spot::Graphics(_) | Spot::SourcePart(_) | Spot::SourceHosts) => {
             (SpotView::None, 0)
         }
     };
@@ -391,7 +499,6 @@ fn show_more(view: &SettingsView<'_>, screen: &Screen) {
     view.set_daily(more.updates.daily);
     view.set_updates_changed(more.updates.changed);
     view.set_sources_changed(more.sources.changed);
-    view.set_larp_unchecked(more.sources.unchecked);
 
     // The Graphics page: a changed row says beside it why its last change could not be saved.
     let unsaved_row = match more.unsaved {
@@ -689,6 +796,42 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     builds.on_close_sheet(with(|| Event::CloseBuildSheet));
     builds.on_manage(with(|| Event::OpenBuilds));
     builds.on_request(with(|| Event::RequestBuild));
+    builds.on_open_add_build(with(|| Event::OpenAddBuild));
+    builds.on_close_add_build(with(|| Event::CloseAddBuild));
+    builds.on_add_own_build({
+        let report = Rc::clone(report);
+        move |text| report(Event::AddOwnBuild(text.to_string()))
+    });
+    builds.on_answer_add_build({
+        let report = Rc::clone(report);
+        move |yes| report(Event::AnswerAddBuild(yes))
+    });
+    builds.on_pick_own_file({
+        let report = Rc::clone(report);
+        move |id, name| report(Event::PickOwnFile(build_ref(false, &id), name.to_string()))
+    });
+    builds.on_other_own_file({
+        let report = Rc::clone(report);
+        move |id| report(Event::OtherOwnFile(build_ref(false, &id)))
+    });
+    builds.on_pick_own_program({
+        let report = Rc::clone(report);
+        move |id, path| {
+            report(Event::PickOwnProgram(
+                build_ref(false, &id),
+                path.to_string(),
+            ))
+        }
+    });
+    builds.on_confirm_own_build({
+        let report = Rc::clone(report);
+        move |id, consent| {
+            report(Event::ConfirmOwnBuild(
+                build_ref(false, &id),
+                consent.to_string(),
+            ));
+        }
+    });
 
     // A chooser reply can already be queued ahead of the worker's next screen.
     let leave = |event: Event| {
@@ -771,18 +914,6 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_sandbox_off_asked({
         let report = Rc::clone(report);
         move |off| report(Event::SandboxOff(off))
-    });
-    view.on_use_larp_source({
-        let report = Rc::clone(report);
-        let window = window.as_weak();
-        move |link| {
-            if let Some(window) = window.upgrade() {
-                let sources = window.global::<SourcesView<'_>>();
-                sources.set_link_text(SharedString::new());
-                sources.set_link_refused(SharedString::new());
-            }
-            report(Event::UseLarpSource(link.to_string()));
-        }
     });
     view.on_set_graphics({
         let report = Rc::clone(report);

@@ -8,7 +8,7 @@ use slint::{ComponentHandle, SharedString};
 use super::pages::text;
 use super::screen::{
     BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Event, LauncherAction, NewLauncher,
-    Offer, Offered, Screen, UpdateSettings,
+    Offer, Offered, Platform, Screen, UpdateSettings,
 };
 use super::view::{printable, printable_lines, replace};
 use super::words::{self, BuildAct};
@@ -39,7 +39,7 @@ fn rows(screen: &Screen) -> Vec<UpdateRowView> {
         }
     };
     let mut rows = vec![launcher_row(updates)];
-    if updates.larp.is_some() || updates.larp_source.is_some() {
+    if updates.larp.is_some() {
         let mut row = larp_row(updates, offer(Offered::Larp));
         taken(&mut row, Offered::Larp);
         rows.push(row);
@@ -60,16 +60,21 @@ fn rows(screen: &Screen) -> Vec<UpdateRowView> {
     }
     let builds = &screen.builds;
     let busy = builds.busy || builds.unavailable.is_some();
+    let inside_sandbox = screen.platform == Platform::Linux && !screen.more.advanced.sandbox_off;
     rows.extend(
         builds
             .cards
             .iter()
             .enumerate()
-            .filter(|(_, card)| card.source == BuildSource::Maker && card.installed && !card.gray)
+            .filter(|(_, card)| {
+                matches!(card.source, BuildSource::Maker | BuildSource::Own)
+                    && card.installed
+                    && !card.gray
+            })
             .map(|(index, card)| {
                 let consent = builds.consents.get(index).map_or("", String::as_str);
                 let current = updates.current_builds.contains(&card.id);
-                build_row(card, consent, current, !busy)
+                build_row(card, consent, current, !busy, inside_sandbox)
             }),
     );
     rows
@@ -142,7 +147,6 @@ fn larp_row(updates: &UpdateSettings, offer: Option<&Offer>) -> UpdateRowView {
     let mut row = UpdateRowView {
         kind: UpdateKindView::Larp,
         name: "larp".into(),
-        note: text(updates.larp_source.as_deref()),
         from: updates
             .larp
             .as_deref()
@@ -150,15 +154,6 @@ fn larp_row(updates: &UpdateSettings, offer: Option<&Offer>) -> UpdateRowView {
         state: state(updates.larp_current),
         ..UpdateRowView::default()
     };
-    if updates.larp_damaged {
-        row.state = UpdateStateView::None;
-        row.problem = if offer.is_some() {
-            words::FILES_DAMAGED
-        } else {
-            words::LARP_DAMAGED
-        }
-        .into();
-    }
     if let Some(offer) = offer {
         // A first download has no version to come from, and a changed file comes under its own.
         if updates.larp.is_none() {
@@ -166,12 +161,7 @@ fn larp_row(updates: &UpdateSettings, offer: Option<&Offer>) -> UpdateRowView {
         } else if updates.larp.as_deref() != Some(offer.version.as_str()) {
             row.to = shown_version(&offer.version);
         }
-        let act = if updates.larp_damaged {
-            BuildAct::Repair
-        } else {
-            act(updates.larp.is_some())
-        };
-        offered(&mut row, offer, act);
+        offered(&mut row, offer, act(updates.larp.is_some()));
     }
     row
 }
@@ -221,13 +211,7 @@ fn offered(row: &mut UpdateRowView, offer: &Offer, act: BuildAct) {
     }
     if offer.waits {
         row.state = UpdateStateView::Waiting;
-        // SixStar installs only the larp of a link by itself; everything else comes with Play.
-        row.line = if offer.source_larp {
-            words::OFFER_WAITS
-        } else {
-            words::COMES_WITH_PLAY
-        }
-        .into();
+        row.line = words::COMES_WITH_PLAY.into();
     } else {
         row.state = UpdateStateView::None;
         row.line = printable(&offer.notes).into();
@@ -250,10 +234,31 @@ fn offered(row: &mut UpdateRowView, offer: &Offer, act: BuildAct) {
     }
 }
 
-fn build_row(card: &BuildCard, consent: &str, current: bool, free: bool) -> UpdateRowView {
+fn build_row(
+    card: &BuildCard,
+    consent: &str,
+    current: bool,
+    free: bool,
+    inside_sandbox: bool,
+) -> UpdateRowView {
+    let own = card.source == BuildSource::Own;
+    let name = if own {
+        format!("{} ({})", card.name, card.line)
+    } else {
+        card.name.clone()
+    };
+    let (ask_title, ask_text) = if own && card.ask_first {
+        let repository = format!("https://{}/{}", card.line, card.name);
+        (
+            printable(&words::add_build_title(&card.name)),
+            printable(&words::add_build_warning(&repository, inside_sandbox)),
+        )
+    } else {
+        (String::new(), String::new())
+    };
     let mut row = UpdateRowView {
         kind: UpdateKindView::Build,
-        name: printable(&card.name).into(),
+        name: printable(&name).into(),
         from: card
             .version
             .as_deref()
@@ -262,6 +267,9 @@ fn build_row(card: &BuildCard, consent: &str, current: bool, free: bool) -> Upda
         state: state(current),
         consent: consent.into(),
         ask_first: card.ask_first,
+        own,
+        ask_title: ask_title.into(),
+        ask_text: ask_text.into(),
         enabled: free,
         ..UpdateRowView::default()
     };
@@ -273,7 +281,7 @@ fn build_row(card: &BuildCard, consent: &str, current: bool, free: bool) -> Upda
             row.line =
                 words::build_work_of(work, card.offer.as_ref().map(|offer| offer.size)).into();
             row.act = UpdateActView::Cancel;
-            row.action_name = printable(&words::cancel_name(&card.name)).into();
+            row.action_name = printable(&words::cancel_name(&name)).into();
             row.enabled = true;
         }
         Some(BuildWork::Removing) => {
@@ -300,7 +308,7 @@ fn build_row(card: &BuildCard, consent: &str, current: bool, free: bool) -> Upda
             BuildAct::Update
         };
         row.action = words::build_install(act, Some(*size)).into();
-        row.action_name = printable(&words::build_install_name(act, &card.name)).into();
+        row.action_name = printable(&words::build_install_name(act, &name)).into();
         if *repair {
             row.problem = words::FILES_DAMAGED.into();
         } else {
@@ -456,7 +464,6 @@ mod tests {
             size: 1,
             waits: false,
             cancels: false,
-            source_larp: false,
             problem: None,
         }];
         let row = row(&screen, UpdateKindView::Larp);
@@ -485,7 +492,7 @@ mod tests {
             sentence: String::new(),
         };
         let mut screen = screen();
-        screen.builds = crate::ui::screen::Builds {
+        *screen.builds = crate::ui::screen::Builds {
             cards: vec![
                 BuildCard::official(Some("v1.3.1".to_owned()), true),
                 maker("fast", "Fast", true),

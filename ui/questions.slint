@@ -2,7 +2,7 @@
 
 import { Size, Theme } from "theme.slint";
 import { Opening } from "stars.slint";
-import { Asking, Press, Question, TextButton } from "controls.slint";
+import { Asking, AnswerGuard, Press, Question, TextButton } from "controls.slint";
 import { Glyph, Glyphs } from "glyphs.slint";
 import { ProblemLine } from "pieces.slint";
 import { BuildsView, Scroller } from "builds.slint";
@@ -166,6 +166,36 @@ export component Questions inherits Rectangle {
         }
     }
 
+    if Question.asking == Asking.add-build || Question.asking == Asking.confirm-own
+        || Question.asking == Asking.remove-own: own-question := QuestionBox {
+        property <Asking> kind: Question.asking;
+        glyph: self.kind == Asking.remove-own ? Glyphs.remove : Glyphs.shield-alert;
+        title: self.kind == Asking.add-build ? BuildsView.add-question-title
+            : Question.own-title;
+        text: self.kind == Asking.add-build ? BuildsView.add-question-text
+            : Question.own-text;
+        safe-text: self.kind == Asking.remove-own ? "KEEP" : "CANCEL";
+        safe-name: self.kind == Asking.remove-own ? "Keep" : "Cancel";
+        risky-text: self.kind == Asking.remove-own ? "REMOVE" : "ADD";
+        risky-name: self.kind == Asking.remove-own ? "Remove" : "Add";
+        answered(risky) => {
+            if (self.kind == Asking.add-build) {
+                BuildsView.answer-add-build(risky);
+            } else if (risky) {
+                if (self.kind == Asking.remove-own) {
+                    BuildsView.remove(Question.build-official, Question.build-id,
+                        Question.build-consent);
+                } else if (Question.own-install) {
+                    BuildsView.install(Question.build-official, Question.build-id,
+                        Question.build-consent, true);
+                } else {
+                    BuildsView.confirm-own-build(Question.build-id, Question.build-consent);
+                }
+            }
+            Question.asking = Asking.nothing;
+        }
+    }
+
     if Question.asking == Asking.delete-preset: QuestionBox {
         glyph: Glyphs.remove;
         title: "Delete " + Question.preset-name + "?";
@@ -178,22 +208,6 @@ export component Questions inherits Rectangle {
             Question.asking = Asking.nothing;
             if (risky) {
                 SettingsView.delete-preset(Question.preset-name);
-            }
-        }
-    }
-
-    if Question.asking == Asking.larp-source: QuestionBox {
-        glyph: Glyphs.shield-alert;
-        title: "Use this larp source?";
-        text: Question.larp-warning;
-        safe-text: "DON'T USE";
-        safe-name: "Don't use";
-        risky-text: "USE";
-        risky-name: "Use this larp source";
-        answered(risky) => {
-            Question.asking = Asking.nothing;
-            if (risky) {
-                SettingsView.use-larp-source(Question.larp-link);
             }
         }
     }
@@ -329,6 +343,9 @@ export component ChangedQuestion inherits Rectangle {
                     text: "KEEP";
                     name: "Keep the game's changes";
                     enabled: !SettingsView.changes-busy;
+                    pointer-activated => {
+                        AnswerGuard.arm();
+                    }
                     activated => {
                         SettingsView.keep-changes();
                     }
@@ -339,6 +356,9 @@ export component ChangedQuestion inherits Rectangle {
                     text: "PUT BACK";
                     name: "Put SixStar's values back";
                     enabled: !SettingsView.changes-busy;
+                    pointer-activated => {
+                        AnswerGuard.arm();
+                    }
                     activated => {
                         SettingsView.restore-changes();
                     }

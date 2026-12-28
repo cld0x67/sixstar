@@ -280,13 +280,18 @@ impl Build {
     /// The version of a build that is no longer installed when its saves are backed up.
     pub(crate) const UNKNOWN: &'static str = "unknown";
 
-    /// The build as a person reads it: with its version where that is known, and the host, owner
-    /// and repository of a larp from a person's own repository.
-    pub(crate) fn label(&self) -> String {
-        let name = match &self.repository {
-            Some(repository) => format!("{} ({})", self.name, builds::repository_name(repository)),
+    /// The build as one line: `<name> (<host>/<owner>)` for the larp of a person's own
+    /// repository, the name alone for a build of the list or the official larp.
+    pub(crate) fn one_line(&self) -> String {
+        match &self.repository {
+            Some(repository) => builds::own_label(repository),
             None => self.name.clone(),
-        };
+        }
+    }
+
+    /// The build as a person reads it: its one-line name, with its version where that is known.
+    pub(crate) fn label(&self) -> String {
+        let name = self.one_line();
         if self.version == Self::UNKNOWN {
             name
         } else {
@@ -466,19 +471,12 @@ pub(crate) fn date(seconds: u64) -> String {
     store::date(seconds)
 }
 
-/// The saves id of the larp of the link `settings` names and its repository, when that larp is
+/// The saves id of the own build `settings` names and its repository, when that own build is
 /// the build `build` names.
-#[cfg(target_os = "linux")]
 fn linked_repository(settings: &Settings, build: Option<&str>) -> Option<(String, String)> {
-    let link = settings.sources.valid_larp_repository()?;
-    let larp = builds::larp_build(link).ok()?;
-    let id = builds::repository_larp_id(builds::Source::of(&larp).key());
-    (build == Some(id.as_str())).then_some((id, larp.repository))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn linked_repository(_settings: &Settings, _build: Option<&str>) -> Option<(String, String)> {
-    None
+    let id = build.filter(|id| builds::is_own_id(id))?;
+    let entry = settings.own_builds.find_id(id)?;
+    Some((id.to_owned(), entry.repository.clone()))
 }
 
 /// The same immutable selection feeds the worker, the game start and its completion.
@@ -976,6 +974,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// The build this start protects and records, with its repository when it is an own build.
+    pub fn build(&self) -> &Build {
+        &self.build
+    }
+
     /// # Errors
     ///
     /// A failed record leaves the next start subject to the same protection.

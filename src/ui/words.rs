@@ -16,6 +16,7 @@ use std::time::SystemTime;
 
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::builds::InstallError;
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::builds::LookupError;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::builds::StartError as BuildsStartError;
@@ -1108,60 +1109,10 @@ pub(crate) fn source_part_name(kind: SourceKind) -> &'static str {
     }
 }
 
-/// The link's host, owner and repository, as the Sources page names the larp's source.
-pub(crate) fn larp_source_name(repository: &str) -> String {
-    crate::engine::builds::repository_name(repository).to_owned()
-}
-
-/// The link's host and owner, as the larp's card names it in place of "official".
-pub(crate) fn larp_card_name(repository: &str) -> String {
-    let name = crate::engine::builds::repository_name(repository);
-    let (host, rest) = name.split_once('/').unwrap_or((name, ""));
-    let owner = rest.split('/').next().unwrap_or("");
-    if owner.is_empty() {
-        format!("larp ({host})")
-    } else {
-        format!("larp ({host}/{owner})")
-    }
-}
-
-/// The larp from a repository, named with its host, owner and repository, for sentences about a
-/// download.
-pub(crate) fn larp_build_label(repository: &str) -> String {
-    format!("larp ({})", larp_source_name(repository))
-}
-
-/// The tip on how larp's official releases stand among the sources.
-pub(crate) const LARP_SOURCE_OFFICIAL: &str = "Checked against SixStar's signed list.";
-/// The larp from a link while its repository is looked at.
-#[cfg(target_os = "linux")]
-pub(crate) const LARP_SOURCE_CHECKING: &str = "Checking the repository…";
-/// The larp from a link before it is downloaded.
-#[cfg(target_os = "linux")]
-pub(crate) const LARP_SOURCE_NOT_DOWNLOADED: &str = "Not downloaded yet";
-/// The larp from a link before the warning was answered.
-#[cfg(target_os = "linux")]
-pub(crate) const LARP_SOURCE_NOT_CONFIRMED: &str = "Not confirmed yet";
-/// Why a larp from a repository cannot start on this system yet.
-pub(crate) const LARP_SOURCE_UNSUPPORTED: &str =
-    "A larp from a repository can't start on this system yet. The official larp starts instead.";
-/// A larp from a repository whose host and owner are not known any more, on the saves page and in
-/// the run's steps.
+/// An own build whose repository is not known any more, on the saves page and in the run's steps.
 pub(crate) const LARP_YOUR_REPOSITORY: &str = "larp (your repository)";
 
-/// How the Sources page says the larp of a repository link is installed.
-#[cfg(target_os = "linux")]
-pub(crate) fn larp_source_installed(version: &str) -> String {
-    format!("{version} installed")
-}
-
-/// How the Sources page says the larp of a repository link has files missing or changed.
-#[cfg(target_os = "linux")]
-pub(crate) fn larp_source_damaged(version: &str) -> String {
-    format!("{version} · files missing or changed")
-}
-
-/// Why the Sources page refuses a repository link before anything is saved.
+/// Why the Builds page refuses a repository link before anything is asked.
 pub(crate) fn larp_link_refused() -> String {
     "That isn't a repository link. Use one like https://host/owner/name.".to_owned()
 }
@@ -1179,115 +1130,8 @@ pub(crate) fn source_refused(error: &SourceError) -> String {
     }
 }
 
-/// The warning before a larp repository link is saved, naming the repository; on Linux
-/// `sandbox_off` takes the sandbox out of what the files run in.
-pub(crate) fn larp_source_warning(repository: &str, sandbox_off: bool) -> String {
-    let name = larp_source_name(repository);
-    #[cfg(target_os = "linux")]
-    {
-        let runs = if sandbox_off {
-            "Its files run on your computer without the sandbox."
-        } else {
-            "Its files run on your computer inside the sandbox."
-        };
-        format!("{name} isn't the official larp, and SixStar doesn't check it. {runs}")
-    }
-    #[cfg(windows)]
-    {
-        let _ = sandbox_off;
-        format!(
-            "{name} isn't the official larp, and SixStar doesn't check it. It can't start on \
-             Windows yet."
-        )
-    }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    {
-        let _ = sandbox_off;
-        format!("{name} isn't the official larp, and SixStar doesn't check it.")
-    }
-}
-
-/// Why a look at the larp repository link found no release to offer, under the source row and on
-/// the Updates page; `None` when the look was cancelled.
-pub(crate) fn larp_lookup_error(error: &LookupError, name: &str) -> Option<String> {
-    Some(match error {
-        LookupError::Cancelled => return None,
-        LookupError::Repository { detail, .. } => {
-            if detail.contains("cannot start on this system yet") {
-                LARP_SOURCE_UNSUPPORTED.to_owned()
-            } else {
-                larp_link_refused()
-            }
-        }
-        LookupError::PrivateNetwork { address } => host_of(address).map_or_else(
-            || {
-                format!(
-                    "{name} names this computer or a private network. Use a public repository link."
-                )
-            },
-            |host| {
-                format!(
-                    "{host} names this computer or a private network. Use a public repository link."
-                )
-            },
-        ),
-        LookupError::NoConnection { address, .. } => host_of(address).map_or_else(
-            || format!("Can't reach {name}. Check your network, then try again."),
-            |host| format!("{host} is unreachable. Check your network, then try again."),
-        ),
-        LookupError::Status { address, status } => {
-            let says = |host: &str| {
-                if refuses_this_computer(*status) {
-                    format!("{host} refuses this computer (HTTP {status}). Pick another link.")
-                } else {
-                    format!("{host} didn't answer properly (HTTP {status}). Try again later.")
-                }
-            };
-            host_of(address).map_or_else(|| says(name), |host| says(&host))
-        }
-        LookupError::Slow { .. } => format!("{name} took too long to answer. Try again later."),
-        LookupError::Unreadable {
-            address, refused, ..
-        } => {
-            let host = host_of(address).unwrap_or_else(|| name.to_owned());
-            if *refused {
-                format!("{host}'s release list was refused. Try again later or pick another link.")
-            } else {
-                format!("{host} didn't answer properly. Try again later or pick another link.")
-            }
-        }
-        LookupError::NoRelease { .. } => {
-            format!("{name} has no stable larp release yet. Pick another link.")
-        }
-        LookupError::BadVersion { version, .. } => format!(
-            "The newest release of {name} has the tag {version:?}, which can't be a folder name. \
-             Pick another link."
-        ),
-        LookupError::NoArchive { version, .. } => {
-            format!("{name} {version} has no larp file for this computer. Pick another link.")
-        }
-        LookupError::SeveralArchives { version, .. } => format!(
-            "{name} {version} has more than one larp file for this computer. Pick another link."
-        ),
-    })
-}
-
-/// The tip of the shield beside a larp from a repository, on the Updates tab under Sources.
-pub(crate) const LINK_BUILD_LINE: &str = "Not checked by SixStar.";
-
-/// Under an offer of a larp from a repository: that its file changed under the version in use, or
-/// what a newer one costs. A first download has nothing to add.
-#[cfg(target_os = "linux")]
-pub(crate) fn larp_source_offer_notes(from: Option<&str>, changed: bool) -> &'static str {
-    match (from, changed) {
-        (Some(_), true) => FILE_CHANGED,
-        (Some(_), false) => "Shaders may compile again.",
-        (None, _) => "",
-    }
-}
-
-/// The person cancelled a download of the larp from a repository. Its card says beside this what is
-/// installed, and whether files of it are missing.
+/// The person cancelled a download of an own build. Its card says beside this what is installed,
+/// and whether files of it are missing.
 pub(crate) const LARP_DOWNLOAD_CANCELLED: &str = "Download cancelled.";
 
 /// Why the window's Play or a tool could not choose the files of a start.
@@ -1295,26 +1139,57 @@ pub(crate) const LARP_DOWNLOAD_CANCELLED: &str = "Download cancelled.";
 pub(crate) fn start_files_error(error: &BuildsStartError, maker: Option<Maker>) -> String {
     match error {
         BuildsStartError::Files(error) => files_error(error, maker),
-        BuildsStartError::LarpNotInstalled { repository } => {
-            format!(
-                "The larp from {} isn't installed yet. Install it on the Builds page.",
-                larp_source_name(repository)
-            )
-        }
-        BuildsStartError::LarpIncomplete { repository } => {
-            format!(
-                "The larp from {} has missing or changed files. Repair it on the Builds page.",
-                larp_source_name(repository)
-            )
-        }
-        BuildsStartError::LarpNotConfirmed { repository } => {
-            format!(
-                "Confirm the larp from {} in Settings > Updates, under Sources.",
-                larp_source_name(repository)
-            )
-        }
     }
 }
+
+/// The title of the question before an own build is added: `Add <name>?`.
+pub(crate) fn add_build_title(name: &str) -> String {
+    format!("Add {name}?")
+}
+
+/// The text of the question before an own build is added, naming the repository without its
+/// scheme; `inside_sandbox` is whether a sandbox holds the game on this computer now.
+pub(crate) fn add_build_warning(repository: &str, inside_sandbox: bool) -> String {
+    let name = crate::engine::builds::repository_name(repository);
+    let runs = if inside_sandbox {
+        "They run inside the sandbox."
+    } else {
+        "No sandbox holds it: it can read and change all your files."
+    };
+    format!("{name} isn't on SixStar's list, and nobody checked its files. {runs}")
+}
+
+/// The heading of an own build's file list: `Which file?`, or `Which file of <version>?` when the
+/// rule matched no file or two in a newer release.
+pub(crate) fn file_choice_title(version: Option<&str>) -> String {
+    match version {
+        Some(version) => format!("Which file of {version}?"),
+        None => "Which file?".to_owned(),
+    }
+}
+
+/// The title of the question before an own build's card and files are removed; `label` is its
+/// one-line form.
+pub(crate) fn own_remove_title(label: &str) -> String {
+    format!("Remove {label}?")
+}
+
+/// The text of that question: its files go too when anything was downloaded, and while it is the
+/// played build the official larp plays from then on.
+pub(crate) fn own_remove_text(has_files: bool, played: bool) -> String {
+    let mut text = if has_files {
+        "Its files and its card go. Your saves stay.".to_owned()
+    } else {
+        "Its card goes.".to_owned()
+    };
+    if played {
+        text.push_str(" The official larp plays from then on.");
+    }
+    text
+}
+
+/// The sentence of a release without a stable release, on an own build's card.
+pub(crate) const NO_FINISHED_RELEASE: &str = "No finished release yet.";
 
 /// What a build's install or removal is doing, under its card.
 pub(crate) fn build_work(work: BuildWork) -> String {
@@ -1531,6 +1406,28 @@ fn refuses_this_computer(status: u16) -> bool {
     matches!(status, 403 | 410 | 451)
 }
 
+/// Why the look-up of the own build `name` found nothing to offer, under its card: no finished
+/// release yet, a private address refused, or the sentence every build's card gives.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn own_lookup_error(error: &LookupError, name: &str) -> String {
+    match error {
+        LookupError::NoRelease { .. } => NO_FINISHED_RELEASE.to_owned(),
+        LookupError::PrivateNetwork { address } => host_of(address).map_or_else(
+            || {
+                format!(
+                    "{name} names this computer or a private network. Use a public repository link."
+                )
+            },
+            |host| {
+                format!(
+                    "{host} names this computer or a private network. Use a public repository link."
+                )
+            },
+        ),
+        _ => lookup_error(error, name),
+    }
+}
+
 /// Why the look-up of the build `name` found nothing to offer, under its card. A release refused
 /// for its downloads names itself and its build as the engine read them.
 #[cfg(any(target_os = "linux", windows))]
@@ -1552,17 +1449,32 @@ pub(crate) fn lookup_error(error: &LookupError, name: &str) -> String {
         LookupError::Status { address, status } => host_of(address).map_or_else(
             || BUILD_FAULT.to_owned(),
             |host| {
-                if refuses_this_computer(*status) {
+                if *status == 404 {
+                    format!("{host} has no such repository.")
+                } else if refuses_this_computer(*status) {
                     format!("{host} refuses this computer (HTTP {status}). Pick another build.")
                 } else {
                     format!("{host} didn't answer properly. Try again later.")
                 }
             },
         ),
-        LookupError::Slow { address, .. } | LookupError::Unreadable { address, .. } => {
-            from(address, |host| {
-                format!("{host} didn't answer properly. Try again later.")
-            })
+        LookupError::Slow { address, .. } => from(address, |host| {
+            format!("{host} didn't answer properly. Try again later.")
+        }),
+        LookupError::Unreadable {
+            address, refused, ..
+        } => {
+            if *refused {
+                from(address, |host| {
+                    format!(
+                        "{host}'s release list was refused. Try again later or pick another build."
+                    )
+                })
+            } else {
+                from(address, |host| {
+                    format!("{host} didn't answer properly. Try again later.")
+                })
+            }
         }
         LookupError::NoRelease { .. } => format!("{name} has no release to install yet."),
         LookupError::Cancelled
@@ -1619,12 +1531,14 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
             }
             FetchError::InUse { .. } => build_in_use(name),
             FetchError::Archive { .. } => format!("{name} {version} can't be unpacked."),
+            FetchError::NotHttps { .. } => {
+                format!("The download address of {name} is not a public HTTPS address.")
+            }
             FetchError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
             FetchError::Cancelled
             | FetchError::Busy { .. }
             | FetchError::WrongSize { .. }
             | FetchError::WrongSha256 { .. }
-            | FetchError::NotHttps { .. }
             | FetchError::BadName { .. }
             | FetchError::NoAddress { .. } => BUILD_FAULT.to_owned(),
         },
@@ -1638,6 +1552,9 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
             executable,
             ..
         } => format!("{name} {version} holds {executable} twice."),
+        InstallError::NoProgram { file } => {
+            format!("No program for Windows is in {file}.")
+        }
         InstallError::DiskFull { .. } => full(),
         InstallError::InUse { .. } => build_in_use(name),
         InstallError::File { source, .. }
@@ -1651,9 +1568,10 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
         InstallError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
         #[cfg(target_os = "linux")]
         InstallError::Tools(error) => mod_error(error),
-        InstallError::Cancelled | InstallError::BadId { .. } | InstallError::Source { .. } => {
-            BUILD_FAULT.to_owned()
-        }
+        InstallError::Cancelled
+        | InstallError::BadId { .. }
+        | InstallError::Source { .. }
+        | InstallError::NoPending { .. } => BUILD_FAULT.to_owned(),
     }
 }
 
@@ -1673,7 +1591,9 @@ pub(crate) fn remove_error(error: &InstallError, name: &str) -> String {
         | InstallError::Source { .. }
         | InstallError::Fetch { .. }
         | InstallError::NoExecutable { .. }
-        | InstallError::TwoExecutables { .. } => BUILD_FAULT.to_owned(),
+        | InstallError::TwoExecutables { .. }
+        | InstallError::NoProgram { .. }
+        | InstallError::NoPending { .. } => BUILD_FAULT.to_owned(),
     }
 }
 
@@ -2504,6 +2424,9 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
         (setup::FilesError::BuildIncomplete { name }, _) => {
             format!("{name}'s files are missing or changed. Repair it on the Builds page.")
         }
+        (setup::FilesError::BuildNotConfirmed { name }, _) => {
+            format!("{name} isn't confirmed yet. Confirm it on Builds.")
+        }
         #[cfg(windows)]
         (setup::FilesError::InUse { id, name }, _) => {
             build_in_use(name.as_deref().unwrap_or(id.as_str()))
@@ -2790,10 +2713,6 @@ pub(crate) fn offer_notes(shaders: Recompile, test_build: bool) -> String {
         .join(" ")
 }
 
-/// Under an offer the person took while the game runs, where SixStar itself installs it then: the
-/// larp of a repository link. What Play installs says [`COMES_WITH_PLAY`].
-pub(crate) const OFFER_WAITS: &str = "Installs after the game ends.";
-
 /// Beside Play once an offer is taken: Play brings it.
 pub(crate) fn offer_taken(what: Offered, version: &str) -> String {
     format!("Press Play to install {} {version}.", offered(what))
@@ -2817,11 +2736,6 @@ pub(crate) fn checked_ago(at: SystemTime, now: SystemTime) -> String {
 /// Under a version whose files are not as they were installed: the button beside it brings them
 /// again.
 pub(crate) const FILES_DAMAGED: &str = "Files are missing or changed.";
-
-/// The same of the larp of a repository link while its repository has not offered it again: a check
-/// brings the button.
-pub(crate) const LARP_DAMAGED: &str =
-    "Files are missing or changed. Check for updates to repair them.";
 
 /// Under a version whose maker put another file in its place.
 pub(crate) const FILE_CHANGED: &str = "Its maker changed the file of this version.";
@@ -5761,13 +5675,12 @@ mod tests {
     #[test]
     fn a_host_refused_as_private_says_so() {
         let address = "https://internal.example/api/v1/repos/maker/larp/releases?limit=30";
-        let sentence = larp_lookup_error(
+        let sentence = own_lookup_error(
             &LookupError::PrivateNetwork {
                 address: address.to_owned(),
             },
             "internal.example/maker/larp",
-        )
-        .expect("a sentence");
+        );
         assert!(sentence.contains("private network"), "{sentence}");
         assert!(!sentence.contains("unreachable"), "{sentence}");
         assert!(!sentence.contains("isn't a repository link"), "{sentence}");
@@ -5806,10 +5719,22 @@ mod tests {
             install_error(&offline, build),
             "internal.example is unreachable. Check your network."
         );
+        let redirected = InstallError::Fetch {
+            id: "larp".to_owned(),
+            version: "v1.3.1".to_owned(),
+            source: Box::new(FetchError::NotHttps {
+                address: "http://127.0.0.1:9/larp.zip".to_owned(),
+            }),
+        };
+        assert_eq!(
+            install_error(&redirected, build),
+            "The download address of larp (forge.example/maker/larp) is not a public HTTPS address."
+        );
     }
 
     /// A maker's host that refuses this computer (403, 410, 451) says so and offers another
-    /// build or link; any other failed status keeps its retry sentence.
+    /// build or link; 404 says the repository is not there; any other failed status keeps its
+    /// retry sentence.
     #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn a_host_that_refuses_this_computer_says_so() {
@@ -5838,8 +5763,16 @@ mod tests {
             },
             "Fast",
         );
+        assert_eq!(missing, "maker.example has no such repository.");
+        let other = lookup_error(
+            &LookupError::Status {
+                address: refused.to_owned(),
+                status: 500,
+            },
+            "Fast",
+        );
         assert_eq!(
-            missing,
+            other,
             "maker.example didn't answer properly. Try again later."
         );
 
@@ -5877,14 +5810,13 @@ mod tests {
 
         let larp = "https://forge.example/api/v1/repos/maker/larp/releases";
         for status in [403, 410, 451] {
-            let sentence = larp_lookup_error(
+            let sentence = own_lookup_error(
                 &LookupError::Status {
                     address: larp.to_owned(),
                     status,
                 },
                 "forge.example/maker/larp",
-            )
-            .expect("a sentence");
+            );
             assert!(
                 sentence.contains("forge.example refuses this computer"),
                 "{status}: {sentence}"
@@ -5894,17 +5826,37 @@ mod tests {
                 "{status}: {sentence}"
             );
         }
-        let missing = larp_lookup_error(
+        let missing = own_lookup_error(
             &LookupError::Status {
                 address: larp.to_owned(),
                 status: 404,
             },
             "forge.example/maker/larp",
-        )
-        .expect("a sentence");
+        );
+        assert_eq!(missing, "forge.example has no such repository.");
+        let other = own_lookup_error(
+            &LookupError::Status {
+                address: larp.to_owned(),
+                status: 500,
+            },
+            "forge.example/maker/larp",
+        );
         assert_eq!(
-            missing,
-            "forge.example didn't answer properly (HTTP 404). Try again later."
+            other,
+            "forge.example didn't answer properly. Try again later."
+        );
+        let refused = lookup_error(
+            &LookupError::Unreadable {
+                address: larp.to_owned(),
+                detail: "the release names a file at an address the launcher does not take"
+                    .to_owned(),
+                refused: true,
+            },
+            "forge.example/maker/larp",
+        );
+        assert_eq!(
+            refused,
+            "forge.example's release list was refused. Try again later or pick another build."
         );
     }
 

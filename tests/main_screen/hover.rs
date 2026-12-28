@@ -2042,8 +2042,13 @@ fn walk(states: &[State]) -> Faults {
     for (width, height) in SIZES {
         let larger = (width, height) == SIZES[0];
         for state in states {
-            // At the larger size keep every state of Play and one state of every other page.
-            if larger && !state.name.starts_with("play-") {
+            // At the larger size keep every state of Play, one state of every other page, and the
+            // own builds' new states.
+            if larger
+                && !state.name.starts_with("play-")
+                && !state.name.starts_with("place-builds-own")
+                && !state.name.starts_with("question-add-build")
+            {
                 let page = format!("{:?}", state.screen.page);
                 if seen_pages.contains(&page) {
                     continue;

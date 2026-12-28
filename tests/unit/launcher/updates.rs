@@ -556,7 +556,6 @@ fn an_offer_leaves_another_chosen_build_the_one_play_starts() {
     run.checked();
     let before = run.until("the offer", |screen| !screen.more.updates.offers.is_empty());
     assert_eq!(before.more.updates.offers[0].what, Offered::Larp);
-    assert!(!before.more.updates.offers[0].source_larp);
     run.launcher
         .handle(Event::TakeOffer(Offered::Larp, "v2.0.0".to_owned()));
     let shown = run.until("taken", |screen| {

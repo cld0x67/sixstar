@@ -147,7 +147,7 @@ fn made_at(backup: &Backup) -> SystemTime {
 
 fn backup_set_label(backup: &Backup) -> String {
     if backup.private {
-        format!("{} saves", backup.build.name)
+        format!("{} saves", backup.build.one_line())
     } else {
         words::SHARED_SAVES.to_owned()
     }
@@ -895,7 +895,16 @@ impl Worker {
                 .backups
                 .iter()
                 .find(|backup| backup.identity() == *identity)
-                .map_or_else(|| "Saves".to_owned(), backup_set_label),
+                .map_or_else(
+                    || "Saves".to_owned(),
+                    |backup| {
+                        if backup.private {
+                            format!("{} saves", backup.build.name)
+                        } else {
+                            words::SHARED_SAVES.to_owned()
+                        }
+                    },
+                ),
         };
         let seconds = (self.parts.clock)()
             .duration_since(UNIX_EPOCH)

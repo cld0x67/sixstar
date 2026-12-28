@@ -1,15 +1,15 @@
-//! Shows the Sources page and turns what a person does on it into [`Event`]s. A link, address or
-//! host that cannot be used is refused beside its field before anything is reported or saved.
+//! Shows the Sources page and turns what a person does on it into [`Event`]s. An address or host
+//! that cannot be used is refused beside its field before anything is reported or saved.
 
 use std::rc::Rc;
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use super::screen::{Event, Platform, Screen, Spot};
+use super::screen::{Event, Screen, Spot};
 use super::view::{path_view, printable, replace};
 use super::words;
 use crate::engine::state::SourceError;
-use crate::markup::{Asking, PathView, Question, SourcePartView, SourceRowView, SourcesView};
+use crate::markup::{PathView, SourcePartView, SourceRowView, SourcesView};
 
 /// Shows the Sources page of `screen`.
 pub(super) fn display(window: &super::AppWindow, screen: &Screen) {
@@ -27,30 +27,10 @@ pub(super) fn display(window: &super::AppWindow, screen: &Screen) {
         lines.join("\n")
     };
     view.set_locked_note(printable(settings.locked.as_deref().unwrap_or("")).into());
-    view.set_larp_here(screen.platform != Platform::MacOs);
     if settings.locked.is_some() {
         view.set_adding(-1);
-        view.set_link_text(SharedString::new());
         view.set_add_refused(SharedString::new());
-        view.set_link_refused(SharedString::new());
     }
-    view.set_source(
-        settings
-            .repository
-            .as_deref()
-            .map_or_else(|| "Official".to_owned(), words::larp_source_name)
-            .into(),
-    );
-    // Without a link the line is what the shield means; with one it says how that larp stands.
-    let (tip, line) = if settings.repository.is_some() {
-        (words::LINK_BUILD_LINE, settings.line.as_str())
-    } else {
-        (settings.line.as_str(), "")
-    };
-    view.set_source_tip(printable(tip).into());
-    view.set_source_line(printable(line).into());
-    view.set_source_problem(saved(Spot::LarpSource, settings.problem.as_deref()).into());
-    view.set_has_link(settings.repository.is_some());
     let rows: Vec<SourceRowView> = settings
         .rows
         .iter()
@@ -109,55 +89,6 @@ fn kind_of(view: SourcePartView) -> super::screen::SourceKind {
 /// beside its field first.
 pub(super) fn on_event(window: &super::AppWindow, report: &Rc<dyn Fn(Event)>) {
     let view = window.global::<SourcesView<'_>>();
-    view.on_use_link({
-        let window = window.as_weak();
-        move |text| {
-            let Some(window) = window.upgrade() else {
-                return;
-            };
-            let view = window.global::<SourcesView<'_>>();
-            if view.get_locked_note() != "" {
-                return;
-            }
-            let text = text.trim();
-            if text.is_empty() {
-                view.set_link_refused(SharedString::new());
-                return;
-            }
-            match crate::engine::builds::larp_build(text) {
-                Err(_) => {
-                    view.set_link_refused(words::larp_link_refused().into());
-                }
-                Ok(build) => {
-                    view.set_link_refused(SharedString::new());
-                    let question = window.global::<Question<'_>>();
-                    let sandbox_off = window
-                        .global::<crate::markup::SettingsView<'_>>()
-                        .get_sandbox_off();
-                    question.set_larp_link(printable(&build.repository).into());
-                    question.set_larp_warning(
-                        words::larp_source_warning(&build.repository, sandbox_off).into(),
-                    );
-                    question.invoke_ask(Asking::LarpSource);
-                }
-            }
-        }
-    });
-    view.on_clear_link({
-        let window = window.as_weak();
-        let report = Rc::clone(report);
-        move || {
-            if let Some(window) = window.upgrade() {
-                let view = window.global::<SourcesView<'_>>();
-                if view.get_locked_note() != "" {
-                    return;
-                }
-                view.set_link_refused(SharedString::new());
-                view.set_link_text(SharedString::new());
-            }
-            report(Event::ClearLarpSource);
-        }
-    });
     view.on_add_address({
         let window = window.as_weak();
         let report = Rc::clone(report);

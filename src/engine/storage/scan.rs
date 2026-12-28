@@ -488,10 +488,10 @@ impl Scan<'_> {
                 if !self.layout.known {
                     return (Part::GameData, Some(Scope::Subtree(Part::GameData)));
                 }
-                if text.is_some_and(|name| build.slot.as_deref() == Some(name)) {
+                if text.is_some_and(|name| build.slots.iter().any(|slot| slot == name)) {
                     return (Part::GameData, Some(Scope::Subtree(Part::GameData)));
                 }
-                if build.installed && build.slot.is_none() {
+                if build.installed && build.slots.is_empty() {
                     return (Part::GameData, Some(Scope::Subtree(Part::GameData)));
                 }
                 if dir_real && fetch::is_work(name) {

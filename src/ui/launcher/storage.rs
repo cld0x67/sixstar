@@ -295,7 +295,7 @@ impl Worker {
                                 let name = if let Some(repository) = &build.repository {
                                     format!(
                                         "{name} ({})",
-                                        crate::engine::builds::repository_name(repository)
+                                        crate::engine::builds::own::line_of(repository)
                                     )
                                 } else {
                                     name
@@ -373,9 +373,6 @@ impl Worker {
             part,
             thread: None,
         });
-        // A look at the link's repository ends without a trace while files are cleared; the
-        // clear's end asks anew.
-        self.end_source_look(true);
         self.screen.storage.clearing = Some(part);
         self.screen.storage.lines.clear();
         self.storage.open_failed = false;

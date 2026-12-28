@@ -1074,6 +1074,17 @@ fn test_host_base(text: &str) -> bool {
     tangled_at(text, &authority) || gitflic_at(text, &authority)
 }
 
+/// Whether `id` is the shape an own build's id has: `larp-` and 32 lowercase hexadecimal digits,
+/// what `larp_build`'s source key gives. No build of a list may have this form.
+pub(crate) fn is_own_build_id(id: &str) -> bool {
+    id.strip_prefix("larp-").is_some_and(|digits| {
+        digits.len() == 32
+            && digits
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
 /// Whether `host` names this computer or a private network: `localhost` or a name under it, or a
 /// loopback, private, shared, link-local or unspecified address, in every spelling IPv4 and IPv6
 /// allow. Brackets around an IPv6 address, a zone index after `%` and a trailing dot are read as
@@ -1247,7 +1258,7 @@ fn is_repository(text: &str) -> bool {
 }
 
 /// A path inside a download, as it is installed below a folder of the launcher's own.
-fn is_inside(path: &str) -> bool {
+pub(crate) fn is_inside(path: &str) -> bool {
     let refused = |character: char| is_hidden(character) || "\\:*?\"<>|".contains(character);
     path.len() <= MAX_PATH
         && path.split('/').all(|name| {
@@ -1446,8 +1457,15 @@ fn build(entry: &str) -> Result<Build, Fault> {
     if !raw.makers.is_empty() && !raw.not_makers.is_empty() {
         return Err(Fault::Makers);
     }
+    let id = word("id", raw.id)?;
+    if is_own_build_id(&id) {
+        return Err(Fault::Word {
+            field: "id",
+            text: excerpt(&id),
+        });
+    }
     Ok(Build {
-        id: word("id", raw.id)?,
+        id,
         name: text("name", raw.name, MAX_NAME)?,
         line: text("line under the name", raw.line, MAX_SENTENCE)?,
         repository: raw.repository,
@@ -1579,7 +1597,7 @@ fn words(field: &'static str, texts: Vec<String>) -> Result<Vec<String>, Fault> 
 
 /// Letters, digits and `-._+` between a letter or digit at each end: never `..`, a hidden file, a
 /// path or an option.
-fn is_word(text: &str) -> bool {
+pub(crate) fn is_word(text: &str) -> bool {
     let plain = |byte: &u8| byte.is_ascii_alphanumeric();
     text.as_bytes().first().is_some_and(plain)
         && text.as_bytes().last().is_some_and(plain)
@@ -1589,7 +1607,7 @@ fn is_word(text: &str) -> bool {
 }
 
 /// Control characters, and the ones that reorder or hide the text around them.
-fn is_hidden(character: char) -> bool {
+pub(crate) fn is_hidden(character: char) -> bool {
     character.is_control()
         || matches!(
             character,

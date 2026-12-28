@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{
-    Event, Platform, Screen, Section, StorageClear, StorageKind, StorageLine, StoragePage,
-    StoragePart,
+    Event, Platform, Screen, Section, StorageBuild, StorageClear, StorageKind, StorageLine,
+    StoragePage, StoragePart,
 };
 use slint::platform::Key;
 
@@ -881,5 +881,61 @@ fn the_storage_rows_are_the_parts_the_system_has() {
             assert_eq!(count(colour), 0, "{what}: a part on macOS");
         }
         opened.assert_tidy_in_view(&what);
+    }
+}
+
+/// W3: a Storage row names an own build once, with a space before its owner, and a row cut at
+/// its end shows the whole text in its tip.
+#[test]
+fn an_own_build_row_in_storage_shows_its_name_once_and_the_whole_line_in_its_tip() {
+    let owner = "an-owner-name-that-is-far-too-long-for-its-row-at-either-size-of-window-now";
+    let good = "larp-rtx (github.com/cixxwastaken) v0.5.2";
+    let long = format!("larp-rtx (github.com/{owner}) v0.5.2");
+    let mut page = screens::storage_filled();
+    page.parts[0].builds = vec![
+        StorageBuild {
+            name: good.into(),
+            bytes: 27 << 20,
+        },
+        StorageBuild {
+            name: long.clone(),
+            bytes: 10 << 20,
+        },
+    ];
+    let opened = Opened::new(&with_storage(page), SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        opened.text(good);
+        let cut = opened
+            .texts()
+            .into_iter()
+            .find(|text| text.text == long && text.is_cut)
+            .unwrap_or_else(|| panic!("{what}: the long row is not cut: {:?}", opened.words()));
+        assert!(
+            cut.text.contains("larp-rtx (github.com/"),
+            "{what}: the space before the owner is gone: {:?}",
+            cut.text
+        );
+        assert!(
+            !opened
+                .texts()
+                .iter()
+                .any(|text| text.text == long && !text.is_cut),
+            "{what}: the whole long row stands outside a tip: {:?}",
+            opened.words()
+        );
+        opened.headless.point_at(cut.edges.centre());
+        opened.settle();
+        assert!(
+            opened
+                .texts()
+                .iter()
+                .any(|text| text.text == long && !text.is_cut),
+            "{what}: the cut row's tip lacks the whole line: {:?}",
+            opened.words()
+        );
     }
 }

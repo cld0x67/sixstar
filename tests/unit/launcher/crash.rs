@@ -121,11 +121,7 @@ fn the_copied_report_leaves_the_link_and_the_folders_out() {
     let parts = parts_on(folder.path(), folders, updates.into());
     let mut worker = Worker::new(parts, Box::new(|_| {}), sender);
     let link = "https://forge.example/maker/larp";
-    worker
-        .more
-        .sources
-        .set_larp_repository(link)
-        .expect("a repository link");
+    worker.more.own_builds.add(link, true);
     worker.more.extra_folders = vec![ExtraFolder::new("/mnt/savanna/extras".into(), true)];
     let run = Run {
         larp: "larp (forge.example/maker) v1.3.1".to_owned(),

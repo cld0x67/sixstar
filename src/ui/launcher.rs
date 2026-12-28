@@ -599,13 +599,24 @@ enum Message {
     /// What the install or removal of this number tells.
     #[cfg(any(target_os = "linux", windows))]
     BuildWorked(u64, Worked),
-    /// What a look at the larp source's repository of this number told: the link and data folder
-    /// it was asked for, and the update or why there is none.
-    SourceLooked(
+    /// What a look at an own build's repository of this number told, for the check.
+    #[cfg(any(target_os = "linux", windows))]
+    LookedUpOwn(
         u64,
         String,
-        PathBuf,
-        Box<Result<Option<engine_builds::Update>, engine_builds::LookupError>>,
+        String,
+        Option<CardMaker>,
+        Box<Result<engine_builds::OwnLookup, engine_builds::LookupError>>,
+    ),
+    /// What a one-off look at the own build `id`'s repository told.
+    #[cfg(any(target_os = "linux", windows))]
+    OwnLooked(
+        String,
+        String,
+        engine_builds::Source,
+        Option<CardMaker>,
+        u64,
+        Box<Result<engine_builds::OwnLookup, engine_builds::LookupError>>,
     ),
     #[cfg(any(target_os = "linux", windows))]
     Saves(u64, Box<saves::Answer>),
@@ -988,10 +999,7 @@ struct Worker {
     /// The builds beside larp's official release: what is installed, found and under way.
     #[cfg(any(target_os = "linux", windows))]
     shelf: Shelf,
-    /// The larp's repository link: its last look, its offer and whether it waits for a game's
-    /// end.
-    larp_source: sources::Work,
-    /// The test build's stand-in for the repository link's server.
+    /// The test build's stand-in for an own build's repository server.
     #[cfg(test)]
     source_door: Option<sources::SourceDoor>,
     #[cfg(any(target_os = "linux", windows))]
@@ -1042,13 +1050,12 @@ struct Failure {
     cause: Cause,
 }
 
-/// What the person picked to play: the build, `None` for larp's official release, the larp's
-/// repository link while one is set, and the folders.
+/// What the person picked to play: the build, `None` for larp's official release, and the
+/// folders.
 #[cfg(any(target_os = "linux", windows))]
 #[derive(PartialEq, Eq)]
 struct PlayChoice {
     build: Option<String>,
-    source: Option<String>,
     paths: Judgement,
 }
 
@@ -1672,7 +1679,6 @@ impl Worker {
             extra_judged: None,
             #[cfg(any(target_os = "linux", windows))]
             shelf: Shelf::default(),
-            larp_source: sources::Work::default(),
             #[cfg(test)]
             source_door: None,
             #[cfg(any(target_os = "linux", windows))]
@@ -1768,8 +1774,13 @@ impl Worker {
                 Message::BuildsChecked(check) => self.builds_checked(check),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::BuildWorked(number, worked) => self.build_worked(number, worked),
-                Message::SourceLooked(number, repository, target, answer) => {
-                    self.source_looked(number, repository, target, *answer);
+                #[cfg(any(target_os = "linux", windows))]
+                Message::LookedUpOwn(check, id, repository, maker, answer) => {
+                    self.own_looked_up(check, &id, &repository, maker, *answer);
+                }
+                #[cfg(any(target_os = "linux", windows))]
+                Message::OwnLooked(id, repository, source, maker, stamp, answer) => {
+                    self.own_looked(&id, &repository, &source, maker, stamp, *answer);
                 }
                 #[cfg(windows)]
                 Message::HeapProved(fix, proved) => self.heap_proved(fix, proved),
@@ -1778,9 +1789,6 @@ impl Worker {
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Display(size) => self.display = Some(size),
                 Message::Update(event) => {
-                    if matches!(&event, update::Event::Checking) {
-                        self.source_check_begun();
-                    }
                     self.update_told(event);
                 }
                 Message::NewLauncher(number, told) => self.launcher_told(number, told),
@@ -2214,7 +2222,15 @@ impl Worker {
         let file = state.settings().clone();
         let mut mine = self.on_file.clone();
         self.keep(&mut mine);
-        let settings = mine.on_top_of(&self.on_file, file.clone());
+        let mut settings = mine.on_top_of(&self.on_file, file.clone());
+        // An own build this window chose may be gone: another window removed it meanwhile.
+        if settings.build != file.build
+            && settings.build.as_deref().is_some_and(|id| {
+                engine_builds::is_own_id(id) && settings.own_builds.find_id(id).is_none()
+            })
+        {
+            settings.build.clone_from(&file.build);
+        }
         if !self.keeps_the_game_of(&settings) {
             self.load_paths(&settings);
         }
@@ -2247,9 +2263,6 @@ impl Worker {
             self.set_hosts(settings);
         }
         self.more = settings.clone();
-        // The larp's source follows the settings: a link another window changed is looked at
-        // anew, once no game runs.
-        self.source_sync();
         // Only the first screen of a start maximizes: the person may make the window smaller after.
         if self.shown.is_none() {
             self.screen.maximize = settings.start_maximized;
@@ -2647,22 +2660,9 @@ impl Worker {
                 self.changed(Spot::ListsOff);
             }
             Event::CheckUpdates => {
-                // The check asks the link's repository too, as it begins, and the same press
-                // checks the builds next: a second look would only repeat the first.
-                #[cfg(any(target_os = "linux", windows))]
-                {
-                    self.larp_source.asked_with_updates = !self.checking_updates();
-                }
                 self.check_updates();
-                if self.updates.is_none() {
-                    self.source_check_begun();
-                }
             }
-            Event::TakeOffer(what, version) => {
-                if !self.take_source_offer(what, &version) {
-                    self.take_offer(what, version);
-                }
-            }
+            Event::TakeOffer(what, version) => self.take_offer(what, version),
             Event::GetLauncher(clicked) => self.get_launcher(clicked),
             Event::CancelLauncher => self.cancel_launcher(),
             Event::Relaunch => {
@@ -2727,21 +2727,30 @@ impl Worker {
             #[cfg(any(target_os = "linux", windows))]
             Event::RemoveBuild(build, consent) => self.remove_build(&build, &consent),
             #[cfg(any(target_os = "linux", windows))]
-            Event::CheckBuilds => {
-                self.check_builds();
-                if !std::mem::take(&mut self.larp_source.asked_with_updates) {
-                    self.source_check_begun();
-                }
-            }
+            Event::CheckBuilds => self.check_builds(),
             #[cfg(any(target_os = "linux", windows))]
             Event::CancelBuild => self.cancel_build(),
             #[cfg(any(target_os = "linux", windows))]
             Event::OpenBuildSheet => self.open_build_sheet(),
             #[cfg(any(target_os = "linux", windows))]
             Event::CloseBuildSheet => self.close_build_sheet(),
-            event @ (Event::UseLarpSource(_)
-            | Event::ClearLarpSource
-            | Event::AddSourceAddress(..)
+            #[cfg(any(target_os = "linux", windows))]
+            Event::OpenAddBuild => self.open_add_build(),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::CloseAddBuild => self.close_add_build(),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::AddOwnBuild(text) => self.add_own_build(&text),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::AnswerAddBuild(yes) => self.answer_add_build(yes),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::PickOwnFile(build, name) => self.pick_own_file(&build, &name),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::OtherOwnFile(build) => self.other_own_file(&build),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::PickOwnProgram(build, program) => self.pick_own_program(&build, &program),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::ConfirmOwnBuild(build, consent) => self.confirm_own_build(&build, &consent),
+            event @ (Event::AddSourceAddress(..)
             | Event::RemoveSourceAddress(..)
             | Event::AddSourceHost(_)
             | Event::RemoveSourceHost(_)) => self.source_event(event),
@@ -2773,6 +2782,14 @@ impl Worker {
             | Event::CancelBuild
             | Event::OpenBuildSheet
             | Event::CloseBuildSheet
+            | Event::OpenAddBuild
+            | Event::CloseAddBuild
+            | Event::AddOwnBuild(_)
+            | Event::AnswerAddBuild(_)
+            | Event::PickOwnFile(..)
+            | Event::OtherOwnFile(_)
+            | Event::PickOwnProgram(..)
+            | Event::ConfirmOwnBuild(..)
             | Event::DismissChanges
             | Event::KeepChanges
             | Event::RestoreChanges
@@ -2992,10 +3009,9 @@ impl Worker {
                     updates.game_ended();
                     return;
                 }
-                // The makers' repositories are asked only while no game runs, and the link's
-                // repository is looked at anew once the game has ended.
+                // The makers' repositories are asked only while no game runs, and are asked anew
+                // once the game has ended.
                 self.stop_build_check();
-                self.end_source_look(true);
                 Some(saves)
             }
             #[cfg(target_os = "linux")]
@@ -3250,7 +3266,6 @@ impl Worker {
         let data_folder = self.data_folder()?;
         Some(PlayChoice {
             build: self.more.build.clone(),
-            source: self.link_for_start(),
             paths: Judgement {
                 data_folder,
                 title: crate::engine::find::title_id(&game_folder).ok(),
@@ -3569,7 +3584,6 @@ impl Worker {
     fn quit(&mut self) {
         self.forget_kept_play();
         self.cancel_launcher();
-        self.cancel_source_look();
         self.give_up_window(|_| true);
         #[cfg(target_os = "linux")]
         self.end_mod_work();
@@ -3593,7 +3607,6 @@ impl Worker {
     fn quit(&mut self) {
         self.forget_kept_play();
         self.cancel_launcher();
-        self.cancel_source_look();
         self.finish_replacement();
     }
 
@@ -4070,18 +4083,7 @@ impl Worker {
             recommended == *settings
         };
         let (larp_version, tested_proton) = self.next_versions();
-        let (larp_version, larp_damaged) = if self.link_for_start().is_some() {
-            self.source_larp_version()
-                .map_or((None, false), |(version, damaged)| (Some(version), damaged))
-        } else {
-            (larp_version, false)
-        };
-        let news = [self.source_lookup_news(), self.update_news()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n");
-        let news = (!news.is_empty()).then_some(news);
+        let news = self.update_news();
         #[cfg(target_os = "linux")]
         let (proton, proton_version) = self.proton_shown(!recommended(Part::Proton), tested_proton);
         // The Proton page is Linux's alone.
@@ -4123,13 +4125,7 @@ impl Worker {
             },
             updates: Box::new(shown::UpdateSettings {
                 larp: larp_version,
-                larp_source: self.source_larp_note(),
-                larp_damaged,
-                larp_current: if self.link_for_start().is_some() {
-                    self.source_larp_current()
-                } else {
-                    self.offers_count()
-                },
+                larp_current: self.offers_count(),
                 proton: proton_version,
                 news,
                 checking: self.checking_updates(),
@@ -4141,7 +4137,7 @@ impl Worker {
                 current_builds: self.current_builds(),
                 daily: settings.daily_update_check,
                 changed: !recommended(Part::Updates),
-                offers: self.source_offers(self.offers_shown()),
+                offers: self.offers_shown(),
                 #[cfg(any(target_os = "linux", windows))]
                 taken: self.taken().into_iter().map(|(what, _)| what).collect(),
                 new_launcher: self.own.notice.clone(),
@@ -5301,7 +5297,6 @@ impl Worker {
     }
 
     fn show(&mut self) {
-        self.source_sync();
         self.judge_data_folder();
         self.own.notice = self.launcher_notice();
         #[cfg(target_os = "linux")]
@@ -5342,7 +5337,8 @@ impl Worker {
                 .as_ref()
                 .filter(|job| job.kind.is_game())
                 .map(|job| job.given.clone());
-            self.screen.builds = self.builds_shown();
+            let built = self.builds_shown();
+            *self.screen.builds = built;
             self.screen.faults.builds =
                 self.screen.builds.unavailable.is_some() && self.builds_fault();
             self.screen.picture = self.picture_shown();

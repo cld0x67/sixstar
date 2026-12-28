@@ -65,7 +65,7 @@ pub(super) fn run(play: bool) -> Result<u8, String> {
         .start_for_person(&planned.updates, planned.build)
         .map_err(|error| error.to_string())?;
     let played = history::Played {
-        build: history::BuildInfo::of(&planned.release),
+        build: history::BuildInfo::of(session.build()),
         preset: planned.preset_info.clone(),
         log: planned
             .log

@@ -67,6 +67,9 @@ pub(crate) enum Answer {
     /// A file whose every answer ends after this many bytes.
     Cut(Vec<u8>, usize),
     Status(u16),
+    /// A redirect to this address.
+    #[cfg(any(target_os = "linux", windows))]
+    Redirect(String),
     /// Nothing for this long, then the body.
     Late(Duration, String),
 }
@@ -146,6 +149,12 @@ fn answer_with(
             stream,
             &format!("{status} Refused"),
             "Content-Length: 0\r\n",
+        ),
+        #[cfg(any(target_os = "linux", windows))]
+        Some(Answer::Redirect(target)) => head(
+            stream,
+            "302 Found",
+            &format!("Location: {target}\r\nContent-Length: 0\r\n"),
         ),
         Some(Answer::Late(wait, text)) => {
             thread::sleep(wait);

@@ -258,11 +258,12 @@ fn install_linked_larp(fixture: &Fixture, link: &str, version: &str) -> Settings
     fs::write(folder.with_file_name(".installed.json"), record.to_string())
         .expect("the fork's record");
     let mut settings = sandbox_off_settings(fixture);
+    settings.own_builds.add(link, true);
     settings
-        .sources
-        .set_larp_repository(link)
-        .expect("a repository link");
-    settings.confirmed_larp = Some(source);
+        .own_builds
+        .set_rule(&build.id, builds::FileRule::Larp);
+    settings.own_builds.set_program(&build.id, "bin/larp.exe");
+    settings.build = Some(build.id.clone());
     settings
 }
 
@@ -426,14 +427,16 @@ fn a_linked_larp_that_is_not_installed_refuses_and_a_bad_link_starts_the_officia
     let official_program = start_variable(&printed, "SIXSTAR_LARP");
 
     let mut settings = sandbox_off_settings(&fixture);
-    settings
-        .sources
-        .set_larp_repository(LINKED)
-        .expect("a repository link");
+    settings.own_builds.add(LINKED, true);
+    settings.own_builds.set_program(
+        &builds::larp_build(LINKED).expect("the link's build").id,
+        "bin/larp.exe",
+    );
+    settings.build = Some(builds::larp_build(LINKED).expect("the link's build").id);
     fixture.write_settings(&settings);
     let before = tree(&fixture.data());
-    let expected = "sixstar: the game is not set up: the larp from https://forge.example/maker/larp \
-                    is not installed yet; get it in SixStar's window\n";
+    let expected =
+        "sixstar: the build larp (forge.example/maker) chosen to start is not installed\n";
     for argument in ["--play", "print-start"] {
         let (code, printed, said) = run_with(&fixture, &[argument], &[]);
         assert_eq!((code, printed.as_str()), (Some(2), ""), "{argument}");

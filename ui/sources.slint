@@ -3,12 +3,12 @@
 // the row, Enter saves it and Escape closes it.
 
 import { Size, Theme } from "theme.slint";
-import { Asking, FocusSpot, Hairline, Motion, Question, TextBox, TextButton } from "controls.slint";
+import { FocusSpot, Hairline, Motion, TextBox, TextButton } from "controls.slint";
 import { Glyph, Glyphs } from "glyphs.slint";
-import { IconButton, MiddleLine, StateGlyph } from "pieces.slint";
+import { IconButton, MiddleLine } from "pieces.slint";
 import { TipAsk, TipPlace } from "tips.slint";
 import { PathView } from "main-view.slint";
-import { Label, Line, Row } from "rows.slint";
+import { Line, Row } from "rows.slint";
 
 /// One kind of source: a part of the signed list's downloads, or its hosts.
 export enum SourcePartView { larp, proton, umu, runtime, sdl3, d3dcompiler, hosts }
@@ -26,36 +26,16 @@ export struct SourceRowView {
 }
 
 export global SourcesView {
-    /// The page shows the larp repository section: the systems that download larp.
-    in property <bool> larp-here;
-    /// Where larp comes from: "Official", or the link's host, owner and repository.
-    in property <string> source;
-    /// What the shield beside it says.
-    in property <string> source-tip;
-    /// How the link's larp stands: its installed version, that its files are missing or changed,
-    /// not downloaded yet, or a look under way. Empty without a link.
-    in property <string> source-line;
-    /// Why the last look or download failed; empty while none did.
-    in property <string> source-problem;
-    /// A repository link is set, so the official larp can be used again.
-    in property <bool> has-link;
     /// Why every control of the page is locked now; empty while the page can be changed.
     in property <string> locked-note;
     /// The page cannot be changed: another window or a game started outside holds the settings.
     out property <bool> locked: self.locked-note != "";
     in property <[SourceRowView]> rows;
-    /// The link field's text, and why it was refused.
-    in-out property <string> link-text;
-    in-out property <string> link-refused;
     /// The row whose add field is open, or -1; the field's text and why it was refused.
     in-out property <int> adding: -1;
     in-out property <string> add-text;
     in-out property <string> add-refused;
 
-    /// The person pressed USE on the link in the field.
-    callback use-link(text: string);
-    /// The person went back to the official larp.
-    callback clear-link();
     /// Saves the address or host typed for a row.
     callback add-address(kind: SourcePartView, address: string);
     /// Removes `address`, the address or host, from its row.
@@ -63,7 +43,7 @@ export global SourcesView {
 }
 
 /// A one-line box to type in, with the look of the Fields of the other pages.
-component SourceField inherits Rectangle {
+export component SourceField inherits Rectangle {
     in property <string> name;
     /// What to type, shown while the box is empty.
     in property <string> hint;
@@ -133,6 +113,8 @@ component SourceField inherits Rectangle {
             input.focus();
         }
     }
+
+    public function focus-it() { input.focus(); }
 }
 
 /// One address or host: shortened in its middle with its last part kept, and whole in its tip. The
@@ -344,7 +326,7 @@ component SourceGroup inherits VerticalLayout {
     }
 }
 
-/// larp's repository and the field for another one, then every part's addresses and the hosts.
+/// Every part's addresses and the hosts.
 export component SourcesSection inherits VerticalLayout {
     if SourcesView.locked-note != "": Rectangle {
         height: note.preferred-height + 12 * Size.px;
@@ -365,117 +347,6 @@ export component SourcesSection inherits VerticalLayout {
             color: Theme.error;
         }
     }
-
-    if SourcesView.larp-here: row := Row {
-        label: "larp repository";
-        controls-width: min(source.preferred-width, 0.6 * self.width) + 40 * Size.px
-            + (back.visible ? 40 * Size.px : 0px);
-        last: true;
-
-        source := Label {
-            x: shield.x - self.width - 8 * Size.px;
-            width: min(self.preferred-width, 0.6 * parent.width);
-            text: SourcesView.source;
-            wrap: no-wrap;
-            overflow: elide;
-            font-weight: 500;
-        }
-
-        shield := StateGlyph {
-            x: parent.width - self.width - 8 * Size.px - (back.visible ? 40 * Size.px : 0px);
-            glyph: SourcesView.has-link ? Glyphs.shield-alert : Glyphs.shield-check;
-            tint: SourcesView.has-link ? Theme.error : Theme.white;
-            tip: SourcesView.source-tip;
-            // Its tip stands left of the source name, the part the source and shield stand over.
-            tip-place: TipPlace.left;
-            tip-group: self.x - source.x;
-            tip-room: row.spot.room;
-            tip-lined: SourcesView.source-line != "" || SourcesView.source-problem != "";
-        }
-
-        back := IconButton {
-            visible: SourcesView.has-link;
-            enabled: self.visible && !SourcesView.locked;
-            x: parent.width - self.width;
-            glyph: Glyphs.undo;
-            name: "Use the official larp";
-            tip-place: TipPlace.left;
-            tip-room: row.spot.room;
-            tip-x: source.x - self.x;
-            tip-width: self.x - source.x + self.width;
-            tip-lined: SourcesView.source-line != "" || SourcesView.source-problem != "";
-            activated => {
-                SourcesView.clear-link();
-            }
-        }
-    }
-
-    // Under the row, not in it: a long repository leaves its words no room there.
-    if SourcesView.larp-here && (SourcesView.source-line != "" || SourcesView.source-problem != ""): VerticalLayout {
-        padding-bottom: 8 * Size.px;
-        spacing: 2 * Size.px;
-
-        if SourcesView.source-line != "": Line {
-            text: SourcesView.source-line;
-            accessible-live-region: AccessibleLiveness.polite;
-        }
-
-        if SourcesView.source-problem != "": Line {
-            text: SourcesView.source-problem;
-            color: Theme.error;
-            accessible-live-region: AccessibleLiveness.polite;
-        }
-    }
-
-    if SourcesView.larp-here: HorizontalLayout {
-        padding-bottom: 8 * Size.px;
-        spacing: 10 * Size.px;
-
-        SourceField {
-            horizontal-stretch: 1;
-            enabled: !SourcesView.locked;
-            name: "Larp repository link";
-            hint: "https://host/owner/name";
-            value <=> SourcesView.link-text;
-            accepted => {
-                SourcesView.use-link(SourcesView.link-text);
-            }
-            edited => {
-                SourcesView.link-refused = "";
-            }
-            cancelled => {
-                SourcesView.link-refused = "";
-            }
-        }
-
-        TextButton {
-            property <bool> asking: Question.asking == Asking.larp-source;
-            // The answer gives the keyboard back here.
-            changed asking => {
-                if (!self.asking && Question.asking == Asking.nothing) {
-                    self.take-focus();
-                }
-            }
-            text: "USE";
-            name: "Use this larp source";
-            height: 26 * Size.px;
-            enabled: SourcesView.link-text != "" && !SourcesView.locked;
-            activated => {
-                SourcesView.use-link(SourcesView.link-text);
-            }
-        }
-    }
-
-    // A refusal can stand below what the box shows.
-    if SourcesView.larp-here && SourcesView.link-refused != "": Line {
-        text: SourcesView.link-refused;
-        color: Theme.error;
-        init => {
-            FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y, self.height);
-        }
-    }
-
-    if SourcesView.larp-here: Hairline { strength: 18%; }
 
     for group[index] in SourcesView.rows: SourceGroup {
         entry: group;

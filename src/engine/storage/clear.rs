@@ -262,8 +262,10 @@ impl Clearing {
                     continue;
                 }
                 // Which of its versions is installed cannot be told: all of them stay.
-                if !build.installed || build.slot.is_some() {
-                    self.clear_versions(&name, |version| build.slot.as_deref() == Some(version));
+                if !build.installed || !build.slots.is_empty() {
+                    self.clear_versions(&name, |version| {
+                        build.slots.iter().any(|slot| slot == version)
+                    });
                 }
             } else if let Some(package) = usage::package(text) {
                 self.clear_versions(&name, |version| layout.is_used(package, version));

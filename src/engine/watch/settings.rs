@@ -71,8 +71,8 @@ pub(super) fn launcher(settings: &Settings) -> String {
             .filter(|folder| folder.writable)
             .count(),
         build: match &settings.build {
+            Some(id) if crate::engine::builds::is_own_id(id) => OWN,
             Some(id) => id_of_the_list(id),
-            None if settings.sources.larp_repository().is_some() => OWN,
             None => "official",
         },
         own_sources: settings.sources.every_address().count(),

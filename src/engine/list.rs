@@ -27,6 +27,7 @@ pub use content::{
     LauncherFile, LeftOut, List, Measurement, Mod, ModFile, Need, Preset, Recompile, Remedy, Size,
     Soon, Source, System, When, is_address, is_host_base, is_local_host, is_repository_link,
 };
+pub(crate) use content::{is_hidden, is_inside, is_own_build_id, is_word};
 use minisign_verify::{Error as SignatureError, PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 pub use setting::{

@@ -244,12 +244,18 @@ fn the_copied_report_leaves_out_the_persons_names_and_addresses() {
     ready(&mut run);
     run.handle(Event::Play);
     assert_eq!(crash(&mut run).crash.report, None);
-    // The report is copied while a repository link is set, though no game ran with it: the link's
-    // host, owner and repository must still be taken out of the report.
+    // The report is copied while an own build of a repository is added, though no game ran with
+    // it: the repository's host, owner and name must still be taken out of the report.
     let link = "https://forge.invalid/zebra/striped-larp";
-    run.handle(Event::UseLarpSource(link.to_owned()));
-    run.until("the link saved", |screen| {
-        screen.more.sources.repository.as_deref() == Some(link)
+    run.handle(Event::OpenAddBuild);
+    run.handle(Event::AddOwnBuild(link.to_owned()));
+    run.handle(Event::AnswerAddBuild(true));
+    run.until("the own build added", |screen| {
+        screen
+            .builds
+            .cards
+            .iter()
+            .any(|card| card.source == sixstar::ui::BuildSource::Own)
     });
     run.handle(Event::CopyReport);
     let first = run

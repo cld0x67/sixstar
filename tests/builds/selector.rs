@@ -126,6 +126,7 @@ fn only_a_unique_latest_instant_can_replace_an_installed_release() {
             Some(Offer {
                 version: "v1".into(),
                 size: archive.len() as u64,
+                changed: false,
             })
         );
     }

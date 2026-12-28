@@ -103,12 +103,12 @@ fn build_screen(cards: Vec<BuildCard>, chosen: usize) -> Screen {
         .collect();
     Screen {
         page: Page::Builds,
-        builds: Builds {
+        builds: Box::new(Builds {
             cards,
             consents,
             chosen,
             ..Builds::default()
-        },
+        }),
         ..screens::found()
     }
 }
@@ -599,64 +599,91 @@ fn updates_check_shows_a_spinner_then_the_time_and_the_sentence() {
 }
 
 /// The whole SOURCES row opens and closes the group, with the hover look of the other rows and
-/// from the keyboard.
+/// from the keyboard; the group starts at its first part, with no repository link row, at both
+/// window sizes.
 #[test]
 fn the_whole_sources_row_opens_and_closes_the_group() {
     let screen = screens::settings(Section::Updates);
     let opened = Opened::new(&screen, SIZES[0]);
-    let row = opened.control("SOURCES");
-    let width = row.edges.right - row.edges.left;
-    assert!(
-        width > 300.0,
-        "the row's control is only {width} wide: {row:?}"
-    );
+    for (width_px, height_px) in SIZES {
+        let what = format!("{width_px}x{height_px}");
+        opened.headless.resize(width_px, height_px);
+        opened.display(&screen);
+        opened.clear_focus();
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let row = opened.control("SOURCES");
+        let across = row.edges.right - row.edges.left;
+        assert!(
+            across > 300.0,
+            "{what}: the row's control is only {across} wide: {row:?}"
+        );
 
-    // The pointer's look on the rest of the row, away from its word.
-    opened.headless.point_at((1.0, 1.0));
-    opened.settle();
-    let plain = opened.headless.picture(SIZES[0].0, SIZES[0].1);
-    opened.headless.point_at((
-        row.edges.right - 20.0,
-        f32::midpoint(row.edges.top, row.edges.bottom),
-    ));
-    opened.settle();
-    assert!(
-        opened
-            .headless
-            .picture(SIZES[0].0, SIZES[0].1)
-            .difference(&plain)
-            .is_some(),
-        "the row looks the same under the pointer"
-    );
+        // The pointer's look on the rest of the row, away from its word.
+        let plain = opened.headless.picture(width_px, height_px);
+        opened.headless.point_at((
+            row.edges.right - 20.0,
+            f32::midpoint(row.edges.top, row.edges.bottom),
+        ));
+        opened.settle();
+        assert!(
+            opened
+                .headless
+                .picture(width_px, height_px)
+                .difference(&plain)
+                .is_some(),
+            "{what}: the row looks the same under the pointer"
+        );
 
-    // A click far from the word opens it, and again closes it.
-    assert!(!opened.words().contains(&"larp repository".to_owned()));
-    opened.headless.click((
-        width.mul_add(0.75, row.edges.left),
-        f32::midpoint(row.edges.top, row.edges.bottom),
-    ));
-    opened.settle();
-    assert!(
-        opened.words().contains(&"larp repository".to_owned()),
-        "{:?}",
-        opened.words()
-    );
-    let row = opened.control("SOURCES");
-    opened.headless.click((
-        width.mul_add(0.75, row.edges.left),
-        f32::midpoint(row.edges.top, row.edges.bottom),
-    ));
-    opened.settle();
-    assert!(!opened.words().contains(&"larp repository".to_owned()));
+        // A click far from the word opens it, and again closes it. The first part stands at the
+        // top, and nothing of the repository link row is there.
+        let first = "larp (official)".to_owned();
+        assert!(!opened.words().contains(&first), "{what}");
+        opened.headless.click((
+            across.mul_add(0.75, row.edges.left),
+            f32::midpoint(row.edges.top, row.edges.bottom),
+        ));
+        opened.settle();
+        assert!(
+            opened.words().contains(&first),
+            "{what}: {:?}",
+            opened.words()
+        );
+        assert!(
+            !opened.words().contains(&"larp repository".to_owned()),
+            "{what}: {:?}",
+            opened.words()
+        );
+        for gone in [
+            "Larp repository link",
+            "Use this larp source",
+            "Use the official larp",
+        ] {
+            assert!(
+                !opened
+                    .nodes()
+                    .iter()
+                    .any(|node| node.name.as_str() == gone || node.description.as_str() == gone),
+                "{what}: nothing of the repository link row is drawn ({gone})"
+            );
+        }
+        let row = opened.control("SOURCES");
+        opened.headless.click((
+            across.mul_add(0.75, row.edges.left),
+            f32::midpoint(row.edges.top, row.edges.bottom),
+        ));
+        opened.settle();
+        assert!(!opened.words().contains(&first), "{what}");
 
-    // The keyboard opens it and closes it too.
-    opened.tab_to("SOURCES");
-    opened.headless.press(slint::platform::Key::Space);
-    opened.settle();
-    assert!(opened.words().contains(&"larp repository".to_owned()));
-    opened.headless.press(slint::platform::Key::Space);
-    opened.settle();
-    assert!(!opened.words().contains(&"larp repository".to_owned()));
+        // The keyboard opens it and closes it too.
+        opened.tab_to("SOURCES");
+        opened.headless.press(slint::platform::Key::Space);
+        opened.settle();
+        assert!(opened.words().contains(&first), "{what}");
+        opened.headless.press(slint::platform::Key::Space);
+        opened.settle();
+        assert!(!opened.words().contains(&first), "{what}");
+    }
 }
 
 /// A refused variable names what the person typed and where the switch that lifts the list is;

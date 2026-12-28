@@ -2,7 +2,7 @@
 
 import { Size, Theme } from "theme.slint";
 import { Opening } from "stars.slint";
-import { Press, TextButton } from "controls.slint";
+import { AnswerGuard, Press, TextButton } from "controls.slint";
 import { Glyph, Glyphs } from "glyphs.slint";
 
 /// The panel of a question in the middle of its page, as high as what it holds.
@@ -99,6 +99,9 @@ export component QuestionBox inherits Rectangle {
                     height: 28 * Size.px;
                     text: root.safe-text;
                     name: root.safe-name;
+                    pointer-activated => {
+                        AnswerGuard.arm();
+                    }
                     activated => {
                         root.answered(false);
                     }
@@ -109,6 +112,9 @@ export component QuestionBox inherits Rectangle {
                     text: root.risky-text;
                     name: root.risky-name;
                     enabled: root.risky-enabled;
+                    pointer-activated => {
+                        AnswerGuard.arm();
+                    }
                     activated => {
                         root.answered(true);
                     }

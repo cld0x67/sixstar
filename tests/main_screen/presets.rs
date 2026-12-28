@@ -998,6 +998,7 @@ fn the_changed_question_lists_its_options_and_focuses_keep() {
         .headless
         .click(opened.control("Keep the game's changes").edges.centre());
     assert_eq!(opened.events(), [Event::KeepChanges]);
+    opened.headless.advance(Duration::from_secs(1));
     opened.events();
     opened
         .headless

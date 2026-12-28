@@ -190,7 +190,13 @@ impl Worker {
         let Some(crashed) = self.last_crash() else {
             return;
         };
-        let sources: Vec<&str> = self.more.sources.every_address().collect();
+        let own: Vec<&str> = self
+            .more
+            .own_builds
+            .iter()
+            .map(|entry| entry.repository.as_str())
+            .collect();
+        let sources: Vec<&str> = self.more.sources.every_address().chain(own).collect();
         let without = |line: &str| watch::without_sources(line, sources.iter().copied());
         // The addresses go first: a user name taken out of one would leave the rest of it.
         let mut ending = crashed.ending.clone();

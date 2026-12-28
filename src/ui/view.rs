@@ -1335,9 +1335,7 @@ fn show_figures(view: &MainView<'_>, screen: &Screen) {
 fn has_update(screen: &Screen) -> bool {
     let updates = &screen.more.updates;
     let builds = &screen.builds;
-    let played = builds
-        .cards
-        .get(builds.chosen.min(builds.cards.len().saturating_sub(1)));
+    let played = builds.cards.get(builds.chosen);
     updates.new_launcher.is_some()
         || !updates.offers.is_empty()
         || played.is_some_and(|build| build.installed && build.offer.is_some())

@@ -300,6 +300,18 @@ impl Job {
             }
             return Build::official(Build::UNKNOWN);
         };
+        if crate::engine::builds::is_own_id(id) {
+            let entry = self.settings.own_builds.find_id(id);
+            let installed = entry
+                .and_then(builds::OwnBuild::build)
+                .and_then(|build| builds::installed(self.data.path(), &build));
+            return Build {
+                id: Some(id.clone()),
+                name: builds::LARP.to_owned(),
+                version: installed.map_or_else(|| Build::UNKNOWN.into(), |build| build.version),
+                repository: None,
+            };
+        }
         let listed = self.updates.as_ref().and_then(|updates| {
             updates.with_lists(|lists| {
                 lists
@@ -470,7 +482,7 @@ impl Worker {
             None => words::OFFICIAL_BUILD.to_owned(),
             Some(id) if larp_saves_id(id) => self.saves_repository(id).map_or_else(
                 || words::LARP_YOUR_REPOSITORY.to_owned(),
-                |repository| words::larp_card_name(&repository),
+                |repository| crate::engine::builds::own_label(&repository),
             ),
             Some(id) => self.build_name(id),
         }
@@ -1296,7 +1308,7 @@ fn row(backup: &Backup, ago: String) -> BackupRow {
         bytes: backup.bytes,
         detail: format!("{kind} {}", build.label()),
         set: if backup.private {
-            format!("{} saves", build.name)
+            format!("{} saves", build.one_line())
         } else {
             words::SHARED_SAVES.into()
         },

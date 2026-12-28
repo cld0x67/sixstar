@@ -189,6 +189,8 @@ impl State {
         })?;
         #[cfg(any(target_os = "linux", windows))]
         let mut loaded = Settings::load(&config);
+        #[cfg(any(target_os = "linux", windows))]
+        loaded.settings.migrate_link();
         #[cfg(not(any(target_os = "linux", windows)))]
         let loaded = Settings::load(&config);
         let custom_data = loaded.settings.data_folder.is_some();

@@ -62,9 +62,10 @@ pub(super) fn package_part(name: &str) -> Part {
 /// The version of a build that is installed under its maker's folder.
 #[derive(Debug, Clone)]
 pub(super) struct BuildFolder {
-    /// The folder name of the installed version; `None` when no version is installed or its
-    /// folder cannot be told, and then the folder is kept whole.
-    pub(super) slot: Option<String>,
+    /// The folder names of the versions that stay: the version in use, and an unpacked version
+    /// that waits for its program pick. Empty when which version is installed cannot be told,
+    /// and then the folder is kept whole.
+    pub(super) slots: Vec<String>,
     pub(super) installed: bool,
 }
 
@@ -163,7 +164,7 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
         match builds::installed_state(data_folder, build) {
             Ok(Some(found)) => {
                 let parsed = build_slot(data_folder, &found.root);
-                let slot = match parsed {
+                let slots = match parsed {
                     Some((found_folder, slot)) if found_folder == folder => {
                         installed.push(BuildRow {
                             folder: folder.clone(),
@@ -173,14 +174,14 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
                             version: found.version,
                             repository: None,
                         });
-                        Some(slot)
+                        vec![slot]
                     }
-                    _ => None,
+                    _ => Vec::new(),
                 };
                 builds.insert(
                     folder,
                     BuildFolder {
-                        slot,
+                        slots,
                         installed: true,
                     },
                 );
@@ -191,7 +192,7 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
                 builds.insert(
                     folder,
                     BuildFolder {
-                        slot: None,
+                        slots: Vec::new(),
                         installed: true,
                     },
                 );
@@ -200,12 +201,77 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
                 builds.insert(
                     folder,
                     BuildFolder {
-                        slot: None,
+                        slots: Vec::new(),
                         installed: false,
                     },
                 );
             }
         }
+    }
+    // The own builds the settings read: each is counted to its build with the version in use and
+    // an unpacked version waiting for its program pick, which is never cleared as a leftover.
+    for entry in context.settings.own_builds.iter() {
+        let Some(build) = entry.build() else {
+            continue;
+        };
+        let key = builds::Source::of(&build).key();
+        let Ok(folder) = builds::folder_name(&build, key) else {
+            continue;
+        };
+        known.push(key);
+        let mut slots = Vec::new();
+        let mut installed_rows = false;
+        match builds::installed_state(data_folder, &build) {
+            Ok(Some(found)) => {
+                installed_rows = true;
+                if let Some((found_folder, slot)) = build_slot(data_folder, &found.root)
+                    && found_folder == folder
+                {
+                    slots.push(slot.clone());
+                    installed.push(BuildRow {
+                        folder: folder.clone(),
+                        slot,
+                        id: build.id.clone(),
+                        name: entry.name(),
+                        version: found.version.clone(),
+                        repository: Some(entry.repository.clone()),
+                    });
+                }
+            }
+            Err(_) => {
+                // Which version is in use cannot be told: the folder stays whole.
+                builds.insert(
+                    folder,
+                    BuildFolder {
+                        slots: Vec::new(),
+                        installed: true,
+                    },
+                );
+                continue;
+            }
+            Ok(None) => {}
+        }
+        if let Some((slot, version)) = builds::pending_of(data_folder, &build) {
+            installed_rows = true;
+            if !slots.contains(&slot) {
+                slots.push(slot.clone());
+                installed.push(BuildRow {
+                    folder: folder.clone(),
+                    slot,
+                    id: build.id.clone(),
+                    name: entry.name(),
+                    version,
+                    repository: Some(entry.repository.clone()),
+                });
+            }
+        }
+        builds.insert(
+            folder,
+            BuildFolder {
+                slots,
+                installed: installed_rows,
+            },
+        );
     }
     #[cfg(any(target_os = "linux", windows))]
     if let Some(found) = &chosen {
@@ -230,7 +296,7 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
         builds.insert(
             folder,
             BuildFolder {
-                slot: Some(slot),
+                slots: vec![slot],
                 installed: true,
             },
         );
@@ -254,16 +320,17 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
             version: leftover.installed.version,
             repository,
         });
+        let waiting = builds::waiting_slot(&data_folder.join(TOOLS).join(&folder));
         builds.insert(
             folder,
             BuildFolder {
-                slot: Some(slot),
+                slots: std::iter::once(slot).chain(waiting).collect(),
                 installed: true,
             },
         );
     }
     // A maker folder with no installed record yet is an unfinished download of a build: the
-    // first download of the link that is set, or of one removed before it finished. Its work and
+    // first download of one not installed yet, or of one removed before it finished. Its work and
     // cut-off versions count as downloaded updates and clearing frees them, as for a listed build
     // not installed yet. A folder whose record is there and cannot be read stays whole.
     if let Ok(entries) = fs::read_dir(data_folder.join(TOOLS)) {
@@ -281,11 +348,12 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
             if known_source || builds.contains_key(&name) || builds::has_record(&entry.path()) {
                 continue;
             }
+            let slots: Vec<String> = builds::waiting_slot(&entry.path()).into_iter().collect();
             builds.insert(
                 name,
                 BuildFolder {
-                    slot: None,
-                    installed: false,
+                    installed: !slots.is_empty(),
+                    slots,
                 },
             );
         }
@@ -317,49 +385,34 @@ fn add_prepared(prepared: &mut BTreeSet<String>, data_folder: &Path, files: &set
 }
 
 /// The choices a person goes back to in one click: larp's official release in place of a chosen
-/// build or a repository link's larp, and the Proton the signed list names in place of one of
-/// their own.
+/// build, and the Proton the signed list names in place of one of their own.
 fn recommended_choices(settings: &Settings) -> Settings {
     let mut recommended = settings.clone();
     recommended.build = None;
     recommended.proton = state::Proton::tested();
-    recommended.sources.clear_larp_repository();
     recommended
 }
 
-/// Whether `error` is a repository link whose larp cannot start here: what does not depend on
-/// that larp is still shown and cleared.
-fn link_refused(error: &builds::StartError) -> bool {
-    matches!(
-        error,
-        builds::StartError::LarpNotInstalled { .. }
-            | builds::StartError::LarpIncomplete { .. }
-            | builds::StartError::LarpNotConfirmed { .. }
-    )
+/// Whether `error` is a chosen build that cannot give a start: its files are damaged, or it is an
+/// own build whose entry lacks the person's yes, its program or its installation. Storage still
+/// counts what does not depend on it and clears the rest, and the own build's own files count as
+/// its own.
+fn build_unusable(error: &builds::StartError) -> bool {
+    match error {
+        builds::StartError::Files(
+            setup::FilesError::BuildIncomplete { .. } | setup::FilesError::BuildNotConfirmed { .. },
+        ) => true,
+        builds::StartError::Files(setup::FilesError::BuildNotInstalled { id, .. }) => {
+            builds::is_own_id(id)
+        }
+        builds::StartError::Files(_) => false,
+    }
 }
 
-/// Whether `error` is a chosen build whose files are damaged: Storage still counts it as the
-/// installed build it is, so what does not depend on its files is shown and cleared.
-fn build_incomplete(error: &builds::StartError) -> bool {
-    matches!(
-        error,
-        builds::StartError::Files(setup::FilesError::BuildIncomplete { .. })
-    )
-}
-
-/// `settings` without the repository link, for what does not depend on the link's larp.
-fn without_link(settings: &Settings) -> Settings {
-    let mut without = settings.clone();
-    without.sources.clear_larp_repository();
-    without
-}
-
-/// `settings` without the chosen build, and without a repository link the chosen build hid, for
-/// what does not depend on the damaged build's files.
+/// `settings` without the chosen build, for what does not depend on the damaged build's files.
 fn without_build(settings: &Settings) -> Settings {
     let mut without = settings.clone();
     without.build = None;
-    without.sources.clear_larp_repository();
     without
 }
 
@@ -370,11 +423,8 @@ fn current_files(
     data_folder: &Path,
 ) -> Result<setup::Files, builds::StartError> {
     match builds::start_files(updates, card, settings, data_folder) {
-        Err(error) if build_incomplete(&error) => {
+        Err(error) if build_unusable(&error) => {
             builds::start_files(updates, card, &without_build(settings), data_folder)
-        }
-        Err(error) if link_refused(&error) => {
-            builds::start_files(updates, card, &without_link(settings), data_folder)
         }
         other => other,
     }
@@ -397,8 +447,7 @@ fn before_files(
         Some(Err(error)) => Err(error),
     };
     match builds::start_files_before(updates, card, settings, data_folder) {
-        Some(Err(error)) if build_incomplete(&error) => retry(&without_build(settings)),
-        Some(Err(error)) if link_refused(&error) => retry(&without_link(settings)),
+        Some(Err(error)) if build_unusable(&error) => retry(&without_build(settings)),
         None => Ok(None),
         Some(Ok(files)) => Ok(Some(files)),
         Some(Err(error)) => Err(error),

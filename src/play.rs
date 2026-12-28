@@ -211,7 +211,7 @@ fn play_until(planned: &Planned, wait: impl FnOnce(Game) -> Outcome) -> Result<u
         .map_err(|error| format!("cannot protect the saves before starting: {error}"))?;
     let (mut game, signals) = start(planned)?;
     let played = history::Played {
-        build: history::BuildInfo::of(&planned.release),
+        build: history::BuildInfo::of(session.build()),
         preset: planned.preset_info.clone(),
         log: planned
             .log
@@ -2549,6 +2549,166 @@ mod tests {
                 }
             }
         }
+    }
+
+    const OWN_LINK: &str = "https://forge.example/maker/larp";
+    const OWN_ID: &str = "larp-64be97e313cbac9005a9b7054a6db4b1";
+    const OWN_KEY: &str = "64be97e313cbac9005a9b7054a6db4b1cd7841bf6f91ebcb94a5dd8dd5f538ce";
+
+    /// An own build installed under its maker's folder, with its yes and its program, as the
+    /// window's install leaves it.
+    fn install_own_build(fixture: &Fixture) -> Settings {
+        let folder = fixture.path(&format!("data/tools/maker-{OWN_KEY}"));
+        fs::create_dir_all(folder.join("v2.0.0/files/bin")).expect("the build's files");
+        fs::write(folder.join("v2.0.0/files/bin/larp.exe"), b"MZ").expect("the executable");
+        fs::write(
+            folder.join("v2.0.0/record.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "sha256": "0".repeat(64),
+                "kind": "Zip",
+                "entries": [[std::ffi::OsString::from("bin/larp.exe"), {
+                    "File": {
+                        "size": 2,
+                        "sha256": "9b8db510ef42b8ed54a3712636fda55a4f8cfcd5493e20b74ab00cd4f3979f2d",
+                        "executable": false,
+                    }
+                }]],
+            }))
+            .expect("the version's record"),
+        )
+        .expect("the version's record");
+        fs::write(
+            folder.join(".installed.json"),
+            serde_json::json!({
+                "version": "v2.0.0",
+                "published": 100,
+                "fraction": "",
+                "source": {
+                    "id": "larp",
+                    "repository": OWN_LINK,
+                    "executable": "bin/larp.exe",
+                    "tag_prefix": null,
+                    "archive_name": null,
+                    "archive_parts": null,
+                },
+                "alternate": false,
+                "sha256": "0".repeat(64),
+                "program": "bin/larp.exe",
+                "file": "larp.zip",
+            })
+            .to_string(),
+        )
+        .expect("the installed record");
+        let mut settings = sandbox_off_settings(fixture);
+        settings.own_builds.add(OWN_LINK, true);
+        settings.own_builds.set_rule(OWN_ID, builds::FileRule::Larp);
+        settings.own_builds.set_program(OWN_ID, "bin/larp.exe");
+        settings.build = Some(OWN_ID.to_owned());
+        settings
+    }
+
+    /// `--play`, `print-start` and `bench` name the same own-built program, and each refuses to
+    /// start when the played own build lacks its yes, its program or a file, naming it.
+    #[test]
+    fn the_commands_name_the_own_builds_program_and_refuse_without_its_yes_program_or_file() {
+        let check = || found_report(Some((3840, 2160)), true);
+        // With its yes, its program and its files whole, --play, print-start and bench each name
+        // its prepared program.
+        for (play, bench, what) in [
+            (true, None, "--play"),
+            (false, None, "print-start"),
+            (true, Some(&Changes::default()), "bench"),
+        ] {
+            let fixture = Fixture::new();
+            fixture.set_up("exit 0");
+            let settings = install_own_build(&fixture);
+            fixture.write_settings(&settings);
+            let relaid = Settings::load(&fixture.folders().config).settings;
+            let entry = relaid
+                .own_builds
+                .find_id(OWN_ID)
+                .unwrap_or_else(|| panic!("{what}: no entry among {:?}", relaid.own_builds));
+            assert!(entry.confirmed, "{what}");
+            assert_eq!(entry.program.as_deref(), Some("bin/larp.exe"), "{what}");
+            assert_eq!(entry.file_rule, Some(builds::FileRule::Larp), "{what}");
+            let own_build = entry.build().expect("the entry builds");
+            assert_eq!(own_build.id, OWN_ID, "{what}");
+            assert_eq!(
+                builds::installed(&fixture.data(), &own_build).map(|found| found.version),
+                Some("v2.0.0".to_owned()),
+                "{what}"
+            );
+            let own_program = fixture.path(&format!(
+                "data/tools/.setup/makers/{OWN_KEY}/v2.0.0/bin/larp.exe"
+            ));
+            let expected = win(&own_program);
+            let planned = plan_on(&fixture, play, bench, Lists::open, |_| check())
+                .unwrap_or_else(|error| panic!("{what}: {error}"));
+            assert_eq!(
+                planned
+                    .start
+                    .variables
+                    .get(OsStr::new("SIXSTAR_LARP"))
+                    .map(std::ffi::OsString::as_os_str),
+                Some(OsStr::new(&expected)),
+                "{what}"
+            );
+            assert_eq!(planned.release.name, "larp", "{what}");
+            assert_eq!(planned.release.version, "v2.0.0", "{what}");
+        }
+
+        // Without the yes, without the program, or with a file missing, all three refuse before
+        // preparing anything and name the build and what is missing.
+        let fixture = Fixture::new();
+        fixture.set_up("exit 0");
+        let settings = install_own_build(&fixture);
+        let no_yes = {
+            let mut without = settings.clone();
+            without.own_builds = builds::OwnBuilds::default();
+            without.own_builds.add(OWN_LINK, false);
+            without.own_builds.set_program(OWN_ID, "bin/larp.exe");
+            (
+                "not confirmed",
+                without,
+                "larp (forge.example/maker) isn't confirmed yet. Confirm it on Builds.",
+            )
+        };
+        let no_program = {
+            let mut without = settings.clone();
+            without.own_builds = builds::OwnBuilds::default();
+            without.own_builds.add(OWN_LINK, true);
+            (
+                "no program",
+                without,
+                "the build larp (forge.example/maker) chosen to start is not installed",
+            )
+        };
+        let missing =
+            "the build larp (forge.example/maker) has files missing or changed; install it again";
+        let check_each = |fixture: &Fixture, what: &str, sentence: &str| {
+            let before = tree(&fixture.data());
+            for (play, bench, name) in [
+                (true, None, "--play"),
+                (false, None, "print-start"),
+                (true, Some(&Changes::default()), "bench"),
+            ] {
+                let said = plan_on(fixture, play, bench, Lists::open, |_| check())
+                    .err()
+                    .unwrap_or_else(|| panic!("{what}: {name} planned a start"));
+                assert_eq!(said, sentence, "{what}: {name}");
+                assert_eq!(tree(&fixture.data()), before, "{what}: {name}");
+            }
+        };
+        fixture.write_settings(&no_yes.1);
+        check_each(&fixture, no_yes.0, no_yes.2);
+        fixture.write_settings(&no_program.1);
+        check_each(&fixture, no_program.0, no_program.2);
+        fixture.write_settings(&settings);
+        fs::remove_file(fixture.path(&format!(
+            "data/tools/maker-{OWN_KEY}/v2.0.0/files/bin/larp.exe"
+        )))
+        .expect("take the program away");
+        check_each(&fixture, "missing file", missing);
     }
 
     /// The person's larp addresses come before the list's for larp's official release alone: a

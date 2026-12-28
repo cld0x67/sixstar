@@ -1457,8 +1457,11 @@ fn a_build_missing_a_file_or_with_another_size_is_refused_and_installs_again() {
             .unwrap_or_else(|| panic!("{what}: Fast is still installed"));
         assert!(installed.damaged, "{what}: the install is damaged");
         assert_eq!(
-            builds::installed_check(&data, &build),
-            builds::InstalledCheck::Broken,
+            builds::installed_state(&data, &build)
+                .ok()
+                .flatten()
+                .map(|i| i.damaged),
+            Some(true),
             "{what}"
         );
         assert_eq!(
@@ -1473,6 +1476,7 @@ fn a_build_missing_a_file_or_with_another_size_is_refused_and_installs_again() {
             Some(builds::Offer {
                 version: "v1".to_owned(),
                 size: release.size,
+                changed: false,
             }),
             "{what}: a fresh install repairs it"
         );
@@ -1509,10 +1513,12 @@ fn a_build_missing_a_file_or_with_another_size_is_refused_and_installs_again() {
     Files::for_start_chosen(&updates, None, &settings, &data).expect("edited files start");
     let edited = builds::installed(&data, &build).expect("Fast is still installed");
     assert!(!edited.damaged);
-    assert!(matches!(
-        builds::installed_check(&data, &build),
-        builds::InstalledCheck::Ready(_)
-    ));
+    assert!(
+        builds::installed_state(&data, &build)
+            .ok()
+            .flatten()
+            .is_some_and(|found| !found.damaged)
+    );
 
     // A program file of another size, whatever the case of its ending, refuses the start by name
     // and keeps the build installed for Storage and the Builds page.

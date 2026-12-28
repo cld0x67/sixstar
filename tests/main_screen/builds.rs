@@ -2,6 +2,8 @@
 //! shows, what each control asks for, and the questions before an install and a removal.
 
 #[cfg(target_os = "linux")]
+use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
@@ -13,7 +15,10 @@ use i_slint_core::items::AccessibleRole;
 #[cfg(target_os = "linux")]
 use sixstar::engine::request::Site;
 #[cfg(target_os = "linux")]
-use sixstar::ui::Progress;
+use sixstar::ui::{
+    AddBuild, BuildQuestion, ChangedOption, ChangesQuestion, FileChoice, FileRow, OwnCard,
+    Progress, Section,
+};
 use sixstar::ui::{
     BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds, Event, Page, Platform, Screen,
 };
@@ -104,12 +109,12 @@ fn with_builds(cards: Vec<BuildCard>, chosen: usize) -> Screen {
         })
         .collect();
     Screen {
-        builds: Builds {
+        builds: Box::new(Builds {
             cards,
             consents,
             chosen,
             ..Builds::default()
-        },
+        }),
         // The module pins Linux's window, the one whose layout it checks.
         platform: Platform::Linux,
         ..screens::found()
@@ -343,6 +348,7 @@ fn an_install_asks_first_with_the_safe_answer_focused_and_only_install_installs(
     assert_eq!(
         names,
         [
+            "Add build",
             CHECK,
             "larp (official)",
             "Install Fast",
@@ -390,6 +396,7 @@ fn an_install_asks_first_with_the_safe_answer_focused_and_only_install_installs(
             true
         )]
     );
+    opened.settle();
 
     opened
         .headless
@@ -822,6 +829,7 @@ fn busy_alone_blocks_build_actions_and_they_act_once_idle() {
         .click(opened.control("Don't install").edges.centre());
     assert_eq!(opened.events(), []);
     assert_eq!(opened.focused().as_deref(), Some("Install Fast"));
+    opened.settle();
     opened
         .headless
         .click(opened.control("Remove Wide").edges.centre());
@@ -1039,6 +1047,7 @@ fn a_remove_question_for_a_replaced_build_acts_on_no_other_and_focus_leaves_no_o
     opened.headless.click(opened.control("Keep").edges.centre());
     assert_eq!(opened.events(), []);
     assert_eq!(opened.focused().as_deref(), Some("Remove Fast"));
+    opened.settle();
 
     opened
         .headless
@@ -1053,6 +1062,7 @@ fn a_remove_question_for_a_replaced_build_acts_on_no_other_and_focus_leaves_no_o
             consent_of("fast")
         )]
     );
+    opened.settle();
 
     opened
         .headless
@@ -1707,6 +1717,7 @@ fn a_gray_card_asks_its_question_and_only_try_installs() {
         )]
     );
     assert_eq!(opened.focused().as_deref(), Some("Try Gimzzy Larp anyway"));
+    opened.settle();
 
     // The chosen card's question names its reason, not its sentence.
     opened
@@ -1788,6 +1799,7 @@ fn the_keyboard_reaches_the_gray_cards_controls_in_order() {
     };
     let opened = Opened::new(&screen, SIZES[0]);
     let expected = [
+        "Add build",
         CHECK,
         "larp (official)",
         "Plain",
@@ -1804,12 +1816,12 @@ fn the_keyboard_reaches_the_gray_cards_controls_in_order() {
         .collect();
     assert_eq!(names, expected);
     opened.clear_focus();
-    // The look for updates stands beside the page's title, over the list.
-    let in_list = |name: &str| name != CHECK && expected.contains(&name);
+    // The look for updates and ADD BUILD stand beside the page's title, over the list.
+    let in_list = |name: &str| name != CHECK && name != "Add build" && expected.contains(&name);
     for name in expected {
         assert_eq!(
             walk(&opened, Key::Tab, name, 3.0, in_list, "the keyboard order"),
-            usize::from(name != CHECK),
+            usize::from(name != CHECK) * usize::from(name != "Add build"),
             "{name}"
         );
     }
@@ -1837,6 +1849,7 @@ fn the_keyboard_reaches_the_gray_cards_controls_in_order() {
         .click(opened.control("Don't try").edges.centre());
     assert_eq!(opened.events(), []);
     assert_eq!(opened.focused().as_deref(), Some("Try Gimzzy Larp anyway"));
+    opened.settle();
     opened.headless.press(Key::Return);
     opened.text("Try Gimzzy Larp anyway?");
     opened.headless.click(opened.control("Try").edges.centre());
@@ -2486,4 +2499,2189 @@ fn the_builds_list_at_760_shows_the_update_line_without_a_scrollbar() {
             .any(|word| word == "Shaders compile again (10-30 min)."),
         "the update line is missing"
     );
+}
+
+#[cfg(target_os = "linux")]
+const OWN_ID: &str = "larp-0123456789abcdef0123456789abcdef";
+#[cfg(target_os = "linux")]
+const OWN_CONSENT: &str = "own-consent";
+#[cfg(target_os = "linux")]
+const OWN_NAME_60: &str = "A build of the person's own with a name of sixty letters now";
+#[cfg(target_os = "linux")]
+const LONG_FILE_ROW: &str = "larp-fork-of-the-persons-own-with-a-file-name-that-is-far-too-long-for-its-row-and-so-loses-its-middle-somewhere-here-v2.zip";
+#[cfg(target_os = "linux")]
+const REFUSED_LINK: &str = "That isn't a repository link. Use one like https://host/owner/name.";
+
+#[cfg(target_os = "linux")]
+fn own_entry(confirmed: bool) -> OwnCard {
+    OwnCard {
+        confirmed,
+        remove_title: "Remove larp (forge.example/maker)?".into(),
+        remove_text: "Its files and its card go. Your saves stay.".into(),
+        ..OwnCard::default()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn own_card(id: &str, name: &str, line: &str, version: Option<&str>, installed: bool) -> BuildCard {
+    BuildCard {
+        id: BuildRef::Id(id.into()),
+        name: name.into(),
+        line: line.into(),
+        source: BuildSource::Own,
+        version: version.map(str::to_owned),
+        installed,
+        offer: None,
+        ask_first: false,
+        work: None,
+        problem: None,
+        gray: false,
+        reason: String::new(),
+        sentence: String::new(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn larp_own(own: OwnCard) -> Screen {
+    let mut screen = Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".into()), true),
+                own_card(OWN_ID, "larp", "forge.example/maker", None, false),
+            ],
+            0,
+        )
+    };
+    screen.builds.consents[1] = OWN_CONSENT.into();
+    screen.builds.own.insert(1, own);
+    screen
+}
+
+#[cfg(target_os = "linux")]
+fn add_box(link: &str, refused: &str) -> Screen {
+    let mut screen = Screen {
+        page: Page::Builds,
+        ..with_builds(vec![BuildCard::official(Some("v1.3.1".into()), true)], 0)
+    };
+    screen.builds.add = AddBuild {
+        open: true,
+        link: link.into(),
+        refused: refused.into(),
+        question: None,
+    };
+    screen
+}
+
+#[cfg(target_os = "linux")]
+fn add_question(inside_sandbox: bool) -> Screen {
+    let warning = if inside_sandbox {
+        "forge.example/maker/larp isn't on SixStar's list, and nobody checked its files. They run \
+         inside the sandbox."
+    } else {
+        "forge.example/maker/larp isn't on SixStar's list, and nobody checked its files. No \
+         sandbox holds it: it can read and change all your files."
+    };
+    let mut screen = add_box("https://forge.example/maker/larp", "");
+    screen.builds.add.question = Some(BuildQuestion {
+        repository: "https://forge.example/maker/larp".into(),
+        title: "Add larp?".into(),
+        text: warning.into(),
+    });
+    screen
+}
+
+#[cfg(target_os = "linux")]
+fn offer_v1() -> BuildOffer {
+    BuildOffer {
+        version: "v1".into(),
+        size: 96 << 20,
+        repair: false,
+        changed: false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn two_file_rows() -> Screen {
+    larp_own(OwnCard {
+        file_choice: Some(FileChoice {
+            title: "Which file?".into(),
+            rows: vec![
+                FileRow {
+                    name: "larp-1.3.1-win64.zip".into(),
+                    size: 96 << 20,
+                },
+                FileRow {
+                    name: "larp-1.3.1-win64-full.zip".into(),
+                    size: 150_000_000,
+                },
+            ],
+        }),
+        ..own_entry(true)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn thirty_file_rows() -> Screen {
+    larp_own(OwnCard {
+        file_choice: Some(FileChoice {
+            title: "Which file?".into(),
+            rows: (0..30)
+                .map(|number| FileRow {
+                    name: if number == 7 {
+                        LONG_FILE_ROW.into()
+                    } else {
+                        format!("larp-1.3.1-part-{number:02}.zip")
+                    },
+                    size: (40 + number) << 20,
+                })
+                .collect(),
+        }),
+        ..own_entry(true)
+    })
+}
+
+/// The box opens, refuses a bad link, closes its two ways and asks its question, with and without
+/// a sandbox; the keyboard stands on the field, the question's CANCEL and the field again.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_add_build_box_takes_a_link_and_asks_before_any_host() {
+    let base = Screen {
+        page: Page::Builds,
+        ..with_builds(vec![BuildCard::official(Some("v1.3.1".into()), true)], 0)
+    };
+    let opened = Opened::new(&base, SIZES[0]);
+    let add = opened.control("Add build");
+    assert!(add.enabled);
+    opened.headless.click(add.edges.centre());
+    assert_eq!(opened.events(), [Event::OpenAddBuild]);
+
+    let empty = add_box("", "");
+    opened.display(&empty);
+    opened.text("https://host/owner/name");
+    assert_eq!(opened.focused().as_deref(), Some("Repository link"));
+    assert_eq!(opened.field("Repository link").value, "");
+    assert!(!opened.control("Add").enabled, "ADD stands off while empty");
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.events(), [], "Enter on an empty field asked nothing");
+
+    let link = "https://forge.example/maker/larp";
+    let typed = add_box(link, "");
+    opened.display(&typed);
+    assert_eq!(opened.field("Repository link").value, link);
+    assert!(opened.control("Add").enabled);
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.events(), [Event::AddOwnBuild(link.to_owned())]);
+    opened.display(&typed);
+    opened.invoke("Add");
+    assert_eq!(opened.events(), [Event::AddOwnBuild(link.to_owned())]);
+
+    opened.display(&empty);
+    opened
+        .headless
+        .click(opened.field("Repository link").edges.centre());
+    opened.headless.type_text(link);
+    opened.settle();
+    assert_eq!(opened.field("Repository link").value, link);
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.events(), [Event::AddOwnBuild(link.to_owned())]);
+
+    let refused = add_box("https://localhost/a/b", REFUSED_LINK);
+    opened.display(&refused);
+    opened.text(REFUSED_LINK);
+    assert_eq!(
+        opened.field("Repository link").value,
+        "https://localhost/a/b"
+    );
+    assert_eq!(opened.focused().as_deref(), Some("Repository link"));
+    assert!(opened.control("Add").enabled);
+    // Editing takes the refusal away, and a screen that still carries it leaves it gone.
+    opened
+        .headless
+        .click(opened.field("Repository link").edges.centre());
+    opened.headless.type_text("x");
+    opened.settle();
+    assert!(!opened.words().iter().any(|word| word == REFUSED_LINK));
+    opened.display(&refused);
+    assert!(!opened.words().iter().any(|word| word == REFUSED_LINK));
+    // A new ADD of the same bad link shows the refusal again.
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::AddOwnBuild("https://localhost/a/bx".to_owned())]
+    );
+    opened.display(&refused);
+    opened.text(REFUSED_LINK);
+    opened.display(&add_box("https://localhost/a/b", ""));
+    assert!(!opened.words().iter().any(|word| word == REFUSED_LINK));
+    // Spaces alone are no link either: ADD stays off.
+    opened.display(&add_box("   ", ""));
+    assert!(!opened.control("Add").enabled);
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.events(), [], "Enter on spaces alone asked nothing");
+    opened.display(&refused);
+
+    opened.invoke("Close");
+    assert_eq!(opened.events(), [Event::CloseAddBuild]);
+    assert_eq!(opened.focused().as_deref(), Some("Add build"));
+    opened.display(&typed);
+    opened
+        .headless
+        .click(opened.field("Repository link").edges.centre());
+    opened.headless.press(Key::Escape);
+    assert_eq!(opened.events(), [Event::CloseAddBuild]);
+    assert_eq!(opened.focused().as_deref(), Some("Add build"));
+    opened.display(&empty);
+    opened.clear_focus();
+    opened.tab_to("Add build");
+    opened.headless.press(Key::Escape);
+    assert_eq!(opened.events(), [Event::CloseAddBuild]);
+    assert_eq!(opened.focused().as_deref(), Some("Add build"));
+
+    let question = add_question(true);
+    opened.display(&question);
+    opened.text("Add larp?");
+    opened.text(
+        "forge.example/maker/larp isn't on SixStar's list, and nobody checked its files. They run \
+         inside the sandbox.",
+    );
+    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    opened.invoke("Cancel");
+    assert_eq!(opened.events(), [Event::AnswerAddBuild(false)]);
+    opened.display(&add_box(link, ""));
+    assert_eq!(opened.focused().as_deref(), Some("Repository link"));
+    assert_eq!(opened.field("Repository link").value, link);
+    opened.display(&question);
+    opened.invoke("Add");
+    assert_eq!(opened.events(), [Event::AnswerAddBuild(true)]);
+
+    opened.display(&add_question(false));
+    opened.text(
+        "forge.example/maker/larp isn't on SixStar's list, and nobody checked its files. No sandbox \
+         holds it: it can read and change all your files.",
+    );
+    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    opened.headless.press(Key::Escape);
+    assert_eq!(opened.events(), [Event::AnswerAddBuild(false)]);
+}
+
+/// An own card's file rows, picked file, OTHER FILE, thirty rows that scroll, two programs, and
+/// the keyboard standing on the next step after each.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_own_card_offers_its_file_rows_program_rows_its_acts_and_other_file() {
+    let opened = Opened::new(&two_file_rows(), SIZES[0]);
+    let shields: Vec<String> = opened
+        .nodes()
+        .into_iter()
+        .map(|node| node.name)
+        .filter(|name| name == "Checked" || name == "Unchecked")
+        .collect();
+    assert_eq!(shields, ["Checked", "Unchecked"]);
+    for word in [
+        "larp",
+        "forge.example/maker",
+        "Which file?",
+        "96\u{a0}MB",
+        "144\u{a0}MB",
+    ] {
+        opened.text(word);
+    }
+    assert!(opened.control("Remove larp").enabled);
+    assert!(
+        !opened
+            .controls()
+            .iter()
+            .any(|node| node.name == "Install larp")
+    );
+    let first = opened.control("larp-1.3.1-win64.zip");
+    let second = opened.control("larp-1.3.1-win64-full.zip");
+    assert_eq!(first.description, "96\u{a0}MB");
+    assert_eq!(second.description, "144\u{a0}MB");
+    assert!(
+        first.edges.bottom <= second.edges.top + 0.5,
+        "{first:?} {second:?}"
+    );
+    opened.headless.click(first.edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::PickOwnFile(
+            BuildRef::Id(OWN_ID.into()),
+            "larp-1.3.1-win64.zip".into()
+        )]
+    );
+
+    // Picked: the card offers its main act with OTHER FILE left of it, which takes the keyboard.
+    let mut picked = larp_own(OwnCard {
+        other_file: true,
+        ..own_entry(true)
+    });
+    picked.builds.cards[1].offer = Some(offer_v1());
+    opened.display(&picked);
+    assert_eq!(opened.focused().as_deref(), Some("Install larp"));
+    let other = opened.control("Other file");
+    let install = opened.control("Install larp");
+    assert!(
+        other.edges.right <= install.edges.left + 0.5,
+        "OTHER FILE at {:?} is not left of {:?}",
+        other.edges,
+        install.edges
+    );
+    opened.headless.click(other.edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::OtherOwnFile(BuildRef::Id(OWN_ID.into()))]
+    );
+    opened.display(&two_file_rows());
+    assert_eq!(opened.focused().as_deref(), Some("larp-1.3.1-win64.zip"));
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::PickOwnFile(
+            BuildRef::Id(OWN_ID.into()),
+            "larp-1.3.1-win64.zip".into()
+        )]
+    );
+    opened.invoke("larp-1.3.1-win64-full.zip");
+    assert_eq!(
+        opened.events(),
+        [Event::PickOwnFile(
+            BuildRef::Id(OWN_ID.into()),
+            "larp-1.3.1-win64-full.zip".into()
+        )]
+    );
+
+    // Thirty rows: six stand in view, the rest scroll inside the card, and a 60-letter name
+    // gives way in its middle and shows whole in the tip.
+    let thirty = thirty_file_rows();
+    opened.display(&thirty);
+    let boxes: Vec<_> = scroll_boxes(&opened.window)
+        .into_iter()
+        .filter(|list| list.bottom > list.top)
+        .collect();
+    let six: Vec<_> = (0..6)
+        .map(|number| format!("larp-1.3.1-part-{number:02}.zip"))
+        .collect();
+    for name in &six {
+        let row = opened.control(name);
+        assert!(
+            boxes.iter().any(|list| list.contains(row.edges)),
+            "{name} at {:?} stands outside every scrolling box: {boxes:?}",
+            row.edges
+        );
+    }
+    opened.clear_focus();
+    opened.tab_to("larp-1.3.1-part-00.zip");
+    for _ in 0..7 {
+        opened.headless.press(Key::Tab);
+        opened.settle();
+    }
+    assert_eq!(opened.focused().as_deref(), Some(LONG_FILE_ROW));
+    let focused = opened.focused_node().expect("the keyboard on a row");
+    assert!(
+        boxes.iter().any(|list| list.contains(focused.edges)),
+        "{focused:?} stands outside every scrolling box: {boxes:?}"
+    );
+    assert!(
+        opened
+            .texts()
+            .iter()
+            .any(|text| text.text.contains('\u{2026}')
+                && text.text.contains("larp-fork")
+                && text.text.contains("v2.zip")),
+        "the long file name is not shortened in its middle"
+    );
+    opened.clear_focus();
+    opened.headless.point_at(focused.edges.centre());
+    opened.headless.advance(Duration::from_millis(450));
+    opened.settle();
+    assert!(opened.tip().is_some(), "the cut file name shows no tip");
+    opened.text(LONG_FILE_ROW);
+
+    // Two programs: both paths below the release root, no INSTALL yet, a press sends the path.
+    let programs = larp_own(OwnCard {
+        program_choice: Some(vec!["bin/larp.exe".into(), "tools/larp-helper.exe".into()]),
+        ..own_entry(true)
+    });
+    opened.display(&programs);
+    opened.text("Which program?");
+    let installs = opened
+        .controls()
+        .into_iter()
+        .filter(|node| node.name.starts_with("Install"))
+        .count();
+    assert_eq!(installs, 0);
+    let second = opened.control("tools/larp-helper.exe");
+    opened.headless.click(second.edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::PickOwnProgram(
+            BuildRef::Id(OWN_ID.into()),
+            "tools/larp-helper.exe".into()
+        )]
+    );
+
+    // A later release whose rule fits none asks under its own title, the installed one stays
+    // the one Play can use.
+    let mut ambiguous = larp_own(OwnCard {
+        file_choice: Some(FileChoice {
+            title: "Which file of v2?".into(),
+            rows: vec![
+                FileRow {
+                    name: "larp-v2.zip".into(),
+                    size: 96 << 20,
+                },
+                FileRow {
+                    name: "larp-v2-full.zip".into(),
+                    size: 100 << 20,
+                },
+            ],
+        }),
+        ..own_entry(true)
+    });
+    ambiguous.builds.cards[1] = own_card(OWN_ID, "larp", "forge.example/maker", Some("v1"), true);
+    opened.display(&ambiguous);
+    opened.text("Which file of v2?");
+    opened.text("v1");
+    assert!(opened.words().iter().any(|word| word == "USE"));
+}
+
+/// At both sizes each file or program row stands as a grounded, outlined box with a chevron after
+/// its size, 4 px apart, ending at the card's inner edge under the remove glyph; the question is
+/// white at the card's line size, 8 px under its line and 6 px above the rows.
+#[cfg(target_os = "linux")]
+#[test]
+fn own_pick_rows_stand_out_and_end_under_the_bin_at_both_sizes() {
+    let opened = Opened::new(&two_file_rows(), SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        let thirty: Vec<String> = (0..30)
+            .map(|i| {
+                if i == 7 {
+                    LONG_FILE_ROW.to_owned()
+                } else {
+                    format!("larp-1.3.1-part-{i:02}.zip")
+                }
+            })
+            .collect();
+        let programs = larp_own(OwnCard {
+            program_choice: Some(vec!["bin/larp.exe".into(), "tools/larp-helper.exe".into()]),
+            ..own_entry(true)
+        });
+        let cases: Vec<(&str, Screen, Vec<String>)> = vec![
+            (
+                "Which file?",
+                two_file_rows(),
+                vec![
+                    "larp-1.3.1-win64.zip".to_owned(),
+                    "larp-1.3.1-win64-full.zip".to_owned(),
+                ],
+            ),
+            ("Which file?", thirty_file_rows(), thirty),
+            (
+                "Which program?",
+                programs,
+                vec![
+                    "bin/larp.exe".to_owned(),
+                    "tools/larp-helper.exe".to_owned(),
+                ],
+            ),
+        ];
+        for (title, screen, names) in cases {
+            opened.display(&screen);
+            opened.headless.point_at((1.0, 1.0));
+            opened.clear_focus();
+            opened.settle();
+            let remove = opened.control("Remove larp");
+            let heading = opened.text(title);
+            let line = opened.text("forge.example/maker");
+            assert_eq!(heading.color, [0xF9, 0xF9, 0xF9], "{what}: {title}");
+            assert!(
+                (heading.size - line.size).abs() < 0.1,
+                "{what}: {title} at {} and the line at {}",
+                heading.size,
+                line.size
+            );
+            assert!(
+                (heading.edges.top - line.edges.bottom - 8.0).abs() <= 0.5,
+                "{what}: {title} at {:?} under the line {:?}",
+                heading.edges,
+                line.edges
+            );
+            let first = opened.control(&names[0]);
+            assert!(
+                (first.edges.top - heading.edges.bottom - 6.0).abs() <= 0.5,
+                "{what}: {title} bottom {:?} first row {:?}",
+                heading.edges,
+                first.edges
+            );
+            assert!(
+                (first.edges.right - remove.edges.right).abs() <= 0.5,
+                "{what}: row right {:?} and remove right {:?}",
+                first.edges,
+                remove.edges
+            );
+            let borders = crate::common::tree::borders(&opened.window);
+            assert!(
+                borders.iter().any(|(edges, border)| {
+                    (edges.left - first.edges.left).abs() <= 0.5
+                        && (edges.top - first.edges.top).abs() <= 0.5
+                        && (edges.right - first.edges.right).abs() <= 0.5
+                        && (edges.bottom - first.edges.bottom).abs() <= 0.5
+                        && (*border - 1.0).abs() <= 0.5
+                }),
+                "{what}: {title} row has no border: {:?}",
+                first.edges
+            );
+            let paths = crate::common::tree::stroked_paths(&opened.window);
+            assert!(
+                paths.iter().any(|path| {
+                    path.left >= first.edges.left
+                        && path.right <= first.edges.right
+                        && path.top >= first.edges.top
+                        && path.bottom <= first.edges.bottom
+                        && (path.right - path.left - 6.0).abs() <= 1.0
+                        && (path.bottom - path.top - 11.0).abs() <= 1.0
+                }),
+                "{what}: {title} row has no chevron: {paths:?}"
+            );
+            if names.len() == 2 {
+                let second = opened.control(&names[1]);
+                assert!(
+                    (second.edges.top - first.edges.bottom - 4.0).abs() <= 0.5,
+                    "{what}: {title} rows {:?} and {:?}",
+                    first.edges,
+                    second.edges
+                );
+            } else {
+                let boxes: Vec<_> = scroll_boxes(&opened.window);
+                for name in &names[..6] {
+                    let row = opened.control(name);
+                    assert!(
+                        boxes.iter().any(|list| list.contains(row.edges)),
+                        "{what}: {name} at {:?} stands outside {boxes:?}",
+                        row.edges
+                    );
+                }
+                let thumb = crate::common::tree::painted(&opened.window)
+                    .into_iter()
+                    .find(|edges| {
+                        edges.left >= first.edges.right - 0.5
+                            && edges.right <= remove.edges.right + 12.5
+                            && (edges.right - edges.left - 4.0).abs() <= 1.0
+                    });
+                assert!(
+                    thumb.is_some(),
+                    "{what}: no scrollbar thumb right of the rows inside the card"
+                );
+            }
+        }
+    }
+}
+
+/// A card added by the question's ADD takes the keyboard on its main act or its first row.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_add_question_hands_the_keyboard_to_the_new_card() {
+    let opened = Opened::new(&add_question(true), SIZES[0]);
+    opened.invoke("Add");
+    assert_eq!(opened.events(), [Event::AnswerAddBuild(true)]);
+
+    let mut offered = larp_own(OwnCard::default());
+    offered.builds.own.insert(1, own_entry(true));
+    offered.builds.cards[1].offer = Some(offer_v1());
+    opened.display(&offered);
+    assert_eq!(opened.focused().as_deref(), Some("Install larp"));
+
+    opened.display(&add_question(true));
+    opened.invoke("Add");
+    assert_eq!(opened.events(), [Event::AnswerAddBuild(true)]);
+    opened.display(&two_file_rows());
+    assert_eq!(opened.focused().as_deref(), Some("larp-1.3.1-win64.zip"));
+
+    // A new card whose look-up found nothing gives the keyboard to its remove glyph.
+    opened.display(&add_question(true));
+    opened.invoke("Add");
+    assert_eq!(opened.events(), [Event::AnswerAddBuild(true)]);
+    let mut failed = larp_own(own_entry(true));
+    failed.builds.cards[1].problem = Some("No finished release yet.".into());
+    opened.display(&failed);
+    assert_eq!(opened.focused().as_deref(), Some("Remove larp"));
+}
+
+/// An own card without its yes asks the add question before INSTALL and before USE, with the
+/// sandbox's sentence, and only ADD sends the act.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unconfirmed_own_card_asks_before_install_and_before_use() {
+    let mut installing = larp_own(own_entry(false));
+    installing.builds.cards[1].offer = Some(offer_v1());
+    installing.builds.cards[1].ask_first = true;
+    let opened = Opened::new(&installing, SIZES[0]);
+    let warning = "forge.example/maker/larp isn't on SixStar's list, and nobody checked its files. They run \
+         inside the sandbox.";
+    opened
+        .headless
+        .click(opened.control("Install larp").edges.centre());
+    opened.text("Add larp?");
+    opened.text(warning);
+    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    opened.invoke("Cancel");
+    assert_eq!(opened.events(), []);
+    assert_eq!(opened.focused().as_deref(), Some("Install larp"));
+    opened
+        .headless
+        .click(opened.control("Install larp").edges.centre());
+    opened.invoke("Add");
+    assert_eq!(
+        opened.events(),
+        [Event::InstallBuild(
+            BuildRef::Id(OWN_ID.into()),
+            OWN_CONSENT.into(),
+            true
+        )]
+    );
+
+    // Without the sandbox the question says the game can reach every file.
+    let mut bare = installing;
+    bare.more.advanced.sandbox_off = true;
+    opened.display(&bare);
+    opened.invoke("Install larp");
+    opened.text(
+        "forge.example/maker/larp isn't on SixStar's list, and nobody checked its files. No sandbox \
+         holds it: it can read and change all your files.",
+    );
+    opened.invoke("Cancel");
+
+    let mut using = larp_own(own_entry(false));
+    using.builds.cards[1] = own_card(OWN_ID, "larp", "forge.example/maker", Some("v1"), true);
+    using.builds.cards[1].ask_first = true;
+    opened.display(&using);
+    assert!(opened.words().iter().any(|word| word == "USE"));
+    opened.headless.click(opened.control("larp").edges.centre());
+    opened.text("Add larp?");
+    opened.invoke("Cancel");
+    assert_eq!(opened.events(), []);
+    assert_eq!(opened.focused().as_deref(), Some("larp"));
+    opened.headless.click(opened.control("larp").edges.centre());
+    opened.invoke("Add");
+    assert_eq!(
+        opened.events(),
+        [Event::ConfirmOwnBuild(
+            BuildRef::Id(OWN_ID.into()),
+            OWN_CONSENT.into()
+        )]
+    );
+    assert_eq!(opened.focused().as_deref(), Some("larp"));
+}
+
+/// Removing an own card asks its own question, and the keyboard goes to the card after it, or to
+/// ADD BUILD after the last one.
+#[cfg(target_os = "linux")]
+#[test]
+fn removing_an_own_card_asks_its_question_and_hands_the_keyboard_on() {
+    let mut screen = larp_own(OwnCard {
+        remove_text:
+            "Its files and its card go. Your saves stay. The official larp plays from then \
+                      on."
+            .into(),
+        ..own_entry(true)
+    });
+    let fast_id = "larp-fedcba9876543210fedcba9876543210";
+    let mut fast = own_card(fast_id, "Fast", "forge.example/other", Some("v1"), true);
+    fast.installed = true;
+    screen.builds.cards.push(fast);
+    screen.builds.consents.push("fast-consent".into());
+    screen.builds.own.insert(2, own_entry(true));
+    let opened = Opened::new(&screen, SIZES[0]);
+    opened
+        .headless
+        .click(opened.control("Remove larp").edges.centre());
+    opened.text("Remove larp (forge.example/maker)?");
+    opened
+        .text("Its files and its card go. Your saves stay. The official larp plays from then on.");
+    assert_eq!(opened.focused().as_deref(), Some("Keep"));
+    opened.headless.click(opened.control("Keep").edges.centre());
+    assert_eq!(opened.events(), []);
+    assert_eq!(opened.focused().as_deref(), Some("Remove larp"));
+    opened.settle();
+    opened
+        .headless
+        .click(opened.control("Remove larp").edges.centre());
+    opened.invoke("Remove");
+    assert_eq!(
+        opened.events(),
+        [Event::RemoveBuild(
+            BuildRef::Id(OWN_ID.into()),
+            OWN_CONSENT.into()
+        )]
+    );
+    // The card after it takes its place and its keyboard.
+    let mut after = screen;
+    after.builds.cards.remove(1);
+    after.builds.consents.remove(1);
+    let mut own = BTreeMap::new();
+    own.insert(1, own_entry(true));
+    after.builds.own = own;
+    opened.display(&after);
+    assert_eq!(opened.focused().as_deref(), Some("Fast"));
+
+    // The last card gone leaves ADD BUILD with the keyboard.
+    let alone = larp_own(own_entry(true));
+    opened.display(&alone);
+    opened
+        .headless
+        .click(opened.control("Remove larp").edges.centre());
+    opened.invoke("Remove");
+    assert_eq!(
+        opened.events(),
+        [Event::RemoveBuild(
+            BuildRef::Id(OWN_ID.into()),
+            OWN_CONSENT.into()
+        )]
+    );
+    let mut gone = alone;
+    gone.builds.cards.remove(1);
+    gone.builds.consents.remove(1);
+    gone.builds.own.clear();
+    opened.display(&gone);
+    assert_eq!(opened.focused().as_deref(), Some("Add build"));
+
+    // A gray card after the removed one takes the keyboard on its own act.
+    let mut with_gray = larp_own(own_entry(true));
+    with_gray
+        .builds
+        .cards
+        .push(gray("gimzzy", "Gimzzy Larp", "Made for Linux.", true));
+    with_gray.builds.consents.push("gray-consent".into());
+    opened.display(&with_gray);
+    opened
+        .headless
+        .click(opened.control("Remove larp").edges.centre());
+    opened.invoke("Remove");
+    opened.events();
+    let mut only_gray = with_gray;
+    only_gray.builds.cards.remove(1);
+    only_gray.builds.consents.remove(1);
+    only_gray.builds.own.clear();
+    opened.display(&only_gray);
+    assert_eq!(opened.focused().as_deref(), Some("Try Gimzzy Larp anyway"));
+
+    // A "Soon" card after it has no control: ADD BUILD takes the keyboard.
+    let mut with_soon = larp_own(own_entry(true));
+    with_soon.builds.cards.push(BuildCard {
+        source: BuildSource::Soon,
+        gray: true,
+        line: String::new(),
+        ..named("victory", "VIctory", None, false)
+    });
+    with_soon.builds.consents.push(String::new());
+    opened.display(&with_soon);
+    opened
+        .headless
+        .click(opened.control("Remove larp").edges.centre());
+    opened.invoke("Remove");
+    opened.events();
+    let mut only_soon = with_soon;
+    only_soon.builds.cards.remove(1);
+    only_soon.builds.consents.remove(1);
+    only_soon.builds.own.clear();
+    opened.display(&only_soon);
+    assert_eq!(opened.focused().as_deref(), Some("Add build"));
+}
+
+/// A link already on a card closes the box and brings that card into view with its first control
+/// in the keyboard.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_already_on_a_card_reveals_it_and_its_first_control_takes_the_keyboard() {
+    let screen = Screen {
+        page: Page::Builds,
+        ..many(0)
+    };
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        let mut revealed = screen.clone();
+        revealed.builds.reveal += 1;
+        revealed.builds.reveal_card = Some(11);
+        opened.headless.resize(width, height);
+        opened.display(&revealed);
+        let focused = opened.focused_node().expect("the keyboard on a card");
+        assert_eq!(focused.name, "Build 11", "{what}");
+        let list = list(&opened);
+        assert!(
+            list.contains(focused.edges),
+            "{what}: {focused:?} stands outside {list:?}"
+        );
+    }
+    // A revealed own card that lists files takes the keyboard on its first row.
+    let mut own = two_file_rows();
+    own.builds.reveal = 3;
+    own.builds.reveal_card = Some(1);
+    opened.display(&own);
+    assert_eq!(opened.focused().as_deref(), Some("larp-1.3.1-win64.zip"));
+}
+
+/// A card whose name is 60 letters has no room for it; its whole name stands in its tip.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_long_own_name_is_cut_and_shows_whole_in_its_tip() {
+    let mut screen = larp_own(own_entry(true));
+    screen.builds.cards[1].name = OWN_NAME_60.into();
+    screen.builds.cards[1].offer = Some(offer_v1());
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.display(&screen);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let name = opened
+            .texts()
+            .into_iter()
+            .find(|text| text.text == OWN_NAME_60)
+            .unwrap_or_else(|| panic!("{what}: no name drawn"));
+        assert!(name.is_cut, "{what}: the 60-letter name fits whole");
+        opened.headless.point_at(name.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        assert!(opened.tip().is_some(), "{what}: the cut name shows no tip");
+        assert_eq!(
+            opened
+                .words()
+                .iter()
+                .filter(|word| word.as_str() == OWN_NAME_60)
+                .count(),
+            2,
+            "{what}: the tip does not hold the whole name"
+        );
+    }
+}
+
+/// Pictures of the new states at both sizes, each whole and readable.
+#[cfg(target_os = "linux")]
+#[test]
+fn pictures_of_the_own_build_states_are_written() {
+    let mut long = larp_own(own_entry(true));
+    long.builds.cards[1].name = OWN_NAME_60.into();
+    long.builds.cards[1].offer = Some(offer_v1());
+    let mut update = larp_own(OwnCard {
+        other_file: true,
+        ..own_entry(true)
+    });
+    update.builds.cards[1] = own_card(OWN_ID, "larp", "forge.example/maker", Some("v1"), true);
+    update.builds.cards[1].offer = Some(BuildOffer {
+        version: "v2".into(),
+        size: 96 << 20,
+        repair: false,
+        changed: false,
+    });
+    let states = vec![
+        ("own-long-name", long),
+        ("own-file-2", two_file_rows()),
+        ("own-file-30", thirty_file_rows()),
+        (
+            "own-program-2",
+            larp_own(OwnCard {
+                program_choice: Some(vec!["bin/larp.exe".into(), "tools/larp-helper.exe".into()]),
+                ..own_entry(true)
+            }),
+        ),
+        ("own-update", update),
+        ("own-add-empty", add_box("", "")),
+        (
+            "own-add-typed",
+            add_box("https://forge.example/maker/larp", ""),
+        ),
+        (
+            "own-add-refused",
+            add_box("https://localhost/a/b", REFUSED_LINK),
+        ),
+        ("own-question-sandbox", add_question(true)),
+        ("own-question-no-sandbox", add_question(false)),
+    ];
+    let opened = Opened::new(&states[0].1, SIZES[0]);
+    for (name, screen) in &states {
+        opened.display(screen);
+        for (width, height) in SIZES {
+            let what = format!("{name} at {width}x{height}");
+            opened.headless.resize(width, height);
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+            let picture = opened.headless.picture(width, height);
+            picture.write(&pictures("own").join(format!("{name}-{width}x{height}.ppm")));
+            let faults: Vec<String> = opened
+                .untidy(&what)
+                .into_iter()
+                .filter(|fault| !(fault.contains(": cut: ") && fault.contains(OWN_NAME_60)))
+                .collect();
+            assert!(faults.is_empty(), "{}", faults.join("\n"));
+        }
+    }
+}
+
+/// On macOS none of an own build exists: no ADD BUILD and no box.
+#[test]
+fn no_own_build_exists_on_macos() {
+    let mut screen = screens::found();
+    screen.page = Page::Builds;
+    screen.platform = Platform::MacOs;
+    let opened = Opened::new(&screen, SIZES[0]);
+    assert!(
+        opened
+            .controls()
+            .iter()
+            .all(|node| node.name != "Add build")
+    );
+    assert!(!opened.words().iter().any(|word| word == "ADD BUILD"));
+}
+
+/// W8: the add box's cross says "Close", and its tip covers neither ADD BUILD nor the refresh
+/// glyph.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_add_boxes_cross_says_close_and_its_tip_covers_neither_title_button() {
+    let mut screen = Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".into()), true),
+                card("Fast", Some("v1"), true),
+            ],
+            0,
+        )
+    };
+    screen.builds.add = AddBuild {
+        open: true,
+        link: String::new(),
+        refused: String::new(),
+        question: None,
+    };
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let cross = opened.control("Close");
+        let add = opened.control("Add build");
+        let check = opened.control(CHECK);
+        opened.headless.point_at(cross.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        opened.text("Close");
+        let tip = opened
+            .tip()
+            .unwrap_or_else(|| panic!("{what}: no tip on the add box's cross"));
+        assert!(
+            !tip.overlaps(add.edges),
+            "{what}: the cross tip covers ADD BUILD: {tip:?} over {:?}",
+            add.edges
+        );
+        assert!(
+            !tip.overlaps(check.edges),
+            "{what}: the cross tip covers the refresh glyph: {tip:?} over {:?}",
+            check.edges
+        );
+    }
+}
+
+/// W9: every Unchecked badge explains itself, also on a card that cannot be picked: an own card
+/// not installed yet and a gray card with its try alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unchecked_badge_on_a_card_that_cannot_be_picked_shows_its_tip() {
+    let mut uninstalled = larp_own(own_entry(true));
+    uninstalled.builds.cards[1].offer = Some(offer_v1());
+    let mut cut_uninstalled = larp_own(own_entry(true));
+    cut_uninstalled.builds.cards[1].name = OWN_NAME_60.into();
+    cut_uninstalled.builds.cards[1].offer = Some(offer_v1());
+    let gray = Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".into()), true),
+                BuildCard {
+                    gray: true,
+                    reason: "Made for Linux.".into(),
+                    ..card("Gimzzy", None, false)
+                },
+            ],
+            0,
+        )
+    };
+    let opened = Opened::new(&uninstalled, SIZES[0]);
+    for (which, screen) in [
+        ("uninstalled own", uninstalled),
+        ("cut uninstalled own", cut_uninstalled),
+        ("gray", gray),
+    ] {
+        for (width, height) in SIZES {
+            let what = format!("{which} {width}x{height}");
+            opened.display(&screen);
+            opened.headless.resize(width, height);
+            opened.headless.point_at((1.0, 1.0));
+            opened.clear_focus();
+            opened.settle();
+            let badge = opened
+                .nodes()
+                .into_iter()
+                .find(|node| node.role == AccessibleRole::Image && node.name == "Unchecked")
+                .unwrap_or_else(|| panic!("{what}: no Unchecked badge"));
+            opened.headless.point_at(badge.edges.centre());
+            opened.headless.advance(Duration::from_millis(450));
+            assert!(
+                opened
+                    .words()
+                    .iter()
+                    .any(|word| word == "From its maker, unchecked."),
+                "{what}: the Unchecked badge shows no tip: {:?}",
+                opened.words()
+            );
+        }
+    }
+}
+
+/// W10: on a card whose name is cut, the pointer on its Unchecked badge shows the badge's own
+/// words, not the whole name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cut_names_unchecked_badge_shows_its_own_tip() {
+    let mut screen = larp_own(own_entry(true));
+    screen.builds.cards[1].name = OWN_NAME_60.into();
+    screen.builds.cards[1].version = Some("v0.5.2".into());
+    screen.builds.cards[1].installed = true;
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.display(&screen);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let badge = opened
+            .nodes()
+            .into_iter()
+            .find(|node| node.role == AccessibleRole::Image && node.name == "Unchecked")
+            .unwrap_or_else(|| panic!("{what}: no Unchecked badge"));
+        opened.headless.point_at(badge.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        assert!(
+            opened
+                .words()
+                .iter()
+                .any(|word| word == "From its maker, unchecked."),
+            "{what}: the badge's own tip is not shown: {:?}",
+            opened.words()
+        );
+        assert_eq!(
+            opened
+                .words()
+                .iter()
+                .filter(|word| *word == OWN_NAME_60)
+                .count(),
+            1,
+            "{what}: the badge shows the whole name: {:?}",
+            opened.words()
+        );
+    }
+}
+
+/// W1: an own build shows `<host>/<owner>` under its name on Play's card and as a second line
+/// of its row in the list; the tip and the accessible name say `<name> (<host>/<owner>)` whole,
+/// and a list that mixes kinds has rows of one height.
+#[cfg(target_os = "linux")]
+#[test]
+fn own_builds_show_their_owner_under_the_name_on_plays_card_and_in_its_list() {
+    let second = "larp-0123456789abcdef0123456789abcdea";
+    let mut screen = with_builds(
+        vec![
+            BuildCard::official(Some("v1.3.1".into()), true),
+            own_card(
+                OWN_ID,
+                "vodka-rdna",
+                "git.example/one",
+                Some("v1.4.2"),
+                true,
+            ),
+            own_card(
+                second,
+                "vodka-rdna",
+                "git.example/two",
+                Some("v1.4.2"),
+                true,
+            ),
+        ],
+        1,
+    );
+    screen.page = Page::Main;
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let version = opened.text("v1.4.2 · ");
+        let line = opened.text("git.example/one");
+        assert!(
+            (version.edges.top - line.edges.top).abs() <= 1.0,
+            "{what}: the owner is not on the version's line: {version:?} {line:?}"
+        );
+        let played = opened.control("Build: vodka-rdna (git.example/one)");
+        assert!(played.enabled, "{what}: Play's card is not openable");
+        assert_eq!(
+            played.description, "vodka-rdna (git.example/one)",
+            "{what}: the card's screen reader words"
+        );
+
+        // The sheet: both forks carry their own owner line; a listed row beside them is as high.
+        let mut sheet = screen.clone();
+        sheet.builds.sheet = true;
+        sheet.builds.cards.push(card("Alpine", Some("v5"), true));
+        sheet.builds.consents.push(consent_of("alpine"));
+        opened.display(&sheet);
+        opened.text("git.example/one");
+        opened.text("git.example/two");
+        let one = opened.control("vodka-rdna (git.example/one)");
+        let two = opened.control("vodka-rdna (git.example/two)");
+        let listed = opened.control("Alpine");
+        assert_eq!(
+            opened.control("larp (official)").description,
+            "v1.3.1",
+            "{what}: the official row's version changed"
+        );
+        let official = opened.control("larp (official)");
+        let official_height = official.edges.bottom - official.edges.top;
+        let own_height = one.edges.bottom - one.edges.top;
+        assert!(
+            (official_height - own_height).abs() <= 1.0,
+            "{what}: the official row is not as high as an own row in a mixed list"
+        );
+        assert_eq!(
+            one.edges.bottom - one.edges.top,
+            listed.edges.bottom - listed.edges.top,
+            "{what}: a mixed list's rows differ in height"
+        );
+        assert_eq!(
+            two.edges.bottom - two.edges.top,
+            one.edges.bottom - one.edges.top,
+            "{what}: two own rows differ in height"
+        );
+    }
+
+    // A very long name and owner end in dots, with the whole one-line form in their tip.
+    let long = "git.example/an-owner-name-that-is-far-too-long-for-the-second-line-of-the-card";
+    let label = format!("{OWN_NAME_60} ({long})");
+    let mut long_screen = with_builds(
+        vec![
+            BuildCard::official(Some("v1.3.1".into()), true),
+            own_card(OWN_ID, OWN_NAME_60, long, Some("v0.5.2"), true),
+        ],
+        1,
+    );
+    long_screen.page = Page::Main;
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.display(&long_screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let played = opened.control(&format!("Build: {label}"));
+        assert!(played.enabled, "{what}: the long own card is not openable");
+        assert_eq!(played.description, label, "{what}");
+        let name = opened
+            .texts()
+            .into_iter()
+            .find(|text| text.text == OWN_NAME_60 && text.is_cut)
+            .unwrap_or_else(|| panic!("{what}: the name is not cut"));
+        opened.headless.point_at(name.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        assert!(
+            opened.words().iter().any(|word| word == &label),
+            "{what}: the cut name's tip lacks the whole one-line form: {:?}",
+            opened.words()
+        );
+        let owner = opened
+            .texts()
+            .into_iter()
+            .find(|text| text.text == long && text.is_cut)
+            .unwrap_or_else(|| panic!("{what}: the owner line is not cut"));
+        opened.headless.point_at(owner.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        assert!(
+            opened.words().iter().any(|word| word == &label),
+            "{what}: the cut owner line's tip lacks the whole one-line form: {:?}",
+            opened.words()
+        );
+
+        // In the sheet its row is cut too, and its whole tip carries the one-line form.
+        let mut long_sheet = long_screen.clone();
+        long_sheet.builds.sheet = true;
+        opened.display(&long_sheet);
+        let row = opened.control(&label);
+        opened.headless.point_at(row.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        assert!(
+            opened.words().iter().any(|word| word.contains(&label)),
+            "{what}: the sheet row's tip lacks the whole one-line form: {:?}",
+            opened.words()
+        );
+    }
+}
+
+/// W2: Updates names an own build by `<name> (<host>/<owner>)` in its row and its button, and a
+/// long name is cut with the whole one-line form in its tip.
+#[cfg(target_os = "linux")]
+#[test]
+fn updates_name_an_own_build_in_full_and_cut_a_long_one_with_its_whole_tip() {
+    let mut screen = screens::settings(Section::Updates);
+    let mut own = own_card(
+        OWN_ID,
+        "larp-rtx",
+        "github.com/cixxwastaken",
+        Some("v0.5.2"),
+        true,
+    );
+    own.offer = Some(BuildOffer {
+        version: "v0.5.3".into(),
+        size: 96 << 20,
+        repair: false,
+        changed: false,
+    });
+    let long_line = "git.example/owner";
+    let mut long = own_card(
+        "larp-fedcba9876543210fedcba9876543210",
+        OWN_NAME_60,
+        long_line,
+        Some("v1"),
+        true,
+    );
+    long.offer = Some(BuildOffer {
+        version: "v2".into(),
+        size: 90 << 20,
+        repair: false,
+        changed: false,
+    });
+    let long_label = format!("{OWN_NAME_60} ({long_line})");
+    screen.builds.cards = vec![BuildCard::official(Some("v1.3.0".into()), true), own, long];
+    screen.builds.consents = vec![String::new(); 3];
+    screen.more.updates.current_builds = vec![];
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        opened.text("larp-rtx (github.com/cixxwastaken)");
+        let button = opened.control("Update larp-rtx (github.com/cixxwastaken)");
+        assert!(button.enabled, "{what}: the own row's button is off");
+        let name = opened
+            .nodes()
+            .into_iter()
+            .find(|node| node.name == long_label)
+            .unwrap_or_else(|| panic!("{what}: no row named in full: {:?}", opened.nodes()));
+        assert!(
+            !opened
+                .texts()
+                .iter()
+                .any(|text| text.text == long_label && !text.is_cut),
+            "{what}: the whole long name stands outside a tip: {:?}",
+            opened.words()
+        );
+        let button = opened.control(&format!("Update {long_label}"));
+        assert!(button.enabled, "{what}: the long row's button is off");
+        opened.headless.point_at(name.edges.centre());
+        opened.headless.advance(Duration::from_millis(450));
+        assert!(
+            opened
+                .texts()
+                .iter()
+                .any(|text| text.text == long_label && !text.is_cut),
+            "{what}: the cut name's tip lacks the whole one-line form: {:?}",
+            opened.words()
+        );
+    }
+}
+
+/// W4: the played own build without its yes shows USE in place of In use and asks the add
+/// question when pressed; once the yes is kept it is In use.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_played_unconfirmed_own_card_shows_use_and_asks_the_add_question() {
+    let mut screen = larp_own(own_entry(false));
+    screen.builds.cards[1] = own_card(OWN_ID, "larp", "forge.example/maker", Some("v1"), true);
+    screen.builds.cards[1].ask_first = true;
+    screen.builds.chosen = 1;
+    let opened = Opened::new(&screen, SIZES[0]);
+    let warning = "forge.example/maker/larp isn't on SixStar's list, and nobody checked its files. They run inside the sandbox.";
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let played = opened.control("larp");
+        assert!(
+            opened
+                .texts()
+                .into_iter()
+                .any(|text| text.text == "USE" && played.edges.contains(text.edges)),
+            "{what}: the played card without its yes shows no USE"
+        );
+        assert!(
+            !opened.words().iter().any(|word| word == "In use"),
+            "{what}: the played card without its yes says In use"
+        );
+        opened.headless.click(opened.control("larp").edges.centre());
+        opened.text("Add larp?");
+        opened.text(warning);
+        assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+        opened.invoke("Cancel");
+        assert_eq!(opened.events(), []);
+        assert_eq!(opened.focused().as_deref(), Some("larp"));
+        opened.headless.click(opened.control("larp").edges.centre());
+        opened.invoke("Add");
+        assert_eq!(
+            opened.events(),
+            [Event::ConfirmOwnBuild(
+                BuildRef::Id(OWN_ID.into()),
+                OWN_CONSENT.into()
+            )]
+        );
+    }
+    let mut confirmed = screen;
+    confirmed.builds.cards[1].ask_first = false;
+    confirmed.builds.own.insert(1, own_entry(true));
+    opened.display(&confirmed);
+    assert!(opened.words().iter().any(|word| word == "In use"));
+    let played = opened.control("larp");
+    assert!(
+        !opened
+            .texts()
+            .into_iter()
+            .any(|text| text.text == "USE" && played.edges.contains(text.edges)),
+        "the played card says USE once the yes is kept"
+    );
+}
+
+/// W5: UPDATE on an unconfirmed own build on Updates asks the add question, as the card's
+/// INSTALL does, and ADD sends the install with its warned yes.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unconfirmed_own_update_asks_the_add_question() {
+    let mut screen = screens::settings(Section::Updates);
+    let mut own = own_card(
+        OWN_ID,
+        "larp-rtx",
+        "github.com/cixxwastaken",
+        Some("v0.5.2"),
+        true,
+    );
+    own.offer = Some(BuildOffer {
+        version: "v0.5.3".into(),
+        size: 96 << 20,
+        repair: false,
+        changed: false,
+    });
+    own.ask_first = true;
+    screen.builds.cards = vec![BuildCard::official(Some("v1.3.0".into()), true), own];
+    screen.builds.consents = vec![String::new(), OWN_CONSENT.into()];
+    screen.more.updates.current_builds = vec![];
+    let opened = Opened::new(&screen, SIZES[0]);
+    let warning = "github.com/cixxwastaken/larp-rtx isn't on SixStar's list, and nobody checked its files. They run inside the sandbox.";
+    let button = opened.control("Update larp-rtx (github.com/cixxwastaken)");
+    opened.headless.click(button.edges.centre());
+    opened.text("Add larp-rtx?");
+    opened.text(warning);
+    assert!(
+        !opened.words().iter().any(|word| word.contains("unchecked")),
+        "the row asks the old install question: {:?}",
+        opened.words()
+    );
+    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    opened.invoke("Cancel");
+    assert_eq!(opened.events(), []);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Update larp-rtx (github.com/cixxwastaken)")
+    );
+    opened.headless.click(
+        opened
+            .control("Update larp-rtx (github.com/cixxwastaken)")
+            .edges
+            .centre(),
+    );
+    opened.invoke("Add");
+    assert_eq!(
+        opened.events(),
+        [Event::InstallBuild(
+            BuildRef::Id(OWN_ID.into()),
+            OWN_CONSENT.into(),
+            true
+        )]
+    );
+}
+
+/// W6: a press on an unconfirmed own build in Play's build list asks the add question, and ADD
+/// sends its confirmation.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unconfirmed_own_build_in_plays_list_asks_the_add_question() {
+    let mut screen = larp_own(own_entry(false));
+    screen.builds.cards[1] = own_card(OWN_ID, "larp", "forge.example/maker", Some("v1"), true);
+    screen.builds.cards[1].ask_first = true;
+    screen.builds.sheet = true;
+    screen.page = Page::Main;
+    let opened = Opened::new(&screen, SIZES[0]);
+    let warning = "forge.example/maker/larp isn't on SixStar's list, and nobody checked its files. They run inside the sandbox.";
+    let row = opened.control("larp (forge.example/maker)");
+    assert!(row.enabled, "the unconfirmed installed own row is off");
+    opened.headless.click(row.edges.centre());
+    opened.text("Add larp?");
+    opened.text(warning);
+    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    opened.invoke("Add");
+    assert_eq!(
+        opened.events(),
+        [Event::ConfirmOwnBuild(
+            BuildRef::Id(OWN_ID.into()),
+            OWN_CONSENT.into()
+        )]
+    );
+}
+
+/// W7: ADD BUILD is off while the Builds page says why builds cannot change, as the refresh
+/// glyph beside it is, and the reason stands under the title.
+#[cfg(target_os = "linux")]
+#[test]
+fn add_build_is_off_while_the_builds_page_cannot_change() {
+    let mut screen = Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".into()), true),
+                card("Fast", Some("v1"), true),
+            ],
+            0,
+        )
+    };
+    screen.builds.unavailable = Some("Another SixStar window is already open.".into());
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        opened.text("Another SixStar window is already open.");
+        assert!(
+            !opened.control("Add build").enabled,
+            "{what}: ADD BUILD is on while builds cannot change"
+        );
+        assert!(
+            !opened.control(CHECK).enabled,
+            "{what}: the refresh glyph is on while builds cannot change"
+        );
+    }
+    let mut open = screen;
+    open.builds.unavailable = None;
+    opened.display(&open);
+    assert!(opened.control("Add build").enabled);
+}
+
+/// W12: a chosen own build whose entry cannot be read stands on Play's card by its one-line name,
+/// without a version, and the card still opens the list.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_chosen_own_build_with_an_unreadable_entry_stands_named_on_play_and_opens_the_list() {
+    let mut screen = Screen {
+        page: Page::Main,
+        ..with_builds(vec![BuildCard::official(Some("v1.3.1".into()), true)], 0)
+    };
+    screen.builds.cards = vec![BuildCard::official(Some("v1.3.1".into()), true)];
+    screen.builds.consents = vec![String::new()];
+    screen.builds.chosen = 1;
+    screen.builds.chosen_missing = Some("larp (forge.invalid/maker)".into());
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        opened.text("larp (forge.invalid/maker)");
+        let card = opened.control("Build: larp (forge.invalid/maker)");
+        assert!(
+            card.enabled,
+            "{what}: the card with no entry cannot open the list"
+        );
+        assert_eq!(card.description, "", "{what}: the card shows a version");
+        assert!(
+            !opened.words().iter().any(|word| word == "v1.3.1"),
+            "{what}: a version stands on the card: {:?}",
+            opened.words()
+        );
+        opened.headless.click(card.edges.centre());
+        assert_eq!(opened.events(), [Event::OpenBuildSheet]);
+    }
+}
+
+/// W11: Enter on a link already on a card, after the pointer opened the add box, brings the
+/// keyboard to that card with its ring.
+#[cfg(target_os = "linux")]
+#[test]
+fn enter_on_an_added_link_after_a_mouse_press_focuses_its_card_with_a_ring() {
+    const WHITE: [u8; 3] = [0xF9; 3];
+    let mut screen = with_builds(
+        vec![
+            BuildCard::official(Some("v1.3.1".into()), true),
+            own_card(OWN_ID, "larp", "forge.example/maker", Some("v1"), true),
+        ],
+        0,
+    );
+    screen.page = Page::Builds;
+    let opened = Opened::new(&screen, SIZES[0]);
+    // The pointer opens the box.
+    opened
+        .headless
+        .click(opened.control("Add build").edges.centre());
+    assert_eq!(opened.events(), [Event::OpenAddBuild]);
+    let mut typing = screen.clone();
+    typing.builds.add.open = true;
+    opened.display(&typing);
+    opened
+        .headless
+        .click(opened.field("Repository link").edges.centre());
+    opened
+        .headless
+        .type_text("https://forge.example/maker/larp");
+    opened.settle();
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::AddOwnBuild(
+            "https://forge.example/maker/larp".into()
+        )]
+    );
+    // The launcher closes the box and brings the card into view.
+    let mut revealed = screen;
+    revealed.builds.reveal += 1;
+    revealed.builds.reveal_card = Some(1);
+    opened.display(&revealed);
+    assert_eq!(opened.focused().as_deref(), Some("larp"));
+    let card = opened.control("larp").edges;
+    let picture = opened.headless.picture(1000, 680);
+    let y = card.centre().1 as usize;
+    assert_eq!(
+        picture.pixel((card.left - 1.0) as usize, y),
+        WHITE,
+        "the focused card has no ring"
+    );
+}
+
+/// K1: after every step on the Builds page the keyboard stands on the next control: a file picked
+/// from OTHER FILE's reopened list reaches INSTALL or UPDATE, an install ending with "Which
+/// program?" reaches the first program row from that card's act or Cancel and stays put otherwise,
+/// and the acts that take their own control away hand it to a control of the card or its
+/// neighbour.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_keyboard_stands_on_the_next_control_after_each_own_build_step() {
+    let own_screen = |own: OwnCard, installed: bool, offer: Option<BuildOffer>| -> Screen {
+        let mut screen = larp_own(own);
+        screen.builds.cards[1].installed = installed;
+        if installed {
+            screen.builds.cards[1].version = Some("v0.5.1".into());
+        }
+        screen.builds.cards[1].offer = offer;
+        screen
+    };
+    let picked = |installed: bool| -> Screen {
+        own_screen(
+            OwnCard {
+                other_file: true,
+                ..own_entry(true)
+            },
+            installed,
+            Some(offer_v1()),
+        )
+    };
+    let rows_open = |installed: bool| -> Screen {
+        own_screen(
+            OwnCard {
+                file_choice: Some(FileChoice {
+                    title: "Which file?".into(),
+                    rows: vec![
+                        FileRow {
+                            name: "larp-1.3.1-win64.zip".into(),
+                            size: 96 << 20,
+                        },
+                        FileRow {
+                            name: "larp-1.3.1-win64-full.zip".into(),
+                            size: 150_000_000,
+                        },
+                    ],
+                }),
+                ..own_entry(true)
+            },
+            installed,
+            Some(offer_v1()),
+        )
+    };
+    let programs = |installed: bool| -> Screen {
+        own_screen(
+            OwnCard {
+                program_choice: Some(vec!["bin/larp.exe".into(), "tools/larp-helper.exe".into()]),
+                ..own_entry(true)
+            },
+            installed,
+            None,
+        )
+    };
+    let opened = Opened::new(&picked(false), SIZES[0]);
+
+    // K1a: a file picked from the list OTHER FILE opened reaches INSTALL or UPDATE.
+    for (installed, act) in [(false, "Install larp"), (true, "Update larp")] {
+        let what = format!("file pick to {act}");
+        opened.display(&picked(installed));
+        opened.clear_focus();
+        opened.settle();
+        opened.tab_to("Other file");
+        assert_eq!(opened.focused().as_deref(), Some("Other file"), "{what}");
+        opened.headless.press(Key::Return);
+        assert_eq!(
+            opened.events(),
+            [Event::OtherOwnFile(BuildRef::Id(OWN_ID.into()))],
+            "{what}"
+        );
+        opened.display(&rows_open(installed));
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("larp-1.3.1-win64.zip"),
+            "{what}"
+        );
+        opened.headless.press(Key::Tab);
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("larp-1.3.1-win64-full.zip"),
+            "{what}"
+        );
+        opened.headless.press(Key::Return);
+        assert_eq!(
+            opened.events(),
+            [Event::PickOwnFile(
+                BuildRef::Id(OWN_ID.into()),
+                "larp-1.3.1-win64-full.zip".into()
+            )],
+            "{what}"
+        );
+        opened.display(&picked(installed));
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some(act),
+            "{what}: the pick did not reach {act}"
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let button = opened.control(act);
+        let picture = opened.headless.picture(1000, 680);
+        assert_eq!(
+            picture.pixel(
+                (button.edges.left - 2.0) as usize,
+                button.edges.centre().1 as usize
+            ),
+            WHITE,
+            "{what}: no ring on {act} for the keyboard"
+        );
+    }
+
+    // The same pick by pointer puts the keyboard on the act without a ring.
+    opened.display(&rows_open(false));
+    opened.clear_focus();
+    opened.settle();
+    let row = opened.control("larp-1.3.1-win64-full.zip");
+    opened.headless.click(row.edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::PickOwnFile(
+            BuildRef::Id(OWN_ID.into()),
+            "larp-1.3.1-win64-full.zip".into()
+        )]
+    );
+    opened.display(&picked(false));
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Install larp"),
+        "a pointer pick did not reach INSTALL"
+    );
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
+    let install = opened.control("Install larp");
+    let picture = opened.headless.picture(1000, 680);
+    assert_ne!(
+        picture.pixel(
+            (install.edges.left - 2.0) as usize,
+            install.edges.centre().1 as usize
+        ),
+        WHITE,
+        "a pointer pick showed a ring"
+    );
+
+    // K1b: an install ending with "Which program?" reaches the first program row.
+    let base = own_screen(own_entry(true), false, Some(offer_v1()));
+    let mut installing = base.clone();
+    installing.builds.cards[1].work = Some(BuildWork::Starting);
+
+    // Straight from INSTALL, with the keyboard: a ring on the first row.
+    opened.display(&base);
+    opened.clear_focus();
+    opened.settle();
+    opened.tab_to("Install larp");
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::InstallBuild(
+            BuildRef::Id(OWN_ID.into()),
+            OWN_CONSENT.into(),
+            false
+        )]
+    );
+    opened.display(&programs(false));
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("bin/larp.exe"),
+        "program rows did not take the keyboard from INSTALL"
+    );
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
+    let first_row = opened.control("bin/larp.exe");
+    let picture = opened.headless.picture(1000, 680);
+    assert_eq!(
+        picture.pixel(
+            (first_row.edges.left + 1.0) as usize,
+            first_row.edges.centre().1 as usize
+        ),
+        WHITE,
+        "the first program row has no ring for the keyboard"
+    );
+    // After the program pick it goes on as before: to Cancel, then the card.
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::PickOwnProgram(
+            BuildRef::Id(OWN_ID.into()),
+            "bin/larp.exe".into()
+        )]
+    );
+    let mut picked_installing = own_screen(own_entry(true), false, None);
+    picked_installing.builds.cards[1].work = Some(BuildWork::Starting);
+    opened.display(&picked_installing);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Cancel the install of larp"),
+        "after the program pick the install's Cancel does not take the keyboard"
+    );
+    let installed = own_screen(own_entry(true), true, None);
+    opened.display(&installed);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("larp"),
+        "after the program pick installs, the card does not take the keyboard"
+    );
+
+    // Straight from INSTALL, with the pointer: the first row takes the keyboard, no ring.
+    opened.display(&base);
+    opened.clear_focus();
+    opened.settle();
+    opened
+        .headless
+        .click(opened.control("Install larp").edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::InstallBuild(
+            BuildRef::Id(OWN_ID.into()),
+            OWN_CONSENT.into(),
+            false
+        )]
+    );
+    opened.display(&programs(false));
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("bin/larp.exe"),
+        "a pointer install did not reach the first program row"
+    );
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
+    let row = opened.control("bin/larp.exe");
+    let picture = opened.headless.picture(1000, 680);
+    assert_ne!(
+        picture.pixel(
+            (row.edges.left + 1.0) as usize,
+            row.edges.centre().1 as usize
+        ),
+        WHITE,
+        "a pointer install showed a ring on the first program row"
+    );
+
+    // From Cancel, when the install ends asking: the first program row still takes it.
+    opened.display(&base);
+    opened.clear_focus();
+    opened.settle();
+    opened.tab_to("Install larp");
+    opened.headless.press(Key::Return);
+    opened.events();
+    opened.display(&installing);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Cancel the install of larp")
+    );
+    opened.display(&programs(false));
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("bin/larp.exe"),
+        "program rows did not take the keyboard from Cancel"
+    );
+
+    // From UPDATE, with the older version still installed: the first program row, not the card.
+    let update = own_screen(own_entry(true), true, Some(offer_v1()));
+    let mut update_installing = update.clone();
+    update_installing.builds.cards[1].work = Some(BuildWork::Starting);
+    opened.display(&update);
+    opened.clear_focus();
+    opened.settle();
+    opened.tab_to("Update larp");
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::InstallBuild(
+            BuildRef::Id(OWN_ID.into()),
+            OWN_CONSENT.into(),
+            false
+        )]
+    );
+    opened.display(&update_installing);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Cancel the install of larp")
+    );
+    opened.display(&programs(true));
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("bin/larp.exe"),
+        "program rows did not take the keyboard from an update"
+    );
+
+    // Focus elsewhere stays where it is when the rows appear.
+    let mut with_fast = installing;
+    with_fast
+        .builds
+        .cards
+        .push(named("fast", "Fast", Some("v1"), true));
+    with_fast.builds.consents.push(consent_of("fast"));
+    opened.display(&with_fast);
+    opened.clear_focus();
+    opened.settle();
+    opened.tab_to("Fast");
+    assert_eq!(opened.focused().as_deref(), Some("Fast"));
+    let mut fast_programs = programs(false);
+    fast_programs
+        .builds
+        .cards
+        .push(named("fast", "Fast", Some("v1"), true));
+    fast_programs.builds.consents.push(consent_of("fast"));
+    opened.display(&fast_programs);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Fast"),
+        "the program rows took the keyboard from another card"
+    );
+
+    // Cancel pressed during an update leaves the keyboard on the card's UPDATE.
+    opened.display(&update);
+    opened.clear_focus();
+    opened.settle();
+    opened.tab_to("Update larp");
+    opened.headless.press(Key::Return);
+    opened.events();
+    opened.display(&update_installing);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Cancel the install of larp")
+    );
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.events(), [Event::CancelBuild]);
+    opened.display(&update);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Update larp"),
+        "Cancel left the keyboard off the card"
+    );
+
+    // A failed install leaves the keyboard on the card's UPDATE.
+    opened.clear_focus();
+    opened.settle();
+    opened.tab_to("Update larp");
+    opened.headless.press(Key::Return);
+    opened.events();
+    opened.display(&update_installing);
+    let mut failed = update;
+    failed.builds.cards[1].problem = Some("The update stopped.".into());
+    opened.display(&failed);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Update larp"),
+        "a failed install left the keyboard off the card"
+    );
+
+    // REMOVE answered with KEEP gives the keyboard back to the card's remove glyph.
+    let alone = larp_own(own_entry(true));
+    opened.display(&alone);
+    opened.clear_focus();
+    opened.settle();
+    opened.tab_to("Remove larp");
+    opened.headless.press(Key::Return);
+    opened.text("Remove larp (forge.example/maker)?");
+    assert_eq!(opened.focused().as_deref(), Some("Keep"));
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.events(), []);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Remove larp"),
+        "KEEP left the keyboard off the card's remove glyph"
+    );
+
+    // TRY ANYWAY hands the keyboard on to Cancel while the build installs.
+    let gray_screen = Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".into()), true),
+                gray("gimzzy", "Gimzzy Larp", "Made for Linux.", false),
+            ],
+            0,
+        )
+    };
+    opened.display(&gray_screen);
+    opened.clear_focus();
+    opened.settle();
+    opened.tab_to("Try Gimzzy Larp anyway");
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::InstallBuild(
+            BuildRef::Id("gimzzy".into()),
+            consent_of("gimzzy"),
+            false
+        )]
+    );
+    let mut gray_installing = gray_screen;
+    gray_installing.builds.cards[1].work = Some(BuildWork::Starting);
+    opened.display(&gray_installing);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Cancel the install of Gimzzy Larp"),
+        "TRY ANYWAY left the keyboard off the card"
+    );
+
+    // ADD of a link already on a card reveals it and gives the keyboard to its first control.
+    let with_larp = Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".into()), true),
+                own_card(OWN_ID, "larp", "forge.example/maker", Some("v1"), true),
+            ],
+            0,
+        )
+    };
+    opened.display(&with_larp);
+    opened.clear_focus();
+    opened.settle();
+    opened.tab_to("Add build");
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.events(), [Event::OpenAddBuild]);
+    let link = "https://forge.example/maker/larp";
+    opened.display(&add_box(link, ""));
+    assert_eq!(opened.focused().as_deref(), Some("Repository link"));
+    opened.tab_to("Add");
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.events(), [Event::AddOwnBuild(link.into())]);
+    let mut revealed = with_larp;
+    revealed.builds.reveal += 1;
+    revealed.builds.reveal_card = Some(1);
+    opened.display(&revealed);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("larp"),
+        "ADD of a link on a card left the keyboard off the card"
+    );
+    let card = opened.control("larp").edges;
+    let picture = opened.headless.picture(1000, 680);
+    assert_eq!(
+        picture.pixel((card.left - 1.0) as usize, card.centre().1 as usize),
+        WHITE,
+        "the revealed card has no ring after the keyboard"
+    );
+
+    // REMOVE answered with REMOVE puts the keyboard on the next card.
+    let mut two = larp_own(own_entry(true));
+    two.builds
+        .cards
+        .push(named("fast", "Fast", Some("v1"), true));
+    two.builds.consents.push(consent_of("fast"));
+    opened.display(&two);
+    opened.clear_focus();
+    opened.settle();
+    opened.tab_to("Remove larp");
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.focused().as_deref(), Some("Keep"));
+    opened.tab_to("Remove");
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::RemoveBuild(
+            BuildRef::Id(OWN_ID.into()),
+            OWN_CONSENT.into()
+        )]
+    );
+    let mut after = two;
+    after.builds.cards.remove(1);
+    after.builds.consents.remove(1);
+    after.builds.own.clear();
+    opened.display(&after);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Fast"),
+        "REMOVE left the keyboard off the next card"
+    );
+}
+
+/// K2: a double click on a question's button closes it on the first press and the second press
+/// reaches nothing under it; answers by the keyboard wait for nothing, and a click a second later
+/// counts.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_press_after_a_question_answered_with_the_pointer_reaches_nothing() {
+    let cards: Vec<BuildCard> = std::iter::once(BuildCard::official(Some("v1.3.1".into()), true))
+        .chain((1..=11).map(|number| {
+            named(
+                &format!("build-{number}"),
+                &format!("Build {number}"),
+                Some("v1"),
+                true,
+            )
+        }))
+        .collect();
+    let screen = Screen {
+        page: Page::Builds,
+        ..with_builds(cards, 0)
+    };
+    let opened = Opened::new(&screen, SIZES[0]);
+    let page = opened.controls();
+    opened
+        .headless
+        .click(opened.control("Remove Build 1").edges.centre());
+    opened.text("Remove Build 1?");
+    assert_eq!(opened.focused().as_deref(), Some("Keep"));
+    let point = opened.control("Keep").edges.centre();
+    let under = page
+        .iter()
+        .find(|node| {
+            node.edges.left <= point.0
+                && point.0 <= node.edges.right
+                && node.edges.top <= point.1
+                && point.1 <= node.edges.bottom
+        })
+        .unwrap_or_else(|| panic!("no control under KEEP at {point:?}: {page:?}"));
+    assert!(
+        under.name.starts_with("Build "),
+        "under KEEP at {point:?} stands {}",
+        under.name
+    );
+    let target = BuildRef::Id(format!("build-{}", under.name.trim_start_matches("Build ")));
+
+    // A double click 150 ms apart: the first press closes the question, the second reaches
+    // nothing under it.
+    opened.headless.click(point);
+    assert_eq!(opened.events(), [], "KEEP answered with an event");
+    assert!(
+        !opened.words().iter().any(|word| word == "Remove Build 1?"),
+        "the first press did not close the question"
+    );
+    assert_eq!(opened.focused().as_deref(), Some("Remove Build 1"));
+    opened.headless.advance(Duration::ZERO);
+    opened.headless.advance(Duration::from_millis(150));
+    opened.headless.click(point);
+    assert_eq!(
+        opened.events(),
+        [],
+        "the second press of the double click reached {}",
+        under.name
+    );
+    assert_eq!(opened.focused().as_deref(), Some("Remove Build 1"));
+
+    // A single press a second later counts.
+    opened.headless.advance(Duration::from_secs(1));
+    opened.headless.click(point);
+    assert_eq!(opened.events(), [Event::ChooseBuild(target.clone())]);
+
+    // A keyboard answer waits for nothing: the next press counts at once.
+    opened.display(&screen);
+    opened
+        .headless
+        .click(opened.control("Remove Build 1").edges.centre());
+    opened.text("Remove Build 1?");
+    assert_eq!(opened.focused().as_deref(), Some("Keep"));
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.events(), []);
+    assert!(
+        !opened.words().iter().any(|word| word == "Remove Build 1?"),
+        "the keyboard did not close the question"
+    );
+    opened.headless.click(point);
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(target)],
+        "the press after a keyboard answer did nothing"
+    );
+
+    // The changed-in-game question guards its two buttons the same way.
+    let mut changed = screens::found();
+    *changed.changes = ChangesQuestion {
+        showing: true,
+        busy: false,
+        problem: None,
+        rows: vec![ChangedOption {
+            label: "Gamma".into(),
+            sixstar: "Default".into(),
+            game: "12".into(),
+        }],
+    };
+    opened.display(&changed);
+    let keep = opened.control("Keep the game's changes").edges.centre();
+    let put_back = opened.control("Put SixStar's values back").edges.centre();
+    opened.headless.click(keep);
+    assert_eq!(opened.events(), [Event::KeepChanges]);
+    opened.headless.advance(Duration::ZERO);
+    opened.headless.advance(Duration::from_millis(150));
+    opened.headless.click(put_back);
+    assert_eq!(
+        opened.events(),
+        [],
+        "the second press after KEEP on the changed question reached PUT BACK"
+    );
+    opened.headless.advance(Duration::from_secs(1));
+    opened.headless.click(put_back);
+    assert_eq!(opened.events(), [Event::RestoreChanges]);
 }

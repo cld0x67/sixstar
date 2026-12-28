@@ -99,6 +99,8 @@ component StorageRow inherits Rectangle {
     private property <length> words-x: 24 * Size.px;
     private property <length> size-end: self.width - self.clear-column;
     private property <length> line-height: Size.at(36, 40);
+    /// The row's own band, ending where its builds' rows begin.
+    private property <length> band: root.line-height - 3 * Size.px;
     private property <length> build-height: Size.at(20, 22);
     private property <length> builds-height: self.entry.builds.length == 0 ? 0px
         : self.entry.builds.length * self.build-height + 7 * Size.px;
@@ -108,14 +110,18 @@ component StorageRow inherits Rectangle {
 
     if root.entry.openable: RowGround {
         x: 0;
+        y: 0;
         width: root.size-end + 6 * Size.px;
+        height: root.band;
         hover: open.has-hover;
         pressed: open.pressed;
     }
 
     if !root.entry.openable: TipSpot {
         x: 0;
+        y: 0;
         width: root.size-end + 6 * Size.px;
+        height: root.band;
         tip: root.entry.tip;
         name: root.entry.name;
         tip-place: TipPlace.beside;
@@ -132,7 +138,7 @@ component StorageRow inherits Rectangle {
         x: 0;
         y: 0;
         width: root.size-end + 6 * Size.px;
-        height: root.height;
+        height: root.band;
         ring-gap: 0px;
         name: "Open " + root.entry.name;
         tip: root.entry.tip;
@@ -200,7 +206,6 @@ component StorageRow inherits Rectangle {
             font-size: Size.at(12, 13);
             font-weight: 400;
             tint: Theme.body;
-            lies-on: open.pointing;
         }
 
         if !cut: Line {

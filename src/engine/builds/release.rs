@@ -10,6 +10,7 @@ use reqwest::{Client, StatusCode, redirect};
 use serde::Deserialize;
 use tokio::runtime::{self, Runtime};
 
+use super::own::{self, FileRule, OwnLookup};
 use super::{Found, LookupError, Mark, Release, Source};
 use crate::engine::fetch::{
     Archive, Asset, Cancel, Download, MAX_TEXT, PRIVATE_NETWORK, Proxy, PublicResolver, Split,
@@ -31,7 +32,7 @@ const PAGE_SIZE: usize = 30;
 /// and a repository that never stops publishing them cannot hold a look-up open forever.
 const MAX_PAGES: u32 = 10;
 /// The largest file a list may name.
-const MAX_SIZE: u64 = 10_000_000_000;
+pub(super) const MAX_SIZE: u64 = 10_000_000_000;
 /// The file of a release that lists the SHA-256 of its other files.
 const SUMS: &str = "SHA256SUMS.txt";
 /// The parts of an archive's name that say it is for a system no build runs on here, or that it
@@ -109,47 +110,73 @@ fn proxy_of(pace: &Pace) -> Option<Proxy> {
     }
 }
 
-/// What a release's files are chosen as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Select {
-    /// The signed list's build: its one archive asset, or the parts its selector names.
-    List,
-    /// The larp from the person's repository: its one file by name for this system and card maker.
-    #[cfg_attr(
-        all(windows, not(test)),
-        expect(
-            dead_code,
-            reason = "the public lookup refuses on Windows; the tests still drive it"
-        )
-    )]
-    Larp {
-        system: System,
-        maker: Option<CardMaker>,
-    },
-}
-
 /// The newest release of a build of the signed list that its maker does not call a test release.
 pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Found, LookupError> {
-    newest_for(pace, build, Select::List, cancel)
+    let (release, published, fraction, address) = newest_release(pace, build, false, cancel)?;
+    let Package {
+        asset,
+        size,
+        archive,
+        download,
+        sums,
+    } = package(&release, build).map_err(|unfit| {
+        unfit_error(build, &build.repository, &release.tag_name, unfit, &address)
+    })?;
+    if !(1..=MAX_SIZE).contains(&size) {
+        return Err(LookupError::Unreadable {
+            address,
+            detail: format!("the archive {asset:?} has {size} bytes"),
+            refused: true,
+        });
+    }
+    Ok(Found {
+        release: Release {
+            published,
+            fraction,
+            asset,
+            size,
+            source: Source::of(build).key(),
+            download,
+            sums,
+            archive,
+            version: release.tag_name,
+        },
+    })
 }
 
-/// The newest release of the repository that its maker does not call a test release, with its
-/// file chosen as `select` says.
-pub(crate) fn newest_for(
+/// The newest release of an own build's repository that its maker does not call a test release,
+/// with its archive chosen under `rule` for `system` and a card of `maker`, or the rows for the
+/// person to pick from.
+pub(crate) fn newest_own(
     pace: &Pace,
     build: &Build,
-    select: Select,
+    rule: Option<&FileRule>,
+    system: System,
+    maker: Option<CardMaker>,
     cancel: &Cancel,
-) -> Result<Found, LookupError> {
+) -> Result<OwnLookup, LookupError> {
+    let (release, published, fraction, address) = newest_release(pace, build, true, cancel)?;
+    own::package(&release, build, rule, system, maker, published, &fraction)
+        .map_err(|unfit| unfit_error(build, &build.repository, &release.tag_name, unfit, &address))
+}
+
+/// The newest release of `build`'s repository that its maker does not call a test release, its
+/// publication time and the address of the page it was read from. `linked`: the own build of a
+/// person's repository, whose hosts and redirects are checked.
+fn newest_release(
+    pace: &Pace,
+    build: &Build,
+    linked: bool,
+    cancel: &Cancel,
+) -> Result<(RawRelease, u64, String, String), LookupError> {
     let repository = &build.repository;
-    let releases = releases_of(repository, select).ok_or_else(|| LookupError::Repository {
+    let releases = releases_of(repository, linked).ok_or_else(|| LookupError::Repository {
         detail: format!(
             "{repository} is not a public repository address like https://host/owner/name"
         ),
         repository: repository.clone(),
     })?;
     let address = pace.address(releases);
-    let linked = matches!(select, Select::Larp { .. });
     let proxy = if linked { proxy_of(pace) } else { None };
     let network =
         Network::new(pace, linked, proxy.as_ref()).map_err(|detail| LookupError::NoConnection {
@@ -229,15 +256,12 @@ pub(crate) fn newest_for(
             repository: repository.clone(),
         });
     };
-    let unreadable = |detail: String| LookupError::Unreadable {
-        address: address.clone(),
-        detail,
-        refused: true,
-    };
     if tied {
-        return Err(unreadable(
-            "multiple releases share the latest publication time".into(),
-        ));
+        return Err(LookupError::Unreadable {
+            address,
+            detail: "multiple releases share the latest publication time".into(),
+            refused: true,
+        });
     }
     if !is_plain_name(&release.tag_name) {
         return Err(LookupError::BadVersion {
@@ -245,62 +269,52 @@ pub(crate) fn newest_for(
             version: release.tag_name,
         });
     }
-    let Package {
-        asset,
-        size,
-        archive,
-        download,
-        sums,
-        mark,
-    } = match select {
-        Select::List => package(&release, build),
-        Select::Larp { system, maker } => larp_package(&release, system, maker),
-    }
-    .map_err(|unfit| {
-        let (build, repository, version) = (
-            build.name.clone(),
-            repository.clone(),
-            release.tag_name.clone(),
-        );
-        match unfit {
-            Unfit::NoArchive => LookupError::NoArchive {
-                build,
-                repository,
-                version,
-            },
-            Unfit::SeveralArchives(names) => LookupError::SeveralArchives {
-                build,
-                repository,
-                version,
-                names,
-            },
-            Unfit::Sums => unreadable(format!(
-                "the release {version:?} has no single {SUMS} of 1 to {MAX_TEXT} bytes"
-            )),
-            Unfit::Address(name) => unreadable(format!(
-                "the release {version:?} names {name:?} at an address the launcher does not take"
-            )),
-        }
-    })?;
-    if !(1..=MAX_SIZE).contains(&size) {
-        return Err(unreadable(format!(
-            "the archive {asset:?} has {size} bytes"
-        )));
-    }
-    Ok(Found {
-        release: Release {
-            published,
-            fraction,
-            asset,
-            size,
-            source: Source::of(build).key(),
-            download,
-            sums,
-            archive,
-            version: release.tag_name,
+    Ok((release, published, fraction, address))
+}
+
+/// Why a release gave no archive package, as a lookup error. `address` is the release page it was
+/// read from.
+fn unfit_error(
+    build: &Build,
+    repository: &str,
+    version: &str,
+    unfit: Unfit,
+    address: &str,
+) -> LookupError {
+    let unreadable = |detail: String| LookupError::Unreadable {
+        address: address.to_owned(),
+        detail,
+        refused: true,
+    };
+    match unfit {
+        Unfit::NoArchive => LookupError::NoArchive {
+            build: display_name(build),
+            repository: repository.to_owned(),
+            version: version.to_owned(),
         },
-        mark,
-    })
+        Unfit::SeveralArchives(names) => LookupError::SeveralArchives {
+            build: display_name(build),
+            repository: repository.to_owned(),
+            version: version.to_owned(),
+            names,
+        },
+        Unfit::Sums => unreadable(format!(
+            "the release {version:?} has no single {SUMS} of 1 to {MAX_TEXT} bytes"
+        )),
+        Unfit::Address(name) => unreadable(format!(
+            "the release {version:?} names {name:?} at an address the launcher does not take"
+        )),
+        Unfit::BadSize(name, size) => unreadable(format!("the archive {name:?} has {size} bytes")),
+    }
+}
+
+/// The name a lookup error calls `build` by: an own build's one-line form, a listed build's name.
+fn display_name(build: &Build) -> String {
+    if own::is_own_id(&build.id) {
+        own::label_of(&build.repository)
+    } else {
+        build.name.clone()
+    }
 }
 
 /// The address of the repository's release list's `page`; `first` is the address of its first page.
@@ -316,23 +330,21 @@ fn page_address(first: &str, page: u32) -> String {
 }
 
 /// The address of the repository's release list: `https://<host>/<owner>/<name>` as the list
-/// names it. The larp from a person's repository asks for a full page of releases.
-fn releases_of(repository: &str, select: Select) -> Option<String> {
+/// names it. An own build asks for a full page of releases.
+fn releases_of(repository: &str, linked: bool) -> Option<String> {
     let (host, path) = repository.strip_prefix("https://")?.split_once('/')?;
     let (owner, name) = path.split_once('/')?;
     if owner.is_empty() || name.is_empty() || name.contains('/') {
         return None;
     }
-    if matches!(select, Select::Larp { .. })
-        && (list::is_local_host(host) || host.contains([':', '@']))
-    {
+    if linked && (list::is_local_host(host) || host.contains([':', '@'])) {
         return None;
     }
     let github = host.eq_ignore_ascii_case(GITHUB);
-    let query = match select {
-        Select::List => "",
-        Select::Larp { .. } if github => "?per_page=30",
-        Select::Larp { .. } => "?limit=30",
+    let query = match (linked, github) {
+        (false, _) => "",
+        (true, true) => "?per_page=30",
+        (true, false) => "?limit=30",
     };
     Some(if github {
         format!("{GITHUB_API}/{owner}/{name}/releases{query}")
@@ -342,18 +354,16 @@ fn releases_of(repository: &str, select: Select) -> Option<String> {
 }
 
 /// The release's chosen file, and the list its maker published to check it with.
-struct Package {
-    asset: String,
-    size: u64,
-    archive: Archive,
-    download: Download,
-    sums: Option<Sums>,
-    /// What the API said about the chosen file.
-    mark: Mark,
+pub(super) struct Package {
+    pub(super) asset: String,
+    pub(super) size: u64,
+    pub(super) archive: Archive,
+    pub(super) download: Download,
+    pub(super) sums: Option<Sums>,
 }
 
 /// Why a release gives no package.
-enum Unfit {
+pub(super) enum Unfit {
     NoArchive,
     /// The names of the archives it could be.
     SeveralArchives(Vec<String>),
@@ -361,10 +371,12 @@ enum Unfit {
     Sums,
     /// Its chosen archive is not at an address the launcher takes.
     Address(String),
+    /// Its archive has no size within the bounds the launcher takes.
+    BadSize(String, u64),
 }
 
 /// Whether larp's release names `name` as its full package for `system` and a card of `maker`.
-fn larp_asset(name: &str, system: System, maker: Option<CardMaker>) -> bool {
+pub(super) fn larp_asset(name: &str, system: System, maker: Option<CardMaker>) -> bool {
     match (system, maker) {
         (System::Linux, _) => name.starts_with("larp-") && name.ends_with("-linux-FULL.zip"),
         (System::Windows, Some(CardMaker::Nvidia)) => name.ends_with("-windows-FULL.zip"),
@@ -405,47 +417,10 @@ fn address_host(address: &str) -> Option<&str> {
 /// Whether `address` is the HTTPS address of a file the launcher takes a download from: a test
 /// build also takes the local stand-in server, the door its requests go through; any public host
 /// is taken for the file itself, and a local or private host is not.
-fn takes_address(address: &str) -> bool {
+pub(super) fn takes_address(address: &str) -> bool {
     test_door_address(address)
         || (list::is_address(address)
             && address_host(address).is_some_and(|host| !list::is_local_host(host)))
-}
-
-/// The release's one full larp package for `system` and a card of `maker`, at an address the
-/// launcher takes. Its maker's sums list is not used: the file is chosen by name alone.
-fn larp_package(
-    release: &RawRelease,
-    system: System,
-    maker: Option<CardMaker>,
-) -> Result<Package, Unfit> {
-    let mut found = release
-        .assets
-        .iter()
-        .filter(|asset| larp_asset(&asset.name, system, maker));
-    match (found.next(), found.next()) {
-        (Some(one), None) => {
-            if !takes_address(&one.browser_download_url) {
-                return Err(Unfit::Address(one.name.clone()));
-            }
-            let (_, archive) = archive_of(&one.name).ok_or(Unfit::NoArchive)?;
-            Ok(Package {
-                asset: one.name.clone(),
-                size: one.size,
-                archive,
-                download: Download::Single(one.browser_download_url.clone()),
-                sums: None,
-                mark: one.mark(),
-            })
-        }
-        (None, _) => Err(Unfit::NoArchive),
-        (Some(first), Some(second)) => Err(Unfit::SeveralArchives(
-            [first, second]
-                .into_iter()
-                .chain(found)
-                .map(|asset| asset.name.clone())
-                .collect(),
-        )),
-    }
 }
 
 fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
@@ -465,13 +440,6 @@ fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
             archive,
             download: Download::Split(split),
             sums,
-            mark: Mark {
-                id: None,
-                size,
-                digest: None,
-                updated: None,
-                created: None,
-            },
         });
     }
     let mut found = release.assets.iter().filter_map(|asset| {
@@ -493,7 +461,6 @@ fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
             archive,
             download: Download::Single(one.browser_download_url.clone()),
             sums: sums_for(&release.assets, &one.name)?,
-            mark: one.mark(),
         }),
         (None, _) => Err(Unfit::NoArchive),
         (Some(first), Some(second)) => Err(Unfit::SeveralArchives(
@@ -507,7 +474,7 @@ fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
 }
 
 /// The release's list of sums to check `archive` against, where its maker published one.
-fn sums_for(assets: &[RawAsset], archive: &str) -> Result<Option<Sums>, Unfit> {
+pub(super) fn sums_for(assets: &[RawAsset], archive: &str) -> Result<Option<Sums>, Unfit> {
     let mut lists = assets.iter().filter(|asset| asset.name == SUMS);
     match (lists.next(), lists.next()) {
         (None, _) => Ok(None),
@@ -559,7 +526,7 @@ fn numbered(assets: &[RawAsset], name: &str, count: u16) -> Option<(u64, Split)>
 }
 
 /// The name without its archive ending, and the kind of archive that ending names.
-fn archive_of(name: &str) -> Option<(&str, Archive)> {
+pub(super) fn archive_of(name: &str) -> Option<(&str, Archive)> {
     let &(ending, archive) = ENDINGS
         .iter()
         .filter(|(ending, _)| ends_with(name, ending))
@@ -568,7 +535,7 @@ fn archive_of(name: &str) -> Option<(&str, Archive)> {
 }
 
 /// Whether `name` ends in `ending`, upper and lower case alike.
-fn ends_with(name: &str, ending: &str) -> bool {
+pub(super) fn ends_with(name: &str, ending: &str) -> bool {
     name.len()
         .checked_sub(ending.len())
         .and_then(|start| name.get(start..))
@@ -642,24 +609,24 @@ fn two_digit_parts<const N: usize>(text: &str) -> Option<[u64; N]> {
 
 /// A release as GitHub's and Forgejo's release lists name it; every other field is left aside.
 #[derive(Deserialize)]
-struct RawRelease {
-    tag_name: String,
+pub(super) struct RawRelease {
+    pub(super) tag_name: String,
     #[serde(default)]
     draft: bool,
     #[serde(default)]
     prerelease: bool,
     published_at: Option<String>,
     #[serde(default)]
-    assets: Vec<RawAsset>,
+    pub(super) assets: Vec<RawAsset>,
 }
 
 #[derive(Deserialize)]
-struct RawAsset {
+pub(super) struct RawAsset {
     #[serde(default)]
     id: Option<u64>,
-    name: String,
-    size: u64,
-    browser_download_url: String,
+    pub(super) name: String,
+    pub(super) size: u64,
+    pub(super) browser_download_url: String,
     /// GitHub's `digest`, as `sha256:<hex>`, where the host names one.
     #[serde(default)]
     digest: Option<String>,
@@ -670,20 +637,21 @@ struct RawAsset {
 }
 
 impl RawAsset {
-    fn file(&self) -> Asset {
+    pub(super) fn file(&self) -> Asset {
         Asset {
             address: self.browser_download_url.clone(),
             size: self.size,
         }
     }
 
-    fn mark(&self) -> Mark {
+    pub(super) fn mark(&self) -> Mark {
         Mark {
             id: self.id,
             size: self.size,
             digest: self.digest.clone(),
             updated: self.updated_at.clone(),
             created: self.created_at.clone(),
+            parts: None,
         }
     }
 }

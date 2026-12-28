@@ -9,6 +9,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sixstar::engine::builds;
 use sixstar::engine::fetch::Cancel;
 use sixstar::engine::storage::{self, Context};
 use sixstar::engine::update::Updates;
@@ -765,4 +766,68 @@ fn a_count_that_fails_after_progress_leaves_every_size_unknown_and_counts_again_
     };
     assert_eq!(bytes_of(&recount, StorageKind::ShaderCache), Some(301));
     assert_eq!(recount.storage.lines, []);
+}
+
+/// An own build's row in Storage is named once in its one-line form: `<name> (<host>/<owner>)`.
+#[test]
+fn an_own_build_is_named_once_in_storage() {
+    let home = Home::new("storage-own-name");
+    let link = "https://forge.example/maker/larp";
+    let build = builds::larp_build(link).expect("the link's build");
+    let mut settings = picked(&home);
+    settings.own_builds.add(link, true);
+    settings.own_builds.set_program(&build.id, "bin/larp.exe");
+    settings.build = Some(build.id.clone());
+    keep(&home, &settings);
+    let data = home.folders().data;
+    fs::create_dir_all(&data).expect("the data folder");
+    let source = builds::Source::of(&build);
+    let maker = data.join("tools").join(format!("maker-{}", source.key()));
+    let slot = maker.join("v1.3.1");
+    write(&slot.join("files/bin/larp.exe"), b"MZ");
+    write(
+        &slot.join("record.json"),
+        &serde_json::to_vec(&serde_json::json!({
+            "sha256": "0".repeat(64),
+            "kind": "Zip",
+            "entries": [[std::ffi::OsString::from("bin/larp.exe"), {
+                "File": {
+                    "size": 2,
+                    "sha256": "9b8db510ef42b8ed54a3712636fda55a4f8cfcd5493e20b74ab00cd4f3979f2d",
+                    "executable": false,
+                }
+            }]],
+        }))
+        .expect("the version's record"),
+    );
+    write(
+        &maker.join(".installed.json"),
+        &serde_json::to_vec(&serde_json::json!({
+            "source": source,
+            "name": "larp",
+            "version": "v1.3.1",
+            "published": 1,
+            "fraction": "",
+            "alternate": false,
+            "sha256": "0".repeat(64),
+        }))
+        .expect("the installed record"),
+    );
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::ShowSection(Section::Storage));
+    let counted = loop {
+        let shown = run.next();
+        if shown.page == Page::Settings(Section::Storage) && !shown.storage.counting {
+            break shown;
+        }
+    };
+    let game = counted
+        .storage
+        .parts
+        .iter()
+        .find(|part| part.part == StorageKind::GameData)
+        .expect("game data");
+    assert_eq!(game.builds.len(), 1, "{:?}", game.builds);
+    assert_eq!(game.builds[0].name, "larp (forge.example/maker) v1.3.1");
 }

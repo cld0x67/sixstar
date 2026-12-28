@@ -4,13 +4,16 @@
 
 import { Size, Theme } from "theme.slint";
 import {
-    Asking, Control, ControlPointer, FocusSpot, Heading, Motion, Question, ScrollBar, TextButton
+    Asking, Chevron, Control, ControlPointer, FocusSpot, Heading, Motion, Press, Question,
+    ScrollBar, TextButton
 } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
 import {
     Badge, Cut, GlyphTextButton, IconButton, MarkTile, MiddleLine, ProblemLine, RowGround,
     StateGlyph, TipSpot, WorkLine
 } from "pieces.slint";
+import { Line } from "rows.slint";
+import { SourceField } from "sources.slint";
 import { TipBox, TipLevel, TipPlace, Tips } from "tips.slint";
 
 /// A box whose content scrolls when it is taller: a bar right of the box shows the part in view,
@@ -122,6 +125,12 @@ export component Scroller inherits Rectangle {
     }
 }
 
+/// One row of an own build's file list: its name and its formatted size.
+export struct FileRowView {
+    name: string,
+    size: string,
+}
+
 /// One build as its cards show it.
 export struct BuildCardView {
     /// The build's id in the signed list; empty for larp's official release.
@@ -177,6 +186,15 @@ export struct BuildCardView {
     reason: string,
     /// What the chosen card says in place of the reason; empty when it is not the chosen one.
     sentence: string,
+    own-order: int,
+    pick-title: string,
+    pick-start: int,
+    pick-count: int,
+    other-file: bool,
+    remove-title: string,
+    remove-text: string,
+    ask-title: string,
+    ask-text: string,
 }
 
 export global BuildsView {
@@ -203,6 +221,22 @@ export global BuildsView {
     /// Why no browser opened on the last press, naming where to go by hand; empty while none
     /// failed.
     in property <string> request-failed;
+    in property <bool> own-here;
+    in property <[FileRowView]> pick-rows;
+    in property <int> own-count;
+    in property <int> tick;
+    in property <bool> add-open;
+    in-out property <string> add-link;
+    in-out property <string> add-link-seen;
+    in-out property <string> add-refused;
+    in property <string> add-question-title;
+    in property <string> add-question-text;
+    in property <int> reveal;
+    in property <int> reveal-card;
+    /// A sheet that shows an own build has every row as high as its two-line rows.
+    in property <bool> sheet-own;
+    /// The one-line name of the chosen build while no card stands for it; empty otherwise.
+    in property <string> chosen-name;
 
     callback choose(official: bool, id: string);
     /// `warned`: the person answered the warning that SixStar does not check the build.
@@ -219,6 +253,14 @@ export global BuildsView {
     callback manage();
     /// The person pressed "Request a build".
     callback request();
+    callback open-add-build();
+    callback close-add-build();
+    callback add-own-build(text: string);
+    callback answer-add-build(yes: bool);
+    callback pick-own-file(id: string, name: string);
+    callback other-own-file(id: string);
+    callback pick-own-program(id: string, path: string);
+    callback confirm-own-build(id: string, consent: string);
 }
 
 /// The look a card of a build has: the chosen one with the pink edge and bar of a selected
@@ -257,23 +299,55 @@ export component BuildShield inherits StateGlyph {
 /// The build Play starts, as one card that opens the list of the builds it can start.
 export component PlayedBuild inherits Control {
     private property <BuildCardView> card: BuildsView.cards[BuildsView.chosen];
-    private property <string> under: self.card.can-choose ? self.card.version : self.card.state;
+    /// The chosen build has no card: its entry cannot be read, and its one-line name stands alone.
+    private property <bool> missing: BuildsView.chosen >= BuildsView.cards.length;
+    private property <bool> own: !self.missing && self.card.own-order >= 0;
+    private property <string> shown-name: self.missing ? BuildsView.chosen-name : self.card.name;
+    /// An own build's whole one-line form, as its tip and its screen reader say it.
+    private property <string> label: self.card.name + " (" + self.card.line + ")";
+    private property <string> under: self.missing ? ""
+        : self.own ? (self.card.version == "" ? self.card.line
+            : self.card.version + " · " + self.card.line)
+        : self.card.can-choose ? self.card.version : self.card.state;
+    private property <bool> name-cut: name-measure.preferred-width > words.width + 0.5px;
+    private property <length> line-room: words.width
+        - (self.card.version == "" ? 0px : version-measure.preferred-width);
+    private property <bool> line-cut: self.own
+        && line-measure.preferred-width > self.line-room + 0.5px;
 
     height: Size.at(44, 52);
-    name: "Build: " + self.card.name;
-    accessible-description: root.under;
+    name: "Build: " + (self.own ? self.label : self.shown-name);
+    accessible-description: self.own ? self.label : root.under;
     // Where no build can be picked the card opens nothing: it cannot be pressed and has no arrow.
-    enabled: root.card.can-choose;
+    enabled: self.missing || root.card.can-choose;
     ring-gap: 2 * Size.px;
-    tip: name-measure.preferred-width > words.width + 0.5px ? self.card.name : "";
+    tip: root.name-cut || root.line-cut ? (root.own ? root.label : root.shown-name) : "";
     tip-place: TipPlace.above;
 
     name-measure := Text {
         x: 0;
         visible: false;
-        text: root.card.name;
+        text: root.shown-name;
         font-size: Size.at(14, 15);
         font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    line-measure := Text {
+        x: 0;
+        visible: false;
+        text: root.card.line;
+        font-size: Size.at(11, 12);
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    version-measure := Text {
+        x: 0;
+        visible: false;
+        text: root.card.version + " · ";
+        font-size: Size.at(11, 12);
         letter-spacing: Theme.dashes(self.text);
         accessible-role: none;
     }
@@ -296,7 +370,7 @@ export component PlayedBuild inherits Control {
         alignment: center;
 
         Text {
-            text: root.card.name;
+            text: root.shown-name;
             color: Theme.white;
             font-size: Size.at(14, 15);
             font-weight: 600;
@@ -305,7 +379,29 @@ export component PlayedBuild inherits Control {
             accessible-role: none;
         }
 
-        if root.under != "": Text {
+        if root.own: HorizontalLayout {
+            spacing: 0px;
+
+            if root.card.version != "": Text {
+                text: root.card.version + " · ";
+                color: Theme.body;
+                font-size: Size.at(11, 12);
+                letter-spacing: Theme.dashes(self.text);
+                accessible-role: none;
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.card.line;
+                color: Theme.body;
+                font-size: Size.at(11, 12);
+                letter-spacing: Theme.dashes(self.text);
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+
+        if !root.own && root.under != "": Text {
             text: root.under;
             color: root.card.can-choose ? Theme.body : Theme.error;
             font-size: Size.at(11, 12);
@@ -328,7 +424,7 @@ export component PlayedBuild inherits Control {
         tip-height: parent.height;
     }
 
-    if root.card.can-choose: Glyph {
+    if root.card.can-choose || root.missing: Glyph {
         x: parent.width - self.width - 12 * Size.px;
         size: 14 * Size.px;
         path: Glyphs.down;
@@ -342,25 +438,37 @@ export component PlayedBuild inherits Control {
 component BuildButton inherits Control {
     in property <BuildCardView> card;
     in property <bool> chosen;
+    /// The sheet shows an own build, so every row stands as high as its two lines.
+    in property <bool> tall;
+    private property <bool> own: root.card.own-order >= 0;
+    /// An own build's one-line form, as its screen reader calls it whole.
+    private property <string> label: root.card.name + " (" + root.card.line + ")";
+    private property <bool> whole:
+        (root.own ? (words.name-cut || words.line-cut) : words.name-cut)
+            || words.version-cut;
 
     enabled: root.card.can-choose;
-    name: root.card.name;
+    name: root.own ? root.label : root.card.name;
     accessible-role: radio-button;
     accessible-checkable: true;
     accessible-checked: root.chosen;
     accessible-description: root.card.can-choose ? root.card.version : root.card.state;
-    height: Size.at(38, 42);
+    height: root.tall ? Size.at(50, 54) : Size.at(38, 42);
     ring-gap: 0px;
-    tip: (words.name-cut ? root.card.name : "")
-        + (words.name-cut && words.version-cut ? "\n" : "")
-        + (words.version-cut ? root.version : "");
-    tip-place: words.name-cut || words.version-cut ? TipPlace.whole : TipPlace.beside;
-    tip-x: words.name-cut || words.version-cut ? 0px : 14 * Size.px;
+    tip: root.own
+        ? ((words.name-cut || words.line-cut) ? root.label : "")
+            + ((words.name-cut || words.line-cut) && words.version-cut ? "\n" : "")
+            + (words.version-cut ? root.version : "")
+        : (words.name-cut ? root.card.name : "")
+            + (words.name-cut && words.version-cut ? "\n" : "")
+            + (words.version-cut ? root.version : "");
+    tip-place: root.whole ? TipPlace.whole : TipPlace.beside;
+    tip-x: root.whole ? 0px : 14 * Size.px;
     tip-y: 0px;
-    tip-width: words.name-cut || words.version-cut ? root.width : shown-name.preferred-width;
+    tip-width: root.whole ? root.width : shown-name.preferred-width;
     tip-height: root.height;
     tip-pitch: root.height + 6 * Size.px;
-    tip-room: words.name-cut || words.version-cut ? 0px
+    tip-room: root.whole ? 0px
         : max(1px, shown-version.x - shown-name.preferred-width);
     private property <string> version:
         self.card.can-choose ? self.card.version : self.card.state;
@@ -380,23 +488,54 @@ component BuildButton inherits Control {
     // The name keeps its room, and the version gives way: first its beginning, then all of it.
     words := Rectangle {
         property <bool> name-cut: shown-name.preferred-width > shown-name.width + 0.5px;
+        property <bool> line-cut: root.own && line-measure.preferred-width > self.line-room + 0.5px;
         property <bool> version-cut: shown-version.cut || !shown-version.visible;
         /// The version's own number, at its end.
         property <int> number-at: max(0, root.version.character-count - 6);
         property <length> version-room: self.width - shown-name.preferred-width - 8 * Size.px;
+        /// The room an own build's second line has, clear of the version.
+        property <length> line-room: shown-version.visible
+            ? max(0px, self.width - shown-version.width - 6 * Size.px) : self.width;
+        private property <length> two-height:
+            Size.at(18, 20) + 2 * Size.px + Size.at(14, 15);
 
         x: 14 * Size.px;
         width: shield.x - self.x - 10 * Size.px;
 
         shown-name := Text {
             x: 0;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+            y: root.own
+                ? round((parent.height - parent.two-height) / (2 * Size.px)) * Size.px
+                : round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             width: min(self.preferred-width, parent.width);
             height: Size.at(18, 20);
             text: root.card.name;
             color: root.usable ? Theme.white : Theme.body;
             font-size: Size.at(13, 14);
             font-weight: 600;
+            letter-spacing: Theme.dashes(self.text);
+            overflow: elide;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        line-measure := Text {
+            x: 0;
+            visible: false;
+            text: root.card.line;
+            font-size: Size.at(11, 12);
+            letter-spacing: Theme.dashes(self.text);
+            accessible-role: none;
+        }
+
+        if root.own: Text {
+            x: 0;
+            y: shown-name.y + shown-name.height + 2 * Size.px;
+            width: parent.line-room;
+            height: Size.at(14, 15);
+            text: root.card.line;
+            color: Theme.body;
+            font-size: Size.at(11, 12);
             letter-spacing: Theme.dashes(self.text);
             overflow: elide;
             vertical-alignment: center;
@@ -429,6 +568,7 @@ component BuildSlot inherits Rectangle {
     in property <BuildCardView> card;
     in property <bool> shown;
     in property <bool> chosen;
+    in property <bool> tall;
     in property <int> greeted;
     in property <int> moved;
 
@@ -461,8 +601,19 @@ component BuildSlot inherits Rectangle {
         width: root.width;
         card: root.card;
         chosen: root.chosen;
+        tall: root.tall;
         activated => {
-            BuildsView.choose(root.card.official, root.card.id);
+            if (root.card.own-order >= 0 && root.card.ask-first) {
+                Question.build-official = root.card.official;
+                Question.build-id = root.card.id;
+                Question.build-consent = root.card.consent;
+                Question.own-title = root.card.ask-title;
+                Question.own-text = root.card.ask-text;
+                Question.own-install = false;
+                Question.ask(Asking.confirm-own);
+            } else {
+                BuildsView.choose(root.card.official, root.card.id);
+            }
         }
     }
 }
@@ -569,6 +720,7 @@ export component BuildSheet inherits Rectangle {
                 card: entry;
                 shown: entry.can-choose || index == BuildsView.chosen;
                 chosen: index == BuildsView.chosen;
+                tall: BuildsView.sheet-own;
                 greeted: list.greeted;
                 moved: list.moved;
                 made => {
@@ -680,6 +832,78 @@ component RowTry inherits TextButton {
     }
 }
 
+/// One file or program row of an own build's card: the whole row is the control.
+component PickRow inherits Control {
+    in property <string> label;
+    in property <string> size;
+    in property <int> slot;
+    in property <int> moved;
+    callback picked();
+    height: Size.at3(32, 36, 56);
+    name: root.label;
+    accessible-description: root.size;
+    tip: name-line.cut ? root.label : "";
+    tip-place: TipPlace.whole;
+    tip-x: 0px;
+    tip-y: 0px;
+    tip-width: self.width;
+    tip-height: self.height;
+    ring-gap: 1 * Size.px;
+    ring-radius: 3 * Size.px;
+    ring-x: 3 * Size.px;
+    ring-y: 3 * Size.px;
+    ring-width: self.width - 6 * Size.px;
+    ring-height: self.height - 6 * Size.px;
+    Rectangle {
+        border-width: Size.surface-pixel;
+        border-color: Theme.white.with-alpha(14%);
+        border-radius: 2 * Size.px;
+        background: Theme.ink.with-alpha(46%);
+    }
+    RowGround {
+        border-radius: 2 * Size.px;
+        hover: root.has-hover;
+        pressed: root.pressed;
+    }
+    HorizontalLayout {
+        x: 12 * Size.px;
+        width: parent.width - 2 * self.x;
+        height: parent.height;
+        spacing: 10 * Size.px;
+        name-line := MiddleLine {
+            horizontal-stretch: 1;
+            head: Cut.start(root.label, max(0, root.label.character-count - 14));
+            tail: Cut.rest(root.label, max(0, root.label.character-count - 14));
+            font-size: Size.at(12, 13);
+            tint: Theme.body;
+        }
+        if root.size != "": Text {
+            text: root.size;
+            color: Theme.body;
+            font-size: Size.at(12, 13);
+            vertical-alignment: center;
+            horizontal-alignment: right;
+        }
+        VerticalLayout {
+            alignment: center;
+            Chevron {
+                width: 6 * Size.px;
+                height: 11 * Size.px;
+                stroke: root.has-hover || root.has-ring ? Theme.error : Theme.body;
+            }
+        }
+    }
+    activated => {
+        root.picked();
+    }
+    changed moved => {
+        if (self.has-focus) {
+            FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y - 4 * Size.px,
+                self.height + 8 * Size.px);
+        }
+    }
+}
+
 /// One build on the Builds page. The row itself picks the build, which a word on it says; at its
 /// right end stand the act that brings files and, apart from it, the glyph that removes them.
 /// A gray card is not picked: its reason stands under its line and `TRY ANYWAY` is its act.
@@ -691,15 +915,45 @@ component BuildRow inherits Rectangle {
     in property <bool> in-view;
     /// Counts the changes that can move the row.
     in property <int> moved;
+    in property <int> index;
+    in property <int> focus-card;
+    in property <int> focus-own;
+    callback remove-asked(index: int);
+    callback focused();
+    callback unfocusable();
+    private property <int> picks: root.card.pick-count;
+    private property <string> card-id: root.card.id;
+    private property <bool> stale: root.index >= BuildsView.cards.length
+        || BuildsView.cards[root.index].id != root.card-id;
+    private property <string> act-text: root.card.install;
+    private property <bool> can-change: root.card.changeable;
+    private property <string> trouble: root.card.problem;
+    private property <bool> own-wanted: root.card.own-order >= 0 && root.focus-own >= 0
+        && root.card.own-order == root.focus-own;
+    private property <bool> card-wanted: root.focus-card == root.index;
+    private property <bool> wanted: self.own-wanted || self.card-wanted;
+    private property <bool> want-list: false;
+    private property <bool> want-try: false;
+    private property <bool> want-act: false;
+    private property <bool> want-remove: false;
+    /// A file row was picked and the card has not answered with its next screen yet.
+    private property <bool> picked-file: false;
+    private property <bool> asking-pick: Question.asking == Asking.confirm-own
+        && !Question.own-install && Question.build-official == root.card.official
+        && Question.build-id == root.card.id;
     private property <length> pad: 12 * Size.px;
     private property <length> band: 36 * Size.px;
-    private property <bool> pickable: root.card.can-choose && !root.chosen;
+    /// The played own build has no yes yet: its card can still be pressed to ask for it.
+    private property <bool> unconfirmed-own: root.card.own-order >= 0 && root.card.ask-first;
+    private property <bool> pickable: (root.card.can-choose && !root.chosen)
+        || (root.chosen && root.unconfirmed-own);
     private property <bool> pointed: root.pickable && pick.has-hover;
     private property <ControlPointer> no-pointer: {
         given: false, over: false, x: 0px, y: 0px,
     };
-    private property <ControlPointer> pick-pointing: root.card.can-choose
-        ? pick.pointing : self.no-pointer;
+    private property <ControlPointer> pick-pointing:
+        (root.card.can-choose || (root.chosen && root.unconfirmed-own))
+            ? pick.pointing : self.no-pointer;
     /// What the row says under its line: the chosen card's sentence in place of the reason while
     /// the build does not fit and is not tried, else the reason where it does not fit.
     private property <string> why: root.card.sentence != "" ? root.card.sentence : root.card.reason;
@@ -736,9 +990,15 @@ component BuildRow inherits Rectangle {
     private property <bool> has-act: self.card.install != "" || self.card.can-cancel
         || self.has-try;
     changed has-act => {
-        if (!self.has-act && self.act-keyed && self.card.can-choose) {
+        if (!self.has-act && self.act-keyed) {
             self.act-keyed = false;
-            pick.take-focus();
+            if (root.in-view) {
+                if (root.picks > 0) {
+                    root.want-list = true;
+                } else if (self.card.can-choose) {
+                    pick.take-focus();
+                }
+            }
         }
     }
 
@@ -760,7 +1020,83 @@ component BuildRow inherits Rectangle {
 
     function choose() {
         if (root.pickable) {
-            BuildsView.choose(root.card.official, root.card.id);
+            if (root.card.own-order >= 0 && root.card.ask-first) {
+                Question.build-official = root.card.official;
+                Question.build-id = root.card.id;
+                Question.build-consent = root.card.consent;
+                Question.own-title = root.card.ask-title;
+                Question.own-text = root.card.ask-text;
+                Question.own-install = false;
+                Question.ask(Asking.confirm-own);
+            } else {
+                BuildsView.choose(root.card.official, root.card.id);
+            }
+        }
+    }
+    function stop-asking() {
+        root.want-list = false;
+        root.want-try = false;
+        root.want-act = false;
+        root.want-remove = false;
+        root.focused();
+    }
+    function first-control() {
+        if (root.card.can-choose) {
+            pick.take-focus();
+            root.focused();
+        } else if (root.picks > 0) {
+            root.want-list = true;
+        } else if (root.has-try && root.can-change) {
+            root.want-try = true;
+        } else if (root.act-text != "" && root.can-change) {
+            root.want-act = true;
+        } else if (root.card.removable && root.can-change) {
+            root.want-remove = true;
+        } else {
+            root.unfocusable();
+        }
+    }
+
+    function next-control() {
+        if (root.picks > 0) {
+            root.want-list = true;
+        } else if (root.act-text != "" && root.can-change) {
+            root.want-act = true;
+        } else if (root.trouble != "" && root.card.removable && root.can-change) {
+            root.want-remove = true;
+        }
+    }
+
+    function maybe-focus() {
+        if (root.stale) { return; }
+        if (root.own-wanted) {
+            root.next-control();
+        } else if (root.card-wanted) {
+            root.first-control();
+        }
+    }
+
+    changed card-id => {
+        root.want-list = false;
+        root.want-try = false;
+        root.want-act = false;
+        root.want-remove = false;
+        root.maybe-focus();
+    }
+    changed wanted => { if (self.wanted) { root.maybe-focus(); } }
+    changed card => {
+        if (root.picked-file) {
+            root.picked-file = false;
+            if (root.card.install == "" && root.card.can-choose) {
+                root.act-keyed = false;
+                pick.take-focus();
+            }
+        }
+        root.maybe-focus();
+    }
+    changed asking-pick => {
+        if (!self.asking-pick && root.in-view && Question.asking == Asking.nothing) {
+            pick.take-focus();
         }
     }
 
@@ -779,8 +1115,8 @@ component BuildRow inherits Rectangle {
     }
 
     pick := Control {
-        visible: root.card.can-choose;
-        enabled: root.card.can-choose;
+        visible: root.card.can-choose || (root.chosen && root.unconfirmed-own);
+        enabled: root.card.can-choose || (root.chosen && root.unconfirmed-own);
         x: 0;
         y: 0;
         width: acts.x - (acts.preferred-width > 0px ? 8 * Size.px : 0px);
@@ -826,7 +1162,7 @@ component BuildRow inherits Rectangle {
 
     // A check and "In use" on the build Play starts, at the end where the other rows say USE.
     in-use := Badge {
-        visible: root.chosen;
+        visible: root.chosen && !root.unconfirmed-own;
         x: acts.x - self.width - 10 * Size.px;
         y: root.pad + (root.band - self.height) / 2;
         glyph: Glyphs.check;
@@ -882,7 +1218,8 @@ component BuildRow inherits Rectangle {
                     text: "Soon";
                     tip: root.name-cut ? root.card.name : "";
                     lies-on: root.pick-pointing;
-                    tip-place: TipPlace.beside;
+                    tip-place: root.head-free < 100 * Size.px ? TipPlace.above
+                        : TipPlace.beside;
                     tip-x: -(shield.x + self.x);
                     tip-y: -(shield.y + self.y);
                     tip-width: root.head-end;
@@ -895,7 +1232,8 @@ component BuildRow inherits Rectangle {
                     visible: !root.card.soon && root.card.checked;
                     checked: true;
                     lies-on: root.pick-pointing;
-                    tip-place: TipPlace.beside;
+                    tip-place: root.head-free < 100 * Size.px ? TipPlace.above
+                        : TipPlace.beside;
                     tip-x: -(shield.x + self.x);
                     tip-y: -(shield.y + self.y);
                     tip-width: root.head-end;
@@ -912,7 +1250,8 @@ component BuildRow inherits Rectangle {
                     tint: Theme.error;
                     tip: "From its maker, unchecked.";
                     lies-on: root.pick-pointing;
-                    tip-place: TipPlace.beside;
+                    tip-place: root.head-free < 100 * Size.px ? TipPlace.above
+                        : TipPlace.beside;
                     tip-x: -(shield.x + self.x);
                     tip-y: -(shield.y + self.y);
                     tip-width: root.head-end;
@@ -959,6 +1298,57 @@ component BuildRow inherits Rectangle {
             font-size: Size.at(12, 13);
             letter-spacing: Theme.dashes(self.text);
             wrap: word-wrap;
+        }
+
+        if root.picks > 0: VerticalLayout {
+            // The card's own gap adds 3 px, for 8 px above the heading.
+            padding-top: 5 * Size.px;
+            spacing: 6 * Size.px;
+            Text {
+                text: root.card.pick-title == "" ? "Which program?" : root.card.pick-title;
+                color: Theme.white;
+                font-size: Size.at(12, 13);
+                font-weight: 600;
+                letter-spacing: Theme.dashes(self.text);
+            }
+            pick-list := Scroller {
+                width: root.width - root.pad - body.x;
+                ring-room: 0px;
+                active: root.in-view;
+                height: min(self.content-height,
+                    6 * Size.at3(32, 36, 56) + 5 * 4 * Size.px);
+                content-height: pick-rows.preferred-height;
+                pick-rows := VerticalLayout {
+                    y: 0;
+                    width: pick-list.inner-width;
+                    height: self.preferred-height;
+                    spacing: 4 * Size.px;
+                    for i in root.card.pick-count: PickRow {
+                        slot: i;
+                        moved: root.moved;
+                        label: BuildsView.pick-rows[root.card.pick-start + i].name;
+                        size: BuildsView.pick-rows[root.card.pick-start + i].size;
+                        wanted: root.want-list && i == 0;
+                        came => {
+                            if (root.want-list && self.slot == 0) {
+                                root.stop-asking();
+                            }
+                        }
+                        picked => {
+                            root.act-keyed = true;
+                            if (root.card.pick-title == "") {
+                                BuildsView.pick-own-program(root.card.id, self.label);
+                            } else {
+                                root.picked-file = true;
+                                if (root.card.install != "") {
+                                    root.want-act = true;
+                                }
+                                BuildsView.pick-own-file(root.card.id, self.label);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if root.why != "": Text {
@@ -1030,6 +1420,7 @@ component BuildRow inherits Rectangle {
             tip-width: root.width;
             tip-height: root.height;
             enabled: root.card.changeable;
+            wanted: root.want-try;
             init => {
                 if (root.act-keyed) {
                     self.take-focus();
@@ -1037,6 +1428,9 @@ component BuildRow inherits Rectangle {
             }
             came => {
                 root.act-keyed = true;
+                if (root.want-try) {
+                    root.stop-asking();
+                }
             }
             keyboard-left => {
                 root.act-keyed = false;
@@ -1060,14 +1454,28 @@ component BuildRow inherits Rectangle {
             }
         }
 
+        if root.card.other-file && root.card.install != "": RowTry {
+            moved: root.moved;
+            height: 32 * Size.px;
+            text: "OTHER FILE";
+            name: "Other file";
+            enabled: root.card.changeable;
+            activated => {
+                root.want-list = true;
+                BuildsView.other-own-file(root.card.id);
+            }
+        }
+
         if root.card.install != "": RowAct {
             moved: root.moved;
-            property <bool> asking: Question.asking == Asking.install-build
+            property <bool> asking: (Question.asking == Asking.install-build
+                    || (Question.asking == Asking.confirm-own && Question.own-install))
                 && Question.build-official == root.card.official
                 && Question.build-id == root.card.id;
             glyph: Glyphs.updates;
             text: root.card.install;
             name: root.card.install-name;
+            wanted: root.want-act;
             init => {
                 if (root.act-keyed) {
                     self.take-focus();
@@ -1075,6 +1483,10 @@ component BuildRow inherits Rectangle {
             }
             came => {
                 root.act-keyed = true;
+                root.picked-file = false;
+                if (root.want-act) {
+                    root.stop-asking();
+                }
             }
             keyboard-left => {
                 root.act-keyed = false;
@@ -1097,9 +1509,16 @@ component BuildRow inherits Rectangle {
                 if (root.card.ask-first) {
                     Question.build-official = root.card.official;
                     Question.build-id = root.card.id;
-                    Question.build-name = root.card.name;
                     Question.build-consent = root.card.consent;
-                    Question.ask(Asking.install-build);
+                    if (root.card.own-order >= 0) {
+                        Question.own-title = root.card.ask-title;
+                        Question.own-text = root.card.ask-text;
+                        Question.own-install = true;
+                        Question.ask(Asking.confirm-own);
+                    } else {
+                        Question.build-name = root.card.name;
+                        Question.ask(Asking.install-build);
+                    }
                 } else {
                     BuildsView.install(root.card.official, root.card.id, root.card.consent, false);
                 }
@@ -1135,7 +1554,8 @@ component BuildRow inherits Rectangle {
         }
 
         if root.card.removable: RowGlyph {
-            property <bool> asking: Question.asking == Asking.remove-build
+            property <bool> asking: (root.card.own-order >= 0 ? Question.asking == Asking.remove-own
+                    : Question.asking == Asking.remove-build)
                 && Question.build-official == root.card.official
                 && Question.build-id == root.card.id;
             property <bool> lead: acts.x + self.x <= root.right-x + 0.5px;
@@ -1150,17 +1570,30 @@ component BuildRow inherits Rectangle {
             tip-height: self.lead ? 20 * Size.px : 28 * Size.px;
             tip-lined: self.lead && root.head-lined;
             enabled: root.card.changeable;
+            wanted: root.want-remove;
+            came => {
+                if (root.want-remove) {
+                    root.stop-asking();
+                }
+            }
             changed asking => {
                 if (!self.asking && root.in-view && Question.asking == Asking.nothing) {
                     self.take-focus();
                 }
             }
             activated => {
+                root.remove-asked(root.index);
                 Question.build-official = root.card.official;
                 Question.build-id = root.card.id;
-                Question.build-name = root.card.name;
                 Question.build-consent = root.card.consent;
-                Question.ask(Asking.remove-build);
+                if (root.card.own-order >= 0) {
+                    Question.own-title = root.card.remove-title;
+                    Question.own-text = root.card.remove-text;
+                    Question.ask(Asking.remove-own);
+                } else {
+                    Question.build-name = root.card.name;
+                    Question.ask(Asking.remove-build);
+                }
             }
         }
     }
@@ -1177,6 +1610,8 @@ component BuildRow inherits Rectangle {
             background: Theme.pink;
         }
     }
+
+    init => { root.maybe-focus(); }
 }
 
 /// The last row of the Builds page, under the cards: a quiet button over the whole width that
@@ -1281,8 +1716,69 @@ component RequestRow inherits Rectangle {
     }
 }
 
-/// The Builds page: every build on its row, why nothing can change now over them, and the look for
-/// updates at the right end of the page's title.
+component AddBuildBox inherits Rectangle {
+    in property <bool> shown;
+    callback closed();
+    private property <bool> refused: BuildsView.add-refused != "";
+    visible: root.shown;
+    height: fields.height + (self.refused ? 4 * Size.px + refusal.preferred-height : 0px);
+    function add() {
+        if (!field.value.is-empty && field.value.replace-all(" ", "") != "") {
+            BuildsView.add-link-seen = "\u{0}";
+            BuildsView.add-own-build(field.value);
+        }
+    }
+    public function close() {
+        BuildsView.close-add-build();
+        root.closed();
+    }
+    changed shown => { if (self.shown) { field.focus-it(); } }
+    changed refused => { if (self.refused) { field.focus-it(); } }
+    fields := HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 26 * Size.px;
+        spacing: 10 * Size.px;
+
+        field := SourceField {
+            horizontal-stretch: 1;
+            name: "Repository link";
+            hint: "https://host/owner/name";
+            value <=> BuildsView.add-link;
+            accepted => { root.add(); }
+            edited => { BuildsView.add-refused = ""; }
+            cancelled => { root.close(); }
+        }
+        TextButton {
+            text: "ADD";
+            name: "Add";
+            height: 26 * Size.px;
+            enabled: !field.value.is-empty && field.value.replace-all(" ", "") != "";
+            activated => { root.add(); }
+        }
+        IconButton {
+            glyph: Glyphs.close;
+            name: "Close";
+            height: parent.height;
+            tip-place: TipPlace.under;
+            activated => { root.close(); }
+        }
+    }
+    refusal := Line {
+        x: 0;
+        y: fields.height + 4 * Size.px;
+        width: parent.width;
+        visible: root.refused;
+        text: BuildsView.add-refused;
+        color: Theme.error;
+        accessible-live-region: AccessibleLiveness.polite;
+    }
+    init => { if (self.shown || self.refused) { field.focus-it(); } }
+}
+
+/// The Builds page: every build on its row, why nothing can change now over them, the ADD BUILD
+/// box and the look for updates at the right end of the page's title.
 export component BuildsPage inherits Rectangle {
     in property <length> top;
     in property <length> left-x;
@@ -1290,7 +1786,20 @@ export component BuildsPage inherits Rectangle {
     in property <length> bottom-edge;
     private property <length> rows-width: self.right-end - self.left-x;
     private property <length> gap: Size.at(8, 12);
-
+    private property <bool> add-shown: BuildsView.own-here && BuildsView.add-open && root.visible;
+    private property <length> head-y: root.top + root.gap + (hidden-cancel.visible
+        ? max(hidden-cancel.height, unavailable.height) + root.gap
+        : unavailable.height > 0px ? unavailable.height + root.gap : 0px);
+    private property <int> tick: BuildsView.tick;
+    private property <int> count: BuildsView.cards.length;
+    private property <int> seen-count: 0;
+    private property <int> seen-own: 0;
+    private property <bool> was-open: false;
+    private property <int> seen-reveal: 0;
+    private property <int> asked-remove: -1;
+    private property <int> focus-card: -1;
+    private property <int> focus-own: -1;
+    private property <bool> focus-add: false;
     /// The page title's text, as wide as the title over the page draws it: the free ground left of
     /// the check glyph.
     title-word := Text {
@@ -1312,87 +1821,174 @@ export component BuildsPage inherits Rectangle {
         letter-spacing: Theme.dashes(self.text);
         accessible-role: none;
     }
-
-    // Without a maker to ask it is not there; off, it has its reason under the title or on a row.
-    check := IconButton {
-        visible: BuildsView.checkable;
-        x: root.right-end - self.width;
-        y: root.top - self.height - 4 * Size.px;
-        glyph: Glyphs.refresh;
-        name: "Check for updates";
-        tip-room: max(1px, self.x - root.left-x - title-word.preferred-width);
-        enabled: BuildsView.checkable && BuildsView.unavailable == ""
-            && !BuildsView.checking && !BuildsView.busy;
-        activated => {
-            BuildsView.check();
+    changed tick => {
+        if (Question.asking == Asking.nothing) {
+            if (self.asked-remove >= 0) {
+                if (self.count < self.seen-count) {
+                    if (self.asked-remove < self.count) {
+                        self.focus-card = self.asked-remove;
+                    } else {
+                        self.focus-add = true;
+                    }
+                    self.asked-remove = -1;
+                } else if (self.count == self.seen-count && self.asked-remove < self.count
+                    && BuildsView.cards[self.asked-remove].removable) {
+                    self.asked-remove = -1;
+                }
+            }
+            if (self.was-open && !BuildsView.add-open && BuildsView.own-count > self.seen-own) {
+                self.focus-own = self.seen-own;
+            }
+            if (BuildsView.reveal != self.seen-reveal) {
+                self.focus-card = BuildsView.reveal-card;
+            }
+            if (self.focus-card >= self.count) { self.focus-card = -1; }
+            if (self.focus-own >= BuildsView.own-count) { self.focus-own = -1; }
         }
+        self.seen-reveal = BuildsView.reveal;
+        self.seen-count = self.count;
+        self.seen-own = BuildsView.own-count;
+        self.was-open = BuildsView.add-open;
+    }
+    changed focus-add => {
+        if (self.focus-add) { self.focus-add = false; add-button.take-focus(); }
     }
 
-    unavailable := ProblemLine {
-        x: root.left-x;
-        y: root.top + root.gap
-            + (hidden-cancel.visible ? max(0px, (hidden-cancel.height - self.height) / 2) : 0px);
-        width: root.rows-width - (hidden-cancel.visible ? hidden-cancel.width + 12 * Size.px : 0px);
-        text: BuildsView.unavailable;
-        calm: !BuildsView.unavailable-is-fault;
-        glyph: self.calm ? Glyphs.clock : Glyphs.alert;
-    }
-
-    hidden-cancel := IconButton {
-        visible: BuildsView.can-cancel-hidden;
-        x: root.right-end - self.width;
-        y: root.top + root.gap;
-        glyph: Glyphs.close;
-        name: "Cancel the install";
-        tip-room: max(1px, root.rows-width - self.width - 22 * Size.px
-            - unavailable-word.preferred-width);
-        activated => {
-            BuildsView.cancel();
-        }
-    }
-
-    list := Scroller {
-        /// Counts the changes that can move the keyboard's control out of view.
-        property <int> moved;
-
-        x: root.left-x;
-        y: root.top + root.gap + (hidden-cancel.visible
-            ? max(hidden-cancel.height, unavailable.height) + root.gap
-            : unavailable.height > 0px ? unavailable.height + root.gap : 0px) - self.ring-room;
-        width: root.rows-width;
-        /// What stands over the page's bottom edge. A list that lacks a few pixels takes them
-        /// from that edge, so that no bar comes for less than a line.
-        property <length> usual: root.height - root.bottom-edge - self.y;
-        height: max(0px, self.content-height <= self.usual + 6 * Size.px
-            ? self.content-height : self.usual);
-        active: root.visible;
-        ring-room: 4 * Size.px;
-        content-height: self.ring-room + rows.preferred-height;
-        content-start: self.ring-room;
-
-        changed height => {
-            self.moved += 1;
-        }
-        changed content-height => {
-            self.moved += 1;
+    FocusScope {
+        enabled: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape && BuildsView.add-open
+                && Question.asking == Asking.nothing) {
+                Press.by-pointer = false;
+                add-box.close();
+                return accept;
+            }
+            reject
         }
 
-        rows := VerticalLayout {
-            x: 0;
-            y: list.ring-room;
-            width: list.inner-width;
-            height: self.preferred-height;
-            spacing: Size.at(8, 10);
+        add-button := GlyphTextButton {
+            visible: BuildsView.own-here;
+            x: (check.visible ? check.x : root.right-end) - self.width
+                - (check.visible ? 8 * Size.px : 0px);
+            y: root.top - self.height - 4 * Size.px;
+            glyph: Glyphs.add;
+            text: "ADD BUILD";
+            name: "Add build";
+            enabled: BuildsView.unavailable == "";
+            activated => {
+                BuildsView.open-add-build();
+            }
+        }
 
-            for card[index] in BuildsView.cards: BuildRow {
-                card: card;
-                chosen: index == BuildsView.chosen;
-                in-view: root.visible;
-                moved: list.moved;
+        // Without a maker to ask it is not there; off, it has its reason under the title or on a
+        // row.
+        check := IconButton {
+            visible: BuildsView.checkable;
+            x: root.right-end - self.width;
+            y: root.top - self.height - 4 * Size.px;
+            glyph: Glyphs.refresh;
+            name: "Check for updates";
+            tip-room: max(1px, self.x - root.left-x - title-word.preferred-width);
+            tip-group: add-button.visible ? self.x - add-button.x : 0px;
+            enabled: BuildsView.checkable && BuildsView.unavailable == ""
+                && !BuildsView.checking && !BuildsView.busy;
+            activated => {
+                BuildsView.check();
+            }
+        }
+
+        unavailable := ProblemLine {
+            x: root.left-x;
+            y: root.top + root.gap
+                + (hidden-cancel.visible ? max(0px, (hidden-cancel.height - self.height) / 2) : 0px);
+            width: root.rows-width
+                - (hidden-cancel.visible ? hidden-cancel.width + 12 * Size.px : 0px);
+            text: BuildsView.unavailable;
+            calm: !BuildsView.unavailable-is-fault;
+            glyph: self.calm ? Glyphs.clock : Glyphs.alert;
+        }
+
+        hidden-cancel := IconButton {
+            visible: BuildsView.can-cancel-hidden;
+            x: root.right-end - self.width;
+            y: root.top + root.gap;
+            glyph: Glyphs.close;
+            name: "Cancel the install";
+            tip-room: max(1px, root.rows-width - self.width - 22 * Size.px
+                - unavailable-word.preferred-width);
+            activated => {
+                BuildsView.cancel();
+            }
+        }
+
+        add-box := AddBuildBox {
+            x: root.left-x;
+            y: root.head-y;
+            width: root.rows-width;
+            shown: root.add-shown;
+            closed => {
+                add-button.take-focus();
+            }
+        }
+
+        list := Scroller {
+            /// Counts the changes that can move the keyboard's control out of view.
+            property <int> moved;
+
+            x: root.left-x;
+            // Under the box there is room for its cross's tip, clear of the first card's buttons.
+            y: root.head-y + (root.add-shown ? add-box.height + root.gap + 6 * Size.px : 0px)
+                - self.ring-room;
+            width: root.rows-width;
+            /// What stands over the page's bottom edge. A list that lacks a few pixels takes them
+            /// from that edge, so that no bar comes for less than a line.
+            property <length> usual: root.height - root.bottom-edge - self.y;
+            height: max(0px, self.content-height <= self.usual + 6 * Size.px
+                ? self.content-height : self.usual);
+            active: root.visible;
+            ring-room: 4 * Size.px;
+            content-height: self.ring-room + rows.preferred-height;
+            content-start: self.ring-room;
+
+            changed height => {
+                self.moved += 1;
+            }
+            changed content-height => {
+                self.moved += 1;
             }
 
-            RequestRow {
-                moved: list.moved;
+            rows := VerticalLayout {
+                x: 0;
+                y: list.ring-room;
+                width: list.inner-width;
+                height: self.preferred-height;
+                spacing: Size.at(8, 10);
+
+                for card[index] in BuildsView.cards: BuildRow {
+                    card: card;
+                    index: index;
+                    chosen: index == BuildsView.chosen;
+                    in-view: root.visible;
+                    moved: list.moved;
+                    focus-card: root.focus-card;
+                    focus-own: root.focus-own;
+                    remove-asked(at) => {
+                        root.asked-remove = at;
+                    }
+                    focused => {
+                        root.focus-card = -1;
+                        root.focus-own = -1;
+                    }
+                    unfocusable => {
+                        root.focus-card = -1;
+                        root.focus-own = -1;
+                        root.focus-add = true;
+                    }
+                }
+
+                RequestRow {
+                    moved: list.moved;
+                }
             }
         }
     }

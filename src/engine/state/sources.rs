@@ -41,7 +41,6 @@ pub struct Sources {
     sdl3: Vec<String>,
     d3dcompiler: Vec<String>,
     hosts: Vec<String>,
-    larp_repository: Option<String>,
     /// Settings a newer launcher wrote; this one keeps them as they are.
     #[serde(flatten)]
     unknown: Map<String, Value>,
@@ -118,37 +117,14 @@ impl Sources {
         Some(self.hosts.remove(index))
     }
 
-    /// Sets the larp repository the person chose, if it is a repository link.
-    ///
-    /// # Errors
-    ///
-    /// [`SourceError::Repository`] when `link` is not such a repository.
-    pub fn set_larp_repository(&mut self, link: &str) -> Result<(), SourceError> {
-        if !list::is_repository_link(link) {
-            return Err(SourceError::Repository(list::excerpt(link)));
-        }
-        self.larp_repository = Some(link.to_owned());
-        Ok(())
+    /// Removes and gives the setting `name` a newer or older launcher wrote, `larp_repository`
+    /// among them, for the migration of the old link.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn take_unknown(&mut self, name: &str) -> Option<Value> {
+        self.unknown.remove(name)
     }
 
-    pub fn clear_larp_repository(&mut self) {
-        self.larp_repository = None;
-    }
-
-    pub fn larp_repository(&self) -> Option<&str> {
-        self.larp_repository.as_deref()
-    }
-
-    /// The stored larp repository link, when it names a repository: a value this launcher would
-    /// not add, or one a newer launcher wrote another way, is skipped as the other stored sources
-    /// are.
-    pub fn valid_larp_repository(&self) -> Option<&str> {
-        self.larp_repository
-            .as_deref()
-            .filter(|link| list::is_repository_link(link))
-    }
-
-    /// Every address, list host and repository link the person added, usable or not.
+    /// Every address and list host the person added, usable or not.
     pub fn every_address(&self) -> impl Iterator<Item = &str> + '_ {
         [
             &self.larp,
@@ -161,7 +137,6 @@ impl Sources {
         ]
         .into_iter()
         .flatten()
-        .chain(&self.larp_repository)
         .map(String::as_str)
     }
 
@@ -175,10 +150,9 @@ impl Sources {
         self.sdl3.clear();
         self.d3dcompiler.clear();
         self.hosts.clear();
-        self.larp_repository = None;
     }
 
-    /// Whether the person added no address, list host or larp repository.
+    /// Whether the person added no address or list host.
     pub fn is_recommended(&self) -> bool {
         self.larp.is_empty()
             && self.proton.is_empty()
@@ -187,7 +161,6 @@ impl Sources {
             && self.sdl3.is_empty()
             && self.d3dcompiler.is_empty()
             && self.hosts.is_empty()
-            && self.larp_repository.is_none()
     }
 
     fn addresses_mut(&mut self, part: SourcePart) -> &mut Vec<String> {

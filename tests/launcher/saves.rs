@@ -3556,7 +3556,43 @@ fn an_own_sets_export_keeps_the_host_and_owner_on_screen_only() {
     let slot = home.folders().data.join("game/data/00000000/saves/slot");
     fs::create_dir_all(slot.parent().unwrap()).unwrap();
     fs::write(&slot, b"progress").unwrap();
-    let settings = picked(&home);
+    let build = builds::larp_build(LINK).expect("the link's build");
+    let source = builds::Source::of(&build);
+    let folder = home
+        .folders()
+        .data
+        .join("tools")
+        .join(format!("maker-{}", source.key()));
+    let version = folder.join("v1.0.0");
+    fs::create_dir_all(version.join("files/bin")).unwrap();
+    fs::write(version.join("files/bin/larp.exe"), b"MZ").unwrap();
+    fs::write(
+        version.join("record.json"),
+        serde_json::json!({
+            "sha256": "0".repeat(64),
+            "kind": "Zip",
+            "entries": [],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        folder.join(".installed.json"),
+        serde_json::json!({
+            "source": source,
+            "version": "v1.0.0",
+            "published": 1,
+            "fraction": "",
+            "alternate": false,
+            "sha256": "0".repeat(64),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut settings = picked(&home);
+    settings.own_builds.add(LINK, true);
+    settings.own_builds.set_program(&build.id, "bin/larp.exe");
+    settings.build = Some(build.id.clone());
     keep(&home, &settings);
     let bus = Bus::start(&home.root);
     let out = home.root.join("out.zip");
@@ -3567,12 +3603,7 @@ fn an_own_sets_export_keeps_the_host_and_owner_on_screen_only() {
     let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
     ready(&mut run);
     run.handle(Event::OpenSaves);
-    let page = run.until("Saves", |s| {
-        s.page == Page::Saves && s.saves.state == SaveState::Ready
-    });
-    assert_eq!(page.saves.build, "larp (official)");
-    run.handle(Event::UseLarpSource(LINK.to_owned()));
-    let linked = run.until("the link larp named", |s| {
+    let linked = run.until("Saves", |s| {
         s.page == Page::Saves && s.saves.state == SaveState::Ready && s.saves.build == LABEL
     });
     run.handle(Event::Saves(
@@ -3596,10 +3627,7 @@ fn an_own_sets_export_keeps_the_host_and_owner_on_screen_only() {
         .cloned()
         .expect("the own card");
     let build = builds::larp_build(LINK).expect("the link's build");
-    let link_id = format!(
-        "larp-{}",
-        &builds::Source::of(&build).key().to_string()[..32]
-    );
+    let link_id = build.id;
     let identity = own
         .receipt
         .strip_prefix(&format!("own:{link_id}:"))

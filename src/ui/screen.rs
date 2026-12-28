@@ -28,8 +28,9 @@ pub struct Screen {
     /// Which places cannot be used because something is wrong, not because they wait.
     pub faults: Faults,
     pub picture: Picture,
-    /// The builds Play can start, on Play's cards, its build sheet and the Builds page.
-    pub builds: Builds,
+    /// The builds Play can start, on Play's cards, its build sheet and the Builds page. Boxed so
+    /// that a [`Screen`] stays small on the stack, like [`More::graphics`].
+    pub builds: Box<Builds>,
     /// The Builds page's "Request a build" row at its foot.
     pub request: Request,
     pub saves: SavesPage,
@@ -98,7 +99,7 @@ impl Default for Screen {
             given: None,
             faults: Faults::default(),
             picture: Picture::default(),
-            builds: Builds::default(),
+            builds: Box::new(Builds::default()),
             request: Request::default(),
             saves: SavesPage::default(),
             mods: Mods::default(),
@@ -491,15 +492,18 @@ pub enum BuildRef {
 }
 
 /// The builds Play can start: larp's official release first, then the builds from their makers'
-/// releases that the signed list offers this computer.
+/// releases that the signed list offers this computer, then the own builds the person added.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Builds {
     pub cards: Vec<BuildCard>,
     /// The consent token each card showed, in `cards` order: an install or removal runs only
     /// while the build, its source and its install target are those the token was made from.
     pub consents: Vec<String>,
-    /// Index into `cards` of the build Play starts; one past the end stands for the last.
+    /// Index into `cards` of the build Play starts; `cards.len()` when no card stands for the
+    /// chosen build (its own entry cannot be read), so no card is marked in use.
     pub chosen: usize,
+    /// The one-line name of the chosen build while no card stands for it; `None` otherwise.
+    pub chosen_missing: Option<String>,
     /// The build sheet stands over Play's right column.
     pub sheet: bool,
     /// Why nothing can be installed, updated, removed or looked up now; `None` while it can.
@@ -511,6 +515,14 @@ pub struct Builds {
     /// What an install or removal under way is doing when no card shows it because the build's
     /// source or install target changed since it was asked for.
     pub hidden_work: Option<BuildWork>,
+    /// What an own build's card carries beyond an ordinary card, by its index in `cards`.
+    pub own: BTreeMap<usize, OwnCard>,
+    /// The ADD BUILD box on the Builds page, and the question it asks before any host is asked.
+    pub add: AddBuild,
+    /// Counts the asks to show a card an entered link is already of; [`Self::reveal_card`] names
+    /// it, by its index in `cards`.
+    pub reveal: u64,
+    pub reveal_card: Option<usize>,
 }
 
 impl Default for Builds {
@@ -520,13 +532,74 @@ impl Default for Builds {
             cards: vec![BuildCard::official(None, false)],
             consents: vec![String::new()],
             chosen: 0,
+            chosen_missing: None,
             sheet: false,
             unavailable: None,
             checking: false,
             busy: false,
             hidden_work: None,
+            own: BTreeMap::new(),
+            add: AddBuild::default(),
+            reveal: 0,
+            reveal_card: None,
         }
     }
+}
+
+/// What an own build's card carries beyond an ordinary card: the file rows, the program rows,
+/// the OTHER FILE button and the remove question's words, all made by the worker.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnCard {
+    /// The card shows "Which file?" (or "Which file of <version>?") with these rows, in the
+    /// host's order; `None` when the card shows no file list.
+    pub file_choice: Option<FileChoice>,
+    /// The card shows "Which program?" with these paths below the release root, in the archive's
+    /// order.
+    pub program_choice: Option<Vec<String>>,
+    /// The quiet OTHER FILE button stands beside INSTALL or UPDATE, showing the file rows again.
+    pub other_file: bool,
+    /// The card has its yes: no add question before INSTALL or USE.
+    pub confirmed: bool,
+    /// The remove question's title and text, made in `words`.
+    pub remove_title: String,
+    pub remove_text: String,
+}
+
+/// An own build's file list: its heading ("Which file?", or "Which file of <version>?" for a rule
+/// that matched no file or two in a newer release) and its rows in the host's order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileChoice {
+    pub title: String,
+    pub rows: Vec<FileRow>,
+}
+
+/// One row of a file list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileRow {
+    pub name: String,
+    pub size: u64,
+}
+
+/// The ADD BUILD box on the Builds page, and the question it asks before any host is asked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddBuild {
+    /// The box stands over the cards.
+    pub open: bool,
+    /// The link the box holds; kept when CANCEL returns from the question.
+    pub link: String,
+    /// Why the link under the field cannot be used; empty while it can.
+    pub refused: String,
+    /// The question to ask before adding, its title and text made in `words`.
+    pub question: Option<BuildQuestion>,
+}
+
+/// The question before an own build is added: `Add <name>?` and the warning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildQuestion {
+    /// The repository the question adds, as `https://host/owner/name`.
+    pub repository: String,
+    pub title: String,
+    pub text: String,
 }
 
 /// The Builds page's "Request a build" row at its foot.
@@ -596,13 +669,13 @@ impl BuildCard {
     }
 
     /// Whether Play can start it once it is chosen: larp's official release, which Play brings
-    /// itself, a larp from the person's own repository in its place, or an installed build the
-    /// signed list names for this computer or the person agreed to try.
+    /// itself, an own build the person added that is installed, or an installed build the signed
+    /// list names for this computer or the person agreed to try.
     #[must_use]
     pub fn can_start(&self) -> bool {
         match self.source {
-            BuildSource::Official | BuildSource::Link => true,
-            BuildSource::Maker => self.installed && !self.gray,
+            BuildSource::Official => true,
+            BuildSource::Maker | BuildSource::Own => self.installed && !self.gray,
             BuildSource::Soon | BuildSource::Unlisted => false,
         }
     }
@@ -614,17 +687,16 @@ pub enum BuildSource {
     /// larp's official release, which Play itself downloads and checks against the signed list: it
     /// can always be chosen, and asks nothing.
     Official,
-    /// The larp of the repository link the person set in Settings > Sources, in larp's official
-    /// place while that link is set.
-    Link,
+    /// A build the person added by its repository link: its maker's newest release, unchecked.
+    Own,
     /// Its maker's newest release in the repository the signed list in use names.
     Maker,
     /// A build the signed list names that this launcher cannot start yet: a gray card that
     /// nothing can be asked, downloaded, chosen or kept for.
     Soon,
     /// The chosen build, which the signed list no longer names: it cannot be installed or started,
-    /// and shows only while it is the chosen one. An installation of a larp a removed link left
-    /// behind shows here too, removable.
+    /// and shows only while it is the chosen one. An installation a removed own build left behind
+    /// shows here too, removable.
     Unlisted,
 }
 
@@ -749,8 +821,6 @@ pub enum Spot {
     Graphics(usize),
     InterfaceSize,
     StartMaximized,
-    /// The Sources page's link field.
-    LarpSource,
     /// The Sources page's address row of this part.
     SourcePart(SourcePart),
     /// The Sources page's list-host row.
@@ -965,23 +1035,13 @@ pub struct SourceRow {
     pub official: Vec<String>,
 }
 
-/// The Sources page: where larp comes from, and the addresses and list hosts the person added.
+/// The Sources page: the addresses and list hosts the person added.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SourceSettings {
-    /// The repository link in use, normalized as `https://host/owner/name`; `None` while larp comes
-    /// from its official releases.
-    pub repository: Option<String>,
-    /// How the link's larp stands: its installed version, that its files are missing or changed,
-    /// not downloaded yet, or a look under way.
-    pub line: String,
-    /// Why the last look at the link's repository or the last download failed; `None` while none.
-    pub problem: Option<String>,
     /// The download addresses and list hosts, one row per part this system uses and the hosts last.
     pub rows: Vec<SourceRow>,
-    /// The page holds other values than the recommended ones: the link, an address or a host.
+    /// The page holds other values than the recommended ones: an address or a host.
     pub changed: bool,
-    /// The next start uses the link's larp: the permanent line shows over every page.
-    pub unchecked: bool,
     /// Why every control of the page is locked now; `None` while the page can be changed.
     pub locked: Option<String>,
 }
@@ -995,14 +1055,8 @@ pub struct UpdateSettings {
     /// This launcher's version.
     pub launcher: String,
     /// The official larp the next start uses on this computer's card, and the chosen Proton build;
-    /// `None` where there is none. While a repository link is set, the installed version of its
-    /// larp, or `None` while none is installed.
+    /// `None` where there is none.
     pub larp: Option<String>,
-    /// The repository the larp comes from while a link is set, named with its host, owner and
-    /// repository; `None` for the official larp.
-    pub larp_source: Option<String>,
-    /// That larp's files are missing or changed.
-    pub larp_damaged: bool,
     /// Whoever makes the larp in use has nothing newer, as far as the last answer goes.
     pub larp_current: bool,
     pub proton: Option<String>,
@@ -1046,8 +1100,6 @@ pub struct Offer {
     pub waits: bool,
     /// The download of this offer is under way: its button stops it instead of taking it.
     pub cancels: bool,
-    /// This is the larp of the person's own repository.
-    pub source_larp: bool,
     /// Why the last press did not take it.
     pub problem: Option<String>,
 }
@@ -1087,8 +1139,6 @@ impl Default for UpdateSettings {
         Self {
             launcher: env!("CARGO_PKG_VERSION").to_owned(),
             larp: None,
-            larp_source: None,
-            larp_damaged: false,
             larp_current: false,
             proton: None,
             news: None,
@@ -2297,11 +2347,25 @@ pub enum Event {
     ShowSection(Section),
     /// "Back to recommended" of a section.
     Recommended(Section),
-    /// The person confirmed the repository link to use as larp's source, after the warning: the
-    /// link, normalized as `https://host/owner/name`.
-    UseLarpSource(String),
-    /// The person switched larp back to its official releases.
-    ClearLarpSource,
+    /// The ADD BUILD button of the Builds page: opens the box for a repository link.
+    OpenAddBuild,
+    /// The cross or Escape of that box: closes it and forgets its link.
+    CloseAddBuild,
+    /// The ADD button or Enter of that box, with the field's text.
+    AddOwnBuild(String),
+    /// The answer to the question before an own build is added: `true` for ADD, `false` for
+    /// CANCEL, which returns to the box with its link.
+    AnswerAddBuild(bool),
+    /// A press on a file row of the own build `build`: picks that archive and downloads nothing.
+    PickOwnFile(BuildRef, String),
+    /// The OTHER FILE button of the own build `build`: shows its file rows again.
+    OtherOwnFile(BuildRef),
+    /// A press on a program row of the own build `build`: picks that program below the release
+    /// root and completes its install.
+    PickOwnProgram(BuildRef, String),
+    /// The person answered the add question with ADD for the installed own build `build`: keeps
+    /// its yes and chooses it, with the consent its card showed.
+    ConfirmOwnBuild(BuildRef, String),
     /// Adds an address to the download addresses of this part.
     AddSourceAddress(SourcePart, String),
     /// Removes `address` from the download addresses of this part.

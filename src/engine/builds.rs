@@ -8,7 +8,13 @@
 //! not against the maker: the signed list pins no digest for these downloads, and the larp of a
 //! person's repository is only bound by the size and digest its API announces.
 
+pub mod own;
 mod release;
+
+pub use own::{
+    FileRule, OwnBuild, OwnBuilds, OwnChoice, OwnFile, OwnLookup, fits, is_own_id,
+    label_of as own_label, official_links, repository_link, rule_for, same_repository,
+};
 
 use std::collections::BTreeMap;
 #[cfg(windows)]
@@ -43,6 +49,10 @@ pub(crate) use release::{Pace, is_archive};
 const TOOLS: &str = "tools";
 const INSTALLED: &str = ".installed.json";
 const INSTALLED_NEW: &str = ".installed.json.new";
+/// The record of an unpacked version that waits for the person to pick its program, beside the
+/// installation's record in the build's folder.
+const PENDING: &str = ".pending.json";
+const PENDING_NEW: &str = ".pending.json.new";
 const CLAIM: &str = ".builds.lock";
 /// Below the tools.
 #[cfg(any(target_os = "linux", windows))]
@@ -88,8 +98,13 @@ pub struct Source {
 }
 
 impl Source {
-    /// Display text, list order, eligibility and the release version do not select a source.
+    /// Display text, list order, eligibility and the release version do not select a source. An
+    /// own build's source is its repository's canonical larp source, whatever archive or program
+    /// was chosen.
     pub fn of(build: &Build) -> Self {
+        if own::is_own_id(&build.id) {
+            return own_source(&build.repository);
+        }
         Self {
             id: build.id.clone(),
             repository: build.repository.clone(),
@@ -131,80 +146,66 @@ impl Source {
     }
 }
 
-/// The repository link `link` names as `https://host/owner/name`: the host in lower case and the
-/// optional trailing `/` and `.git` gone. `None` for any other link.
-fn normalize_repository(link: &str) -> Option<String> {
-    if !list::is_repository_link(link) {
-        return None;
+/// The canonical source of an own build: exactly what `larp_build(link)` gave the link of 0.1.0,
+/// whatever archive or program is chosen, so folder, record, saves and shader cache keep their
+/// keys.
+pub(crate) fn own_source(repository: &str) -> Source {
+    Source {
+        id: LARP.to_owned(),
+        repository: repository.to_owned(),
+        executable: LARP_EXECUTABLE.to_owned(),
+        tag_prefix: None,
+        archive_name: None,
+        archive_parts: None,
+        unknown: Map::new(),
     }
-    let (host, rest) = link.strip_prefix("https://")?.split_once('/')?;
-    let rest = rest.strip_suffix('/').unwrap_or(rest);
-    let (owner, name) = rest.split_once('/')?;
-    let name = name.strip_suffix(".git").unwrap_or(name);
-    Some(format!(
-        "https://{}/{owner}/{name}",
-        host.to_ascii_lowercase()
-    ))
 }
 
-/// One `list::Build` made on the spot for the repository link the person typed: larp's program
-/// (`bin/larp.exe`) and larp's release file chosen by name for this system and card maker, with
-/// no maker rule beside that.
+/// One `list::Build` made on the spot for the repository link the person typed: its own build id,
+/// name and line, larp's program (`bin/larp.exe`) by default and larp's file rule.
 ///
 /// # Errors
 ///
 /// [`LookupError::Repository`] when `link` is not a repository link.
 pub fn larp_build(link: &str) -> Result<Build, LookupError> {
-    let repository = normalize_repository(link).ok_or_else(|| {
-        let repository = list::excerpt(link);
-        LookupError::Repository {
-            detail: format!(
-                "{repository} is not a public repository address like https://host/owner/name"
-            ),
-            repository,
-        }
-    })?;
-    Ok(Build {
-        id: LARP.to_owned(),
-        name: LARP.to_owned(),
-        line: String::new(),
-        repository,
-        executable: LARP_EXECUTABLE.to_owned(),
-        tag_prefix: None,
-        archive_name: None,
-        archive_parts: None,
-        systems: vec![THIS_SYSTEM],
-        makers: Vec::new(),
-        not_makers: Vec::new(),
-    })
+    own::repository_link(link)
+        .and_then(|repository| own::build_of(&repository, None))
+        .ok_or_else(|| {
+            let repository = list::excerpt(link);
+            LookupError::Repository {
+                detail: format!(
+                    "{repository} is not a public repository address like https://host/owner/name"
+                ),
+                repository,
+            }
+        })
 }
 
-/// The id the saves layer, the shader cache and the played record know the larp of a person's
-/// repository by: from its source key, so two links never share one and none is the official
-/// larp's `None`. Half the key's hex digits keep every folder name short.
-#[cfg(target_os = "linux")]
+/// The id the saves layer, the shader cache and the played record know an own build by: `larp-`
+/// and 32 hexadecimal digits of its source key, so two repositories never share one and none is
+/// the official larp's `None`. Half the key's hex digits keep every folder name short.
 pub(crate) fn repository_larp_id(source: Sha256) -> String {
     let key = source.to_string();
     format!("larp-{}", &key[..32])
 }
 
-/// Whether `installed` is the larp of a person's repository: larp's own program with no maker
-/// rule.
+/// Whether `installed` is an own build: its own id, or a record of the link of 0.1.0 that larp's
+/// own program names.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn is_repository_larp(installed: &Installed) -> bool {
-    installed.id == LARP && installed.executable == Path::new(LARP_EXECUTABLE)
+    own::is_own_id(&installed.id)
+        || (installed.id == LARP && installed.executable == Path::new(LARP_EXECUTABLE))
 }
 
-/// Whether `build` is the larp of a person's repository: larp's own program and no maker rule.
+/// Whether `build` is an own build: its own id, or the bare larp build `larp_build` gives.
 pub(crate) fn is_repository_larp_build(build: &Build) -> bool {
-    build.id == LARP && build.executable == LARP_EXECUTABLE
+    own::is_own_id(&build.id) || (build.id == LARP && build.executable == LARP_EXECUTABLE)
 }
 
 /// The id the saves layer and the shader cache know `installed` by: a build of the signed list
-/// keeps its id, and a repository larp has its own from its source.
+/// keeps its id, and an own build its own from its source.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn installed_saves_id(installed: &Installed) -> String {
-    #[cfg(target_os = "linux")]
     if is_repository_larp(installed) {
         return repository_larp_id(installed.source);
     }
@@ -212,28 +213,30 @@ pub(crate) fn installed_saves_id(installed: &Installed) -> String {
 }
 
 /// The id the saves layer and the shader cache know the build a start with these settings uses
-/// by: the signed list's chosen build, or a repository link's larp from its source, installed or
-/// not; `None` for the official larp. Outside Linux no repository larp starts, so only a chosen
-/// build is named.
+/// by: the signed list's chosen build, or the played own build; `None` for the official larp.
 pub fn saves_build_id(settings: &Settings, _data_folder: &Path) -> Option<String> {
-    if let Some(id) = &settings.build {
-        return Some(id.clone());
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let link = settings.sources.valid_larp_repository()?;
-        let build = larp_build(link).ok()?;
-        Some(repository_larp_id(Source::of(&build).key()))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    settings.build.clone()
 }
 
-/// Whether the person confirmed the unchecked larp `build` gives, after the warning.
-pub fn larp_confirmed(settings: &Settings, build: &Build) -> bool {
-    settings.confirmed_larp.as_ref() == Some(&Source::of(build))
+/// Whether the person said yes to the own build of `repository`, after the warning.
+pub fn own_confirmed(settings: &Settings, repository: &str) -> bool {
+    settings
+        .own_builds
+        .find_repository(repository)
+        .is_some_and(|entry| entry.confirmed)
+}
+
+/// Whether the person said yes to the own build `id`.
+pub fn own_confirmed_id(settings: &Settings, id: &str) -> bool {
+    settings
+        .own_builds
+        .find_id(id)
+        .is_some_and(|entry| entry.confirmed)
+}
+
+/// The repository of the own build `id` as any entry of the settings names it, read or not.
+pub fn own_repository_for(settings: &Settings, id: &str) -> Option<String> {
+    settings.own_builds.repository_for_id(id)
 }
 
 /// Which cards the list keeps a build for, where the computer's is none of them.
@@ -375,15 +378,19 @@ pub(crate) enum ChoiceError {
     /// A file the installed version's record names is missing or of another size, so the start
     /// needs a fresh install.
     Incomplete { name: String },
+    /// The own build has not been confirmed by the person after the warning.
+    NotConfirmed { name: String },
     /// The list keeps the build for other systems.
     NotForSystem { name: String, systems: Vec<System> },
     /// The list keeps the build for other graphics cards.
     NotForCard { name: String, cards: OtherCards },
 }
 
-/// The installed version of the build `settings.build` names, when the list in use names it for
-/// this computer, or the person agreed to try it, and the person confirmed its source after the
-/// warning.
+/// The installed version of the build `settings.build` names: a build of the signed list that the
+/// list in use names for this computer, or that the person agreed to try, with its source
+/// confirmed; or an own build of a read entry, confirmed, with its files whole and its program
+/// known. The one function the window, `--play`, `print-start` and `bench` ask which build a
+/// start uses.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn chosen(
     updates: &Updates,
@@ -394,6 +401,9 @@ pub(crate) fn chosen(
     let Some(id) = settings.build.as_deref() else {
         return Ok(None);
     };
+    if own::is_own_id(id) {
+        return own_chosen(data_folder, id, settings);
+    }
     let listed = updates.with_lists(|lists| {
         lists
             .current()
@@ -446,6 +456,55 @@ pub(crate) fn chosen(
     }
 }
 
+/// The installed version of the played own build `id`, when its entry is read, the person said
+/// yes to it, its files are whole and its program is known.
+#[cfg(any(target_os = "linux", windows))]
+fn own_chosen(
+    data_folder: &Path,
+    id: &str,
+    settings: &Settings,
+) -> Result<Option<Installed>, ChoiceError> {
+    let Some(entry) = settings.own_builds.find_id(id) else {
+        let name = settings
+            .own_builds
+            .repository_for_id(id)
+            .map(|repository| own::label_of(&repository));
+        return Err(ChoiceError::NotInstalled {
+            id: id.to_owned(),
+            name,
+        });
+    };
+    let label = entry.label();
+    if !entry.confirmed {
+        return Err(ChoiceError::NotConfirmed { name: label });
+    }
+    if entry.program.is_none() {
+        return Err(ChoiceError::NotInstalled {
+            id: id.to_owned(),
+            name: Some(label),
+        });
+    }
+    let Some(build) = entry.build() else {
+        return Err(ChoiceError::NotInstalled {
+            id: id.to_owned(),
+            name: Some(label),
+        });
+    };
+    match installed_state(data_folder, &build) {
+        Ok(Some(installed)) if installed.damaged => Err(ChoiceError::Incomplete { name: label }),
+        Ok(Some(installed)) => Ok(Some(installed)),
+        Ok(None) | Err(UnreadableInstalled::Unreadable) => Err(ChoiceError::NotInstalled {
+            id: id.to_owned(),
+            name: Some(label),
+        }),
+        #[cfg(windows)]
+        Err(UnreadableInstalled::InUse { .. }) => Err(ChoiceError::InUse {
+            id: id.to_owned(),
+            name: Some(label),
+        }),
+    }
+}
+
 /// The digits a source's key takes in folder names: sixteen on Windows, all sixty-four elsewhere.
 pub(crate) fn folder_key(key: Sha256) -> String {
     let mut digits = key.to_string();
@@ -473,6 +532,10 @@ pub(crate) struct Mark {
     updated: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     created: Option<String>,
+    /// The marks of a numbered set's parts, so a part replaced under the same tag and total
+    /// size is another mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parts: Option<Vec<Self>>,
 }
 
 impl Mark {
@@ -487,14 +550,6 @@ impl Mark {
 #[derive(Debug, Clone)]
 struct Found {
     release: Release,
-    #[cfg_attr(
-        all(windows, not(test)),
-        expect(
-            dead_code,
-            reason = "the public lookup refuses on Windows; the tests still drive it"
-        )
-    )]
-    mark: Mark,
 }
 
 /// A build's newest release, as its repository names it.
@@ -543,6 +598,8 @@ pub struct Offer {
     pub version: String,
     /// The download's size in bytes.
     pub size: u64,
+    /// The maker replaced the file under the installed tag: the same version with other bytes.
+    pub changed: bool,
 }
 
 /// The newest release each build's lookup found, by the build's id.
@@ -558,13 +615,8 @@ impl Newest {
     /// An unavailable repository leaves the last offer alone. A refused release withdraws it.
     ///
     /// Blocks until the repository answered, so it belongs on a thread of its own, outside any
-    /// async runtime. On Windows a repository link has no start yet, so it answers that and
-    /// asks nothing.
+    /// async runtime.
     pub fn look_up(&mut self, build: &Build, cancel: &Cancel) -> Result<&Release, LookupError> {
-        #[cfg(windows)]
-        if is_repository_larp_build(build) {
-            return Err(not_on_this_system(build));
-        }
         self.look_up_with(&Pace::RELEASED, build, cancel)
     }
 
@@ -615,148 +667,91 @@ pub fn offer(release: &Release, installed: Option<&Installed>) -> Option<Offer> 
     newer.then(|| Offer {
         version: release.version.clone(),
         size: release.size,
+        changed: false,
     })
 }
 
-/// What the person's larp repository offers against the larp installed from it: a newer release,
-/// or other bytes under the installed tag.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Update {
-    /// The version installed when the repository answered; `None` before the first install.
-    pub from: Option<String>,
-    /// The release's tag, which the installed version becomes.
-    pub to: String,
-    /// The name of the release's archive.
-    pub asset: String,
-    /// The archive's size in bytes.
-    pub size: u64,
-    /// The installed tag came back with other bytes than the ones installed.
-    pub changed: bool,
-    pub(crate) release: Release,
-    pub(crate) mark: Mark,
-}
-
-/// Asks `build`'s repository for its newest release and picks larp's file for `system` and a card
-/// of `maker`, without downloading it, then compares what it found with the larp installed from
-/// `build` in `data_folder`. `None` when that larp is this release with the same bytes.
+/// Asks the repository of the own build `build` for its newest release and chooses its archive
+/// under `rule` for `system` and a card of `maker`, without downloading it: the archive the rule
+/// took, or the rows for the person to pick from.
 ///
 /// Blocks until the repository answered, so it belongs on a thread of its own, outside any async
-/// runtime. On Windows a repository link has no start yet, so this answers that and downloads
-/// nothing.
+/// runtime.
 ///
 /// # Errors
 ///
-/// [`LookupError`] when the repository cannot be asked or names no file the launcher takes for
-/// `system` and `maker`.
-pub fn larp_update(
-    data_folder: &Path,
+/// [`LookupError`] when the repository cannot be asked, names no stable release, names no archive
+/// the launcher takes or names an archive at an address it does not take.
+pub fn own_lookup(
     build: &Build,
+    rule: Option<&FileRule>,
     system: System,
     maker: Option<CardMaker>,
     cancel: &Cancel,
-) -> Result<Option<Update>, LookupError> {
-    #[cfg(windows)]
-    {
-        let _ = (data_folder, system, maker, cancel);
-        Err(not_on_this_system(build))
-    }
-    #[cfg(not(windows))]
-    larp_update_with(&Pace::RELEASED, data_folder, build, system, maker, cancel)
+) -> Result<OwnLookup, LookupError> {
+    own_lookup_with(&Pace::RELEASED, build, rule, system, maker, cancel)
 }
 
-/// Why the larp of a repository link cannot be used on Windows yet, as every function there says
-/// it.
-#[cfg(windows)]
-fn not_on_this_system(build: &Build) -> LookupError {
-    LookupError::Repository {
-        repository: build.repository.clone(),
-        detail: format!(
-            "the larp from {} cannot start on this system yet",
-            build.repository
-        ),
-    }
-}
-
-#[cfg_attr(
-    all(windows, not(test)),
-    expect(
-        dead_code,
-        reason = "the public lookup refuses on Windows; the tests still drive it"
-    )
-)]
-pub(crate) fn larp_update_with(
+pub(crate) fn own_lookup_with(
     pace: &Pace,
-    data_folder: &Path,
     build: &Build,
+    rule: Option<&FileRule>,
     system: System,
     maker: Option<CardMaker>,
     cancel: &Cancel,
-) -> Result<Option<Update>, LookupError> {
-    let Found { release, mark } =
-        release::newest_for(pace, build, release::Select::Larp { system, maker }, cancel)?;
-    let offer = |from: Option<String>, changed: bool| Update {
-        from,
-        to: release.version.clone(),
-        asset: release.asset.clone(),
-        size: release.size,
-        changed,
-        release: release.clone(),
-        mark: mark.clone(),
-    };
-    let Ok(Some((installed, record))) = installed_record(data_folder, build) else {
-        return Ok(Some(offer(None, false)));
-    };
-    if installed.version == release.version {
-        let changed = record.mark.as_ref().is_some_and(|old| *old != mark);
-        return Ok(changed.then(|| offer(Some(installed.version), true)));
-    }
-    if (release.published, &release.fraction) > (installed.published, &installed.fraction) {
-        Ok(Some(offer(Some(installed.version), false)))
-    } else {
-        Ok(None)
-    }
+) -> Result<OwnLookup, LookupError> {
+    release::newest_own(pace, build, rule, system, maker, cancel)
 }
 
-/// Installs the release `update` names as `build`'s version in use, without a signed size or
-/// SHA-256: the API's size bounds the download and the SHA-256 computed over its bytes goes into
-/// the record. When the API announced a `sha256:` digest, bytes that do not match it are refused.
-///
-/// Blocks until then, so it belongs on a thread of its own, outside any async runtime; `progress`
-/// is called on that thread.
-///
-/// # Errors
-///
-/// As [`install`].
-pub fn install_update(
-    data_folder: &DataFolder,
+/// What an own build's card offers: a release not installed yet, a damaged installation to repair,
+/// a newer release, or the installed tag carrying other bytes than the installation's record
+/// names.
+pub fn own_offer(
+    data_folder: &Path,
     build: &Build,
-    update: &Update,
-    cancel: &Cancel,
-    progress: &mut dyn FnMut(Progress),
-) -> Result<Installed, InstallError> {
-    #[cfg(windows)]
-    {
-        let _ = (data_folder, update, cancel, progress);
-        Err(InstallError::Source {
-            id: build.id.clone(),
-            detail: format!(
-                "the larp from {} cannot start on this system yet",
-                build.repository
-            ),
+    choice: &OwnChoice,
+    installed: Option<&Installed>,
+) -> Option<Offer> {
+    let release = &choice.release;
+    let offer = |changed: bool| {
+        Some(Offer {
+            version: release.version.clone(),
+            size: release.size,
+            changed,
         })
+    };
+    if let Some((_, pending)) = pending_checked(data_folder, build) {
+        let newer = release.version != pending.version
+            && (release.published, &release.fraction) > (pending.published, &pending.fraction);
+        if !newer {
+            // The release waiting for its program pick is not downloaded again.
+            return None;
+        }
     }
-    #[cfg(not(windows))]
-    {
-        refuse_taken(data_folder)?;
-        install_update_with(
-            &Conduct::RELEASED,
-            data_folder.path(),
-            build,
-            update,
-            cancel,
-            progress,
-        )
+    let Some(installed) = installed else {
+        return offer(false);
+    };
+    if installed.damaged || installed.source != release.source {
+        return offer(false);
     }
+    if installed.version != release.version {
+        let newer =
+            (release.published, &release.fraction) > (installed.published, &installed.fraction);
+        return newer.then(|| Offer {
+            version: release.version.clone(),
+            size: release.size,
+            changed: false,
+        });
+    }
+    let changed = installed_record(data_folder, build)
+        .ok()
+        .flatten()
+        .is_some_and(|(_, record)| record.mark.as_ref().is_some_and(|old| *old != choice.mark));
+    changed.then(|| Offer {
+        version: release.version.clone(),
+        size: release.size,
+        changed: true,
+    })
 }
 
 /// The build's installed version, when one is complete in the data folder and holds the executable
@@ -765,20 +760,6 @@ pub fn install_update(
 /// fresh install repairs it. Asks no network and changes nothing.
 pub fn installed(data_folder: &Path, build: &Build) -> Option<Installed> {
     installed_state(data_folder, build).ok().flatten()
-}
-
-/// What the data folder holds of `build`'s version in use.
-#[cfg(target_os = "linux")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum InstalledCheck {
-    /// The version is whole: its record reads, its files are there as the record names them and
-    /// the executable the list names is found.
-    Ready(Box<Installed>),
-    /// No version is installed here: no record, a record of another source or one that cannot be
-    /// read, or a files folder that is gone.
-    Absent,
-    /// A version is installed, and a file its record names is missing or of another size.
-    Broken,
 }
 
 /// `.installed.json` is there and cannot be read as a record of this source, so which version is
@@ -804,17 +785,6 @@ pub(crate) fn installed_state(
             Ok(Some(*installed))
         }
         InstalledFound::Absent => Ok(None),
-    }
-}
-
-/// Whether the build is whole, absent or has lost files its record names. Asks no network, reads
-/// names and sizes only and changes nothing.
-#[cfg(target_os = "linux")]
-pub(crate) fn installed_check(data_folder: &Path, build: &Build) -> InstalledCheck {
-    match installed_found(data_folder, build) {
-        Ok(InstalledFound::Ready(installed, _record)) => InstalledCheck::Ready(installed),
-        Ok(InstalledFound::Absent) | Err(UnreadableInstalled::Unreadable) => InstalledCheck::Absent,
-        Ok(InstalledFound::Broken(_, _)) => InstalledCheck::Broken,
     }
 }
 
@@ -863,11 +833,18 @@ fn installed_found(
     let Some(files) = fetch::complete_files(&slot, record.sha256) else {
         return Ok(InstalledFound::Absent);
     };
-    let executable = PathBuf::from(&build.executable);
+    let executable = if own::is_own_id(&build.id) {
+        record
+            .program
+            .as_deref()
+            .map_or_else(|| PathBuf::from(&build.executable), PathBuf::from)
+    } else {
+        PathBuf::from(&build.executable)
+    };
     let root = release_root(&files, &executable).ok();
     if !fetch::fits_record(&slot) {
         let root = root.unwrap_or_else(|| files.clone());
-        let mut installed = record.installed(key, root, executable);
+        let mut installed = record.installed(&build.id, key, root, executable);
         installed.damaged = true;
         return Ok(InstalledFound::Broken(
             Box::new(installed),
@@ -877,73 +854,22 @@ fn installed_found(
     let Some(root) = root else {
         return Ok(InstalledFound::Absent);
     };
-    let installed = record.installed(key, root, executable);
+    let installed = record.installed(&build.id, key, root, executable);
     Ok(InstalledFound::Ready(Box::new(installed), Box::new(record)))
 }
 
-/// How the larp of the repository the person named stands for a start.
-enum Choice {
-    /// No link is set, the link names no repository, a build of the signed list is chosen, or
-    /// this system has no start for a larp from a repository: the official larp starts.
-    Official,
-    /// The repository's larp is installed and confirmed: it starts in larp's place.
-    #[cfg(target_os = "linux")]
-    Ready(Box<Build>, Installed),
-    /// The repository's larp is not installed here yet.
-    #[cfg(target_os = "linux")]
-    NotInstalled(Build),
-    /// The repository's larp is installed here, and a file its record names is missing or of
-    /// another size.
-    #[cfg(target_os = "linux")]
-    Incomplete(Build),
-    /// The repository's larp is installed here, and the person has not confirmed it.
-    #[cfg(target_os = "linux")]
-    NotConfirmed(Build),
-}
-
-/// The one rule for which larp a start uses: `--play`, `print-start`, the window's Play, the
-/// storage pages and the run log all read it.
-fn larp_choice(settings: &Settings, data_folder: &Path) -> Choice {
-    if settings.build.is_some() {
-        return Choice::Official;
-    }
-    let Some(link) = settings.sources.valid_larp_repository() else {
-        return Choice::Official;
-    };
-    // No larp from a repository starts outside Linux yet. The page is right that a saved link
-    // changes nothing outside its own Sources row there, the files a data folder shared with Linux
-    // may hold included: the official larp starts as if no link were set.
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (link, data_folder);
-        Choice::Official
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(build) = larp_build(link) else {
-            return Choice::Official;
-        };
-        match installed_check(data_folder, &build) {
-            InstalledCheck::Absent => Choice::NotInstalled(build),
-            InstalledCheck::Broken => Choice::Incomplete(build),
-            InstalledCheck::Ready(installed) if larp_confirmed(settings, &build) => {
-                Choice::Ready(Box::new(build), *installed)
-            }
-            InstalledCheck::Ready(_) => Choice::NotConfirmed(build),
-        }
-    }
-}
-
-/// The larp from the person's repository that a start uses: the build its link gives and the
-/// version installed and confirmed for it. `None` when the official larp starts, a build of the
-/// signed list is the one chosen, or the link names no repository; on Windows no repository larp
-/// starts yet, so it is `None` there too.
+/// The own build a start uses: the played own build when `settings.build` names one, with the
+/// version installed for it. `None` when the official larp starts or a build of the signed list
+/// is the one chosen.
 pub fn larp_in_use(settings: &Settings, data_folder: &Path) -> Option<(Build, Installed)> {
-    match larp_choice(settings, data_folder) {
-        #[cfg(target_os = "linux")]
-        Choice::Ready(build, installed) => Some((*build, installed)),
-        _ => None,
+    let id = settings.build.as_deref()?;
+    if !own::is_own_id(id) {
+        return None;
     }
+    let entry = settings.own_builds.find_id(id)?;
+    let build = entry.build()?;
+    let installed = installed(data_folder, &build)?;
+    Some((build, installed))
 }
 
 /// An installation under the tools tree that the builds given do not name: the build its record
@@ -1021,101 +947,24 @@ pub(crate) fn has_record(folder: &Path) -> bool {
 #[cfg(any(target_os = "linux", windows))]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StartError {
-    /// The signed list, or the build the person chose from it, cannot give the start its files.
+    /// The signed list, or the build the person chose from it or added, cannot give the start its
+    /// files.
     #[error(transparent)]
     Files(#[from] FilesError),
-    /// The person named a larp repository whose larp is not installed here yet: a command start
-    /// downloads nothing.
-    #[error(
-        "the game is not set up: the larp from {repository} is not installed yet; get it in \
-         SixStar's window"
-    )]
-    LarpNotInstalled { repository: String },
-    /// The larp from the person's repository is installed here, and a file its record names is
-    /// missing or of another size: only a fresh install of it can start.
-    #[error(
-        "the larp from {repository} has files missing or changed; install it again in SixStar's \
-         window"
-    )]
-    LarpIncomplete { repository: String },
-    /// The larp from the person's repository is installed here, and the person has not confirmed
-    /// it after the warning.
-    #[error("the larp from {repository} is not confirmed")]
-    LarpNotConfirmed { repository: String },
 }
 
 /// The files of the next start: the signed list's for `card`, with the build the person chose
-/// from it, or the larp of the repository they named, in larp's place. Reads the disk only:
-/// downloads nothing and asks no host.
+/// from it or added to the list, in larp's place. Reads the disk only: downloads nothing and asks
+/// no host.
 ///
-/// `--play`, `print-start`, the window's Play and the storage pages all ask this one function
-/// which larp a start uses.
+/// `--play`, `print-start`, the window's Play, `bench` and the storage pages all ask this one
+/// function which build a start uses; it asks [`chosen`].
 ///
 /// # Errors
 ///
-/// [`StartError::Files`] when the list names nothing a start needs or the chosen build is
-/// unavailable, and [`StartError::LarpNotInstalled`], [`StartError::LarpIncomplete`] or
-/// [`StartError::LarpNotConfirmed`] when the named repository's larp cannot start here.
-#[cfg(target_os = "linux")]
-pub fn start_files(
-    updates: &Updates,
-    card: Option<&Card>,
-    settings: &Settings,
-    data_folder: &Path,
-) -> Result<Files, StartError> {
-    let files = Files::for_start_chosen(updates, card, settings, data_folder)?;
-    apply_larp(files, settings, data_folder)
-}
-
-/// As [`start_files`] for the version before a yes the person has not started: `None` while no
-/// yes waits with a version before it.
-#[cfg(target_os = "linux")]
-pub fn start_files_before(
-    updates: &Updates,
-    card: Option<&Card>,
-    settings: &Settings,
-    data_folder: &Path,
-) -> Option<Result<Files, StartError>> {
-    Files::for_start_before(updates, card, settings, data_folder).map(|result| {
-        let files = result?;
-        apply_larp(files, settings, data_folder)
-    })
-}
-
-/// Puts the larp of the person's repository in larp's place in `files`, or gives why it cannot
-/// start: a link that names no repository, and an older settings file without one, leave the
-/// official larp's files as they are.
-#[cfg(target_os = "linux")]
-fn apply_larp(
-    mut files: Files,
-    settings: &Settings,
-    data_folder: &Path,
-) -> Result<Files, StartError> {
-    if settings.build.is_some() || files.build.is_some() {
-        return Ok(files);
-    }
-    match larp_choice(settings, data_folder) {
-        Choice::Official => Ok(files),
-        Choice::Ready(_, installed) => {
-            files.build = Some(installed);
-            Ok(files)
-        }
-        Choice::NotInstalled(build) => Err(StartError::LarpNotInstalled {
-            repository: build.repository,
-        }),
-        Choice::Incomplete(build) => Err(StartError::LarpIncomplete {
-            repository: build.repository,
-        }),
-        Choice::NotConfirmed(build) => Err(StartError::LarpNotConfirmed {
-            repository: build.repository,
-        }),
-    }
-}
-
-/// As [`start_files`] on Windows, where no larp from a repository starts yet: a saved link
-/// changes nothing outside its own Sources row, so the official larp's files stand in larp's
-/// place as if no link were set, whatever files the data folder holds.
-#[cfg(windows)]
+/// [`StartError::Files`] when the list names nothing a start needs or the chosen build cannot
+/// start.
+#[cfg(any(target_os = "linux", windows))]
 pub fn start_files(
     updates: &Updates,
     card: Option<&Card>,
@@ -1125,8 +974,9 @@ pub fn start_files(
     Files::for_start_chosen(updates, card, settings, data_folder).map_err(StartError::Files)
 }
 
-/// As [`start_files_before`] on Windows.
-#[cfg(windows)]
+/// As [`start_files`] for the version before a yes the person has not started: `None` while no
+/// yes waits with a version before it.
+#[cfg(any(target_os = "linux", windows))]
 pub fn start_files_before(
     updates: &Updates,
     card: Option<&Card>,
@@ -1135,6 +985,67 @@ pub fn start_files_before(
 ) -> Option<Result<Files, StartError>> {
     Files::for_start_before(updates, card, settings, data_folder)
         .map(|result| result.map_err(StartError::Files))
+}
+
+/// What installing an own build, or picking the program of one that waits, did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnInstall {
+    /// The version is installed and in use.
+    Installed(Installed),
+    /// The unpacked version waits in the build's folder for the person to pick one of these
+    /// programs: paths below the release root, in the archive's order.
+    ChooseProgram { programs: Vec<String> },
+}
+
+/// Installs the own build's release as its version in use, beside larp and every other build. When
+/// the release holds several programs and none the entry names, or `bin/larp.exe`, the unpacked
+/// version stays in the build's folder with a pending record and [`OwnInstall::ChooseProgram`]
+/// names the rows; the version before stays in use until a program is picked.
+///
+/// Blocks until then, so it belongs on a thread of its own, outside any async runtime; `progress`
+/// is called on that thread.
+///
+/// # Errors
+///
+/// As [`install`], and [`InstallError::NoProgram`] when the release holds no program for Windows.
+pub fn install_own(
+    data_folder: &DataFolder,
+    build: &Build,
+    choice: &OwnChoice,
+    cancel: &Cancel,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<OwnInstall, InstallError> {
+    refuse_taken(data_folder)?;
+    install_own_with(
+        &Conduct::RELEASED,
+        data_folder.path(),
+        build,
+        choice,
+        cancel,
+        progress,
+    )
+}
+
+pub(crate) fn install_own_with(
+    conduct: &Conduct,
+    data_folder: &Path,
+    build: &Build,
+    choice: &OwnChoice,
+    cancel: &Cancel,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<OwnInstall, InstallError> {
+    match install_inner(
+        conduct,
+        data_folder,
+        build,
+        &choice.release,
+        Some(&choice.mark),
+        cancel,
+        progress,
+    )? {
+        InstallEnd::Installed(installed) => Ok(OwnInstall::Installed(installed)),
+        InstallEnd::ChooseProgram { programs } => Ok(OwnInstall::ChooseProgram { programs }),
+    }
 }
 
 /// Installs the release as the build's version in use, beside larp and every other build, and
@@ -1169,33 +1080,19 @@ pub(crate) fn install_with(
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Installed, InstallError> {
-    install_inner(conduct, data_folder, build, release, None, cancel, progress)
+    match install_inner(conduct, data_folder, build, release, None, cancel, progress)? {
+        InstallEnd::Installed(installed) => Ok(installed),
+        InstallEnd::ChooseProgram { .. } => Err(InstallError::Source {
+            id: build.id.clone(),
+            detail: "a listed build asked for a program pick".to_owned(),
+        }),
+    }
 }
 
-#[cfg_attr(
-    all(windows, not(test)),
-    expect(
-        dead_code,
-        reason = "the public install refuses on Windows; the tests still drive it"
-    )
-)]
-pub(crate) fn install_update_with(
-    conduct: &Conduct,
-    data_folder: &Path,
-    build: &Build,
-    update: &Update,
-    cancel: &Cancel,
-    progress: &mut dyn FnMut(Progress),
-) -> Result<Installed, InstallError> {
-    install_inner(
-        conduct,
-        data_folder,
-        build,
-        &update.release,
-        Some(&update.mark),
-        cancel,
-        progress,
-    )
+/// What [`install_inner`] did.
+enum InstallEnd {
+    Installed(Installed),
+    ChooseProgram { programs: Vec<String> },
 }
 
 fn install_inner(
@@ -1206,7 +1103,7 @@ fn install_inner(
     mark: Option<&Mark>,
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
-) -> Result<Installed, InstallError> {
+) -> Result<InstallEnd, InstallError> {
     let source = Source::of(build);
     let key = source.key();
     let name = folder_name(build, key)?;
@@ -1224,10 +1121,12 @@ fn install_inner(
     let folder = place.path().join(&name);
     let previous = Record::read(&folder, &source)?;
     let version_folder = version_folder(&folder, &release.version);
+    let lock = folder.join(format!(".{version_folder}.lock"));
     // Two tags differing only in case can name the same folder on disk.
     let alternate = previous
         .as_ref()
         .is_some_and(|old| !old.alternate && old.folder().eq_ignore_ascii_case(&version_folder));
+    let own = own::is_own_id(&build.id);
     let unpinned = Unpinned {
         name,
         version: version_folder.clone(),
@@ -1250,7 +1149,7 @@ fn install_inner(
         .map_err(failed)?;
     // The download can have taken an hour.
     place.check()?;
-    let record = Record {
+    let mut record = Record {
         source,
         name: Some(build.name.clone()),
         version: release.version.clone(),
@@ -1260,6 +1159,8 @@ fn install_inner(
         alternate,
         sha256,
         mark: mark.cloned(),
+        program: None,
+        file: None,
     };
     let slot = record.slot();
     let candidate = folder.join(&slot);
@@ -1278,11 +1179,64 @@ fn install_inner(
             }),
         });
     }
-    let executable = PathBuf::from(&build.executable);
+    let mut executable = PathBuf::from(&build.executable);
+    if own {
+        let programs = own::programs(&candidate, &files, &build.executable);
+        match own::choose(&programs, &build.executable) {
+            own::Pick::None => {
+                if let Err(_leftover) = fetch::remove_version(&candidate) {}
+                if previous.is_none() {
+                    // A first install that leaves no program leaves nothing of the build on the
+                    // disk: the maker folder and the version's lock go too.
+                    if let Err(_leftover) = remove_file_raw(&lock) {}
+                    if let Err(_leftover) = fs::remove_dir(&folder) {}
+                }
+                return Err(InstallError::NoProgram {
+                    file: release.asset.clone(),
+                });
+            }
+            own::Pick::Ask(programs) => {
+                let old_pending = pending_in(&folder);
+                let previous_slot = previous.as_ref().map(Record::slot);
+                let pending = Pending {
+                    source: record.source.clone(),
+                    name: record.name.clone(),
+                    version: record.version.clone(),
+                    folder: record.folder.clone(),
+                    published: record.published,
+                    fraction: record.fraction.clone(),
+                    alternate: record.alternate,
+                    sha256: record.sha256,
+                    mark: record.mark,
+                    file: release.asset.clone(),
+                    programs: programs.clone(),
+                };
+                place.check()?;
+                write_pending(&folder, &pending, cancel)?;
+                if let Some(old) = old_pending {
+                    let old_slot = fetch::build_slot(old.folder(), old.alternate);
+                    let in_use = previous_slot
+                        .as_deref()
+                        .is_some_and(|kept| is_called(OsStr::new(&old_slot), kept));
+                    if !is_called(OsStr::new(&old_slot), &slot)
+                        && !in_use
+                        && let Err(_leftover) = fetch::remove_version(&folder.join(old_slot))
+                    {
+                    }
+                }
+                return Ok(InstallEnd::ChooseProgram { programs });
+            }
+            own::Pick::One(program) => {
+                record.program = Some(program.clone());
+                record.file = Some(release.asset.clone());
+                executable = PathBuf::from(program);
+            }
+        }
+    }
     let root = release_root(&files, &executable).map_err(|missing| {
         if let Err(_leftover) = fetch::remove_version(&candidate) {}
         let (id, version) = (build.id.clone(), release.version.clone());
-        let executable = build.executable.clone();
+        let executable = executable.to_string_lossy().into_owned();
         match missing {
             Missing::Nowhere => InstallError::NoExecutable {
                 id,
@@ -1302,6 +1256,8 @@ fn install_inner(
         && old.published == record.published
         && old.fraction == record.fraction
         && old.mark == record.mark
+        && old.program == record.program
+        && old.file == record.file
         && let Some(current) = installed(data_folder, build)
         && fetch::same_build(&folder.join(old.slot()), &candidate, cancel, progress)
             .map_err(failed)?
@@ -1318,7 +1274,7 @@ fn install_inner(
         if is_old_unused {
             clear_others(&folder, &old.slot());
         }
-        return Ok(current);
+        return Ok(InstallEnd::Installed(current));
     }
     place.check()?;
     // On Windows the prepared folders are moved aside first, this version's too, whose links lead
@@ -1333,6 +1289,7 @@ fn install_inner(
     }
     #[cfg(not(windows))]
     write_record(&folder, &record, cancel)?;
+    drop(remove_file(&folder.join(PENDING)));
     place.check()?;
     // The files of an old version tell what in its prepared folder is SixStar's, so the version
     // stays, until the next install or opening, while something of that folder is still held.
@@ -1351,7 +1308,201 @@ fn install_inner(
         Ok(inside) => data_folder.join(TOOLS).join(inside),
         Err(_elsewhere) => root,
     };
-    Ok(record.installed(key, root, executable))
+    Ok(InstallEnd::Installed(
+        record.installed(&build.id, key, root, executable),
+    ))
+}
+
+/// Completes an own build's install that waits for its program: writes the installation record
+/// with `program` (one of the paths of the pending record) and deletes the pending record, with
+/// the version before removed once the new one is in use.
+///
+/// # Errors
+///
+/// [`InstallError::NoPending`] when no version waits, [`InstallError::Source`] when `program` is
+/// not one of the programs found, and the errors of [`install`] for the disk.
+pub fn pick_own_program(
+    data_folder: &DataFolder,
+    build: &Build,
+    program: &str,
+) -> Result<Installed, InstallError> {
+    refuse_taken(data_folder)?;
+    pick_own_program_in(data_folder.path(), build, program)
+}
+
+pub(crate) fn pick_own_program_in(
+    data_folder: &Path,
+    build: &Build,
+    program: &str,
+) -> Result<Installed, InstallError> {
+    let source = Source::of(build);
+    let key = source.key();
+    let name = folder_name(build, key)?;
+    let place = Place::find(data_folder)?;
+    let _claim = Claim::acquire(place.path())?;
+    let folder = place.path().join(&name);
+    let pending = pending_record(&folder, &source).ok_or_else(|| InstallError::NoPending {
+        id: build.id.clone(),
+    })?;
+    if !pending.programs.iter().any(|known| known == program) || !list::is_inside(program) {
+        return Err(InstallError::Source {
+            id: build.id.clone(),
+            detail: format!("{program:?} is not one of the programs the release holds"),
+        });
+    }
+    let slot = folder.join(fetch::build_slot(pending.folder(), pending.alternate));
+    let files =
+        fetch::complete_files(&slot, pending.sha256).ok_or_else(|| InstallError::Source {
+            id: build.id.clone(),
+            detail: "the release that waited for its program is no longer whole".to_owned(),
+        })?;
+    let executable = PathBuf::from(program);
+    let root = release_root(&files, &executable).map_err(|missing| match missing {
+        Missing::Nowhere => InstallError::NoExecutable {
+            id: build.id.clone(),
+            version: pending.version.clone(),
+            executable: program.to_owned(),
+        },
+        Missing::Twice => InstallError::TwoExecutables {
+            id: build.id.clone(),
+            version: pending.version.clone(),
+            executable: program.to_owned(),
+        },
+    })?;
+    let record = Record {
+        source: pending.source,
+        name: pending.name,
+        version: pending.version,
+        folder: pending.folder,
+        published: pending.published,
+        fraction: pending.fraction,
+        alternate: pending.alternate,
+        sha256: pending.sha256,
+        mark: pending.mark,
+        program: Some(program.to_owned()),
+        file: Some(pending.file),
+    };
+    let slot = record.slot();
+    place.check()?;
+    // On Windows the prepared folders are moved aside first, as in an install.
+    #[cfg(windows)]
+    let moved_prepared = place.stash_prepared(key)?;
+    #[cfg(windows)]
+    if let Err(error) = write_record(&folder, &record, &Cancel::default()) {
+        place.restore_prepared(&moved_prepared);
+        return Err(error);
+    }
+    #[cfg(not(windows))]
+    write_record(&folder, &record, &Cancel::default())?;
+    remove_file(&folder.join(PENDING))?;
+    place.check()?;
+    #[cfg(windows)]
+    let is_old_unused = place.drop_prepared(key, moved_prepared);
+    #[cfg(not(windows))]
+    let is_old_unused = true;
+    if is_old_unused {
+        clear_others(&folder, &slot);
+    }
+    #[cfg(not(windows))]
+    if let Err(_leftover) = place.clear_prepared(key, &executable, Some(&record.version)) {}
+    let root = match root.strip_prefix(place.path()) {
+        Ok(inside) => data_folder.join(TOOLS).join(inside),
+        Err(_elsewhere) => root,
+    };
+    Ok(record.installed(&build.id, key, root, executable))
+}
+
+/// The pending record of the own build `build` whose version is unpacked in its folder and whole,
+/// while that release is not the one in use: the version in use stays beside a waiting update.
+fn pending_checked(data_folder: &Path, build: &Build) -> Option<(PathBuf, Pending)> {
+    let source = Source::of(build);
+    let key = source.key();
+    let name = folder_name(build, key).ok()?;
+    let folder = data_folder.join(TOOLS).join(name);
+    let pending = pending_record(&folder, &source)?;
+    if let Ok(RecordState::Read(record)) = Record::state(&folder, &source) {
+        // A kill between writing the record and removing the pending record leaves the release
+        // in use; a newer whole release in use leaves an older waiting one as a leftover.
+        let killed = record.sha256 == pending.sha256 && record.version == pending.version;
+        let newer = record.version != pending.version
+            && (record.published, &record.fraction) > (pending.published, &pending.fraction)
+            && matches!(installed_record(data_folder, build), Ok(Some(_)));
+        if killed || newer {
+            return None;
+        }
+    }
+    let slot = folder.join(fetch::build_slot(pending.folder(), pending.alternate));
+    fetch::complete_files(&slot, pending.sha256)?;
+    Some((folder, pending))
+}
+
+/// Whether anything lies in the own build's maker folder: a record, a pending pick, or files left
+/// by a download or an install.
+pub fn download_started(data_folder: &Path, build: &Build) -> bool {
+    let key = Source::of(build).key();
+    let Ok(name) = folder_name(build, key) else {
+        return false;
+    };
+    let folder = data_folder.join(TOOLS).join(name);
+    fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// The programs of the own build's version that waits for its program pick, when one is unpacked
+/// in its folder and its files are whole.
+pub fn pending_programs(data_folder: &Path, build: &Build) -> Option<Vec<String>> {
+    pending_checked(data_folder, build).map(|(_, pending)| pending.programs)
+}
+
+/// The slot folder name and version of the own build's unpacked version that waits for its
+/// program pick, when one is unpacked in its folder and its files are whole.
+pub fn pending_of(data_folder: &Path, build: &Build) -> Option<(String, String)> {
+    pending_checked(data_folder, build).map(|(_, pending)| {
+        let slot = fetch::build_slot(pending.folder(), pending.alternate);
+        (slot, pending.version)
+    })
+}
+
+/// The slot of the whole version in the maker folder `folder` that waits for its program pick,
+/// whatever build the settings name.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn waiting_slot(folder: &Path) -> Option<String> {
+    let pending = pending_in(folder)?;
+    let slot = fetch::build_slot(pending.folder(), pending.alternate);
+    fetch::complete_files(&folder.join(&slot), pending.sha256)?;
+    Some(slot)
+}
+
+/// Reads the pending record of `folder` when this version can use it: of this source and sound.
+fn pending_record(folder: &Path, source: &Source) -> Option<Pending> {
+    pending_in(folder).filter(|pending| pending.source == *source)
+}
+
+/// The pending record in `folder`, whatever source it names, when it is sound.
+fn pending_in(folder: &Path) -> Option<Pending> {
+    let bytes = fs::read(folder.join(PENDING)).ok()?;
+    let pending: Pending = serde_json::from_slice(&bytes).ok()?;
+    pending.sound().then_some(pending)
+}
+
+/// Replaces the pending record with one rename, after its bytes are on the disk.
+fn write_pending(folder: &Path, pending: &Pending, cancel: &Cancel) -> Result<(), InstallError> {
+    let (path, new) = (folder.join(PENDING), folder.join(PENDING_NEW));
+    remove_file(&new)?;
+    let write = || -> io::Result<()> {
+        let mut file = File::create_new(&new)?;
+        file.write_all(&serde_json::to_vec(pending)?)?;
+        file.sync_all()
+    };
+    write().map_err(|source| on_disk(&new, source))?;
+    if cancel.is_cancelled() {
+        return Err(InstallError::Cancelled);
+    }
+    rename_in_use(&new, &path).map_err(|source| on_disk(&path, source))?;
+    #[cfg(target_os = "linux")]
+    File::open(folder)
+        .and_then(|folder| folder.sync_all())
+        .map_err(|source| on_disk(folder, source))?;
+    Ok(())
 }
 
 /// The address a download comes from, for an error that names it.
@@ -1651,12 +1802,18 @@ fn recover_maker(folder: &Path) -> bool {
     let record_path = folder.join(INSTALLED);
     let record_there = fs::symlink_metadata(&record_path).is_ok();
     let record = record_there.then(|| record_in(folder)).flatten();
-    let half = folder.join(INSTALLED_NEW);
-    if fs::symlink_metadata(&half).is_ok_and(|meta| !meta.is_dir())
-        && remove_file_raw(&half).is_ok()
-    {
-        changed = true;
+    for half in [INSTALLED_NEW, PENDING_NEW] {
+        let path = folder.join(half);
+        if fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_dir())
+            && remove_file_raw(&path).is_ok()
+        {
+            changed = true;
+        }
     }
+    let pending = pending_in(folder);
+    let pending_slot = pending
+        .as_ref()
+        .map(|pending| fetch::build_slot(pending.folder(), pending.alternate));
     let Ok(entries) = fs::read_dir(folder) else {
         return changed;
     };
@@ -1667,11 +1824,18 @@ fn recover_maker(folder: &Path) -> bool {
         let text = name.to_string_lossy().into_owned();
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
         if !record_there {
-            // No record: whatever is left is a removal's, or a first install's cut short.
+            // No record: whatever is left is a removal's, a first install's cut short, or a
+            // version waiting for its program, which stays with its pending record.
             if is_dir && fetch::is_work(&name) {
                 if remove_tree(&path).is_ok() {
                     changed = true;
                 }
+            } else if is_dir
+                && pending_slot
+                    .as_ref()
+                    .is_some_and(|slot| is_called(&name, slot))
+            {
+                continue;
             } else if is_dir && text.starts_with(".removing-") {
                 if finish_removing(folder, &path) {
                     changed = true;
@@ -1680,7 +1844,7 @@ fn recover_maker(folder: &Path) -> bool {
                 if remove_version_in_use(&path).is_ok() {
                     changed = true;
                 }
-            } else if text.starts_with('.') && remove_file_raw(&path).is_ok() {
+            } else if text.starts_with('.') && text != PENDING && remove_file_raw(&path).is_ok() {
                 changed = true;
             }
             continue;
@@ -1692,7 +1856,12 @@ fn recover_maker(folder: &Path) -> bool {
             }
             continue;
         }
-        if is_dir && slot.as_ref().is_some_and(|slot| is_called(&name, slot)) {
+        if is_dir
+            && (slot.as_ref().is_some_and(|slot| is_called(&name, slot))
+                || pending_slot
+                    .as_ref()
+                    .is_some_and(|slot| is_called(&name, slot)))
+        {
             continue;
         }
         if is_dir && fetch::is_work(&name) {
@@ -1707,7 +1876,11 @@ fn recover_maker(folder: &Path) -> bool {
             if remove_version_in_use(&path).is_ok() {
                 changed = true;
             }
-        } else if text.starts_with('.') && text != INSTALLED && remove_file_raw(&path).is_ok() {
+        } else if text.starts_with('.')
+            && text != INSTALLED
+            && text != PENDING
+            && remove_file_raw(&path).is_ok()
+        {
             changed = true;
         }
     }
@@ -1719,7 +1892,10 @@ fn recover_maker(folder: &Path) -> bool {
 /// below the tools, when that release is whole.
 #[cfg(windows)]
 fn prepared_for(makers: &Path, maker: &Path, record: &Record) -> Option<(String, PathBuf)> {
-    let executable = PathBuf::from(&record.source.executable);
+    let executable = record
+        .program
+        .as_deref()
+        .map_or_else(|| PathBuf::from(&record.source.executable), PathBuf::from);
     let files = fetch::complete_files(&maker.join(record.slot()), record.sha256)?;
     let root = release_root(&files, &executable).ok()?;
     let longest = prepared_longest(&root, &executable)
@@ -2092,6 +2268,51 @@ struct Record {
     /// What the API said about the file installed, where it came from a lookup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mark: Option<Mark>,
+    /// The program an own build installed, below its release root; `None` for a build of the
+    /// signed list and in a record an older launcher wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    program: Option<String>,
+    /// The archive an own build installed; `None` for a build of the signed list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
+}
+
+/// The record of an own build's version that is unpacked and waits for its program pick.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pending {
+    source: Source,
+    name: Option<String>,
+    version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
+    published: u64,
+    fraction: String,
+    alternate: bool,
+    sha256: Sha256,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mark: Option<Mark>,
+    /// The archive the release named.
+    file: String,
+    /// The programs found below the release root, in the archive's order.
+    programs: Vec<String>,
+}
+
+impl Pending {
+    fn sound(&self) -> bool {
+        fetch::is_plain_name(&self.version)
+            && fetch::is_plain_name(self.folder())
+            && !self.fraction.ends_with('0')
+            && self.fraction.bytes().all(|byte| byte.is_ascii_digit())
+            && !self.programs.is_empty()
+            && self.programs.iter().all(|program| list::is_inside(program))
+            && !self.file.is_empty()
+            && !self.file.chars().any(list::is_hidden)
+    }
+
+    fn folder(&self) -> &str {
+        self.folder.as_deref().unwrap_or(&self.version)
+    }
 }
 
 /// What a maker folder's `.installed.json` says.
@@ -2167,6 +2388,11 @@ impl Record {
             && fetch::is_plain_name(self.folder())
             && !self.fraction.ends_with('0')
             && self.fraction.bytes().all(|byte| byte.is_ascii_digit())
+            && self.program.as_deref().is_none_or(list::is_inside)
+            && self
+                .file
+                .as_deref()
+                .is_none_or(|file| !file.is_empty() && !file.chars().any(list::is_hidden))
     }
 
     fn folder(&self) -> &str {
@@ -2177,11 +2403,11 @@ impl Record {
         fetch::build_slot(self.folder(), self.alternate)
     }
 
-    fn installed(&self, source: Sha256, root: PathBuf, executable: PathBuf) -> Installed {
+    fn installed(&self, id: &str, source: Sha256, root: PathBuf, executable: PathBuf) -> Installed {
         Installed {
             source,
             sha256: self.sha256,
-            id: self.source.id.clone(),
+            id: id.to_owned(),
             version: self.version.clone(),
             published: self.published,
             fraction: self.fraction.clone(),
@@ -2512,6 +2738,13 @@ pub enum InstallError {
         version: String,
         executable: String,
     },
+    /// An own build's release holds no program for Windows: no file that ends in `.exe` and
+    /// begins with `MZ`.
+    #[error("no program for Windows is in {file}")]
+    NoProgram { file: String },
+    /// No version of this own build waits for its program pick.
+    #[error("no version of {id} waits for its program")]
+    NoPending { id: String },
     /// A link at `tools` that leads to no folder of its own, or elsewhere by now.
     #[cfg(target_os = "linux")]
     #[error(transparent)]
@@ -2529,6 +2762,111 @@ pub enum InstallError {
 #[path = "../../tests/builds/mod.rs"]
 pub(crate) mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 #[path = "../../tests/unit/own_source.rs"]
 mod own_source;
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_prepared_folder_of_an_own_build_follows_its_own_program() {
+        let dir = tempfile::tempdir().expect("a test folder");
+        let data = dir.path().join("data");
+        let build = own::build_of("https://forge.example/maker/larp", Some("tool.exe"))
+            .expect("an own build");
+        let source = Source::of(&build);
+        let key = source.key();
+        let folder = folder_name(&build, key).expect("a folder");
+        let maker = data.join(TOOLS).join(&folder);
+        let slot = maker.join("v1");
+        let files = slot.join("files");
+        fs::create_dir_all(&files).expect("the release's folder");
+        fs::write(files.join("tool.exe"), b"MZ tool").expect("write the program");
+        let sha = Sha256::from([3; 32]);
+        fs::write(
+            slot.join("record.json"),
+            serde_json::to_vec(&json!({"sha256": sha, "kind": "Zip", "entries": []}))
+                .expect("record JSON"),
+        )
+        .expect("write the record");
+        let makers = data.join(TOOLS).join(PREPARED).join(folder_key(key));
+        let record = Record {
+            source,
+            name: Some("larp".to_owned()),
+            version: "v1".to_owned(),
+            folder: None,
+            published: 1,
+            fraction: String::new(),
+            alternate: false,
+            sha256: sha,
+            mark: None,
+            program: Some("tool.exe".to_owned()),
+            file: Some("fast.zip".to_owned()),
+        };
+        let (_, place) = prepared_for(&makers, &maker, &record)
+            .expect("the prepared folder of the picked program");
+        assert_eq!(place, PathBuf::from(format!("{folder}/v1/files")));
+    }
+
+    #[test]
+    fn recovering_keeps_the_version_waiting_for_its_program_beside_the_one_in_use() {
+        let folder = tempfile::tempdir().expect("a test folder");
+        let maker = folder.path().join("maker");
+        let source = own_source("https://forge.example/maker/larp");
+        let sha_installed = Sha256::from([1; 32]);
+        let sha_waiting = Sha256::from([2; 32]);
+        let record = Record {
+            source: source.clone(),
+            name: Some("larp".to_owned()),
+            version: "v1".to_owned(),
+            folder: None,
+            published: 1,
+            fraction: String::new(),
+            alternate: false,
+            sha256: sha_installed,
+            mark: None,
+            program: Some("game.exe".to_owned()),
+            file: Some("fast.zip".to_owned()),
+        };
+        let pending = Pending {
+            source,
+            name: Some("larp".to_owned()),
+            version: "v2".to_owned(),
+            folder: None,
+            published: 2,
+            fraction: String::new(),
+            alternate: false,
+            sha256: sha_waiting,
+            mark: None,
+            file: "fast.zip".to_owned(),
+            programs: vec!["alpha.exe".to_owned(), "beta.exe".to_owned()],
+        };
+        fs::create_dir_all(maker.join("v1/files")).expect("the version in use");
+        fs::create_dir_all(maker.join("v2/files")).expect("the waiting version");
+        fs::write(maker.join("v1/files/game.exe"), b"MZ game").expect("the program");
+        fs::write(maker.join("v2/files/alpha.exe"), b"MZ alpha").expect("the waiting program");
+        fs::write(
+            maker.join(INSTALLED),
+            serde_json::to_vec(&record).expect("the installed record"),
+        )
+        .expect("write the installed record");
+        fs::write(
+            maker.join(PENDING),
+            serde_json::to_vec(&pending).expect("the pending record"),
+        )
+        .expect("write the pending record");
+        recover_maker(&maker);
+        assert!(
+            maker.join("v1/files/game.exe").is_file(),
+            "the version in use stays"
+        );
+        assert!(
+            maker.join("v2/files/alpha.exe").is_file(),
+            "the waiting version stays"
+        );
+        assert!(maker.join(PENDING).is_file(), "the pending record stays");
+    }
+}

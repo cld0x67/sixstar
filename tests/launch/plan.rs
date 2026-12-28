@@ -398,10 +398,9 @@ fn only_the_named_vodka_builds_get_the_pads_raw_nodes() {
     }
 
     let mut settings = sound_off();
-    settings
-        .sources
-        .set_larp_repository("https://forge.example/maker/vodka")
-        .expect("a repository link");
+    let link = "https://forge.example/maker/vodka";
+    settings.own_builds.add(link, true);
+    settings.build = builds::OwnBuild::new(link, true).map(|entry| entry.id());
     assert_eq!(of(&settings), RawNodes::Withheld, "a person's repository");
 }
 
@@ -2152,11 +2151,12 @@ fn the_run_log_names_a_repository_larp_only_when_its_program_starts() {
     )
     .expect("the installed record");
     let mut settings = sound_off();
+    settings.own_builds.add(link, true);
     settings
-        .sources
-        .set_larp_repository(link)
-        .expect("a repository link");
-    settings.confirm_larp(&build);
+        .own_builds
+        .set_rule(&build.id, builds::FileRule::Larp);
+    settings.own_builds.set_program(&build.id, "bin/larp.exe");
+    settings.build = Some(build.id.clone());
 
     // The fixture's prepared program is the official larp's: nothing claims the repository larp.
     let start = fixture.plan(&settings, None, &[]).expect("a start");

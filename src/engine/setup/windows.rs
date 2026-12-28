@@ -206,6 +206,9 @@ pub enum FilesError {
     /// size, so the start needs a fresh install.
     #[error("the build {name} has files missing or changed; install it again")]
     BuildIncomplete { name: String },
+    /// `name` is the own build's one-line form: the person has not confirmed it yet.
+    #[error("{name} isn't confirmed yet. Confirm it on Builds.")]
+    BuildNotConfirmed { name: String },
     /// `systems` are the ones the list names for the build, in its order.
     #[error("the build {name} chosen to start is made for another system")]
     BuildNotForSystem { name: String, systems: Vec<System> },
@@ -320,6 +323,9 @@ impl Files {
             }
             Err(builds::ChoiceError::Incomplete { name }) => {
                 Err(FilesError::BuildIncomplete { name })
+            }
+            Err(builds::ChoiceError::NotConfirmed { name }) => {
+                Err(FilesError::BuildNotConfirmed { name })
             }
             Err(builds::ChoiceError::NotForSystem { name, systems }) => {
                 Err(FilesError::BuildNotForSystem { name, systems })

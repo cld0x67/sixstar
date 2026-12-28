@@ -124,10 +124,8 @@ export global SettingsView {
     in property <string> launcher-version;
     in property <bool> daily;
     in property <bool> updates-changed;
-    /// The Sources page holds a link, an address or a host of the person's.
+    /// The Sources page holds an address or a host of the person's.
     in property <bool> sources-changed;
-    /// larp comes from a source SixStar does not check: the permanent line shows over every page.
-    in property <bool> larp-unchecked;
 
     in property <[GraphicsRowView]> graphics-rows;
     in property <[SettingGroupView]> graphics-groups;
@@ -203,8 +201,6 @@ export global SettingsView {
     callback daily-check(on: bool);
     /// The person confirmed the lists switch: `true` only after the question.
     callback lists-off-asked(off: bool);
-    /// The person confirmed the link to use as larp's source, after the warning.
-    callback use-larp-source(link: string);
     /// Sets the setting `name` to `value`, as the person's single change.
     callback set-graphics(name: string, value: string);
     /// Removes the person's single change to the setting `name`, putting its row back to the
@@ -1232,7 +1228,6 @@ export component SettingsPage inherits Rectangle {
         SettingsView.setting-row-refused-text = "";
         SourcesView.adding = -1;
         SourcesView.add-refused = "";
-        SourcesView.link-refused = "";
         StorageView.asking = false;
         self.sources-open = false;
         self.to-group = true;

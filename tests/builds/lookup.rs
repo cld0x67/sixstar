@@ -160,6 +160,7 @@ fn a_release_newer_than_the_installed_version_is_offered_with_its_version_and_si
     let offered = Some(Offer {
         version: "v1.4.0".to_owned(),
         size: 12_385_730,
+        changed: false,
     });
     assert_eq!(offer(&release, None), offered, "nothing installed");
     assert_eq!(

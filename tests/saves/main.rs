@@ -310,7 +310,18 @@ fn a_repository_larps_saves_belong_to_its_link_alone() {
     write(&maker.join("v2.0.0/files/bin/larp.exe"), b"MZ");
     write(
         &maker.join("v2.0.0/record.json"),
-        br#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","kind":"Zip","entries":[]}"#,
+        &serde_json::to_vec(&serde_json::json!({
+            "sha256": "0".repeat(64),
+            "kind": "Zip",
+            "entries": [[std::ffi::OsString::from("bin/larp.exe"), {
+                "File": {
+                    "size": 2,
+                    "sha256": "9b8db510ef42b8ed54a3712636fda55a4f8cfcd5493e20b74ab00cd4f3979f2d",
+                    "executable": false,
+                }
+            }]],
+        }))
+        .expect("the version's record"),
     );
     let installed = serde_json::json!({
         "source": source,
@@ -333,13 +344,14 @@ fn a_repository_larps_saves_belong_to_its_link_alone() {
     assert_eq!(official.root(), official_set);
     let official_bytes = tree(&official_set);
 
-    // With a link set and its larp installed and confirmed, its larp starts on the shared set:
-    // the official larp's private choice and set are not read.
+    // With an own build added, installed and confirmed, it starts on the shared set: the official
+    // larp's private choice and set are not read.
+    state.settings_mut().own_builds.add(LINK, true);
     state
         .settings_mut()
-        .choose_larp_source(Some(LINK))
-        .expect("a repository link");
-    state.settings_mut().confirm_larp(&link_build);
+        .own_builds
+        .set_program(&link_build.id, "bin/larp.exe");
+    state.settings_mut().build = Some(link_build.id);
     state.save().unwrap();
     let linked = saves(&mut state);
     assert!(
@@ -385,7 +397,7 @@ fn a_repository_larps_saves_belong_to_its_link_alone() {
     assert_eq!(played["id"], LINK_ID);
 
     // Back to the official larp: its own private choice, set and record are still its own.
-    state.settings_mut().choose_larp_source(None).unwrap();
+    state.settings_mut().build = None;
     state.save().unwrap();
     let back = saves(&mut state);
     assert!(back.is_private());
@@ -400,6 +412,234 @@ fn a_repository_larps_saves_belong_to_its_link_alone() {
     let played: Value = serde_json::from_slice(&fs::read(&official_record).unwrap()).unwrap();
     assert!(played["id"].is_null());
     assert!(link_record.is_file());
+}
+
+/// A 0.1.0 settings file with the link, its larp installed and played, with separate saves,
+/// opens as the same own build: the same separate set, record and files stay where they were,
+/// and the old fields leave on the next save.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_old_link_settings_file_keeps_its_separate_saves_and_played_record() {
+    use serde_json::Value;
+    use sixstar::engine::builds;
+
+    const LINK: &str = "https://forge.example/maker/larp";
+    const LINK_ID: &str = "larp-64be97e313cbac9005a9b7054a6db4b1";
+    const LINK_SET: &str =
+        "build-6c6172702d3634626539376533313363626163393030356139623730353461366462346231";
+
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let link_build = builds::larp_build(LINK).expect("a repository link");
+    let source = builds::Source::of(&link_build);
+    let maker = drive
+        .folders
+        .data
+        .join("tools")
+        .join(format!("maker-{}", source.key()));
+    write(&maker.join("v2.0.0/files/bin/larp.exe"), b"MZ");
+    write(
+        &maker.join("v2.0.0/record.json"),
+        &serde_json::to_vec(&serde_json::json!({
+            "sha256": "0".repeat(64),
+            "kind": "Zip",
+            "entries": [[std::ffi::OsString::from("bin/larp.exe"), {
+                "File": {
+                    "size": 2,
+                    "sha256": "9b8db510ef42b8ed54a3712636fda55a4f8cfcd5493e20b74ab00cd4f3979f2d",
+                    "executable": false,
+                }
+            }]],
+        }))
+        .expect("the version's record"),
+    );
+    let installed = serde_json::json!({
+        "source": source,
+        "version": "v2.0.0",
+        "published": 1,
+        "fraction": "",
+        "alternate": false,
+        "sha256": "0".repeat(64),
+    });
+    write(
+        &maker.join(".installed.json"),
+        installed.to_string().as_bytes(),
+    );
+
+    // Separate saves for the link larp, as 0.1.0 stored them, with a save in the set.
+    let mut state = drive.open();
+    state.settings_mut().own_builds.add(LINK, true);
+    state
+        .settings_mut()
+        .own_builds
+        .set_program(&link_build.id, "bin/larp.exe");
+    state.settings_mut().build = Some(link_build.id);
+    state.save().unwrap();
+    let private = saves(&mut state).separate().unwrap();
+    private.select(state.settings_mut()).unwrap();
+    state.save().unwrap();
+    let set_root = private.title();
+    let kept = tree(&set_root);
+    drop(private);
+    drop(state);
+
+    // The settings file 0.1.0 wrote: the link in sources and its yes in confirmed_larp, no own
+    // builds and no build choice of the newer version.
+    let path = drive.folders.config.join("settings.json");
+    let mut old: Value =
+        serde_json::from_slice(&fs::read(&path).expect("the settings file")).expect("JSON");
+    let fields = old.as_object_mut().expect("the settings by name");
+    fields.remove("own_builds");
+    fields.remove("build");
+    old["sources"]["larp_repository"] = serde_json::json!(LINK);
+    old["confirmed_larp"] = serde_json::to_value(&source).expect("the source");
+    write(&path, old.to_string().as_bytes());
+
+    // Opening migrates in memory and moves nothing; the same separate set is still the larp's.
+    let mut state = State::open(drive.folders.clone()).expect("open");
+    {
+        let settings = state.settings();
+        let entry = settings
+            .own_builds
+            .find_repository(LINK)
+            .expect("the own build");
+        assert!(entry.confirmed);
+        assert_eq!(entry.file_rule, Some(builds::FileRule::Larp));
+        assert_eq!(entry.program.as_deref(), Some("bin/larp.exe"));
+        assert_eq!(settings.build.as_deref(), Some(LINK_ID));
+    }
+    let data = state.judge().expect("data");
+    let saves = Saves::open(data, state.settings()).expect("the saves");
+    assert!(saves.is_private());
+    assert_eq!(saves.title(), set_root);
+    assert_eq!(tree(&saves.title()), kept);
+    assert_eq!(
+        saves.root(),
+        drive
+            .folders
+            .data
+            .join("save-store")
+            .join(TITLE)
+            .join("sets")
+            .join(LINK_SET)
+    );
+    saves.check().expect("the separate saves are whole");
+    drop(saves);
+
+    // The next save writes the own build and leaves the old fields out.
+    state.save().unwrap();
+    let written: Value =
+        serde_json::from_slice(&fs::read(&path).expect("the settings file")).expect("JSON");
+    assert!(written.get("confirmed_larp").is_none(), "{written}");
+    assert!(
+        written["sources"].get("larp_repository").is_none(),
+        "{written}"
+    );
+    assert_eq!(written["own_builds"][0]["repository"], LINK);
+    assert_eq!(written["build"], LINK_ID);
+    assert!(
+        written["private_saves"]
+            .as_array()
+            .expect("the choices")
+            .iter()
+            .any(|choice| choice["build"] == LINK_ID)
+    );
+}
+
+/// Removing an own build takes its files and leaves its separate saves; adding the same link
+/// again asks again and finds the same set.
+#[cfg(target_os = "linux")]
+#[test]
+fn removing_an_own_build_leaves_its_saves_and_adding_it_again_finds_them() {
+    use sixstar::engine::builds;
+
+    const LINK: &str = "https://forge.example/maker/larp";
+
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let link_build = builds::larp_build(LINK).expect("a repository link");
+    let source = builds::Source::of(&link_build);
+    let maker = drive
+        .folders
+        .data
+        .join("tools")
+        .join(format!("maker-{}", source.key()));
+    write(&maker.join("v2.0.0/files/bin/larp.exe"), b"MZ");
+    write(
+        &maker.join("v2.0.0/record.json"),
+        &serde_json::to_vec(&serde_json::json!({
+            "sha256": "0".repeat(64),
+            "kind": "Zip",
+            "entries": [[std::ffi::OsString::from("bin/larp.exe"), {
+                "File": {
+                    "size": 2,
+                    "sha256": "9b8db510ef42b8ed54a3712636fda55a4f8cfcd5493e20b74ab00cd4f3979f2d",
+                    "executable": false,
+                }
+            }]],
+        }))
+        .expect("the version's record"),
+    );
+    let installed = serde_json::json!({
+        "source": source,
+        "version": "v2.0.0",
+        "published": 1,
+        "fraction": "",
+        "alternate": false,
+        "sha256": "0".repeat(64),
+    });
+    write(
+        &maker.join(".installed.json"),
+        installed.to_string().as_bytes(),
+    );
+
+    let mut state = drive.open();
+    state.settings_mut().own_builds.add(LINK, true);
+    state
+        .settings_mut()
+        .own_builds
+        .set_program(&link_build.id, "bin/larp.exe");
+    state.settings_mut().build = Some(link_build.id.clone());
+    state.save().unwrap();
+    let private = saves(&mut state).separate().unwrap();
+    private.select(state.settings_mut()).unwrap();
+    state.save().unwrap();
+    let set_root = private.title();
+    write(&set_root.join("progress"), b"kept");
+    let before = tree(&set_root);
+    let data = state.judge().expect("data");
+    builds::remove(&data, &link_build).expect("remove");
+    assert!(!maker.exists(), "the files and card go");
+    assert_eq!(tree(&set_root), before, "the saves stay");
+    state
+        .settings_mut()
+        .own_builds
+        .remove(&link_build.id)
+        .expect("the entry");
+    state.settings_mut().build = None;
+    state.save().unwrap();
+    drop((state, data, private));
+
+    // Adding the same link again asks again (its entry starts unconfirmed) and finds the set.
+    let mut state = drive.open();
+    state.settings_mut().own_builds.add(LINK, false);
+    let entry = state
+        .settings_mut()
+        .own_builds
+        .find_repository(LINK)
+        .expect("the entry");
+    assert!(!entry.confirmed, "adding again asks again");
+    assert!(state.settings_mut().own_builds.confirm(LINK));
+    state
+        .settings_mut()
+        .own_builds
+        .set_program(&link_build.id, "bin/larp.exe");
+    state.settings_mut().build = Some(link_build.id);
+    state.save().unwrap();
+    let again = saves(&mut state);
+    assert!(again.is_private());
+    assert_eq!(again.title(), set_root);
+    assert_eq!(tree(&again.title()), before);
 }
 
 /// A backup of the link's larp carries the repository the link names, and a backup made before
@@ -426,7 +666,18 @@ fn a_backup_of_the_links_larp_names_its_repository_and_old_ones_still_read() {
     write(&maker.join("v2.0.0/files/bin/larp.exe"), b"MZ");
     write(
         &maker.join("v2.0.0/record.json"),
-        br#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","kind":"Zip","entries":[]}"#,
+        &serde_json::to_vec(&serde_json::json!({
+            "sha256": "0".repeat(64),
+            "kind": "Zip",
+            "entries": [[std::ffi::OsString::from("bin/larp.exe"), {
+                "File": {
+                    "size": 2,
+                    "sha256": "9b8db510ef42b8ed54a3712636fda55a4f8cfcd5493e20b74ab00cd4f3979f2d",
+                    "executable": false,
+                }
+            }]],
+        }))
+        .expect("the version's record"),
     );
     let installed = serde_json::json!({
         "source": source,
@@ -441,11 +692,12 @@ fn a_backup_of_the_links_larp_names_its_repository_and_old_ones_still_read() {
         installed.to_string().as_bytes(),
     );
     let mut state = drive.open();
+    state.settings_mut().own_builds.add(LINK, true);
     state
         .settings_mut()
-        .choose_larp_source(Some(LINK))
-        .expect("a repository link");
-    state.settings_mut().confirm_larp(&link_build);
+        .own_builds
+        .set_program(&link_build.id, "bin/larp.exe");
+    state.settings_mut().build = Some(link_build.id);
     state.save().unwrap();
     let store = saves(&mut state);
     let build = Build {

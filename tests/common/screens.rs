@@ -224,7 +224,6 @@ pub(crate) fn offered() -> Screen {
         size: 2_900_000_000,
         waits: false,
         cancels: false,
-        source_larp: false,
         problem: None,
     }];
     screen.last_game = Some(last_game());
@@ -317,12 +316,8 @@ pub(crate) fn sources_sample() -> SourceSettings {
         vec![larp, sdl3, compiler, hosts]
     };
     SourceSettings {
-        repository: None,
-        line: "Checked against SixStar's signed list.".to_owned(),
-        problem: None,
         rows,
         changed: false,
-        unchecked: false,
         locked: None,
     }
 }

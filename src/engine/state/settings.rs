@@ -25,7 +25,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
-use super::sources::{SourceError, Sources};
+use super::sources::Sources;
 
 const FILE: &str = "settings.json";
 const TEMP_FILE: &str = "settings.json.tmp";
@@ -122,12 +122,13 @@ pub struct Settings {
         deserialize_with = "confirmed_sources"
     )]
     pub tried_sources: BTreeMap<String, crate::engine::builds::Source>,
-    /// The unchecked larp source the person confirmed after the warning: the source fields of the
-    /// build their repository link gives. Change it through [`Settings::choose_larp_source`] and
-    /// [`Settings::confirm_larp`], which keep it in step with the link. Cleared with the sources
-    /// section.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub confirmed_larp: Option<crate::engine::builds::Source>,
+    /// The builds the person added by their repository links, in the order added. An entry this
+    /// version does not read keeps its place in the file as it is.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::engine::builds::OwnBuilds::is_empty"
+    )]
+    pub own_builds: crate::engine::builds::OwnBuilds,
     /// The addresses, list hosts and larp repository the person added.
     pub sources: Sources,
     /// A choice follows the resolved data folder, not the spelling in the picker.
@@ -185,7 +186,7 @@ impl Default for Settings {
             warned_builds: BTreeSet::new(),
             warned_sources: BTreeMap::new(),
             tried_sources: BTreeMap::new(),
-            confirmed_larp: None,
+            own_builds: crate::engine::builds::OwnBuilds::default(),
             sources: Sources::default(),
             private_saves: Vec::new(),
             ended_private_saves: Vec::new(),
@@ -438,7 +439,6 @@ impl Settings {
             Section::StartMaximized => self.start_maximized = false,
             Section::Sources => {
                 self.sources.clear();
-                self.confirmed_larp = None;
             }
         }
         if self.profile != before.profile || self.profile_switches != before.profile_switches {
@@ -505,7 +505,7 @@ impl Settings {
             warned_builds,
             warned_sources,
             tried_sources,
-            confirmed_larp,
+            own_builds,
             sources,
         } = window;
         self.data_folder.clone_from(data_folder);
@@ -529,30 +529,51 @@ impl Settings {
         self.warned_builds.clone_from(warned_builds);
         self.warned_sources.clone_from(warned_sources);
         self.tried_sources.clone_from(tried_sources);
-        self.confirmed_larp.clone_from(confirmed_larp);
+        self.own_builds.clone_from(own_builds);
         self.sources.clone_from(sources);
     }
 
-    /// Sets the repository link of the larp the person chose and forgets the confirmation of the
-    /// source before it, so the new link's larp is asked about once more; `None` clears the link.
-    ///
-    /// # Errors
-    ///
-    /// [`SourceError::Repository`] when `link` is not a repository link: the settings stay as
-    /// they were.
-    pub fn choose_larp_source(&mut self, link: Option<&str>) -> Result<(), SourceError> {
-        match link {
-            Some(link) => self.sources.set_larp_repository(link)?,
-            None => self.sources.clear_larp_repository(),
+    /// Moves the repository link of 0.1.0 (`sources.larp_repository` and `confirmed_larp`) into an
+    /// own build, as every start that reads the settings does: the old fields leave the file on
+    /// its next save. On Linux the entry is an own build with larp's rule and `bin/larp.exe`, its
+    /// yes the old `confirmed_larp` when that names this repository's source, and the played
+    /// build when no listed build was chosen; on Windows the entry is an own build that is not
+    /// played and its yes does not count. A link 0.1.0 skipped is dropped.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn migrate_link(&mut self) {
+        let link = self.sources.take_unknown("larp_repository");
+        let confirmed = self.unknown.remove("confirmed_larp");
+        let Some(link) = link.and_then(|value| value.as_str().map(str::to_owned)) else {
+            return;
+        };
+        if !crate::engine::list::is_repository_link(&link) {
+            return;
         }
-        self.confirmed_larp = None;
-        Ok(())
-    }
-
-    /// Remembers the person's confirmation of the unchecked larp `build` gives from the chosen
-    /// link, after the warning.
-    pub fn confirm_larp(&mut self, build: &crate::engine::list::Build) {
-        self.confirmed_larp = Some(crate::engine::builds::Source::of(build));
+        let Ok(build) = crate::engine::builds::larp_build(&link) else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        let yes = confirmed
+            .as_ref()
+            .and_then(|value| {
+                serde_json::from_value::<crate::engine::builds::Source>(value.clone()).ok()
+            })
+            .is_some_and(|source| source == crate::engine::builds::Source::of(&build));
+        #[cfg(windows)]
+        let yes = {
+            let _ = &confirmed;
+            false
+        };
+        let repository = build.repository;
+        if let Some(entry) = crate::engine::builds::OwnBuild::migrated(&repository, yes) {
+            self.own_builds.add_migrated(entry);
+        }
+        #[cfg(target_os = "linux")]
+        if self.build.is_none()
+            && let Some(id) = crate::engine::builds::own::id_of_repository(&repository)
+        {
+            self.build = Some(id);
+        }
     }
 
     /// `file`, what the settings file holds by now, with what differs in these settings from `read`,
@@ -631,10 +652,10 @@ impl Settings {
                 &read.tried_sources,
                 file.tried_sources,
             ),
-            confirmed_larp: changed(
-                self.confirmed_larp,
-                &read.confirmed_larp,
-                file.confirmed_larp,
+            own_builds: crate::engine::builds::OwnBuilds::on_top_of(
+                self.own_builds,
+                &read.own_builds,
+                file.own_builds,
             ),
             sources: changed(self.sources, &read.sources, file.sources),
             private_saves: file.private_saves,
