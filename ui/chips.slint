@@ -76,6 +76,9 @@ component ChipArrow inherits TouchArea {
 export component GroupChips inherits FocusScope {
     in property <[SettingGroupView]> groups;
     in property <string> shown;
+    /// The row stands over the page's content at its top edge: a page brings the row into view as
+    /// a whole when the keyboard comes to a chip.
+    in property <bool> sticky: false;
     private property <int> at: -1;
     private property <bool> stepping;
     private property <length> gap: 6 * Size.px;
@@ -168,6 +171,7 @@ export component GroupChips inherits FocusScope {
                     }
 
                     name: group.name;
+                    sticky: root.sticky;
                     shown: group.name == root.shown;
                     changed shown => {
                         if (self.shown) {

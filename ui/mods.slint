@@ -80,6 +80,12 @@ export global ModsView {
     in property <bool> typing-folder;
     /// What the search box holds; it stays while the person visits another page.
     in-out property <string> search;
+    /// The group whose chip was pressed, until the list moves or a search starts. The window
+    /// clears it when its group is gone from `groups`.
+    in-out property <string> pressed-group;
+    /// The group whose cards cross the line under the row that stays at the top edge. The window
+    /// clears it when its group is gone from `groups`.
+    in-out property <string> top-group;
     /// The listed id of the card whose INSTALL or UPDATE the keyboard pressed, and whether it
     /// still waits for that card to be installed.
     in-out property <string> focus-wanted;
@@ -108,6 +114,24 @@ component Detail inherits Text {
     font-size: Size.at(12, 13);
     letter-spacing: Theme.dashes(self.text);
     wrap: word-wrap;
+}
+
+/// A problem line on a card: once the page's layout has settled in its place, it brings itself
+/// into view, under the row that stays at the page's top edge.
+component CardProblem inherits ProblemLine {
+    /// Counts the times the page's layout settled and the pointer's card kept its place.
+    in property <int> placed: 0;
+    private property <bool> pending: true;
+
+    changed text => {
+        root.pending = true;
+    }
+    changed placed => {
+        if (root.pending) {
+            root.pending = false;
+            FocusSpot.reveal(root.absolute-position.x, root.absolute-position.y, root.height);
+        }
+    }
 }
 
 /// Where a mod comes from: a shield with an alert for a file of the person's own, a clock for one
@@ -186,7 +210,7 @@ component SearchBox inherits Rectangle {
             }
             changed has-focus => {
                 if (self.has-focus) {
-                    FocusSpot.reveal(
+                    FocusSpot.reveal-stuck(
                         self.absolute-position.x, self.absolute-position.y, self.height);
                 }
             }
@@ -204,6 +228,8 @@ component ModRow inherits Rectangle {
     /// The offers list follows the pointer's card and the settled layout of the list.
     in property <bool> tracked: false;
     in property <int> settled: 0;
+    /// Counts the times the page's layout settled and the pointer's card kept its place.
+    in property <int> placed: 0;
     private property <length> pad: 12 * Size.px;
     private property <length> band: 32 * Size.px;
     private property <bool> pointed: toggle.has-hover;
@@ -506,12 +532,9 @@ component ModRow inherits Rectangle {
             spins: root.card.progress < 0;
         }
 
-        if root.card.problem != "": ProblemLine {
+        if root.card.problem != "": CardProblem {
             text: root.card.problem;
-            init => {
-                FocusSpot.reveal(
-                    self.absolute-position.x, self.absolute-position.y, self.height);
-            }
+            placed: root.placed;
         }
     }
 
@@ -696,23 +719,41 @@ export component ModsPage inherits Rectangle {
     private property <bool> picking;
     private property <bool> asking: Question.asking == Asking.import-mod;
     private property <length> gap: 17 * Size.px;
+    /// The gap between two parts of the page's content.
+    private property <length> space: 10 * Size.px;
     private property <length> empty-height: Size.at(140, 180);
-    private property <length> head-y: root.top + root.gap
-        + (root.picking ? file.height + root.gap : box.visible ? box.height + root.gap : 0px);
 
     private property <string> search: ModsView.search;
-    private property <string> top-group;
-    private property <string> pressed-group;
     private property <string> jump-group;
     private property <int> jump-serial: 0;
-    private property <string> shown-group: root.pressed-group != "" ? root.pressed-group
-        : root.top-group != "" ? root.top-group
+    private property <string> shown-group: ModsView.pressed-group != "" ? ModsView.pressed-group
+        : ModsView.top-group != "" ? ModsView.top-group
         : ModsView.groups.length > 0 ? ModsView.groups[0].name : "";
     private property <int> layout-seen: ModsView.layout-serial;
     private property <int> settled: 0;
+    private property <int> placed: 0;
     private property <bool> laid-out-again: false;
     private property <bool> settle-next: false;
     private property <bool> box-shown: ModsView.typing && !root.picking;
+    /// The first kind tile takes the keyboard as soon as it is made.
+    private property <bool> file-wanted: false;
+    /// Where the row with "More mods", the search and the chips stands in the page's content when
+    /// it is not at the top edge: under the installed cards and the tiles, with the gap before it
+    /// when anything stands above it.
+    private property <length> more-at: root.gap + upper.preferred-height
+        + (upper.preferred-height > 0px ? root.space : 0px);
+    /// Where the page's content ends: under the last group, card or tile.
+    private property <length> page-end: lower.preferred-height > 0px
+        ? lower.y + lower.preferred-height
+        : root.more-at + (ModsView.has-list ? sticky.height : 0px);
+    /// The line under the row that stays at the top edge, in the page's content: the group whose
+    /// cards cross it is the group in view.
+    private property <length> lead-line: sticky.absolute-position.y + sticky.height
+        + 8 * Size.px - list.absolute-position.y;
+    /// The reveal the page has itself taken in.
+    private property <int> spot: FocusSpot.serial;
+    /// The content position it last pressed tips at.
+    private property <length> content-seen: list.content-y;
     /// The offer card under the pointer, and where the pointer rested in it.
     private property <string> anchor-id;
     private property <length> anchor-y;
@@ -738,6 +779,31 @@ export component ModsPage inherits Rectangle {
         if (root.anchor-id == id) {
             root.seen-id = id;
             root.seen-y = top;
+        }
+    }
+
+    /// Brings what the keyboard came to, or a line that appeared, into view: under the row that
+    /// stays at the top edge when it lies below that row, and the row itself whole for a control
+    /// of the row.
+    function reveal-spot() {
+        let scrolled = -list.content-y;
+        if (FocusSpot.stuck) {
+            if (sticky.absolute-position.y < list.absolute-position.y
+                || sticky.absolute-position.y + sticky.height
+                    > list.absolute-position.y + list.height - 4 * Size.px) {
+                list.to(root.more-at);
+            }
+            return;
+        }
+        let top = FocusSpot.top - list.absolute-position.y + scrolled;
+        // A card keeps its top pad between its top and the ring of the control in it, so that the
+        // whole card stays in view when it comes up to the top of the page or under the row.
+        let gap-top = (top > root.more-at ? sticky.height : 0px) + 16 * Size.px;
+        if (FocusSpot.top < list.absolute-position.y + gap-top) {
+            list.shift-by(scrolled - (top - gap-top));
+        } else if (FocusSpot.top + FocusSpot.height
+            > list.absolute-position.y + list.height - 4 * Size.px) {
+            list.shift-by(scrolled - (top + FocusSpot.height - (list.height - 4 * Size.px)));
         }
     }
 
@@ -773,11 +839,30 @@ export component ModsPage inherits Rectangle {
         root.laid-out-again = true;
     }
     changed search => {
-        root.pressed-group = "";
-        root.top-group = "";
+        ModsView.pressed-group = "";
+        ModsView.top-group = "";
         root.anchor-id = "";
         root.anchor-pending = false;
-        list.to-top();
+        // The hits begin under the row of "More mods", which goes to the top edge while the page
+        // is long enough to scroll it there.
+        if (ModsView.has-list) {
+            list.to(root.more-at);
+        } else {
+            list.to-top();
+        }
+    }
+    changed spot => {
+        if (root.visible && !add.has-focus
+            && FocusSpot.left >= list.absolute-position.x - 4 * Size.px
+            && FocusSpot.left <= list.absolute-position.x + list.width + 4 * Size.px) {
+            root.reveal-spot();
+        }
+        FocusSpot.take();
+    }
+    changed content-seen => {
+        if (root.visible) {
+            Tips.press();
+        }
     }
 
     // The rows are laid out before the next turn reads their places.
@@ -805,6 +890,7 @@ export component ModsPage inherits Rectangle {
                     list.shift-by(delta);
                 }
             }
+            root.placed += 1;
         }
     }
 
@@ -822,7 +908,7 @@ export component ModsPage inherits Rectangle {
     function pick() {
         root.picking = !root.picking;
         if (root.picking) {
-            file.take-focus();
+            root.file-wanted = true;
         }
     }
 
@@ -851,145 +937,211 @@ export component ModsPage inherits Rectangle {
             }
         }
 
-        // The two kinds stand where the first card or the empty page's box stood.
-        file := LargeTile {
-            visible: root.picking;
+        // The page under the title scrolls as one: the tiles, the installed cards, the row with
+        // "More mods" and the offers. That row stays at the top edge of the box once the content
+        // comes up to it.
+        list := Scroller {
             x: root.left-x;
-            y: root.top + root.gap;
-            width: (root.rows-width - root.gap) / 2;
-            height: ModsView.empty ? root.empty-height : 56 * Size.px;
-            glyph: Glyphs.file;
-            text: ".dll or .asi file";
-            tall: ModsView.empty;
-            name: "Choose a mod file";
-            enabled: ModsView.can-add && self.visible;
-            activated => {
-                root.choose(false);
-            }
-        }
-
-        folder := LargeTile {
-            visible: root.picking;
-            x: file.x + file.width + root.gap;
-            y: file.y;
-            width: file.width;
-            height: file.height;
-            glyph: Glyphs.folder;
-            text: "Mod folder";
-            tall: file.tall;
-            name: "Choose a mod folder";
-            enabled: ModsView.can-add && self.visible;
-            activated => {
-                root.choose(true);
-            }
-        }
-
-        // The box to type a local mod's path in, where no window to choose in opened: the same
-        // box Play's fields and Folders' fields have.
-        box := Rectangle {
-            visible: ModsView.typing && !root.picking;
-            x: root.left-x;
-            y: root.top + root.gap;
+            y: root.top;
             width: root.rows-width;
-            height: self.visible ? why.y + why.preferred-height : 0px;
-
-            entry := PathEntry {
-                x: 0;
-                y: 0;
-                width: parent.width;
-                height: Size.at(26, 30);
-                name: "Choose mod path";
-                accessible-description: ModsView.typing-note;
-                empty: true;
-                typing: ModsView.typing;
-                box-name: "Mod path";
-                typed-from: "";
-                takes-again: false;
-                in-front: root.visible;
-                awaited: add.has-focus || self.has-focus;
-                choose => { root.choose(ModsView.typing-folder); }
-                typed(text) => { ModsView.typed(text); }
-                stop-typing => { ModsView.stop-typing(); }
-                give-back => { add.take-focus(); }
+            height: max(0px, root.height - root.bottom-edge - self.y);
+            content-height: root.page-end;
+            content-start: self.ring-room;
+            active: false;
+            ring-room: 4 * Size.px;
+            scrolled => {
+                ModsView.pressed-group = "";
             }
 
-            why := Line {
+            // The tiles, the path box, the status lines and the installed cards.
+            upper := VerticalLayout {
                 x: 0;
-                y: entry.height + 5 * Size.px;
-                width: parent.width;
+                y: root.gap;
+                width: list.inner-width;
                 height: self.preferred-height;
-                text: ModsView.typing-note;
+                spacing: root.space;
+
+                // The two kinds stand where the first card or the empty page's box stood, with the
+                // page's gap under them before the cards.
+                if root.picking: VerticalLayout {
+                    padding-bottom: root.gap - root.space;
+
+                    Rectangle {
+                        height: ModsView.empty ? root.empty-height : 56 * Size.px;
+
+                        file := LargeTile {
+                            x: 0;
+                            y: 0;
+                            width: (parent.width - root.gap) / 2;
+                            height: parent.height;
+                            glyph: Glyphs.file;
+                            text: ".dll or .asi file";
+                            tall: ModsView.empty;
+                            name: "Choose a mod file";
+                            enabled: ModsView.can-add && self.visible;
+                            init => {
+                                if (root.file-wanted) {
+                                    self.take-focus();
+                                }
+                            }
+                            came => {
+                                root.file-wanted = false;
+                            }
+                            activated => {
+                                root.choose(false);
+                            }
+                        }
+
+                        folder := LargeTile {
+                            x: file.width + root.gap;
+                            y: 0;
+                            width: file.width;
+                            height: parent.height;
+                            glyph: Glyphs.folder;
+                            text: "Mod folder";
+                            tall: file.tall;
+                            name: "Choose a mod folder";
+                            enabled: ModsView.can-add && self.visible;
+                            activated => {
+                                root.choose(true);
+                            }
+                        }
+                    }
+                }
+
+                // The box to type a local mod's path in, where no window to choose in opened: the
+                // same box Play's fields and Folders' fields have.
+                if root.box-shown: VerticalLayout {
+                    padding-bottom: root.gap - root.space;
+
+                    Rectangle {
+                        height: why.y + why.preferred-height;
+
+                        entry := PathEntry {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: Size.at(26, 30);
+                            name: "Choose mod path";
+                            accessible-description: ModsView.typing-note;
+                            empty: true;
+                            typing: ModsView.typing;
+                            box-name: "Mod path";
+                            typed-from: "";
+                            takes-again: false;
+                            in-front: root.visible;
+                            awaited: add.has-focus || self.has-focus;
+                            choose => { root.choose(ModsView.typing-folder); }
+                            typed(text) => { ModsView.typed(text); }
+                            stop-typing => { ModsView.stop-typing(); }
+                            give-back => { add.take-focus(); }
+                        }
+
+                        why := Line {
+                            x: 0;
+                            y: entry.height + 5 * Size.px;
+                            width: parent.width;
+                            height: self.preferred-height;
+                            text: ModsView.typing-note;
+                        }
+                    }
+                }
+
+                if ModsView.status != "": ProblemLine {
+                    text: ModsView.status;
+                    calm: !ModsView.status-is-fault;
+                    glyph: self.calm ? Glyphs.clock : Glyphs.alert;
+                }
+
+                if ModsView.problem != "": ProblemLine {
+                    text: ModsView.problem;
+                }
+
+                for card in ModsView.installed: ModRow {
+                    card: card;
+                    in-view: root.visible;
+                    settled: root.settled;
+                    placed: root.placed;
+                }
             }
-        }
 
-        header := VerticalLayout {
-            x: root.left-x;
-            y: root.head-y;
-            width: root.rows-width;
-            height: self.preferred-height;
-            spacing: 10 * Size.px;
+            // The row that stays at the top edge of the box once the content is scrolled there.
+            // It is declared before the offers so that the keyboard goes from the installed cards
+            // through it to them; its z order paints it over the offers that pass below it. Layer
+            // is a property, not a literal, so that the order of children stays the order of the
+            // keyboard.
+            sticky := Rectangle {
+                property <int> layer: 1;
+                visible: ModsView.has-list;
+                x: 0;
+                y: max(root.more-at, -list.content-y);
+                width: list.inner-width;
+                height: self.visible ? more-layout.preferred-height : 0px;
+                z: self.layer;
+                clip: true;
 
-            if ModsView.status != "": ProblemLine {
-                text: ModsView.status;
-                calm: !ModsView.status-is-fault;
-                glyph: self.calm ? Glyphs.clock : Glyphs.alert;
-            }
-
-            if ModsView.problem != "": ProblemLine {
-                text: ModsView.problem;
-            }
-
-            for card in ModsView.installed: ModRow {
-                card: card;
-                in-view: root.visible;
-            }
-
-            if ModsView.has-list: SectionTitle {
-                text: "More mods";
-                end-room: 0px;
-
+                // The page's own ground, whole, so that nothing behind the row shows through.
                 Rectangle {
-                    width: Size.at(160, 200);
-                    height: 32 * Size.px;
+                    x: -sticky.absolute-position.x;
+                    y: -sticky.absolute-position.y;
+                    width: root.width;
+                    height: root.height;
+                    background: Theme.plum-page(root.width, root.height);
+                }
 
-                    SearchBox {
-                        x: 0;
-                        y: 2 * Size.px;
-                        width: parent.width;
+                // The row's ground takes the pointer, so that no card behind it lights or takes a
+                // press.
+                TouchArea {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    accessible-role: none;
+                }
+
+                more-layout := VerticalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    spacing: root.space;
+
+                    SectionTitle {
+                        text: "More mods";
+                        end-room: 0px;
+
+                        Rectangle {
+                            width: Size.at(160, 200);
+                            height: 32 * Size.px;
+
+                            SearchBox {
+                                x: 0;
+                                y: 2 * Size.px;
+                                width: parent.width;
+                            }
+                        }
+                    }
+
+                    if root.search == "" && ModsView.groups.length > 0: GroupChips {
+                        groups: ModsView.groups;
+                        shown: root.shown-group;
+                        sticky: true;
+                        picked(group) => {
+                            ModsView.pressed-group = group.name;
+                            root.jump-group = group.name;
+                            root.jump-serial += 1;
+                        }
                     }
                 }
             }
 
-            if ModsView.has-list && root.search == "" && ModsView.groups.length > 0: GroupChips {
-                groups: ModsView.groups;
-                shown: root.shown-group;
-                picked(group) => {
-                    root.pressed-group = group.name;
-                    root.jump-group = group.name;
-                    root.jump-serial += 1;
-                }
-            }
-        }
-
-        list := Scroller {
-            x: root.left-x;
-            y: header.y + header.height + (header.height > 0px ? 10 * Size.px : 0px)
-                - self.ring-room;
-            width: root.rows-width;
-            height: max(0px, root.height - root.bottom-edge - self.y);
-            content-height: self.ring-room + rows.preferred-height;
-            content-start: self.ring-room;
-            active: root.visible;
-            ring-room: 4 * Size.px;
-            scrolled => {
-                root.pressed-group = "";
-            }
-
-            rows := VerticalLayout {
-                y: list.ring-room;
+            // The empty page's box, the offers by group, and "No mod found.".
+            lower := VerticalLayout {
+                x: 0;
+                y: root.more-at + (ModsView.has-list ? sticky.height + root.space : 0px);
                 width: list.inner-width;
                 height: self.preferred-height;
-                spacing: Size.at(10, 10);
+                spacing: root.space;
 
                 if ModsView.empty && !root.picking: LargeTile {
                     height: root.empty-height;
@@ -1008,26 +1160,38 @@ export component ModsPage inherits Rectangle {
                     property <int> settled: root.settled;
                     property <int> jump-serial: root.jump-serial;
                     property <length> row-top: self.absolute-position.y - list.absolute-position.y;
-                    /// The row of the group the list's top edge goes through names it.
-                    property <bool> leads: root.visible && self.row-top <= 8 * Size.px
-                        && self.row-top + self.height > 8 * Size.px;
+                    /// The row of the group the page's lead line goes through names it.
+                    property <bool> leads: root.visible && self.row-top <= root.lead-line
+                        && self.row-top + self.height > root.lead-line;
+                    /// The first group stands under the lead line, before any of its cards reach
+                    /// it: no group is in view yet.
+                    property <bool> before-all: root.visible && ModsView.groups.length > 0
+                        && group-wrap.item.group == ModsView.groups[0].name
+                        && self.row-top > root.lead-line;
 
                     spacing: 2 * Size.px;
 
                     changed leads => {
                         if (self.leads) {
-                            root.top-group = group-wrap.item.group;
+                            ModsView.top-group = group-wrap.item.group;
+                        }
+                    }
+                    changed before-all => {
+                        if (self.before-all) {
+                            ModsView.top-group = "";
                         }
                     }
                     changed settled => {
                         if (self.leads) {
-                            root.top-group = group-wrap.item.group;
+                            ModsView.top-group = group-wrap.item.group;
+                        } else if (self.before-all) {
+                            ModsView.top-group = "";
                         }
                     }
                     changed jump-serial => {
                         if (group-wrap.item.head && group-wrap.item.group == root.jump-group) {
                             list.to(self.absolute-position.y - list.absolute-position.y
-                                - list.content-y);
+                                - list.content-y - sticky.height);
                         }
                     }
 
@@ -1041,6 +1205,7 @@ export component ModsPage inherits Rectangle {
                         in-view: root.visible;
                         tracked: true;
                         settled: root.settled;
+                        placed: root.placed;
                         hovered(id, y, offset) => {
                             root.anchor-hovered(id, y, offset);
                         }
