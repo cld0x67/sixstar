@@ -347,6 +347,10 @@ jobs:
         shell: bash
         env:
           TMPDIR: ${{ runner.temp }}
+          # Light optimization, with every debug check still on: without it this leg took an hour,
+          # 35 minutes of it one test that plays an hour of sound.
+          CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+          CARGO_PROFILE_TEST_OPT_LEVEL: "1"
         run: |
           if grep -rqs --include='*.rs' --exclude-dir=target --exclude-dir=.git -e debug_assertions .; then
             cargo clippy --locked --all-targets --all-features -- -D warnings
