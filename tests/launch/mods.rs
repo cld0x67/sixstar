@@ -6,6 +6,7 @@ mod mod_view;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -299,19 +300,30 @@ type Loaded = Vec<(String, Vec<u8>)>;
 fn loaded(start: &Start) -> Loaded {
     let exe = executable(start);
     assert_eq!(fs::read(&exe).expect("the selected executable"), b"MZ");
-    let Ok(entries) = fs::read_dir(exe.with_file_name("mods")) else {
-        return Vec::new();
+    let mut files = Vec::new();
+    visit_loaded(&exe.with_file_name("mods"), "", &mut files);
+    files.sort();
+    files
+}
+
+fn visit_loaded(folder: &Path, prefix: &str, out: &mut Loaded) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
     };
-    entries
-        .map(|entry| {
-            let path = entry.expect("one directory entry").path();
-            let name = path.file_name().expect("a name").to_string_lossy();
-            (
-                name.into_owned(),
-                fs::read(&path).expect("a file the game can read"),
-            )
-        })
-        .collect()
+    for entry in entries {
+        let path = entry.expect("one directory entry").path();
+        let name = path.file_name().expect("a name").to_string_lossy();
+        let key = if prefix.is_empty() {
+            name.into_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if path.is_dir() {
+            visit_loaded(&path, &key, out);
+        } else {
+            out.push((key, fs::read(&path).expect("a file the game can read")));
+        }
+    }
 }
 
 /// Stands in for the game: it writes down what it would load.
@@ -844,4 +856,459 @@ fn the_command_and_the_window_load_the_same_mod_and_helper_files() {
     }
     fs::write(fixture.path(ACTIVE).join("ViceHook.dll"), b"hook").unwrap();
     assert_eq!(play_both_ways(&fixture).unwrap().len(), 2);
+}
+
+fn fixture_with(files: &[(&str, &[u8])]) -> Fixture {
+    let fixture = Fixture::new();
+    fixture.set_up("exit 91");
+    let mut settings = Settings::default();
+    settings.game_folder = Some(fixture.path("disk/Game Folder"));
+    settings.game_exe = Some(fixture.path("disk/Game Folder/game.exe"));
+    settings.sandbox_off = true;
+    settings.daily_update_check = false;
+    fixture.write_settings(&settings);
+    let source = fixture.path("source");
+    for (name, bytes) in files {
+        let path = source.join(name);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("make the folders");
+        fs::write(path, bytes).expect("write the mod file");
+    }
+    let mut state = State::open(folders(&fixture)).expect("open the settings");
+    let data = state.judge().expect("claim the data folder");
+    mods::inspect(&source)
+        .expect("inspect the mod")
+        .import(&data, &Cancel::default())
+        .expect("import the mod");
+    fixture
+}
+
+fn set_script(fixture: &Fixture, actions: &[(&str, &str, &str)]) {
+    let text = serde_json::to_vec(actions).expect("the script as JSON");
+    fs::write(fixture.path("home/script"), text).expect("write the game's script");
+}
+
+fn clear_script(fixture: &Fixture) {
+    drop(fs::remove_file(fixture.path("home/script")));
+}
+
+fn results(fixture: &Fixture) -> Vec<(String, String)> {
+    let text = fs::read(fixture.path("home/results")).expect("the game's results");
+    serde_json::from_slice(&text).expect("the results as JSON")
+}
+
+/// Stands in for the game, records the files it sees, then carries out `home/script`: each action
+/// is `(verb, path below game/mods, text)`.
+fn scripted(
+    start: &Start,
+    desktop: &launch::Desktop,
+    _told: Box<dyn FnMut(sixstar::engine::audio::Reach) + Send>,
+) -> Result<launch::Game, launch::StartError> {
+    let files = serde_json::to_vec(&loaded(start)).expect("the files as JSON");
+    let home = &desktop.host.person_home;
+    fs::write(home.join("observed"), files).expect("record the files");
+    let Ok(text) = fs::read_to_string(home.join("script")) else {
+        return Err(launch::StartError::AlreadyRunning);
+    };
+    let actions: Vec<(String, String, String)> =
+        serde_json::from_str(&text).expect("the script as JSON");
+    let mods = start.data_folder.join("game/mods");
+    let mut done = Vec::new();
+    for (verb, name, data) in actions {
+        let path = mods.join(&name);
+        let outcome = match verb.as_str() {
+            "write" => {
+                fs::create_dir_all(path.parent().expect("a parent")).expect("make the folders");
+                fs::write(&path, data.as_bytes())
+                    .map_or_else(|error| error.to_string(), |()| "ok".to_owned())
+            }
+            "try_write" => fs::write(&path, data.as_bytes())
+                .map_or_else(|error| error.to_string(), |()| "ok".to_owned()),
+            other => panic!("unknown action {other:?}"),
+        };
+        done.push((name, outcome));
+    }
+    fs::write(
+        home.join("results"),
+        serde_json::to_vec(&done).expect("results as JSON"),
+    )
+    .expect("record the results");
+    Err(launch::StartError::AlreadyRunning)
+}
+
+/// What lies in `game/mods`, by its path below it.
+fn game_tree(fixture: &Fixture) -> BTreeMap<String, Vec<u8>> {
+    fn visit(folder: &Path, prefix: &str, out: &mut BTreeMap<String, Vec<u8>>) {
+        let Ok(entries) = fs::read_dir(folder) else {
+            return;
+        };
+        for entry in entries {
+            let entry = entry.expect("one entry");
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let key = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let kind = fs::symlink_metadata(&path).expect("stat").file_type();
+            if kind.is_dir() {
+                visit(&path, &key, out);
+            } else {
+                out.insert(key, fs::read(&path).expect("a readable file"));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    visit(&fixture.path("data/game/mods"), "", &mut out);
+    out
+}
+
+fn value<'a>(tree: &'a BTreeMap<String, Vec<u8>>, key: &str) -> Option<&'a [u8]> {
+    tree.get(key).map(Vec::as_slice)
+}
+
+#[test]
+fn settings_and_changed_files_survive_the_next_start_and_an_update() {
+    let fixture = fixture_with(&[
+        ("m.asi", b"code-v1"),
+        ("m/data.txt", b"v1-data"),
+        ("m/note.txt", b"v1-note"),
+    ]);
+    let window = Window::open(&fixture, scripted);
+    set_script(
+        &fixture,
+        &[
+            ("write", "m/settings.ini", "lang=zh"),
+            ("write", "m/data.txt", "changed"),
+        ],
+    );
+    let first = window.play().expect("the first start");
+    assert!(
+        first
+            .iter()
+            .any(|(name, bytes)| name == "m.asi" && bytes == b"code-v1"),
+        "{first:?}"
+    );
+    drop(window);
+    let tree = game_tree(&fixture);
+    assert_eq!(value(&tree, "m/settings.ini"), Some(b"lang=zh".as_slice()));
+    assert_eq!(value(&tree, "m/data.txt"), Some(b"changed".as_slice()));
+    assert_eq!(value(&tree, "m/note.txt"), Some(b"v1-note".as_slice()));
+    assert!(
+        fs::symlink_metadata(fixture.path("data/game/mods/m.asi"))
+            .expect("the code file")
+            .file_type()
+            .is_symlink()
+    );
+
+    // The next start, by --play and by the window's Play, finds what the game wrote.
+    let second = play_both_ways(&fixture).expect("the second start");
+    assert!(
+        second
+            .iter()
+            .any(|(name, bytes)| name == "m/settings.ini" && bytes == b"lang=zh"),
+        "{second:?}"
+    );
+    assert!(
+        second
+            .iter()
+            .any(|(name, bytes)| name == "m/data.txt" && bytes == b"changed"),
+        "{second:?}"
+    );
+
+    // An update brings new bytes for an untouched file, and the changed file stays.
+    let package_dir = package(&fixture);
+    fs::write(package_dir.join("m.asi"), b"code-v2").expect("the update's code");
+    fs::write(package_dir.join("m/data.txt"), b"v2-data").expect("the update's data");
+    fs::write(package_dir.join("m/note.txt"), b"v2-note").expect("the update's note");
+    let updated = play_both_ways(&fixture).expect("the start after the update");
+    assert!(
+        updated
+            .iter()
+            .any(|(name, bytes)| name == "m.asi" && bytes == b"code-v2"),
+        "{updated:?}"
+    );
+    assert!(
+        updated
+            .iter()
+            .any(|(name, bytes)| name == "m/note.txt" && bytes == b"v2-note"),
+        "{updated:?}"
+    );
+    let tree = game_tree(&fixture);
+    assert_eq!(value(&tree, "m/data.txt"), Some(b"changed".as_slice()));
+    assert_eq!(value(&tree, "m/settings.ini"), Some(b"lang=zh".as_slice()));
+    assert_eq!(value(&tree, "m/note.txt"), Some(b"v2-note".as_slice()));
+
+    // An update whose data file is unchanged still brings the new code.
+    let package_dir = package(&fixture);
+    fs::write(package_dir.join("m.asi"), b"code-v3").expect("the third code");
+    fs::write(package_dir.join("m/data.txt"), b"v2-data").expect("the same data");
+    let unchanged = play_both_ways(&fixture).expect("the start with unchanged data");
+    assert!(
+        unchanged
+            .iter()
+            .any(|(name, bytes)| name == "m.asi" && bytes == b"code-v3"),
+        "{unchanged:?}"
+    );
+    let tree = game_tree(&fixture);
+    assert_eq!(value(&tree, "m/data.txt"), Some(b"changed".as_slice()));
+    assert_eq!(value(&tree, "m/settings.ini"), Some(b"lang=zh".as_slice()));
+}
+
+#[test]
+fn a_code_file_written_by_the_game_is_refused_and_a_stray_code_file_is_set_aside() {
+    let fixture = fixture_with(&[("m.asi", b"code"), ("m/data.txt", b"v1")]);
+    let package_dir = package(&fixture);
+    fs::set_permissions(package_dir.join("m.asi"), fs::Permissions::from_mode(0o444))
+        .expect("make the code read-only as the tools folder is");
+    let window = Window::open(&fixture, scripted);
+    set_script(
+        &fixture,
+        &[("try_write", "m.asi", "evil"), ("write", "evil.asi", "bad")],
+    );
+    window.play().expect("the first start");
+    drop(window);
+    let done = results(&fixture);
+    let refused = done
+        .iter()
+        .find(|(name, _)| name == "m.asi")
+        .expect("the attempt");
+    assert_ne!(refused.1, "ok", "{done:?}");
+    assert_eq!(fs::read(package_dir.join("m.asi")).unwrap(), b"code");
+    assert_eq!(
+        fs::read(fixture.path("data/game/mods/m.asi")).unwrap(),
+        b"code"
+    );
+    let second = play_both_ways(&fixture).expect("the next start");
+    assert!(
+        second
+            .iter()
+            .all(|(name, _)| !name.to_ascii_lowercase().ends_with(".asi") || name == "m.asi"),
+        "{second:?}"
+    );
+    assert_eq!(
+        fs::read(fixture.path("data/game/mods-set-aside/evil.asi")).unwrap(),
+        b"bad"
+    );
+    assert!(
+        !fixture
+            .path("data/game/mods/evil.asi")
+            .try_exists()
+            .unwrap()
+    );
+}
+
+#[test]
+fn settings_come_back_after_the_mod_is_off_and_after_it_is_installed_again() {
+    let fixture = fixture_with(&[
+        ("m.asi", b"code"),
+        ("m/data.txt", b"v1"),
+        ("m/note.txt", b"note"),
+    ]);
+    let window = Window::open(&fixture, scripted);
+    set_script(&fixture, &[("write", "m/settings.ini", "saved")]);
+    window.play().expect("the first start");
+    assert_eq!(
+        value(&game_tree(&fixture), "m/settings.ini"),
+        Some(b"saved".as_slice())
+    );
+    drop(window);
+    let window = Window::open(&fixture, record);
+    set_script(&fixture, &[]);
+    let off = window.turn(false);
+    assert_eq!((off.enabled, off.problem), (Some(false), None));
+    window.play().expect("the start while off");
+    let tree = game_tree(&fixture);
+    assert_eq!(
+        tree.keys().cloned().collect::<Vec<_>>(),
+        ["m/settings.ini".to_owned()],
+        "{tree:?}"
+    );
+    let on = window.turn(true);
+    assert_eq!((on.enabled, on.problem), (Some(true), None));
+    window.play().expect("the start while on");
+    let tree = game_tree(&fixture);
+    assert_eq!(value(&tree, "m/settings.ini"), Some(b"saved".as_slice()));
+    assert_eq!(value(&tree, "m.asi"), Some(b"code".as_slice()));
+    assert_eq!(value(&tree, "m/data.txt"), Some(b"v1".as_slice()));
+    assert_eq!(value(&tree, "m/note.txt"), Some(b"note".as_slice()));
+    assert_eq!(window.change(ModAction::Remove), None);
+    window.play().expect("the start after removal");
+    let tree = game_tree(&fixture);
+    assert_eq!(
+        tree.keys().cloned().collect::<Vec<_>>(),
+        ["m/settings.ini".to_owned()],
+        "{tree:?}"
+    );
+    drop(window);
+    let mut state = State::open(folders(&fixture)).expect("open the settings");
+    let data = state.judge().expect("claim the data folder");
+    mods::inspect(&fixture.path("source"))
+        .expect("inspect the mod")
+        .import(&data, &Cancel::default())
+        .expect("install it again");
+    drop(data);
+    drop(state);
+    let again = play_both_ways(&fixture).expect("the start after installing it again");
+    assert_eq!(
+        value(&game_tree(&fixture), "m/settings.ini"),
+        Some(b"saved".as_slice())
+    );
+    assert!(
+        again
+            .iter()
+            .any(|(name, bytes)| name == "m.asi" && bytes == b"code"),
+        "{again:?}"
+    );
+}
+
+fn install_builds_with_own(fixture: &Fixture) {
+    let config = folders(fixture).config;
+    let sources = sources(&config);
+    for (id, exe) in BUILDS {
+        let source = &sources[id];
+        let tool = format!("maker-{}", source.key());
+        let package = serde_json::json!({"sha256": "0".repeat(64)});
+        let version = fixture.version(&tool, "1", &package, &serde_json::json!("Zip"));
+        let path = version.join("files").join(exe);
+        fs::create_dir_all(path.parent().expect("the release")).expect("create the layout");
+        fs::write(&path, b"MZ").expect("inert executable");
+        let entries = if id == "plane" {
+            let own = version.join("files/mods/own/own.txt");
+            fs::create_dir_all(own.parent().expect("the own mods")).expect("make its folder");
+            fs::write(version.join("files/mods/own.asi"), b"build-code").expect("own code");
+            fs::write(&own, b"build-data").expect("own data");
+            let name = |name: &str| serde_json::json!({"Unix": name.as_bytes()});
+            let file = |size: u64, executable: bool| {
+                serde_json::json!({"File": {
+                    "size": size,
+                    "sha256": "0".repeat(64),
+                    "executable": executable,
+                }})
+            };
+            serde_json::json!([
+                [name(exe), file(2, true)],
+                [name("mods/own.asi"), file(10, false)],
+                [name("mods/own/own.txt"), file(10, false)],
+            ])
+        } else {
+            serde_json::json!([])
+        };
+        let record = serde_json::json!({
+            "sha256": "0".repeat(64),
+            "kind": "Zip",
+            "entries": entries,
+        });
+        fs::write(version.join("record.json"), record.to_string()).expect("rewrite the record");
+        let record = serde_json::json!({
+            "source": source, "version": "1", "published": 1, "fraction": "",
+            "alternate": false, "sha256": "0".repeat(64),
+        });
+        fs::write(
+            version.with_file_name(".installed.json"),
+            record.to_string(),
+        )
+        .expect("the chosen build's record");
+    }
+    let mut settings = Settings::load(&config).settings;
+    settings.warned_sources = sources;
+    settings.sandbox_off = false;
+    settings.save(&config).expect("keep the consent");
+}
+
+#[test]
+fn two_builds_in_turn_load_their_own_and_the_persons_mods_with_the_same_settings() {
+    let fixture = fixture_with(&[("m.asi", b"person-code"), ("m/data.txt", b"v1")]);
+    install_builds_with_own(&fixture);
+    let config = folders(&fixture).config;
+    let mut settings = Settings::load(&config).settings;
+    settings.sandbox_off = false;
+    settings.save(&config).unwrap();
+    let window = Window::open(&fixture, scripted);
+    window.until(|screen| {
+        screen.stage == Stage::Ready
+            && matches!(screen.builds.cards.as_slice(), [_, flat, deep] if flat.installed && deep.installed)
+    });
+    let choose = |id: &str, index: usize| {
+        window
+            .launcher
+            .handle(Event::ChooseBuild(BuildRef::Id(id.to_owned())));
+        window.until(|screen: &Screen| {
+            screen.page == Page::Main
+                && screen.builds.chosen == index
+                && matches!(screen.stage, Stage::Ready | Stage::Failed(_))
+        });
+    };
+    let play = || {
+        window.launcher.handle(Event::Play);
+        window.until(|screen: &Screen| matches!(screen.stage, Stage::Getting(_)));
+        let screen = window.until(|screen: &Screen| matches!(screen.stage, Stage::Failed(_)));
+        assert!(matches!(screen.stage, Stage::Failed(_)));
+        let observed = fixture.path("home/observed");
+        let files = fs::read(&observed).expect("the start was reached");
+        fs::remove_file(observed).expect("clear what was recorded");
+        serde_json::from_slice::<Loaded>(&files).expect("the recorded files")
+    };
+    // The flat build brings its own mod; the game writes both its settings and the person's.
+    choose("plane", 1);
+    set_script(
+        &fixture,
+        &[
+            ("write", "m/settings.ini", "shared"),
+            ("write", "own/own.ini", "own-set"),
+        ],
+    );
+    let first = play();
+    let mut codes: Vec<_> = first
+        .iter()
+        .filter(|(name, _)| !name.contains('/'))
+        .map(|(name, bytes)| (name.clone(), bytes.clone()))
+        .collect();
+    codes.sort();
+    assert_eq!(
+        codes,
+        [
+            ("m.asi".to_owned(), b"person-code".to_vec()),
+            ("own.asi".to_owned(), b"build-code".to_vec()),
+        ]
+    );
+    assert_eq!(
+        value(&game_tree(&fixture), "own/own.txt"),
+        Some(b"build-data".as_slice())
+    );
+    // The other build has no mods of its own: only the person's mod is loaded, and the settings
+    // written so far stay.
+    clear_script(&fixture);
+    choose("prism", 2);
+    let second = play();
+    let codes: Vec<_> = second
+        .iter()
+        .filter(|(name, _)| !name.contains('/'))
+        .map(|(name, bytes)| (name.clone(), bytes.clone()))
+        .collect();
+    assert_eq!(codes, [("m.asi".to_owned(), b"person-code".to_vec())]);
+    let tree = game_tree(&fixture);
+    assert_eq!(value(&tree, "m/settings.ini"), Some(b"shared".as_slice()));
+    assert_eq!(value(&tree, "own/own.ini"), Some(b"own-set".as_slice()));
+    assert!(!tree.contains_key("own.asi"));
+    assert!(!tree.contains_key("own/own.txt"));
+    // Back on the build with its own mod: its code and files are back, and both settings hold.
+    choose("plane", 1);
+    let third = play();
+    let codes: Vec<_> = third
+        .iter()
+        .filter(|(name, _)| !name.contains('/'))
+        .map(|(name, bytes)| (name.clone(), bytes.clone()))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            ("m.asi".to_owned(), b"person-code".to_vec()),
+            ("own.asi".to_owned(), b"build-code".to_vec()),
+        ]
+    );
+    let tree = game_tree(&fixture);
+    assert_eq!(value(&tree, "m/settings.ini"), Some(b"shared".as_slice()));
+    assert_eq!(value(&tree, "own/own.ini"), Some(b"own-set".as_slice()));
+    assert_eq!(value(&tree, "own/own.txt"), Some(b"build-data".as_slice()));
 }

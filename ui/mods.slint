@@ -473,6 +473,8 @@ component ModRow inherits Rectangle {
                     x: root.untested-x;
                     y: 0;
                     glyph: Glyphs.clock;
+                    // Most cards have it: it stands back behind their name and their act.
+                    tint: Theme.muted;
                     text: "Untested";
                     tip: "Nobody has tried this mod with SixStar yet.";
                     lies-on: root.toggle-pointing;

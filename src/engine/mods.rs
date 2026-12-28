@@ -2,9 +2,12 @@
 //! that expose just the enabled files belong to the same generation.
 
 mod files;
+mod game;
 pub(super) mod publish;
 mod tools;
 mod transaction;
+
+pub(crate) use game::{has_record as game_record_present, sync as sync_game};
 
 use std::collections::HashSet;
 use std::io;
@@ -94,6 +97,10 @@ pub enum Error {
     Download(#[from] fetch::FetchError),
     #[error("cannot read or write the mod files: {0}")]
     File(#[source] io::Error),
+    #[error("the disk is full at {}", .0.display())]
+    Space(PathBuf),
+    #[error("cannot read or write {}: {source}", .path.display())]
+    GameFile { path: PathBuf, source: io::Error },
 }
 
 impl Error {
