@@ -128,6 +128,7 @@ fn mod_entry(id: &str, name: &str, needs: &[&str], files: Vec<ModFile>) -> Mod {
         licence: "MIT".to_owned(),
         group: None,
         maker: None,
+        tested: false,
         needs: needs.iter().map(|id| (*id).to_owned()).collect(),
         files,
     }

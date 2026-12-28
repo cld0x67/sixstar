@@ -1,7 +1,7 @@
 //! The chooser, its inspection and its warning are one request. Neither a directory name nor
 //! returning to this page can make an answer to a discarded request current again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::thread;
@@ -81,7 +81,7 @@ pub(super) enum Reply {
 }
 
 enum Change {
-    Install(Mod, Vec<Helper>),
+    Install { entry: Mod, helpers: Vec<Helper> },
     Import(Selection),
     Enable(Installed, bool),
     Remove(Installed),
@@ -127,29 +127,45 @@ impl Library {
     fn card(
         &self,
         offers: &[Mod],
+        helpers: &[Helper],
         listed: Option<&Mod>,
         installed: Option<&Installed>,
         key: String,
     ) -> ModCard {
-        let (name, line, source, credits) = match (listed, installed) {
-            (Some(entry), _) => (
-                entry.name.clone(),
-                entry.line.clone(),
-                words::MOD_CURATED,
-                format!("{}  /  {}", entry.licence, entry.credits),
-            ),
-            (None, Some(item)) => (
-                item.name().to_owned(),
-                String::new(),
-                if item.is_local() {
-                    words::MOD_LOCAL
-                } else {
-                    words::MOD_DELISTED
-                },
-                String::new(),
-            ),
-            (None, None) => unreachable!("a card has an offer or an installation"),
-        };
+        let (id, name, line, source, credits, maker, group, tested, update) =
+            match (listed, installed) {
+                (Some(entry), item) => (
+                    entry.id.clone(),
+                    entry.name.clone(),
+                    entry.line.clone(),
+                    words::MOD_CURATED,
+                    format!("{}  /  {}", entry.licence, entry.credits),
+                    entry.maker.clone().unwrap_or_default(),
+                    entry
+                        .group
+                        .clone()
+                        .unwrap_or_else(|| words::MOD_OTHER.to_owned()),
+                    entry.tested,
+                    item.is_some_and(|_| self.store.waits(entry, helpers)),
+                ),
+                (None, Some(item)) => (
+                    item.id()
+                        .map_or_else(|| item.slot().to_owned(), str::to_owned),
+                    item.name().to_owned(),
+                    String::new(),
+                    if item.is_local() {
+                        words::MOD_LOCAL
+                    } else {
+                        words::MOD_DELISTED
+                    },
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    false,
+                    false,
+                ),
+                (None, None) => unreachable!("a card has an offer or an installation"),
+            };
         let listed_key = listed.map(ListedKey::of);
         let mut problems = Vec::new();
         if let Some(problem) = self.problems.get(&ProblemKey::Action(key.clone())) {
@@ -163,10 +179,13 @@ impl Library {
         if let Some(item) = installed.filter(|item| !item.enabled()) {
             for clash in self.store.conflicts(item) {
                 // The owner goes by the name its own card shows.
-                let owner = offers
-                    .iter()
-                    .find(|entry| clash.owner.matches(entry))
-                    .map_or_else(|| clash.owner.name(), |entry| &entry.name);
+                let owner = clash.owner.id().and_then(|id| {
+                    offers
+                        .iter()
+                        .find(|entry| entry.id == id)
+                        .map(|entry| entry.name.as_str())
+                });
+                let owner = owner.unwrap_or_else(|| clash.owner.name());
                 let origin = if clash.owner.is_local() {
                     "local"
                 } else {
@@ -184,10 +203,15 @@ impl Library {
             .map_or(key, |work| work.key.clone());
         ModCard {
             key: action,
+            id,
             name,
             source: source.to_owned(),
             line,
             credits,
+            maker,
+            group,
+            tested,
+            update,
             enabled: installed.map(Installed::enabled),
             problem: (!problems.is_empty()).then(|| problems.join(" ")),
             work: work.map(|work| work.label.clone()),
@@ -208,22 +232,25 @@ impl Library {
             .collect()
     }
 
-    fn cards(&self, serial: u64, offers: &[Mod]) -> Vec<ModCard> {
+    fn cards(&self, serial: u64, offers: &[Mod], helpers: &[Helper]) -> Vec<ModCard> {
         let mut cards = Vec::new();
-        let mut remaining: Vec<_> = self.store.installed().iter().collect();
+        let mut paired = HashSet::new();
         for entry in offers {
-            let item = remaining
-                .iter()
-                .position(|item| item.matches(entry))
-                .map(|at| remaining.remove(at));
+            let item = self.store.listed(&entry.id);
+            if let Some(item) = item {
+                paired.insert(item.slot().to_owned());
+            }
             let key = item.map_or_else(
                 || self.listed_key(serial, entry),
                 |item| self.installed_key(item),
             );
-            cards.push(self.card(offers, Some(entry), item, key));
+            cards.push(self.card(offers, helpers, Some(entry), item, key));
         }
-        for item in remaining {
-            cards.push(self.card(offers, None, Some(item), self.installed_key(item)));
+        for item in self.store.installed() {
+            if paired.contains(item.slot()) {
+                continue;
+            }
+            cards.push(self.card(offers, helpers, None, Some(item), self.installed_key(item)));
         }
         cards
     }
@@ -298,11 +325,11 @@ impl Worker {
                 .load(self.state.as_ref().map(State::data_folder));
         }
         let (cards, offered) = match self.updates.as_ref() {
-            None => (self.library.cards(0, &[]), Vec::new()),
+            None => (self.library.cards(0, &[], &[]), Vec::new()),
             Some(updates) => updates.with_lists(|lists| {
                 let list = lists.current();
                 let offered: Vec<ListedKey> = list.mods.iter().map(ListedKey::of).collect();
-                let cards = self.library.cards(list.serial, &list.mods);
+                let cards = self.library.cards(list.serial, &list.mods, &list.helpers);
                 (cards, offered)
             }),
         };
@@ -421,18 +448,41 @@ impl Worker {
                     list.mods
                         .iter()
                         .find(|entry| self.library.listed_key(list.serial, entry) == key)
-                        .cloned()
-                        .map(|entry| (entry, list.helpers.clone()))
+                        .map(|entry| (entry.clone(), list.helpers.clone()))
                 });
                 if let Some((entry, helpers)) = offered
-                    && !self
-                        .library
-                        .store
-                        .installed()
-                        .iter()
-                        .any(|item| item.matches(&entry))
+                    && self.library.store.listed(&entry.id).is_none()
                 {
-                    self.change_mod(key, Change::Install(entry, helpers));
+                    self.change_mod(key, Change::Install { entry, helpers });
+                }
+            }
+            ModAction::Update(key) => {
+                let Some(item) = self
+                    .library
+                    .store
+                    .installed()
+                    .iter()
+                    .find(|item| self.library.installed_key(item) == key)
+                    .cloned()
+                else {
+                    return;
+                };
+                let Some(id) = item.id().map(str::to_owned) else {
+                    return;
+                };
+                let Some(updates) = self.updates.as_ref() else {
+                    return;
+                };
+                let offered = updates.with_lists(|lists| {
+                    let list = lists.current();
+                    list.mods
+                        .iter()
+                        .find(|entry| entry.id == id)
+                        .filter(|entry| self.library.store.waits(entry, &list.helpers))
+                        .map(|entry| (entry.clone(), list.helpers.clone()))
+                });
+                if let Some((entry, helpers)) = offered {
+                    self.change_mod(key, Change::Install { entry, helpers });
                 }
             }
             ModAction::Enable(key, on) => {
@@ -619,7 +669,7 @@ impl Worker {
 
     fn change_mod(&mut self, key: String, change: Change) {
         let listed = match &change {
-            Change::Install(entry, _) => Some(ListedKey::of(entry)),
+            Change::Install { entry, .. } => Some(ListedKey::of(entry)),
             Change::Import(_) | Change::Enable(..) | Change::Remove(_) => None,
         };
         let Some(state) = self.state.as_mut() else {
@@ -653,7 +703,7 @@ impl Worker {
         let cancel = Cancel::default();
         let stop = cancel.clone();
         let sender = self.sender.clone();
-        let downloading = matches!(change, Change::Install(..));
+        let downloading = matches!(change, Change::Install { .. });
         let conduct = fetch::Conduct::RELEASED;
         #[cfg(test)]
         let conduct = self.library.server.map_or(conduct, fetch::Conduct::through);
@@ -662,7 +712,7 @@ impl Worker {
             Change::Enable(_, true) => "Turning on…",
             Change::Enable(_, false) => "Turning off…",
             Change::Remove(_) => "Removing…",
-            Change::Install(..) => "Starting the download…",
+            Change::Install { .. } => "Starting the download…",
         }
         .to_owned();
         match thread::Builder::new()
@@ -755,7 +805,7 @@ impl Change {
         conduct: &fetch::Conduct,
     ) -> Result<Store, Error> {
         match self {
-            Self::Install(entry, helpers) => {
+            Self::Install { entry, helpers } => {
                 mods::install_with(conduct, data, &entry, &helpers, cancel, &mut |progress| {
                     deliver(sender, Message::Mod(Reply::Progress(progress)));
                 })

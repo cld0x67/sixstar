@@ -1855,6 +1855,8 @@ pub(crate) const MOD_CURATED: &str = "Curated";
 pub(crate) const MOD_LOCAL: &str = "Local";
 /// One the list named when it was installed, and names no longer.
 pub(crate) const MOD_DELISTED: &str = "Previously listed";
+/// The heading a listed mod stands under when the list names none.
+pub(crate) const MOD_OTHER: &str = "Other";
 
 /// The sentence for a mod path typed without the full path it needs.
 #[cfg(target_os = "linux")]
@@ -1920,15 +1922,14 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
                 "The files of {name} were changed. Turn it off, or remove it and install it again."
             );
         }
-        Error::Helper { name } => {
-            // PLACEHOLDER(copy)
-            return format!(
-                "{name} is damaged or missing. Remove one of the mods that needs it and install it again."
-            );
-        }
         Error::Missing { name, file } => {
             return format!(
                 "{name} is missing its file {file}. Turn it off, or remove it and add it again."
+            );
+        }
+        Error::Helper { name } => {
+            return format!(
+                "{name} was changed or removed. Remove a mod that needs it, then install that mod again."
             );
         }
         Error::Linked(path) => {

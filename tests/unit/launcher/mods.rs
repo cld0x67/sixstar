@@ -691,7 +691,9 @@ fn catalogue_refresh_never_redirects_an_action_or_claims_a_local_copy() {
     assert!(problem.contains("Dawn"), "{problem}");
     assert!(problem.contains("beam.asi"), "{problem}");
     refresh(&mut worker, &key, 5, &[entry("light", b"second")]);
-    assert_eq!(worker.screen.mods.cards[0].enabled, None);
+    let cards = &worker.screen.mods.cards;
+    assert_eq!(cards[0].enabled, Some(true));
+    assert!(cards[0].update);
     refresh(&mut worker, &key, 6, &[]);
     worker.library.server = None;
     let cards = &worker.screen.mods.cards;
@@ -703,4 +705,45 @@ fn catalogue_refresh_never_redirects_an_action_or_claims_a_local_copy() {
     finish(&mut worker, &rx);
     assert_eq!(fs::read(view.join("beam.asi")).unwrap(), b"local");
     assert_eq!(fs::read(folder.join("beam.asi")).unwrap(), b"local");
+}
+
+/// ML-13: a helper has no card, no group and no chip, and a listed card keeps its group and maker.
+#[test]
+fn a_helper_gets_no_card_and_a_listed_mod_keeps_its_group_and_maker() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let key = Key::new("mod-list");
+    let lists = Lists::open_from(&root.join("config"), &key.public, LIST).unwrap();
+    let (mut worker, _rx) = worker(&root, lists);
+    let mut helper = entry("hook", b"hooklib");
+    helper.as_object_mut().unwrap().remove("line");
+    helper["name"] = "Shared hook".into();
+    let mut lamp = entry("lamp", b"listed");
+    lamp["name"] = "Lamp kit".into();
+    lamp["group"] = "Driving".into();
+    lamp["maker"] = "Alder Works".into();
+    lamp["needs"] = json!(["hook"]);
+    let mut list: Value = serde_json::from_str(LIST).unwrap();
+    list["serial"] = 1.into();
+    list["helpers"] = json!([helper]);
+    list["mods"] = json!([lamp]);
+    let bytes = serde_json::to_vec(&list).unwrap();
+    let signature = key.sign(&bytes);
+    let updates = worker.updates.as_ref().unwrap();
+    assert_eq!(updates.accept(&bytes, &signature).unwrap(), Accepted::New);
+    worker.show();
+    let cards = &worker.screen.mods.cards;
+    let [card] = &cards[..] else {
+        panic!("one card: {cards:?}")
+    };
+    assert_eq!(card.id, "lamp");
+    assert_eq!(card.name, "Lamp kit");
+    assert_eq!(card.group, "Driving");
+    assert_eq!(card.maker, "Alder Works");
+    assert!(!card.tested);
+    assert!(
+        cards
+            .iter()
+            .all(|card| card.name != "Shared hook" && card.id != "hook")
+    );
 }

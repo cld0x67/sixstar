@@ -1,17 +1,19 @@
-// The Mods page: every mod on its card with its switch, the way to add one of the person's own,
-// and the two questions about them.
+// The Mods page: the installed mods, the search, the groups of the signed list with INSTALL and
+// UPDATE, the way to add one of the person's own, and the two questions about them.
 
 import { Size, Theme } from "theme.slint";
 import {
-    Asking, Control, ControlPointer, FocusSpot, Motion, PathEntry, Press, Question, SwitchBox
+    Asking, BoxLeaving, Control, ControlPointer, FocusSpot, Motion, PathEntry, Press, Question,
+    SwitchBox, TextBox
 } from "controls.slint";
 import { Glyph, Glyphs, Spinner } from "glyphs.slint";
 import {
-    Badge, GlyphTextButton, IconButton, ProblemLine, TipSpot, WorkLine
+    Badge, GlyphTextButton, IconButton, ProblemLine, SectionTitle, TipSpot, WorkLine
 } from "pieces.slint";
 import { Scroller } from "builds.slint";
+import { GroupChips, SettingGroupView } from "chips.slint";
 import { Line } from "rows.slint";
-import { TipLevel, TipPlace } from "tips.slint";
+import { TipLevel, TipPlace, Tips } from "tips.slint";
 import { QuestionBox } from "question-box.slint";
 
 /// Where a mod comes from, as far as its badge tells it.
@@ -19,13 +21,27 @@ export enum ModOrigin { curated, local, delisted }
 
 export struct ModCardView {
     key: string,
+    /// The card's own name across a change of the list: the list id of a listed mod, or the slot
+    /// of a local one.
+    id: string,
     name: string,
     line: string,
     origin: ModOrigin,
     source: string,
+    /// The licence and the credits of a listed mod, in the tip of its maker line.
     credits: string,
+    /// Who made a listed mod; empty when the list names none.
+    maker: string,
+    /// The heading a listed mod stands under.
+    group: string,
+    /// The list says the mod was tried in the real game and works.
+    tested: bool,
+    /// The first card of its group in the list of offers.
+    head: bool,
     installed: bool,
     on: bool,
+    /// The installed mod of a listed card is not at the list's version or lacks a helper it needs.
+    update: bool,
     work: string,
     progress: float,
     cancel: bool,
@@ -33,9 +49,24 @@ export struct ModCardView {
 }
 
 export global ModsView {
-    in property <[ModCardView]> cards;
+    /// The installed mods, listed and local.
+    in property <[ModCardView]> installed;
+    /// The offers left after the search, in the list's order, each group's first card marked.
+    in property <[ModCardView]> offers;
+    /// Every card of the screen, before the search.
+    in property <[ModCardView]> all-cards;
+    /// The headings of the offers, in the list's order.
+    in property <[SettingGroupView]> groups;
+    /// The signed list offers mods at all.
+    in property <bool> has-list;
+    /// A search with no hit among the offers.
+    in property <bool> no-hit;
     /// No mod is there, installed or on offer.
     in property <bool> empty;
+    /// Nobody knows what an unread folder holds, so its reason stands in place of the empty tile.
+    in property <bool> empty-blocked;
+    /// Counts the changes of the page's layout, for the scroll position to follow.
+    in property <int> layout-serial;
     in property <string> status;
     /// That tells of a fault, and of nothing that ends by itself.
     in property <bool> status-is-fault;
@@ -47,6 +78,12 @@ export global ModsView {
     in property <bool> typing;
     in property <string> typing-note;
     in property <bool> typing-folder;
+    /// What the search box holds; it stays while the person visits another page.
+    in-out property <string> search;
+    /// The listed id of the card whose INSTALL or UPDATE the keyboard pressed, and whether it
+    /// still waits for that card to be installed.
+    in-out property <string> focus-wanted;
+    in-out property <bool> focus-armed;
     /// The question before a mod of the person's own is added: what it asks and what it costs.
     in-out property <string> warning-title;
     in-out property <string> warning;
@@ -59,9 +96,11 @@ export global ModsView {
     callback stop-typing();
     callback confirm(int);
     callback install(string);
+    callback update(string);
     callback switch-mod(string, bool);
     callback remove(string);
     callback cancel(string);
+    callback searched(string);
 }
 
 component Detail inherits Text {
@@ -71,41 +110,139 @@ component Detail inherits Text {
     wrap: word-wrap;
 }
 
-/// Where a mod comes from: a shield with a check for one SixStar's list vouches for, one with an
-/// alert for a file of the person's own.
+/// Where a mod comes from: a shield with an alert for a file of the person's own, a clock for one
+/// the list no longer names.
 component OriginBadge inherits Badge {
     in property <ModCardView> card;
 
-    glyph: self.card.origin == ModOrigin.curated ? Glyphs.shield-check
-        : self.card.origin == ModOrigin.local ? Glyphs.shield-alert : Glyphs.clock;
+    glyph: self.card.origin == ModOrigin.local ? Glyphs.shield-alert : Glyphs.clock;
     tint: self.card.origin == ModOrigin.local ? Theme.error : Theme.white;
     text: self.card.source;
     tip: self.card.origin == ModOrigin.local ? "Your own file. SixStar doesn't check it."
-        : self.card.origin == ModOrigin.delisted ? "SixStar's list no longer names it."
-        : "Checked against SixStar's signed list.";
+        : "SixStar's list no longer names it.";
 }
 
-/// One mod. While it is installed, a press anywhere on the card but the glyph at its end turns it
-/// on or off.
+/// Who made a listed mod, in the badge's place, small and muted. Its tip names the licence and the
+/// credits.
+component MakerLine inherits TipSpot {
+    in property <string> maker;
+    in property <string> credits;
+
+    width: words.preferred-width;
+    height: 20 * Size.px;
+    name: "by " + root.maker;
+    tip: root.credits;
+    accessible-role: image;
+
+    words := Text {
+        text: "by " + root.maker;
+        color: Theme.muted;
+        font-size: Size.at(11, 12);
+        font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+/// The search box of the page: the window's one-line box with a frame.
+component SearchBox inherits Rectangle {
+    height: 28 * Size.px;
+    border-width: Size.edge;
+    border-radius: 2 * Size.px;
+    border-color: input.has-focus ? Theme.white
+        : hover.has-hover ? Theme.white.with-alpha(56%) : Theme.white.with-alpha(30%);
+    background: Theme.field;
+
+    animate border-color { duration: Motion.duration; easing: Motion.easing; }
+
+    hover := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        accessible-role: none;
+
+        input := TextBox {
+            x: 8 * Size.px;
+            y: 0;
+            width: parent.width - 2 * self.x;
+            height: parent.height;
+            name: "Search mods";
+            hint: "Search";
+            text <=> ModsView.search;
+            escaped => {
+                if (ModsView.search != "") {
+                    Press.by-pointer = false;
+                    ModsView.search = "";
+                    ModsView.searched("");
+                    accept
+                } else {
+                    reject
+                }
+            }
+            edited => {
+                ModsView.searched(ModsView.search);
+            }
+            accepted => {
+                Press.by-pointer = false;
+            }
+            changed has-focus => {
+                if (self.has-focus) {
+                    FocusSpot.reveal(
+                        self.absolute-position.x, self.absolute-position.y, self.height);
+                }
+            }
+        }
+    }
+}
+
+/// One mod. While it is installed, a press anywhere on the card but its glyphs at the end turns it
+/// on or off. A listed card shows who made it where a badge would stand, and UPDATE when the list
+/// has something newer for it.
 component ModRow inherits Rectangle {
     in property <ModCardView> card;
     /// Its page is the one in view: leaving the page puts the question about it away.
     in property <bool> in-view;
+    /// The offers list follows the pointer's card and the settled layout of the list.
+    in property <bool> tracked: false;
+    in property <int> settled: 0;
     private property <length> pad: 12 * Size.px;
     private property <length> band: 32 * Size.px;
     private property <bool> pointed: toggle.has-hover;
     private property <ControlPointer> no-pointer: {
         given: false, over: false, x: 0px, y: 0px,
     };
-    private property <ControlPointer> toggle-pointing: root.card.installed
-        ? toggle.pointing : self.no-pointer;
-    /// Where the name line's content ends, measured from its left edge: the badge, and the spinner
-    /// while the card works.
-    private property <length> head-end: badge.x + badge.width
-        + (root.card.work != "" && !root.card.cancel ? 24 * Size.px : 0px);
+    private property <ControlPointer> toggle-pointing:
+        root.card.installed ? toggle.pointing : self.no-pointer;
+    private property <bool> update-shown:
+        root.card.installed && root.card.update && root.card.work == "";
+    private property <length> remove-x: root.width - root.pad - 32 * Size.px;
+    private property <length> toggle-width: root.remove-x
+        - (root.update-shown ? update-act.width + 10 * Size.px : 0px) - 10 * Size.px;
+    private property <length> box-x: root.toggle-width - 40 * Size.px - 8 * Size.px;
     /// The first thing the row draws at its right end: its switch, or its act.
-    private property <length> right-start: root.card.installed
-        ? root.width - root.pad - 90 * Size.px : act.x;
+    private property <length> right-start: root.card.installed ? root.box-x : act.x;
+    /// The room the words of the card have before the thing at its right end.
+    private property <length> body-width:
+        (root.card.installed ? root.box-x : act.x) - 16 * Size.px - 14 * Size.px;
+    private property <bool> show-untested:
+        root.card.origin == ModOrigin.curated && !root.card.tested;
+    private property <length> first-mark-width: root.card.origin == ModOrigin.curated
+        ? (root.card.maker == "" ? 0px : maker.width) : badge.width;
+    private property <length> untested-x:
+        root.first-mark-width > 0px ? root.first-mark-width + 8 * Size.px : 0px;
+    private property <length> mark-width: root.first-mark-width
+        + (root.show-untested ? (root.first-mark-width > 0px ? 8 * Size.px : 0px)
+            + untested.width : 0px);
+    /// The name and the maker with its badge do not fit on one line: the maker takes its own.
+    private property <bool> name-alone:
+        whole-name.preferred-width + 10 * Size.px + root.mark-width > root.body-width;
+    private property <bool> spinner-shown: root.card.work != "" && !root.card.cancel;
+    private property <length> name-room: max(0px, root.body-width
+        - (root.name-alone ? 0px : 10 * Size.px + root.mark-width)
+        - (root.spinner-shown ? 24 * Size.px : 0px));
+    /// Where the name line's content ends, measured from its left edge: the badge or maker line,
+    /// and the spinner while the card works.
+    private property <length> head-end: root.name-alone ? root.mark-width
+        : mark.x + mark.width + (root.spinner-shown ? 24 * Size.px : 0px);
     /// The free ground between the name line and the row's right end.
     private property <length> head-free: max(1px, root.right-start - 16 * Size.px - self.head-end);
     /// Another line stands under the name.
@@ -114,6 +251,10 @@ component ModRow inherits Rectangle {
 
     private property <bool> name-cut:
         whole-name.preferred-width > shown-name.width + 0.5px;
+
+    callback hovered(id: string, y: length, offset: length);
+    callback left(id: string);
+    callback settled-at(id: string, top: length);
 
     whole-name := Text {
         visible: false;
@@ -133,16 +274,78 @@ component ModRow inherits Rectangle {
         ModsView.switch-mod(root.card.key, !root.card.on);
     }
 
+    function tell() {
+        let y = root.over-act ? install.pointing.y
+            : root.over-update ? update-act.pointing.y
+            : root.over-cut ? cut-tip.absolute-position.y + cut-tip.height / 2
+            : root.over-untested ? untested.absolute-position.y + untested.height / 2
+            : root.over-maker ? maker.absolute-position.y + maker.height / 2
+            : board.absolute-position.y + board.mouse-y;
+        root.hovered(root.card.id, y, y - root.absolute-position.y);
+    }
+
+    private property <bool> over-board: root.tracked && board.has-hover;
+    private property <bool> over-cut: root.tracked && cut-tip.has-hover;
+    private property <bool> over-maker: root.tracked && maker.has-hover;
+    private property <bool> over-untested: root.tracked && untested.has-hover;
+    private property <bool> over-act:
+        !root.card.installed && root.card.work == "" && install.has-hover;
+    private property <bool> over-update: root.update-shown && update-act.has-hover;
+    private property <bool> card-hovered:
+        self.over-board || self.over-cut || self.over-maker || self.over-untested
+        || self.over-act || self.over-update;
+
+    changed card-hovered => {
+        if (root.tracked) {
+            if (self.card-hovered) {
+                root.tell();
+            } else {
+                root.left(root.card.id);
+            }
+        }
+    }
+    private property <string> problem-seen: root.card.problem;
+    changed problem-seen => {
+        if (root.card.problem != "" && ModsView.focus-armed
+            && root.card.id == ModsView.focus-wanted) {
+            ModsView.focus-armed = false;
+        }
+    }
+    changed settled => {
+        if (root.tracked) {
+            root.settled-at(root.card.id, self.absolute-position.y);
+        }
+    }
+
     if root.card.on: Rectangle {
         x: 0;
         width: 3 * Size.px;
         background: Theme.pink;
     }
 
+    // The card's ground for the pointer on an offer that has no switch to take it.
+    board := TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        visible: root.tracked;
+        enabled: root.tracked;
+        mouse-cursor: MouseCursor.default;
+        accessible-role: none;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                Press.moving = false;
+                BoxLeaving.ask();
+                Tips.press();
+            }
+        }
+    }
+
     toggle := Control {
         x: 0;
         y: 0;
-        width: root.width - root.pad - 32 * Size.px - 10 * Size.px;
+        width: root.card.installed ? root.toggle-width : 0px;
         height: root.height;
         visible: root.card.installed;
         enabled: ModsView.enabled && root.card.installed;
@@ -163,6 +366,14 @@ component ModRow inherits Rectangle {
         ring-y: box.y;
         ring-width: box.width;
         ring-height: box.height;
+        wanted: root.card.installed && ModsView.focus-armed
+            && root.card.id == ModsView.focus-wanted && root.card.work == ""
+            && !root.card.update && ModsView.enabled;
+        came => {
+            if (ModsView.focus-armed && root.card.id == ModsView.focus-wanted) {
+                ModsView.focus-armed = false;
+            }
+        }
         activated => {
             root.press();
         }
@@ -179,7 +390,8 @@ component ModRow inherits Rectangle {
 
     // A card not installed has no switch to lie on: the whole name of a cut one still shows under
     // the card.
-    if !root.card.installed && root.name-cut: TipSpot {
+    cut-tip := TipSpot {
+        visible: !root.card.installed && root.name-cut;
         x: 0;
         y: 0;
         width: root.width;
@@ -197,15 +409,18 @@ component ModRow inherits Rectangle {
         x: 16 * Size.px;
         // One or two lines stand in the middle beside the switch.
         y: root.pad + max(0px, (root.band - self.preferred-height) / 2);
-        width: (root.card.installed ? toggle.x + box.x : act.x) - self.x - 14 * Size.px;
+        width: root.body-width;
         height: self.preferred-height;
         spacing: 3 * Size.px;
 
-        HorizontalLayout {
-            height: 20 * Size.px;
-            spacing: 10 * Size.px;
+        row := Rectangle {
+            height: root.name-alone ? 43 * Size.px : 20 * Size.px;
 
             shown-name := Text {
+                x: 0;
+                y: 0;
+                width: min(self.preferred-width, root.name-room);
+                height: 20 * Size.px;
                 text: root.card.name;
                 color: root.card.installed && !root.card.on ? Theme.body : Theme.white;
                 font-size: Size.at(15, 16);
@@ -215,30 +430,70 @@ component ModRow inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            badge := OriginBadge {
-                card: root.card;
-                lies-on: root.toggle-pointing;
-                // The same place beside the name while there is no switch to lie on.
-                tip-place: TipPlace.beside;
-                tip-x: -self.x;
-                tip-y: -self.y;
-                tip-width: root.head-end;
-                tip-height: 20 * Size.px;
-                tip-room: root.head-free;
-                tip-lined: root.head-lined;
-            }
+            mark := Rectangle {
+                x: root.name-alone ? 0px : shown-name.width + 10 * Size.px;
+                y: root.name-alone ? 23 * Size.px : 0px;
+                width: root.mark-width;
+                height: 20 * Size.px;
 
-            if root.card.work != "" && !root.card.cancel: Rectangle {
-                width: 14 * Size.px;
+                maker := MakerLine {
+                    visible: root.card.origin == ModOrigin.curated && root.card.maker != "";
+                    x: 0;
+                    y: 0;
+                    maker: root.card.maker;
+                    credits: root.card.credits;
+                    lies-on: root.toggle-pointing;
+                    tip-place: TipPlace.beside;
+                    tip-x: -(mark.x + self.x);
+                    tip-y: root.name-alone ? -self.y : -(mark.y + self.y);
+                    tip-width: root.head-end;
+                    tip-height: 20 * Size.px;
+                    tip-room: root.head-free;
+                    tip-lined: root.head-lined;
+                }
 
-                Spinner {
-                    size: 14 * Size.px;
-                    name: root.card.work;
+                badge := OriginBadge {
+                    visible: root.card.origin != ModOrigin.curated;
+                    x: 0;
+                    y: 0;
+                    card: root.card;
+                    lies-on: root.toggle-pointing;
+                    // The same place beside the name while there is no switch to lie on.
+                    tip-place: TipPlace.beside;
+                    tip-x: -(mark.x + self.x);
+                    tip-y: root.name-alone ? -self.y : -(mark.y + self.y);
+                    tip-width: root.head-end;
+                    tip-height: 20 * Size.px;
+                    tip-room: root.head-free;
+                    tip-lined: root.head-lined;
+                }
+
+                untested := Badge {
+                    visible: root.show-untested;
+                    x: root.untested-x;
+                    y: 0;
+                    glyph: Glyphs.clock;
+                    // Most cards have it: it stands back behind their name and their act.
+                    tint: Theme.muted;
+                    text: "Untested";
+                    tip: "Nobody has tried this mod with SixStar yet.";
+                    lies-on: root.toggle-pointing;
+                    tip-place: TipPlace.beside;
+                    tip-x: -(mark.x + self.x);
+                    tip-y: root.name-alone ? -self.y : -(mark.y + self.y);
+                    tip-width: root.head-end;
+                    tip-height: 20 * Size.px;
+                    tip-room: root.head-free;
+                    tip-lined: root.head-lined;
                 }
             }
 
-            Rectangle {
-                horizontal-stretch: 1;
+            if root.spinner-shown: Spinner {
+                x: root.name-alone ? root.body-width - 14 * Size.px
+                    : mark.x + mark.width + 10 * Size.px;
+                y: 3 * Size.px;
+                size: 14 * Size.px;
+                name: root.card.work;
             }
         }
 
@@ -275,6 +530,10 @@ component ModRow inherits Rectangle {
             name: "Install " + root.card.name;
             enabled: ModsView.enabled && self.visible;
             activated => {
+                if (self.has-focus && !Press.by-pointer) {
+                    ModsView.focus-wanted = root.card.id;
+                    ModsView.focus-armed = true;
+                }
                 ModsView.install(root.card.key);
             }
         }
@@ -321,8 +580,28 @@ component ModRow inherits Rectangle {
             tip-height: self.lead ? 20 * Size.px : 28 * Size.px;
             tip-lined: self.lead && root.head-lined;
             activated => {
+                if (ModsView.focus-armed && root.card.id == ModsView.focus-wanted) {
+                    ModsView.focus-armed = false;
+                }
                 ModsView.cancel(root.card.key);
             }
+        }
+    }
+
+    update-act := GlyphTextButton {
+        visible: root.update-shown;
+        x: root.remove-x - self.width - 10 * Size.px;
+        y: root.pad;
+        glyph: Glyphs.updates;
+        text: "UPDATE";
+        name: "Update " + root.card.name;
+        enabled: ModsView.enabled && self.visible;
+        activated => {
+            if (self.has-focus && !Press.by-pointer) {
+                ModsView.focus-wanted = root.card.id;
+                ModsView.focus-armed = true;
+            }
+            ModsView.update(root.card.key);
         }
     }
 
@@ -418,15 +697,114 @@ export component ModsPage inherits Rectangle {
     private property <bool> asking: Question.asking == Asking.import-mod;
     private property <length> gap: 17 * Size.px;
     private property <length> empty-height: Size.at(140, 180);
+    private property <length> head-y: root.top + root.gap
+        + (root.picking ? file.height + root.gap : box.visible ? box.height + root.gap : 0px);
+
+    private property <string> search: ModsView.search;
+    private property <string> top-group;
+    private property <string> pressed-group;
+    private property <string> jump-group;
+    private property <int> jump-serial: 0;
+    private property <string> shown-group: root.pressed-group != "" ? root.pressed-group
+        : root.top-group != "" ? root.top-group
+        : ModsView.groups.length > 0 ? ModsView.groups[0].name : "";
+    private property <int> layout-seen: ModsView.layout-serial;
+    private property <int> settled: 0;
+    private property <bool> laid-out-again: false;
+    private property <bool> settle-next: false;
+    private property <bool> box-shown: ModsView.typing && !root.picking;
+    /// The offer card under the pointer, and where the pointer rested in it.
+    private property <string> anchor-id;
+    private property <length> anchor-y;
+    private property <length> anchor-offset;
+    private property <bool> anchor-pending: false;
+    private property <string> seen-id;
+    private property <length> seen-y;
+
+    function anchor-hovered(id: string, y: length, offset: length) {
+        if (root.anchor-pending || (root.anchor-id == id && y == root.anchor-y)) {
+            return;
+        }
+        root.anchor-id = id;
+        root.anchor-y = y;
+        root.anchor-offset = offset;
+    }
+    function anchor-left(id: string) {
+        if (!root.anchor-pending && root.anchor-id == id) {
+            root.anchor-id = "";
+        }
+    }
+    function anchor-settled(id: string, top: length) {
+        if (root.anchor-id == id) {
+            root.seen-id = id;
+            root.seen-y = top;
+        }
+    }
 
     changed visible => {
         if (!root.visible) {
             root.picking = false;
+            ModsView.focus-armed = false;
+            root.anchor-id = "";
+            root.anchor-pending = false;
         }
     }
     changed asking => {
         if (!self.asking && self.visible && Question.asking == Asking.nothing) {
             add.take-focus();
+        }
+    }
+    changed picking => {
+        root.laid-out-again = true;
+    }
+    changed box-shown => {
+        root.laid-out-again = true;
+    }
+    changed layout-seen => {
+        root.laid-out-again = true;
+        if (root.anchor-id != "") {
+            root.anchor-pending = true;
+        }
+    }
+    changed width => {
+        root.laid-out-again = true;
+    }
+    changed height => {
+        root.laid-out-again = true;
+    }
+    changed search => {
+        root.pressed-group = "";
+        root.top-group = "";
+        root.anchor-id = "";
+        root.anchor-pending = false;
+        list.to-top();
+    }
+
+    // The rows are laid out before the next turn reads their places.
+    Timer {
+        interval: 0ms;
+        running: root.laid-out-again;
+        triggered => {
+            root.laid-out-again = false;
+            root.seen-id = "";
+            root.seen-y = 0px;
+            root.settled += 1;
+            root.settle-next = true;
+        }
+    }
+    // Keeps what lay under the pointer in its place, by what changed above it.
+    Timer {
+        interval: 0ms;
+        running: root.settle-next;
+        triggered => {
+            root.settle-next = false;
+            if (root.anchor-pending) {
+                root.anchor-pending = false;
+                if (root.anchor-id != "" && root.seen-id == root.anchor-id) {
+                    let delta = root.anchor-y - root.anchor-offset - root.seen-y;
+                    list.shift-by(delta);
+                }
+            }
         }
     }
 
@@ -544,32 +922,74 @@ export component ModsPage inherits Rectangle {
             }
         }
 
+        header := VerticalLayout {
+            x: root.left-x;
+            y: root.head-y;
+            width: root.rows-width;
+            height: self.preferred-height;
+            spacing: 10 * Size.px;
+
+            if ModsView.status != "": ProblemLine {
+                text: ModsView.status;
+                calm: !ModsView.status-is-fault;
+                glyph: self.calm ? Glyphs.clock : Glyphs.alert;
+            }
+
+            if ModsView.problem != "": ProblemLine {
+                text: ModsView.problem;
+            }
+
+            for card in ModsView.installed: ModRow {
+                card: card;
+                in-view: root.visible;
+            }
+
+            if ModsView.has-list: SectionTitle {
+                text: "More mods";
+                end-room: 0px;
+
+                Rectangle {
+                    width: Size.at(160, 200);
+                    height: 32 * Size.px;
+
+                    SearchBox {
+                        x: 0;
+                        y: 2 * Size.px;
+                        width: parent.width;
+                    }
+                }
+            }
+
+            if ModsView.has-list && root.search == "" && ModsView.groups.length > 0: GroupChips {
+                groups: ModsView.groups;
+                shown: root.shown-group;
+                picked(group) => {
+                    root.pressed-group = group.name;
+                    root.jump-group = group.name;
+                    root.jump-serial += 1;
+                }
+            }
+        }
+
         list := Scroller {
             x: root.left-x;
-            y: root.top + root.gap + (root.picking ? file.height + root.gap
-                : box.visible ? box.height + root.gap : 0px) - self.ring-room;
+            y: header.y + header.height + (header.height > 0px ? 10 * Size.px : 0px)
+                - self.ring-room;
             width: root.rows-width;
             height: max(0px, root.height - root.bottom-edge - self.y);
             content-height: self.ring-room + rows.preferred-height;
             content-start: self.ring-room;
             active: root.visible;
             ring-room: 4 * Size.px;
+            scrolled => {
+                root.pressed-group = "";
+            }
 
             rows := VerticalLayout {
                 y: list.ring-room;
-                width: list.width;
+                width: list.inner-width;
                 height: self.preferred-height;
                 spacing: Size.at(10, 10);
-
-                if ModsView.status != "": ProblemLine {
-                    text: ModsView.status;
-                    calm: !ModsView.status-is-fault;
-                    glyph: self.calm ? Glyphs.clock : Glyphs.alert;
-                }
-
-                if ModsView.problem != "": ProblemLine {
-                    text: ModsView.problem;
-                }
 
                 if ModsView.empty && !root.picking: LargeTile {
                     height: root.empty-height;
@@ -583,9 +1003,58 @@ export component ModsPage inherits Rectangle {
                     }
                 }
 
-                for card in ModsView.cards: ModRow {
-                    card: card;
-                    in-view: root.visible;
+                for card in ModsView.offers: group-wrap := VerticalLayout {
+                    property <ModCardView> item: card;
+                    property <int> settled: root.settled;
+                    property <int> jump-serial: root.jump-serial;
+                    property <length> row-top: self.absolute-position.y - list.absolute-position.y;
+                    /// The row of the group the list's top edge goes through names it.
+                    property <bool> leads: root.visible && self.row-top <= 8 * Size.px
+                        && self.row-top + self.height > 8 * Size.px;
+
+                    spacing: 2 * Size.px;
+
+                    changed leads => {
+                        if (self.leads) {
+                            root.top-group = group-wrap.item.group;
+                        }
+                    }
+                    changed settled => {
+                        if (self.leads) {
+                            root.top-group = group-wrap.item.group;
+                        }
+                    }
+                    changed jump-serial => {
+                        if (group-wrap.item.head && group-wrap.item.group == root.jump-group) {
+                            list.to(self.absolute-position.y - list.absolute-position.y
+                                - list.content-y);
+                        }
+                    }
+
+                    if group-wrap.item.head: SectionTitle {
+                        text: group-wrap.item.group;
+                        end-room: 0px;
+                    }
+
+                    ModRow {
+                        card: group-wrap.item;
+                        in-view: root.visible;
+                        tracked: true;
+                        settled: root.settled;
+                        hovered(id, y, offset) => {
+                            root.anchor-hovered(id, y, offset);
+                        }
+                        left(id) => {
+                            root.anchor-left(id);
+                        }
+                        settled-at(id, top) => {
+                            root.anchor-settled(id, top);
+                        }
+                    }
+                }
+
+                if ModsView.no-hit: Line {
+                    text: "No mod found.";
                 }
             }
         }
