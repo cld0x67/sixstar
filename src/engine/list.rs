@@ -43,8 +43,8 @@ pub(crate) use setting::{custom_text, custom_valid, escaped};
 
 const FILE: &str = "list.json";
 const TEMP_FILE: &str = "list.json.tmp";
-/// A real list has a few dozen entries and stays far below.
-pub(crate) const MAX_LIST: usize = 1 << 20;
+/// Room for 1024 mods of the harvest's length.
+pub(crate) const MAX_LIST: usize = 4 << 20;
 /// The longest kind `minisign` makes has about 10,600 bytes.
 pub(crate) const MAX_SIGNATURE: usize = 16 << 10;
 /// Room for one list and several changes of the key.

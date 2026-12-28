@@ -2012,3 +2012,237 @@ fn a_changed_helper_refuses_play_while_needed_and_install_restores_it() {
         pairs(&[(A_NAME, A_ONE), (H_NAME, H_ONE)])
     );
 }
+
+/// An update killed on a drive that cannot exchange two folders.
+#[test]
+fn an_update_killed_without_an_exchange_leaves_one_pair() {
+    for action in ["install", "update"] {
+        for point in ["pending", "detached", "reserved", "linked", "committed"] {
+            if action == "install" && point == "detached" {
+                continue;
+            }
+            let root = Scratch::new(&format!("probe-{action}-{point}"));
+            let data = data(&root);
+            let server = world();
+            let a_one = alpha(server.door, A_ONE, "/a-one");
+            let a_two = alpha(server.door, A_TWO, "/a-two");
+            let hooks_one = [hook(server.door, H_ONE, "/h-one")];
+            let hooks_two = [hook(server.door, H_TWO, "/h-two")];
+            if action == "update" {
+                install_helpers(&data, &server, &a_one, &hooks_one).unwrap();
+                prepared(&data, &root).unwrap();
+            }
+            drop(data);
+            interrupted(&root, server.door, action, point, true);
+            let data = open_data(&root);
+            let one = pairs(&[(A_NAME, A_ONE), (H_NAME, H_ONE)]);
+            let two = pairs(&[(A_NAME, A_TWO), (H_NAME, H_TWO)]);
+            let found = prepared(&data, &root).unwrap();
+            let allowed = if action == "update" {
+                [one, two.clone()]
+            } else {
+                [Vec::new(), one]
+            };
+            assert!(allowed.contains(&found), "{action} {point}: {found:?}");
+            let store =
+                install_helpers(&data, &server, &a_two, &hooks_two).or_else(|error| match error {
+                    Error::Installed => Store::read(data.path()),
+                    error => Err(error),
+                });
+            assert!(!store.unwrap().waits(&a_two, &hooks_two));
+            assert_eq!(prepared(&data, &root).unwrap(), two, "{action} {point}");
+        }
+    }
+}
+
+/// The first change on the old launcher's records is a removal, and it is killed.
+#[test]
+fn a_killed_removal_on_the_old_records_keeps_or_removes_the_mod_whole() {
+    for (points, deny) in [
+        (
+            &[
+                "write",
+                "sync",
+                "rename",
+                "published",
+                "noted",
+                "cleanup",
+                "removed",
+            ][..],
+            false,
+        ),
+        (
+            &["pending", "detached", "reserved", "linked", "committed"][..],
+            true,
+        ),
+    ] {
+        for point in points {
+            for numbered in [false, true] {
+                let root = Scratch::new(&format!("probe-old-{point}-{numbered}"));
+                let data = data(&root);
+                let server = world();
+                let mut a = alpha(server.door, A_ONE, "/a-one");
+                a.needs.clear();
+                install(&data, &server, &a).unwrap();
+                let index = data.path().join("tools/.mods/current/installed.json");
+                let mut value: serde_json::Value =
+                    serde_json::from_str(&fs::read_to_string(&index).unwrap()).unwrap();
+                let top = value.as_object_mut().unwrap();
+                top.remove("helpers");
+                top.remove("format");
+                if numbered {
+                    top.insert("format".to_owned(), 1.into());
+                }
+                top["installed"][0].as_object_mut().unwrap().remove("needs");
+                fs::write(&index, value.to_string()).unwrap();
+                drop(data);
+                interrupted(&root, server.door, "remove", point, deny);
+                let data = open_data(&root);
+                let found = prepared(&data, &root).unwrap();
+                let store = Store::read(data.path()).unwrap();
+                match store.installed() {
+                    [] => assert_eq!(found, [], "{point}"),
+                    [item] => {
+                        assert_eq!(found, pairs(&[(A_NAME, A_ONE)]), "{point}");
+                        assert!(item.matches(&a), "{point}");
+                        assert_eq!(mods::remove(&data, item).unwrap().installed(), []);
+                    }
+                    many => panic!("{point}: {}", many.len()),
+                }
+            }
+        }
+    }
+}
+
+fn package_names(data: &DataFolder) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(data.path().join("tools/.mods"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("pkg-"))
+        .collect();
+    names.sort();
+    names
+}
+
+fn helper_slot(data: &DataFolder) -> String {
+    index_value(data).expect("an index")["helpers"][0]["slot"]
+        .as_str()
+        .expect("a helper slot")
+        .to_owned()
+}
+
+/// An update and a helper got anew delete the package folders they replace; one holding a file
+/// SixStar did not record stays whole.
+#[test]
+fn an_update_and_a_helper_got_anew_delete_the_replaced_packages() {
+    // An update of the mod and its helper leaves one package folder for each.
+    {
+        let root = Scratch::new("update-package");
+        let data = data(&root);
+        let server = world();
+        let a_one = alpha(server.door, A_ONE, "/a-one");
+        let a_two = alpha(server.door, A_TWO, "/a-two");
+        let hooks_one = [hook(server.door, H_ONE, "/h-one")];
+        let hooks_two = [hook(server.door, H_TWO, "/h-two")];
+        let old = install_helpers(&data, &server, &a_one, &hooks_one).unwrap();
+        let old_slot = old.installed()[0].slot().to_owned();
+        let old_helper = helper_slot(&data);
+        assert_eq!(package_names(&data).len(), 2);
+        let store = install_helpers(&data, &server, &a_two, &hooks_two).unwrap();
+        let new_slot = store.installed()[0].slot().to_owned();
+        let new_helper = helper_slot(&data);
+        assert_ne!(new_slot, old_slot);
+        assert_ne!(new_helper, old_helper);
+        let mut expected = vec![new_slot, new_helper];
+        expected.sort();
+        assert_eq!(package_names(&data), expected);
+    }
+    // A helper got anew replaces only its package.
+    {
+        let root = Scratch::new("helper-anew");
+        let data = data(&root);
+        let server = world();
+        let a_one = alpha(server.door, A_ONE, "/a-one");
+        let hooks = [hook(server.door, H_ONE, "/h-one")];
+        let store = install_helpers(&data, &server, &a_one, &hooks).unwrap();
+        let mod_slot = store.installed()[0].slot().to_owned();
+        let old_helper = helper_slot(&data);
+        fs::write(helper_file(&data, H_NAME), b"changed hook").unwrap();
+        let store = install_helpers(&data, &server, &a_one, &hooks).unwrap();
+        let new_helper = helper_slot(&data);
+        assert_eq!(store.installed()[0].slot(), mod_slot.as_str());
+        assert_ne!(new_helper, old_helper);
+        let mut expected = vec![mod_slot, new_helper];
+        expected.sort();
+        assert_eq!(package_names(&data), expected);
+        assert_eq!(fs::read(helper_file(&data, H_NAME)).unwrap(), H_ONE);
+    }
+    // A replaced package with a file SixStar did not record is left alone.
+    {
+        let root = Scratch::new("update-unrecorded");
+        let data = data(&root);
+        let server = world();
+        let a_one = alpha(server.door, A_ONE, "/a-one");
+        let a_two = alpha(server.door, A_TWO, "/a-two");
+        let hooks_one = [hook(server.door, H_ONE, "/h-one")];
+        let hooks_two = [hook(server.door, H_TWO, "/h-two")];
+        let old = install_helpers(&data, &server, &a_one, &hooks_one).unwrap();
+        let old_package = old.installed()[0].folder(&data);
+        fs::write(old_package.join("mine.txt"), b"mine").unwrap();
+        let old_helper = helper_slot(&data);
+        let store = install_helpers(&data, &server, &a_two, &hooks_two).unwrap();
+        assert_eq!(fs::read(old_package.join(A_NAME)).unwrap(), A_ONE);
+        assert_eq!(fs::read(old_package.join("mine.txt")).unwrap(), b"mine");
+        assert!(
+            !data
+                .path()
+                .join("tools/.mods")
+                .join(&old_helper)
+                .try_exists()
+                .unwrap()
+        );
+        let mut expected = vec![
+            store.installed()[0].slot().to_owned(),
+            helper_slot(&data),
+            old.installed()[0].slot().to_owned(),
+        ];
+        expected.sort();
+        assert_eq!(package_names(&data), expected);
+        assert_eq!(
+            view_files(&data),
+            pairs(&[(A_NAME, A_TWO), (H_NAME, H_TWO)])
+        );
+    }
+}
+
+/// Killed while the replaced package folders are deleted, the next start loads the new pair.
+#[test]
+fn a_kill_while_the_replaced_packages_are_deleted_loads_the_new_pair() {
+    let new_files = || pairs(&[(A_NAME, A_TWO), (H_NAME, H_TWO)]);
+    for point in ["cleanup", "removed"] {
+        let root = Scratch::new(&format!("update-discard-{point}"));
+        let data = data(&root);
+        let server = world();
+        let a_one = alpha(server.door, A_ONE, "/a-one");
+        let a_two = alpha(server.door, A_TWO, "/a-two");
+        let hooks_one = [hook(server.door, H_ONE, "/h-one")];
+        let hooks_two = [hook(server.door, H_TWO, "/h-two")];
+        install_helpers(&data, &server, &a_one, &hooks_one).unwrap();
+        drop(data);
+        interrupted(&root, server.door, "update", point, false);
+        let data = open_data(&root);
+        let store = Store::read(data.path()).unwrap();
+        assert!(!store.waits(&a_two, &hooks_two), "{point}");
+        assert_eq!(view_files(&data), new_files(), "{point}");
+        assert_eq!(prepared(&data, &root).unwrap(), new_files(), "{point}");
+        let package = store.installed()[0].folder(&data);
+        assert_eq!(fs::read(package.join(A_NAME)).unwrap(), A_TWO, "{point}");
+        assert_eq!(
+            fs::read(helper_file(&data, H_NAME)).unwrap(),
+            H_TWO,
+            "{point}"
+        );
+        mods::remove(&data, &store.installed()[0]).unwrap();
+        assert_eq!(view_files(&data), [], "{point}");
+    }
+}

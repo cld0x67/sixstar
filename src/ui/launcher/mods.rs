@@ -132,8 +132,13 @@ impl Library {
         installed: Option<&Installed>,
         key: String,
     ) -> ModCard {
+        // An older record of a listed id that is not the card keeps the listed name and maker.
+        let offer = listed.or_else(|| {
+            let id = installed.and_then(|item| item.id())?;
+            offers.iter().find(|entry| entry.id == id)
+        });
         let (id, name, line, source, credits, maker, group, tested, update) =
-            match (listed, installed) {
+            match (offer, installed) {
                 (Some(entry), item) => (
                     entry.id.clone(),
                     entry.name.clone(),
@@ -146,7 +151,7 @@ impl Library {
                         .clone()
                         .unwrap_or_else(|| words::MOD_OTHER.to_owned()),
                     entry.tested,
-                    item.is_some_and(|_| self.store.waits(entry, helpers)),
+                    listed.is_some() && item.is_some_and(|_| self.store.waits(entry, helpers)),
                 ),
                 (None, Some(item)) => (
                     item.id()
@@ -167,8 +172,13 @@ impl Library {
                 (None, None) => unreachable!("a card has an offer or an installation"),
             };
         let listed_key = listed.map(ListedKey::of);
+        let clashes = installed
+            .filter(|item| !item.enabled())
+            .map_or_else(Vec::new, |item| self.conflict_problems(item, offers));
         let mut problems = Vec::new();
-        if let Some(problem) = self.problems.get(&ProblemKey::Action(key.clone())) {
+        if let Some(problem) = self.problems.get(&ProblemKey::Action(key.clone()))
+            && (clashes.is_empty() || *problem != words::mod_error(&Error::Conflict))
+        {
             problems.push(problem.clone());
         }
         if let Some(id) = &listed_key
@@ -176,24 +186,7 @@ impl Library {
         {
             problems.push(problem.clone());
         }
-        if let Some(item) = installed.filter(|item| !item.enabled()) {
-            for clash in self.store.conflicts(item) {
-                // The owner goes by the name its own card shows.
-                let owner = clash.owner.id().and_then(|id| {
-                    offers
-                        .iter()
-                        .find(|entry| entry.id == id)
-                        .map(|entry| entry.name.as_str())
-                });
-                let owner = owner.unwrap_or_else(|| clash.owner.name());
-                let origin = if clash.owner.is_local() {
-                    "local"
-                } else {
-                    "curated"
-                };
-                problems.push(format!("{owner} ({origin}) already uses {}.", clash.path));
-            }
-        }
+        problems.extend(clashes);
         let work = self.work.as_ref().filter(|work| match &work.listed {
             Some(id) => listed_key.as_ref() == Some(id),
             None => work.key == key,
@@ -218,6 +211,54 @@ impl Library {
             progress: work.and_then(|work| work.progress),
             cancel: work.is_some_and(|work| work.downloading),
         }
+    }
+
+    /// One sentence for each mod that holds this off mod back: the first file and how many more
+    /// of its files, with the origin only where two installed mods share a name.
+    fn conflict_problems(&self, item: &Installed, offers: &[Mod]) -> Vec<String> {
+        let shown = |owner: &Installed| -> String {
+            owner
+                .id()
+                .and_then(|id| offers.iter().find(|entry| entry.id == id))
+                .map_or_else(|| owner.name().to_owned(), |entry| entry.name.clone())
+        };
+        let names: Vec<String> = self.store.installed().iter().map(&shown).collect();
+        let mut owners: Vec<(String, bool, String, Vec<&str>)> = Vec::new();
+        for clash in self.store.conflicts(item) {
+            let slot = clash.owner.slot();
+            if let Some(owner) = owners.iter_mut().find(|(owner, _, _, _)| owner == slot) {
+                owner.3.push(clash.path);
+            } else {
+                owners.push((
+                    slot.to_owned(),
+                    clash.owner.is_local(),
+                    shown(clash.owner),
+                    vec![clash.path],
+                ));
+            }
+        }
+        owners
+            .into_iter()
+            .map(|(_, local, mut name, paths)| {
+                if names
+                    .iter()
+                    .filter(|other| other.as_str() == name.as_str())
+                    .count()
+                    > 1
+                {
+                    name.push_str(if local { " (local)" } else { " (curated)" });
+                }
+                let first = paths.first().copied().unwrap_or_default();
+                if paths.len() == 1 {
+                    format!("{name} already uses {first}.")
+                } else {
+                    format!(
+                        "{name} already uses {first} and {} more of its files.",
+                        paths.len() - 1
+                    )
+                }
+            })
+            .collect()
     }
 
     fn orphan_problems(&self, offered: &[ListedKey]) -> Vec<(ProblemKey, String)> {

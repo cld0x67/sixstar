@@ -333,21 +333,269 @@ fn busy_and_unavailable_cards_do_not_take_a_second_action() {
     assert_eq!(opened.events(), []);
 }
 
-fn capture(opened: &Opened, state: &str) {
+/// The height above the words of a section title at a window size, as the design's `Size.at`.
+fn title_above(width: u16, height: u16) -> f32 {
+    let across = (f32::from(width) - 760.0) / (1000.0 - 760.0);
+    let down = (f32::from(height) - 560.0) / (680.0 - 560.0);
+    let small = 1.0 - across.clamp(0.0, 1.0).min(down.clamp(0.0, 1.0));
+    f32::mul_add(10.0 - 14.0, small, 14.0)
+}
+
+/// Where the row with "More mods", the search and the chips stands while it is at the top edge
+/// of the page, over the cards that pass under it: the page's top and the row's bottom. None
+/// while the row is absent or still stands in the flow under the installed cards.
+fn pinned_row(opened: &Opened, width: u16, height: u16) -> Option<(f32, f32)> {
+    let texts = opened.texts();
+    let start = texts.iter().position(|text| text.text == "More mods")?;
+    let box_ = list_box(opened);
+    let row_top = texts[start].edges.top - title_above(width, height);
+    if row_top > box_.top + 0.5 {
+        return None;
+    }
+    let rail = ["Play", "Builds", "Mods", "Saves", "Settings"];
+    let chips: Vec<_> = opened
+        .places()
+        .into_iter()
+        .filter(|node| !rail.contains(&node.name.as_str()))
+        .collect();
+    let bottom = match chips.first().and_then(|chip| chip.row) {
+        Some(row) => row.bottom,
+        None => texts[start].edges.bottom + 1.0,
+    };
+    Some((box_.top, bottom))
+}
+
+fn overlaps(places: &[(String, Edges)], what: &str) -> Vec<String> {
+    let mut faults = Vec::new();
+    for (index, (name, edges)) in places.iter().enumerate() {
+        for (other_name, other) in &places[index + 1..] {
+            if edges.overlaps(*other) {
+                faults.push(format!(
+                    "{what}: {name} at {edges:?} runs into {other_name} at {other:?}"
+                ));
+            }
+        }
+    }
+    faults
+}
+
+/// What `Opened::untidy` would report with the row at the top edge cutting off the cards that
+/// pass under it: the row's own texts and chips stay in view, and a card under the row is cut off
+/// there as the scrolling box cuts off what lies past its edge. Returns the faults and the texts
+/// that show, by their place in `opened.texts()`.
+fn untidy_under_row(
+    opened: &Opened,
+    what: &str,
+    (width, height): (u16, u16),
+    row_bottom: f32,
+) -> (Vec<String>, Vec<usize>) {
+    let box_ = list_box(opened);
+    let boxes = tree::scroll_boxes(&opened.window);
+    let sideways = tree::sideways_boxes(&opened.window);
+    let texts = opened.texts();
+    let rail = ["Play", "Builds", "Mods", "Saves", "Settings"];
+    let chip_places: Vec<_> = opened
+        .places()
+        .into_iter()
+        .filter(|node| !rail.contains(&node.name.as_str()))
+        .collect();
+    let start = texts
+        .iter()
+        .position(|text| text.text == "More mods")
+        .expect("the row's title");
+    let empty_box = opened.field("Search mods").value.is_empty();
+    let row_texts = start..start + 1 + usize::from(empty_box) + chip_places.len();
+    let shown = |edges: Edges| {
+        let edges = sideways
+            .iter()
+            .filter(|row| {
+                row.overlaps(edges)
+                    && row.top - 0.1 <= edges.top
+                    && edges.bottom <= row.bottom + 0.1
+            })
+            .fold(edges, |edges, row| Edges {
+                left: edges.left.max(row.left),
+                right: edges.right.min(row.right),
+                ..edges
+            });
+        boxes
+            .iter()
+            .filter(|scroll_box| {
+                let (centre, _) = edges.centre();
+                scroll_box.overlaps(edges)
+                    && scroll_box.left <= centre
+                    && centre <= scroll_box.right
+            })
+            .fold(edges, |edges, scroll_box| Edges {
+                top: edges.top.max(scroll_box.top),
+                bottom: edges.bottom.min(scroll_box.bottom),
+                ..edges
+            })
+    };
+    // A card under the row: the part of it above the row's bottom is hidden.
+    let under_row = |edges: Edges| {
+        edges.left < box_.right
+            && edges.right > box_.left
+            && edges.top < row_bottom
+            && edges.bottom > box_.top
+    };
+    let mut faults = Vec::new();
+    let mut shown_texts: Vec<(usize, Edges)> = Vec::new();
+    let mut shown_places: Vec<(String, Edges)> = Vec::new();
+    for (index, text) in texts.iter().enumerate() {
+        let mut edges = shown(text.edges);
+        let is_row = row_texts.contains(&index);
+        if !is_row && under_row(edges) {
+            let (_, centre) = edges.centre();
+            if centre <= row_bottom + 0.1 {
+                continue;
+            }
+            edges.top = edges.top.max(row_bottom);
+        }
+        if text.is_cut {
+            faults.push(format!("{what}: cut: {text:?}"));
+        }
+        shown_texts.push((index, edges));
+    }
+    let mut shown_controls: Vec<(String, Edges)> = Vec::new();
+    for node in opened.controls() {
+        let mut edges = shown(node.edges);
+        if under_row(edges) {
+            let (_, centre) = edges.centre();
+            if centre <= row_bottom + 0.1 {
+                continue;
+            }
+            edges.top = edges.top.max(row_bottom);
+        }
+        shown_controls.push((node.name, edges));
+    }
+    for chip in &chip_places {
+        shown_places.push((chip.name.clone(), shown(chip.edges)));
+    }
+    let limits = (f32::from(width), f32::from(height));
+    let placed = |places: &[(String, Edges)]| {
+        let mut faults = Vec::new();
+        for (name, edges) in places {
+            if edges.left < 0.0
+                || edges.top < 0.0
+                || edges.right > limits.0
+                || edges.bottom > limits.1
+            {
+                faults.push(format!("{what}: outside the window: {name} at {edges:?}"));
+            }
+        }
+        faults
+    };
+    let named_texts: Vec<(String, Edges)> = shown_texts
+        .iter()
+        .map(|(index, edges)| (texts[*index].text.clone(), *edges))
+        .collect();
+    faults.extend(placed(&named_texts));
+    faults.extend(placed(&shown_controls));
+    faults.extend(placed(&shown_places));
+    faults.extend(overlaps(&named_texts, what));
+    let mut controls_and_places = shown_controls.clone();
+    controls_and_places.extend(shown_places.clone());
+    faults.extend(overlaps(&controls_and_places, what));
+    for (name, text_edges) in &named_texts {
+        for (control, control_edges) in &controls_and_places {
+            if !control_edges.contains(*text_edges) && control_edges.overlaps(*text_edges) {
+                faults.push(format!(
+                    "{what}: {name} at {text_edges:?} runs into {control} at {control_edges:?}"
+                ));
+            }
+        }
+    }
+    (
+        faults,
+        shown_texts.iter().map(|(index, _)| *index).collect(),
+    )
+}
+
+/// The lowest contrast of a text whose top the row at the top edge cuts off: the ring keeps to
+/// the part that shows below the row.
+fn clipped_contrast(
+    picture: &crate::common::Picture,
+    texts: &[crate::common::tree::DrawnText],
+    index: usize,
+    row_bottom: f32,
+) -> f64 {
+    let text = &texts[index];
+    let line = text.line;
+    let left = (line.left.floor() as usize).saturating_sub(1);
+    let right = (line.right.ceil() as usize).min(picture.width - 1);
+    let top = (row_bottom.ceil() as usize).min(picture.height - 1);
+    let bottom = (line.bottom.ceil() as usize + 1).min(picture.height - 1);
+    let inside = |x: usize, y: usize| {
+        texts.iter().enumerate().any(|(other, drawn)| {
+            other != index
+                && drawn.line.left <= x as f32
+                && (x as f32) < drawn.line.right
+                && drawn.line.top <= y as f32
+                && (y as f32) < drawn.line.bottom
+        })
+    };
+    let mut lowest = f64::INFINITY;
+    let mut check = |x: usize, y: usize| {
+        if !inside(x, y) {
+            lowest = lowest.min(crate::look::contrast(text.color, picture.pixel(x, y)));
+        }
+    };
+    for y in top..=bottom {
+        check(left, y);
+        check(right, y);
+    }
+    for x in left..=right {
+        check(x, bottom);
+    }
+    assert!(
+        lowest.is_finite(),
+        "{}: every pixel around the text is covered by other things",
+        text.text
+    );
+    lowest
+}
+
+/// Draws and checks one picture of the Mods page at one size: tidy, readable and written for
+/// looking at.
+fn check_picture(opened: &Opened, state: &str, (width, height): (u16, u16)) {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13/mods");
     fs::create_dir_all(&folder).expect("create the picture folder");
-    for (width, height) in SIZES {
-        opened.headless.resize(width, height);
-        opened.headless.point_at((1.0, 1.0));
-        opened.settle();
-        let picture = opened.headless.picture(width, height);
-        picture.write(&folder.join(format!("{state}-{width}x{height}.ppm")));
-        opened.assert_tidy_in_view(state);
-        let texts = opened.texts();
-        for (index, text) in texts.iter().enumerate() {
-            let contrast = lowest_contrast(opened, &picture, &texts, index);
-            assert!(contrast >= 4.5, "{state}: {contrast} for {text:?}");
+    opened.headless.resize(width, height);
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
+    let picture = opened.headless.picture(width, height);
+    picture.write(&folder.join(format!("{state}-{width}x{height}.ppm")));
+    let texts = opened.texts();
+    let pinned = pinned_row(opened, width, height);
+    let indices: Vec<usize> = match pinned {
+        Some((_, row_bottom)) => {
+            let (faults, indices) = untidy_under_row(opened, state, (width, height), row_bottom);
+            assert!(faults.is_empty(), "{}", faults.join("\n"));
+            indices
         }
+        None => {
+            opened.assert_tidy_in_view(state);
+            (0..texts.len()).collect()
+        }
+    };
+    for index in indices {
+        let text = &texts[index];
+        let contrast = match pinned {
+            Some((page_top, row_bottom))
+                if text.edges.top >= page_top - 0.5 && text.edges.top < row_bottom - 0.01 =>
+            {
+                clipped_contrast(&picture, &texts, index, row_bottom)
+            }
+            _ => lowest_contrast(opened, &picture, &texts, index),
+        };
+        assert!(contrast >= 4.5, "{state}: {contrast} for {text:?}");
+    }
+}
+
+fn capture(opened: &Opened, state: &str) {
+    for (width, height) in SIZES {
+        check_picture(opened, state, (width, height));
     }
 }
 
@@ -1110,6 +1358,9 @@ fn an_install_keeps_the_card_under_the_pointer_in_its_place() {
             && (still.left - pointer_edges.left).abs() <= 0.5,
         "{pointer_name} moved from {pointer_edges:?} to {still:?}"
     );
+    let box_ = list_box(&opened);
+    opened.headless.scroll(box_.centre(), 8000.0);
+    opened.settle();
     assert!(
         opened
             .control(&format!("{}, Curated", cards[installed].name))
@@ -1545,6 +1796,788 @@ fn the_untested_badge_shows_only_on_an_untested_mod_and_nothing_is_cut() {
             .iter()
             .all(|node| !node.name.starts_with("Update "))
     );
+}
+
+fn twelve_cards() -> Vec<ModCard> {
+    let mut cards = catalogue();
+    for card in cards.iter_mut().take(12) {
+        card.enabled = Some(true);
+    }
+    cards
+}
+
+fn twelve_installed() -> Screen {
+    page(twelve_cards())
+}
+
+/// Whether the edges lie inside the box.
+fn in_box(box_: Edges, edges: Edges) -> bool {
+    edges.top >= box_.top - 0.5
+        && edges.bottom <= box_.bottom + 0.5
+        && edges.left >= box_.left - 0.5
+        && edges.right <= box_.right + 0.5
+}
+
+/// Whether a control of the page's own content shows: in the page's box and, while the row
+/// stands at its top edge, below the row.
+fn content_in_view(opened: &Opened, width: u16, height: u16, edges: Edges) -> bool {
+    let box_ = list_box(opened);
+    if !in_box(box_, edges) {
+        return false;
+    }
+    match pinned_row(opened, width, height) {
+        Some((_, bottom)) => edges.top >= bottom - 0.5,
+        None => true,
+    }
+}
+
+/// Where the search box stands while it is in view.
+fn search_field(opened: &Opened) -> Option<Edges> {
+    opened
+        .nodes()
+        .into_iter()
+        .find(|node| node.role == AccessibleRole::TextInput && node.name == "Search mods")
+        .map(|node| node.edges)
+}
+
+/// Scrolls the page by the wheel until the row with "More mods", the search and the chips stands
+/// at the top edge of the page.
+fn scroll_to_row(opened: &Opened, width: u16, height: u16) {
+    let box_ = list_box(opened);
+    for _ in 0..80 {
+        if pinned_row(opened, width, height).is_some() {
+            return;
+        }
+        opened.headless.scroll(box_.centre(), -60.0);
+        opened.settle();
+    }
+    panic!("the row never reached the top edge");
+}
+
+/// Scrolls the page by the wheel back to its top, where the first installed card stands under the
+/// title.
+fn scroll_to_top(opened: &Opened, first: &str) {
+    let box_ = list_box(opened);
+    for _ in 0..200 {
+        if let Some(node) = opened
+            .controls()
+            .into_iter()
+            .find(|node| node.name == first)
+            && node.edges.top >= box_.top
+            && node.edges.top <= box_.top + 24.0
+        {
+            return;
+        }
+        opened.headless.scroll(box_.centre(), 60.0);
+        opened.settle();
+    }
+    panic!("the page never came back to the top");
+}
+
+/// ML-13c: with twelve installed mods at both sizes, every installed card, the search, the chips
+/// and the last offer are reached by the wheel, by the bar and by Tab; a chip jumps to its group.
+/// Each wheel step, bar drag and Tab stop advances the clock and settles: the walk takes seconds.
+#[test]
+fn twelve_installed_mods_reach_everything_by_wheel_bar_and_tab() {
+    let screen = twelve_installed();
+    let cards = twelve_cards();
+    let order = offer_order(&cards);
+    let last_offer = cards[*order.last().expect("a last offer")].name.clone();
+    let opened = Opened::new(&screen, SIZES[0]);
+    let rail = ["Play", "Builds", "Mods", "Saves", "Settings"];
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let box_ = list_box(&opened);
+        let installed: Vec<String> = (0..12)
+            .map(|index| format!("{}, Curated", catalogue_name(index)))
+            .collect();
+        scroll_to_top(&opened, &installed[0]);
+        // By the wheel: from the top down to the last offer.
+        let mut seen = vec![false; installed.len()];
+        let (mut saw_search, mut saw_chips, mut saw_last) = (false, false, false);
+        for _ in 0..200 {
+            for node in opened.controls() {
+                if let Some(index) = installed.iter().position(|name| name == &node.name)
+                    && content_in_view(&opened, width, height, node.edges)
+                {
+                    seen[index] = true;
+                }
+                if node.name == format!("Install {last_offer}")
+                    && content_in_view(&opened, width, height, node.edges)
+                {
+                    saw_last = true;
+                }
+            }
+            if search_field(&opened).is_some_and(|edges| in_box(box_, edges)) {
+                saw_search = true;
+            }
+            if opened
+                .places()
+                .into_iter()
+                .any(|node| GROUPS.contains(&node.name.as_str()) && in_box(box_, node.edges))
+            {
+                saw_chips = true;
+            }
+            if seen.iter().all(|seen| *seen) && saw_search && saw_chips && saw_last {
+                break;
+            }
+            opened.headless.scroll(box_.centre(), -100.0);
+            opened.settle();
+        }
+        assert!(
+            seen.iter().all(|seen| *seen),
+            "{what}: installed cards not reached by the wheel: {seen:?}"
+        );
+        assert!(
+            saw_search,
+            "{what}: the search was not reached by the wheel"
+        );
+        assert!(saw_chips, "{what}: the chips were not reached by the wheel");
+        assert!(
+            saw_last,
+            "{what}: the last offer was not reached by the wheel"
+        );
+
+        // A chip jumps to its group.
+        scroll_to_row(&opened, width, height);
+        let chip = opened
+            .places()
+            .into_iter()
+            .filter(|node| GROUPS.contains(&node.name.as_str()) && node.name != GROUPS[0])
+            .find(|node| {
+                node.row.is_some_and(|row| {
+                    node.edges.left >= row.left + 24.0 && node.edges.right <= row.right - 24.0
+                })
+            })
+            .expect("a chip beyond the first in the row");
+        opened.headless.click(chip.edges.centre());
+        opened.settle();
+        assert_eq!(
+            selected_chips(&opened),
+            [chip.name.as_str()],
+            "{what}: the pressed chip did not light"
+        );
+        let group_offers: Vec<String> = order
+            .iter()
+            .map(|&index| &cards[index])
+            .filter(|card| card.enabled.is_none() && card.group == chip.name)
+            .map(|card| card.name.clone())
+            .collect();
+        assert!(
+            visible_installs(&opened)
+                .iter()
+                .any(|(name, edges)| group_offers.contains(name)
+                    && content_in_view(&opened, width, height, *edges)),
+            "{what}: the chip did not jump to the {} cards: {:?}",
+            chip.name,
+            visible_installs(&opened)
+        );
+
+        // By the bar: to the middle, to the bottom, and back to the top. The keyboard leaves the
+        // chip first, so that a resize does not bring it into view.
+        opened.clear_focus();
+        scroll_to_top(&opened, &installed[0]);
+        let box_ = list_box(&opened);
+        let on_top = |opened: &Opened, what: &str| {
+            let card = opened
+                .controls()
+                .into_iter()
+                .find(|node| node.name == installed[0]);
+            assert!(
+                card.as_ref()
+                    .is_some_and(|node| content_in_view(opened, width, height, node.edges)),
+                "{what}: the top is not in view: {card:?} in {box_:?}, row {:?}",
+                pinned_row(opened, width, height)
+            );
+        };
+        on_top(&opened, &what);
+        let bar_bottom = box_.bottom - 4.0;
+        let column = (box_.right - 4.0 + 10.0).round() as usize;
+        let picture = opened.headless.picture(width, height);
+        let lit = |y: usize| {
+            let thumb = picture.pixel(column, y);
+            let ground = picture.pixel(column - 6, y);
+            let sum =
+                |pixel: [u8; 3]| i32::from(pixel[0]) + i32::from(pixel[1]) + i32::from(pixel[2]);
+            sum(thumb) > sum(ground) + 60
+        };
+        let rows: Vec<usize> = (box_.top.ceil() as usize..=bar_bottom.floor() as usize)
+            .filter(|&y| lit(y))
+            .collect();
+        let thumb_top = *rows.first().expect("the bar's thumb at the top");
+        let thumb_bottom = *rows.last().expect("the bar's thumb at the top");
+        let thumb_height = (thumb_bottom - thumb_top + 1) as f32;
+        assert!(
+            (thumb_top as f32 - box_.top).abs() <= 2.0,
+            "{what}: the thumb is not at the top: {thumb_top}..{thumb_bottom} at {column} in {box_:?}"
+        );
+        let way = bar_bottom - box_.top - thumb_height;
+        let at = |fraction: f32| way.mul_add(fraction, box_.top + thumb_height / 2.0).round();
+        let x = column as f32;
+        // To the middle: the row stays at the top edge, with the search, the chips and cards below.
+        opened.headless.drag((x, at(0.0)), (x, at(0.5)));
+        opened.settle();
+        assert!(
+            pinned_row(&opened, width, height).is_some(),
+            "{what}: the bar did not bring the row to the top edge"
+        );
+        assert!(
+            search_field(&opened).is_some_and(|edges| in_box(box_, edges)),
+            "{what}: the search is not in view at the middle"
+        );
+        assert!(
+            opened
+                .places()
+                .into_iter()
+                .any(|node| GROUPS.contains(&node.name.as_str()) && in_box(box_, node.edges)),
+            "{what}: no chip is in view at the middle"
+        );
+        assert!(
+            visible_installs(&opened)
+                .iter()
+                .any(|(_, edges)| content_in_view(&opened, width, height, *edges)),
+            "{what}: no offer card is in view at the middle"
+        );
+        // To the bottom: the last offer.
+        opened.headless.drag((x, at(0.5)), (x, at(1.0)));
+        opened.settle();
+        assert!(
+            opened
+                .controls()
+                .iter()
+                .any(|node| node.name == format!("Install {last_offer}")
+                    && content_in_view(&opened, width, height, node.edges)),
+            "{what}: the bar did not reach the last offer"
+        );
+        // Back to the top: the first installed card.
+        opened.headless.drag((x, at(1.0)), (x, at(0.0)));
+        opened.settle();
+        on_top(&opened, &what);
+
+        // By Tab alone: every installed card's controls, the search, a chip and the last offer.
+        opened.clear_focus();
+        opened.tab_to("Add mod");
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Add mod"),
+            "{what}: Tab on Add mod"
+        );
+        let mut visited: Vec<String> = Vec::new();
+        let mut stops = Vec::new();
+        loop {
+            let node = opened.focused_node().expect("a focus stop");
+            let item = tree::focus_item(&opened.window);
+            if stops.contains(&item) {
+                break;
+            }
+            stops.push(item);
+            if !rail.contains(&node.name.as_str()) && node.name != "Add mod" {
+                let row_item = node.name == "Search mods" || GROUPS.contains(&node.name.as_str());
+                if row_item {
+                    assert!(
+                        in_box(box_, node.edges),
+                        "{what}: Tab on {} is not in view at {:?}",
+                        node.name,
+                        node.edges
+                    );
+                } else {
+                    let box_ = list_box(&opened);
+                    let ceiling =
+                        pinned_row(&opened, width, height).map_or(box_.top, |(_, bottom)| bottom);
+                    assert!(
+                        node.edges.top >= ceiling - 0.5 && node.edges.top < box_.bottom,
+                        "{what}: Tab on {} is behind the row or out of view at {:?} with the row ending at {ceiling}",
+                        node.name,
+                        node.edges
+                    );
+                }
+            }
+            visited.push(node.name);
+            opened.headless.press(Key::Tab);
+            opened.settle();
+        }
+        for index in 0..12 {
+            let name = catalogue_name(index);
+            assert!(
+                visited.contains(&format!("{name}, Curated")),
+                "{what}: Tab never came to {name}"
+            );
+            assert!(
+                visited.contains(&format!("Remove {name}, Curated")),
+                "{what}: Tab never came to the remove of {name}"
+            );
+        }
+        assert!(
+            visited.iter().any(|name| name == "Search mods"),
+            "{what}: Tab never came to the search"
+        );
+        assert!(
+            visited.iter().any(|name| GROUPS.contains(&name.as_str())),
+            "{what}: Tab never came to a chip"
+        );
+        assert!(
+            visited.contains(&format!("Install {last_offer}")),
+            "{what}: Tab never came to the last offer"
+        );
+    }
+}
+
+/// ML-13d: installing the last mod on offer of a pressed chip's group lights the chip of the
+/// group in view and leaves the row's arrow keys working.
+#[test]
+fn installing_the_last_card_of_a_pressed_group_lights_another_chip_and_arrows_work() {
+    let card = |key: &str, id: &str, name: &str, group: &str| ModCard {
+        key: key.into(),
+        id: id.into(),
+        name: name.into(),
+        line: "Adds a softer glow to street lights.".into(),
+        source: "Curated".into(),
+        credits: "MIT  /  Light kit".into(),
+        maker: "Light kit".into(),
+        group: group.into(),
+        tested: true,
+        ..ModCard::default()
+    };
+    let screen = page(vec![
+        card("list:1", "alpha-1", "Alpha one", "Alpha"),
+        card("list:2", "alpha-2", "Alpha two", "Alpha"),
+        card("list:3", "lonely-1", "Lonely one", "Lonely"),
+        card("list:4", "beta-1", "Beta one", "Beta"),
+        card("list:5", "beta-2", "Beta two", "Beta"),
+    ]);
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        assert_eq!(chip_names(&opened), ["Alpha", "Lonely", "Beta"], "{what}");
+        opened.invoke_place("Lonely");
+        opened.settle();
+        assert_eq!(
+            selected_chips(&opened),
+            ["Lonely"],
+            "{what}: the pressed chip"
+        );
+        let mut after = screen.clone();
+        for card in &mut after.mods.cards {
+            if card.group == "Lonely" {
+                card.enabled = Some(true);
+            }
+        }
+        opened.display(&after);
+        let lit = selected_chips(&opened);
+        assert_eq!(
+            lit.len(),
+            1,
+            "{what}: chips lit after the group went: {lit:?}"
+        );
+        assert_eq!(chip_names(&opened), ["Alpha", "Beta"], "{what}");
+        assert!(
+            lit[0] == "Alpha" || lit[0] == "Beta",
+            "{what}: the lit chip names no group: {lit:?}"
+        );
+        // The arrows of the row still move from the lit chip to the other group.
+        let place = opened.place(&lit[0]);
+        opened.headless.click(place.edges.centre());
+        opened.settle();
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some(lit[0].as_str()),
+            "{what}: the lit chip did not take the keyboard"
+        );
+        let (key, next) = if lit[0] == "Alpha" {
+            (Key::RightArrow, "Beta")
+        } else {
+            (Key::LeftArrow, "Alpha")
+        };
+        opened.headless.press(key);
+        opened.settle();
+        assert_eq!(
+            selected_chips(&opened),
+            [next.to_owned()],
+            "{what}: the row's arrows did not move to {next}"
+        );
+    }
+}
+
+/// ML-15: with twelve installed mods, the search and the position stay across pages, a new window
+/// starts without them, and an install far down the list leaves the card under the pointer in
+/// place.
+#[test]
+fn twelve_installed_mods_keep_search_and_position_across_pages() {
+    let screen = twelve_installed();
+    let cards = twelve_cards();
+    let order = offer_order(&cards);
+    let opened = Opened::new(&screen, SIZES[0]);
+    // A new window starts with no search and at the top.
+    let box_ = list_box(&opened);
+    let first = opened.control("Lamp kit 1, Curated").edges;
+    assert!(
+        in_box(box_, first),
+        "a new window is not at the top: {first:?} in {box_:?}"
+    );
+    scroll_to_row(&opened, 1000, 680);
+    assert_eq!(opened.field("Search mods").value, "");
+    assert_eq!(selected_chips(&opened), [GROUPS[0]]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        scroll_to_row(&opened, width, height);
+        type_search(&opened, "lamp");
+        let box_ = list_box(&opened);
+        opened.headless.scroll(box_.centre(), -240.0);
+        opened.settle();
+        let box_ = list_box(&opened);
+        let visible: Vec<(String, Edges)> = opened
+            .controls()
+            .into_iter()
+            .filter_map(|node| {
+                let name = node.name.strip_prefix("Install ")?.to_owned();
+                (node.edges.top >= box_.top - 1.0 && node.edges.bottom <= box_.bottom + 1.0)
+                    .then_some((name, node.edges))
+            })
+            .collect();
+        let (name, edges) = visible
+            .get(visible.len() / 2)
+            .cloned()
+            .expect("a card in view");
+        let mut other = screen.clone();
+        other.page = Page::Builds;
+        opened.display(&other);
+        opened.display(&screen);
+        assert_eq!(
+            opened.field("Search mods").value,
+            "lamp",
+            "{what}: the search left"
+        );
+        let after = opened.control(&format!("Install {name}")).edges;
+        assert!(
+            (after.top - edges.top).abs() <= 0.5 && (after.left - edges.left).abs() <= 0.5,
+            "{what}: {name} moved from {edges:?} to {after:?}"
+        );
+
+        // Clear the search again, then far down the offers the card under the pointer keeps its
+        // place while one after it installs.
+        let field = opened.field("Search mods").edges;
+        opened.headless.click(field.centre());
+        opened.settle();
+        opened.headless.press(Key::Escape);
+        opened.settle();
+        assert_eq!(
+            opened.field("Search mods").value,
+            "",
+            "{what}: the search did not empty"
+        );
+        scroll_to_row(&opened, width, height);
+        let box_ = list_box(&opened);
+        opened.headless.scroll(box_.centre(), -240.0);
+        opened.settle();
+        let candidates: Vec<(usize, String, Edges)> = visible_installs(&opened)
+            .into_iter()
+            .filter_map(|(name, edges)| {
+                let card = cards.iter().position(|card| card.name == name)?;
+                let position = order.iter().position(|&index| index == card)?;
+                (position + 1 < order.len() && content_in_view(&opened, width, height, edges))
+                    .then_some((position, name, edges))
+            })
+            .collect();
+        let (position, pointer_name, pointer_edges) = candidates
+            .get(candidates.len() / 2)
+            .or_else(|| candidates.first())
+            .cloned()
+            .expect("a card in view with one after it");
+        let installed = order[position + 1];
+        opened.headless.point_at(pointer_edges.centre());
+        opened.settle();
+        let mut after_cards = cards.clone();
+        after_cards[installed].enabled = Some(true);
+        opened.display(&page(after_cards));
+        let still = opened.control(&format!("Install {pointer_name}")).edges;
+        assert!(
+            (still.top - pointer_edges.top).abs() <= 0.5
+                && (still.left - pointer_edges.left).abs() <= 0.5,
+            "{what}: {pointer_name} moved from {pointer_edges:?} to {still:?}"
+        );
+    }
+}
+
+/// ML-17: with twelve installed mods, the keyboard alone goes from ADD MOD through every
+/// installed card into the search, to a hit's INSTALL, and on to the installed card.
+#[test]
+fn twelve_installed_mods_keyboard_walks_to_the_search_and_back_to_the_installed_card() {
+    let screen = twelve_installed();
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        opened.tab_to("Add mod");
+        assert_eq!(opened.focused().as_deref(), Some("Add mod"), "{what}");
+        for index in 0..12 {
+            let name = catalogue_name(index);
+            let switch = format!("{name}, Curated");
+            let remove = format!("Remove {name}, Curated");
+            opened.headless.press(Key::Tab);
+            opened.settle();
+            assert_eq!(
+                opened.focused().as_deref(),
+                Some(switch.as_str()),
+                "{what}: the switch of {name}"
+            );
+            opened.headless.press(Key::Tab);
+            opened.settle();
+            assert_eq!(
+                opened.focused().as_deref(),
+                Some(remove.as_str()),
+                "{what}: the remove of {name}"
+            );
+        }
+        opened.headless.press(Key::Tab);
+        opened.settle();
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Search mods"),
+            "{what}: the search"
+        );
+        let box_ = list_box(&opened);
+        let search = opened.field("Search mods").edges;
+        assert!(
+            in_box(box_, search),
+            "{what}: the search is not in view at {search:?} in {box_:?}"
+        );
+        opened.headless.type_text("Lamp kit 57");
+        opened.settle();
+        assert_eq!(install_names(&opened), ["Lamp kit 57"], "{what}");
+        opened.headless.press(Key::Tab);
+        opened.settle();
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Install Lamp kit 57"),
+            "{what}: the hit's INSTALL"
+        );
+        opened.headless.press(Key::Return);
+        opened.settle();
+        assert_eq!(
+            opened.events(),
+            [Event::Mod(ModAction::Install("list:57".into()))],
+            "{what}"
+        );
+        let mut after = screen.clone();
+        for card in &mut after.mods.cards {
+            if card.name == "Lamp kit 57" {
+                card.enabled = Some(true);
+            }
+        }
+        opened.display(&after);
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Lamp kit 57, Curated"),
+            "{what}: the keyboard did not go with the card"
+        );
+        let node = opened.focused_node().expect("the installed card's switch");
+        let box_ = list_box(&opened);
+        let ceiling = pinned_row(&opened, width, height).map_or(box_.top, |(_, bottom)| bottom);
+        assert!(
+            node.edges.top >= ceiling - 0.5 && node.edges.top < box_.bottom,
+            "{what}: the installed card is behind the row or out of view at {:?} with the row ending at {ceiling}",
+            node.edges
+        );
+        opened.events();
+    }
+}
+
+/// A problem that appears on a card under the row at the top edge brings the line into view
+/// under the row, never behind it.
+#[test]
+fn a_problem_on_a_card_comes_into_view_under_the_row() {
+    let screen = twelve_installed();
+    let cards = twelve_cards();
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        scroll_to_row(&opened, width, height);
+        let box_ = list_box(&opened);
+        opened.headless.scroll(box_.centre(), -140.0);
+        opened.settle();
+        let (_, row_bottom) = pinned_row(&opened, width, height).expect("the row at the top edge");
+        let visible = visible_installs(&opened);
+        let (name, before) = visible
+            .iter()
+            .find(|(_, edges)| edges.top < row_bottom)
+            .or_else(|| visible.first())
+            .cloned()
+            .expect("an offer card behind the row");
+        let mut after = cards.clone();
+        for card in &mut after {
+            if card.name == name {
+                card.problem = Some("Download interrupted.".into());
+            }
+        }
+        opened.display(&page(after));
+        let problem = opened.text("Download interrupted.");
+        let box_ = list_box(&opened);
+        let (_, row_bottom) = pinned_row(&opened, width, height).expect("the row still at the top");
+        assert!(
+            problem.edges.top >= row_bottom - 0.5 && problem.edges.top <= row_bottom + 24.0,
+            "{what}: the problem line is not under the row at {:?} with the row ending at {row_bottom}; before {before:?}",
+            problem.edges
+        );
+        assert!(
+            problem.edges.top >= box_.top && problem.edges.bottom <= box_.bottom + 0.5,
+            "{what}: the problem line is out of view at {:?} in {box_:?}",
+            problem.edges
+        );
+    }
+}
+
+/// The keyboard's move to a card behind the row at the top edge brings the whole card up under
+/// the row.
+#[test]
+fn a_card_behind_the_row_comes_into_view_under_it() {
+    let screen = twelve_installed();
+    let cards = twelve_cards();
+    let order = offer_order(&cards);
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        scroll_to_row(&opened, width, height);
+        let box_ = list_box(&opened);
+        opened.headless.scroll(box_.centre(), -80.0);
+        opened.settle();
+        let visible: Vec<(String, Edges)> = visible_installs(&opened)
+            .into_iter()
+            .filter(|(_, edges)| content_in_view(&opened, width, height, *edges))
+            .collect();
+        let (name, _) = visible
+            .last()
+            .or_else(|| visible.first())
+            .cloned()
+            .expect("an offer card in view");
+        let card = cards
+            .iter()
+            .position(|card| card.name == name)
+            .expect("its card");
+        let position = order
+            .iter()
+            .position(|&index| index == card)
+            .expect("its place");
+        let next = cards[order[position + 1]].name.clone();
+        let button = format!("Install {name}");
+        opened.tab_to(&button);
+        opened.settle();
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some(button.as_str()),
+            "{what}: Tab on the card's INSTALL"
+        );
+        let box_ = list_box(&opened);
+        let next_button = format!("Install {next}");
+        let mut behind = false;
+        for _ in 0..200 {
+            let row = pinned_row(&opened, width, height);
+            let found = opened
+                .controls()
+                .into_iter()
+                .find(|node| node.name == next_button);
+            if let (Some(node), Some((_, row_bottom))) = (&found, row) {
+                let (_, centre) = node.edges.centre();
+                if centre <= row_bottom && centre >= box_.top {
+                    behind = true;
+                    break;
+                }
+                let step = (centre - (row_bottom - 10.0)).clamp(6.0, 80.0);
+                opened.headless.scroll(box_.centre(), -step);
+                opened.settle();
+                continue;
+            }
+            opened.headless.scroll(box_.centre(), -30.0);
+            opened.settle();
+        }
+        assert!(
+            behind,
+            "{what}: the next card {next} never came behind the row"
+        );
+        opened.headless.press(Key::Tab);
+        opened.settle();
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some(next_button.as_str()),
+            "{what}: Tab did not go to the next card"
+        );
+        let node = opened.focused_node().expect("the next card's button");
+        let box_ = list_box(&opened);
+        let (_, row_bottom) = pinned_row(&opened, width, height).expect("the row at the top edge");
+        assert!(
+            node.edges.top >= row_bottom - 0.5,
+            "{what}: the card's button is behind the row at {:?} with the row ending at {row_bottom}",
+            node.edges
+        );
+        assert!(
+            node.edges.bottom <= box_.bottom + 0.5,
+            "{what}: the card's button is out of view at {:?} in {box_:?}",
+            node.edges
+        );
+    }
+}
+
+/// ML-13: the page with 0, 1, 3 and 12 installed mods at both sizes, and with the row at the top
+/// edge over the cards that pass below it. Ten pictures, each drawn and checked for contrast:
+/// that takes seconds.
+#[test]
+fn the_mods_page_pictures_zero_one_three_and_twelve_installed() {
+    let opened = Opened::new(&page(vec![]), SIZES[0]);
+    for count in [0_usize, 1, 3, 12] {
+        let mut cards = catalogue();
+        for card in cards.iter_mut().take(count) {
+            card.enabled = Some(true);
+        }
+        opened.display(&page(cards));
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        capture(&opened, &format!("ml13-installed-{count}"));
+    }
+    let twelve = twelve_installed();
+    for (width, height) in SIZES {
+        opened.display(&twelve);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        scroll_to_row(&opened, width, height);
+        let box_ = list_box(&opened);
+        opened.headless.scroll(box_.centre(), -140.0);
+        opened.settle();
+        assert!(
+            pinned_row(&opened, width, height).is_some(),
+            "{width}x{height}: the row is not at the top edge"
+        );
+        check_picture(&opened, "ml13-installed-12-pinned", (width, height));
+    }
 }
 
 /// The colour of the card's top border halfway along: its light when the pointer rests on it.

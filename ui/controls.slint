@@ -198,10 +198,23 @@ export global FocusSpot {
     out property <length> top;
     out property <length> height;
     out property <int> serial;
+    /// The ask comes from a control of a row that stays at the top edge of its page: the page
+    /// brings that row into view whole, rather than the control by itself.
+    out property <bool> stuck;
     private property <int> taken;
 
     public function reveal(left: length, top: length, height: length) {
+        self.place(left, top, height, false);
+    }
+
+    /// The ask of a control that stands in a row that stays at the top edge.
+    public function reveal-stuck(left: length, top: length, height: length) {
+        self.place(left, top, height, true);
+    }
+
+    function place(left: length, top: length, height: length, stuck: bool) {
         self.left = left;
+        self.stuck = stuck;
         if (self.serial == self.taken) {
             self.top = top;
             self.height = height;
@@ -274,6 +287,9 @@ export component Control {
     in property <length> focus-box-margin: 0px;
     /// Tab comes to it. A row of controls that the arrow keys go through has one such stop.
     in property <bool> tab-stop: true;
+    /// The control stands in a row that stays at the top edge of its page: when the keyboard
+    /// comes to it, the page brings that row into view as a whole.
+    in property <bool> sticky: false;
     /// The pointer is on it, on whatever of it that is.
     // `usable` counts here too: a `TouchArea` disabled under a still pointer keeps its hover.
     out property <bool> has-hover: self.usable && touch.has-hover;
@@ -349,10 +365,17 @@ export component Control {
             }
             root.took-focus = false;
             BoxLeaving.arrive();
-            FocusSpot.reveal(
-                self.absolute-position.x,
-                self.absolute-position.y + self.ring-y - self.ring-reach,
-                self.ring-height + 2 * self.ring-reach);
+            if (root.sticky) {
+                FocusSpot.reveal-stuck(
+                    self.absolute-position.x,
+                    self.absolute-position.y + self.ring-y - self.ring-reach,
+                    self.ring-height + 2 * self.ring-reach);
+            } else {
+                FocusSpot.reveal(
+                    self.absolute-position.x,
+                    self.absolute-position.y + self.ring-y - self.ring-reach,
+                    self.ring-height + 2 * self.ring-reach);
+            }
             root.came();
         } else {
             root.tip-keyed = false;

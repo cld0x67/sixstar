@@ -119,6 +119,39 @@ fn half_written_list_of_a_killed_launcher_is_in_nobodys_way() {
 }
 
 #[test]
+fn a_list_of_a_thousand_mods_of_real_length_is_read_kept_and_read_again() {
+    let mut bench = Bench::new();
+    let mut full = list(11);
+    full["mods"] = (0..1024)
+        .map(|n| {
+            let mut entry = curated(&format!("m{n}"));
+            let installed: Vec<String> = (0..40)
+                .map(|k| format!("m{n}/folder{k}/file{k}.txt"))
+                .collect();
+            entry["files"][0]["installed"] = json!(installed);
+            entry["group"] = json!("Gameplay");
+            entry["maker"] = json!("Maker Name");
+            entry
+        })
+        .collect();
+    let text = full.to_string();
+    assert!(
+        text.len() > 1 << 20,
+        "the test list is not over the old limit"
+    );
+    let signature = bench.key.sign(text.as_bytes());
+    assert_eq!(
+        bench.lists.accept(text.as_bytes(), &signature).unwrap(),
+        Accepted::New
+    );
+    assert_eq!(bench.lists.current().mods.len(), 1024);
+    bench.restart();
+    assert!(bench.lists.refused_at_start().is_none());
+    assert_eq!(bench.lists.current().serial, 11);
+    assert_eq!(bench.lists.current().mods.len(), 1024);
+}
+
+#[test]
 fn kept_list_that_changed_on_disk_does_not_count() {
     let mut bench = Bench::new();
     bench.accept(&list(11)).unwrap();
@@ -156,7 +189,7 @@ fn kept_list_that_changed_on_disk_does_not_count() {
         ("empty", b""),
         ("no list in it", b"[]"),
         ("not text", &[0xff; 64]),
-        ("endless", &vec![b' '; 20_000_000]),
+        ("endless", &vec![b' '; 8 * (4 << 20) + 1]),
     ] {
         fs::write(kept(&bench.folder), bytes).unwrap();
         bench.restart();

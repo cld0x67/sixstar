@@ -238,6 +238,7 @@ fn refilter(window: &AppWindow) -> bool {
     }
     let no_hit = !wanted.is_empty() && offers.is_empty();
     let empty = installed.is_empty() && !has_list && !view.get_empty_blocked();
+    let group_names: Vec<String> = groups.iter().map(|group| group.name.to_string()).collect();
     let changed = cards_differ(&view.get_offers(), &offers)
         || cards_differ(&view.get_installed(), &installed)
         || differs(&view.get_groups(), &groups)
@@ -249,6 +250,17 @@ fn refilter(window: &AppWindow) -> bool {
         view.set_installed(model);
     });
     replace(&view.get_groups(), groups, |model| view.set_groups(model));
+    // A chip pressed for a group, or a group in view, that the offers no longer hold names no
+    // group: the page lights the first group instead.
+    let gone = |name: &SharedString| {
+        !name.is_empty() && !group_names.iter().any(|group| group == name.as_str())
+    };
+    if gone(&view.get_pressed_group()) {
+        view.set_pressed_group(SharedString::new());
+    }
+    if gone(&view.get_top_group()) {
+        view.set_top_group(SharedString::new());
+    }
     view.set_has_list(has_list);
     view.set_no_hit(no_hit);
     view.set_empty(empty);
