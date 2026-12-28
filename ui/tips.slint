@@ -48,6 +48,9 @@ export struct TipAsked {
     /// What a tip over or under a wide part stands in the middle of, inside that part; 0 for the
     /// part's left edge.
     aim: length,
+    /// How far apart the rows of a list it stands in come; 0 for one that stands alone, and under
+    /// 0 for a part a whole tip stands flush under.
+    pitch: length,
 }
 
 export global Tips {
@@ -75,8 +78,12 @@ export global Tips {
     /// Something the window shows changed under a still pointer or the keyboard.
     callback moved();
 
-    /// The glyph's words at the place its control gives them.
-    private property <TipAsked> by-glyph: self.on-control.serial == 0 ? self.on-glyph : {
+    /// The glyph's words at the place its control gives them; a glyph beside a name keeps its own
+    /// place when the control is a cut text, whose tip stands under it.
+    private property <TipAsked> by-glyph: self.on-control.serial == 0
+        || (self.on-control.place == TipPlace.whole && self.on-glyph.place == TipPlace.beside
+            && self.on-glyph.width <= 64 * Size.px)
+        ? self.on-glyph : {
         serial: self.on-glyph.serial,
         text: self.on-glyph.text,
         path: self.on-glyph.path,
@@ -90,6 +97,7 @@ export global Tips {
         under: self.on-control.under,
         lined: self.on-control.lined,
         aim: self.on-glyph.aim,
+        pitch: self.on-control.pitch,
     };
     private property <TipAsked> by-pointer: self.speaks(self.on-glyph) ? self.by-glyph
         : self.speaks(self.on-control) ? self.on-control
@@ -281,6 +289,8 @@ export component TipAsk inherits Rectangle {
     in property <bool> lined;
     /// Measured from its own left edge; under 0 for none.
     in property <length> aim: -1px;
+    /// How far apart the rows of a list it stands in come; 0 for one that stands alone.
+    in property <length> pitch;
     in property <TipLevel> level: TipLevel.control;
     in property <bool> pointed;
     in property <bool> keyed;
@@ -302,6 +312,7 @@ export component TipAsk inherits Rectangle {
         under: root.under,
         lined: root.lined,
         aim: root.asks && root.aim >= 0px ? root.absolute-position.x + root.aim : 0px,
+        pitch: root.pitch,
     };
 
     /// The keyboard may be on the part from its first moment on, which no change tells.
@@ -388,8 +399,10 @@ export component TipLayer inherits Rectangle {
     /// A button or glyph that is not the first of its group: its tip stands above it, close and
     /// centred, rather than left of the group at a neighbour's side.
     private property <bool> after-first: self.at.place == TipPlace.left && self.at.group > 0px;
-    /// How far a tip stands from its part: close above or under one of a group's later buttons.
-    private property <length> lift: self.after-first ? 3 * Size.px : self.gap;
+    /// How far a tip stands from its part: close above or under one of a group's later buttons, and
+    /// close under a slot or a row, so that it cuts into no letters under those.
+    private property <length> lift: self.after-first || self.at.place == TipPlace.whole
+        ? 3 * Size.px : self.gap;
 
     /// The part as far as the box it scrolls in shows it.
     private property <length> top: Tips.in-box
@@ -450,9 +463,10 @@ export component TipLayer inherits Rectangle {
     private property <length> words-width: self.on-one ? one.preferred-width
         : self.by-sentence ? parted.preferred-width
         : self.on-level ? self.level-width : self.most-words;
-    /// Under a slot or a row, one that is nearly as wide ends where that ends.
+    /// Under a slot or a row it is as wide as it may be, so that it covers every word of the page
+    /// it lies on whole.
     private property <length> words-room: self.at.place == TipPlace.whole
-        && self.words-width > 0.6 * self.most-words ? self.most-words : self.words-width;
+        ? self.most-words : self.words-width;
 
     private property <int> waiting: Tips.waiting;
     private property <int> roll: Tips.roll;
@@ -527,7 +541,14 @@ export component TipLayer inherits Rectangle {
     Rectangle {
         // Under a slot or a row it is as high as that, so that it covers the next one whole.
         private property <length> needed: max(words.preferred-height + 12 * Size.px,
-            root.at.place == TipPlace.whole ? min(root.at.height, 44 * Size.px) : 0px);
+            root.at.place == TipPlace.whole && root.at.pitch <= 0px
+                ? min(root.at.height, 44 * Size.px) : 0px);
+        /// A whole tip in a list goes on to the next row's edge, so that it covers a word whole or
+        /// not at all.
+        private property <length> cover: root.at.place == TipPlace.whole && root.at.pitch > 0px
+            ? max(1, ceil((words.preferred-height + 12 * Size.px + root.lift) / root.at.pitch))
+                * root.at.pitch - root.lift
+            : 0px;
         private property <length> room-under:
             root.height - root.edge - root.bottom - root.lift;
         /// The room under the part when the tip may stand flush with the window's bottom edge.
@@ -546,7 +567,7 @@ export component TipLayer inherits Rectangle {
             : root.sideways
             ? (root.at.place == TipPlace.left ? root.side-x - self.width : root.side-x)
             : root.narrow ? root.at.x + (root.at.width - self.width) / 2
-            : root.at.aim > 0px
+            : root.at.aim > 0px && root.at.place != TipPlace.whole
             ? max(root.at.x,
                 min(root.at.aim - self.width / 2, root.at.x + root.at.width - self.width))
             : root.at.x;
@@ -558,7 +579,8 @@ export component TipLayer inherits Rectangle {
 
         visible: Tips.shown && root.in-view;
         width: ceil(root.words-room / 1px) * 1px + 2 * root.pad;
-        height: min(self.needed, max(self.room-under, self.room-over));
+        height: min(self.over ? self.needed : max(self.needed, self.cover),
+            max(self.room-under, self.room-over));
         x: clamp(round(self.wished-x / 1px) * 1px,
             root.edge, max(root.edge, root.width - self.width - root.edge));
         y: clamp(round(self.wished-y / 1px) * 1px,
@@ -601,7 +623,7 @@ export component TipLayer inherits Rectangle {
             x: root.pad;
             y: 6 * Size.px;
             width: ceil(root.words-width / 1px) * 1px;
-            height: parent.height - 12 * Size.px;
+            height: min(parent.needed, parent.height) - 12 * Size.px;
             text: root.by-sentence ? root.sentences : root.said;
             color: Theme.white;
             font-size: one.font-size;

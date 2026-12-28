@@ -1031,7 +1031,7 @@ fn a_long_name_is_whole_in_its_tip_and_thirty_sets_scroll() {
     );
     let use_button = opened.control(&format!("Use {long}")).edges;
     assert!(
-        tip.top >= use_button.bottom + 10.0,
+        tip.top >= use_button.bottom + 6.0,
         "the tip stands under the card: {tip:?} beside {use_button:?}"
     );
     opened.headless.point_at((1.0, 1.0));

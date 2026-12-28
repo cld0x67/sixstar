@@ -235,7 +235,8 @@ export component Switch inherits Control {
     }
 }
 
-/// An arrow of a picker, whose tip stands where its row's does.
+/// An arrow of a picker, whose tip stands where its row's does, or above the form's line it stands
+/// in.
 component PickerArrow inherits ArrowButton {
     in property <RowSpot> spot;
     /// Where the tip stands without a row spot to put it beside the name.
@@ -243,13 +244,26 @@ component PickerArrow inherits ArrowButton {
     /// Where the picker stands in its row.
     in property <length> picker-x;
     in property <length> picker-y;
+    /// The form's line the picker stands in, measured from the picker's own parent: with it the
+    /// tip stands above that line, centred on it.
+    in property <length> line-x;
+    in property <length> line-y;
+    in property <length> line-width: 0px;
+    in property <length> line-height;
     private property <bool> placed: self.spot.room > 0px;
+    private property <bool> on-line: self.line-width > 0px;
 
-    tip-place: self.placed ? TipPlace.beside : root.arrow-place;
-    tip-x: self.placed ? self.spot.x - self.picker-x - self.x : 0px;
-    tip-y: self.placed ? self.spot.y - self.picker-y - self.y : 0px;
-    tip-width: self.placed ? self.spot.width : self.width;
-    tip-height: self.placed ? self.spot.height : self.height;
+    tip-place: self.on-line ? TipPlace.above
+        : self.placed ? TipPlace.beside : root.arrow-place;
+    tip-x: self.on-line ? self.line-x - self.picker-x - self.x
+        : self.placed ? self.spot.x - self.picker-x - self.x : 0px;
+    tip-y: self.on-line ? self.line-y - self.picker-y - self.y
+        : self.placed ? self.spot.y - self.picker-y - self.y : 0px;
+    tip-width: self.on-line ? self.line-width
+        : self.placed ? self.spot.width : self.width;
+    tip-height: self.on-line ? self.line-height
+        : self.placed ? self.spot.height : self.height;
+    tip-aim: self.on-line ? self.line-width / 2 : -1px;
     tip-room: self.spot.room;
     tip-lined: self.spot.lined;
 }
@@ -269,6 +283,12 @@ export component Picker inherits Rectangle {
     in property <RowSpot> spot;
     /// Where the arrows' tips stand without a `spot`.
     in property <TipPlace> tip-place: TipPlace.under;
+    /// The form's line the picker stands in, measured from the picker's parent: with it the tip
+    /// stands above that line, centred on it.
+    in property <length> line-x;
+    in property <length> line-y;
+    in property <length> line-width: 0px;
+    in property <length> line-height;
     in property <length> arrow-size: Size.at(26, 28);
     /// The values have a first and a last one: an arrow at an end leads nowhere.
     in property <bool> ends;
@@ -296,6 +316,10 @@ export component Picker inherits Rectangle {
         arrow-place: root.tip-place;
         picker-x: root.x;
         picker-y: root.y;
+        line-x: root.line-x;
+        line-y: root.line-y;
+        line-width: root.line-width;
+        line-height: root.line-height;
         enabled: !root.ends || root.chosen > 0;
         opacity: self.enabled ? 1 : 0.4;
         activated => {
@@ -328,6 +352,10 @@ export component Picker inherits Rectangle {
         arrow-place: root.tip-place;
         picker-x: root.x;
         picker-y: root.y;
+        line-x: root.line-x;
+        line-y: root.line-y;
+        line-width: root.line-width;
+        line-height: root.line-height;
         enabled: !root.ends || root.chosen < root.count - 1;
         opacity: self.enabled ? 1 : 0.4;
         activated => {

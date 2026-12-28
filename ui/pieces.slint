@@ -76,6 +76,8 @@ export component TipSpot inherits Rectangle {
     /// `left` keeps clear of that whole group.
     in property <length> tip-group;
     in property <length> tip-aim: -1px;
+    /// How far apart the rows of a list it stands in come; 0 for one that stands alone.
+    in property <length> tip-pitch;
     in property <bool> tip-lined;
     in property <bool> tip-path;
     /// The level the tip asks at: a glyph's on a control, a card's own below it.
@@ -113,6 +115,7 @@ export component TipSpot inherits Rectangle {
         place: root.tip-place;
         room: root.tip-room;
         aim: root.lies-on.given ? root.width / 2 - self.x : root.tip-aim;
+        pitch: root.tip-pitch;
         lined: root.tip-lined;
         level: root.tip-level;
         pointed: root.has-hover;

@@ -60,11 +60,12 @@ export component PresetWarning inherits Rectangle {
 component PresetMark inherits StateGlyph {
     in property <length> room-width;
     in property <length> room-height;
+    in property <length> raise;
 
     tip-x: -self.x;
-    tip-y: -self.y;
+    tip-y: -self.y - self.raise;
     tip-width: self.room-width;
-    tip-height: self.room-height;
+    tip-height: self.room-height + self.raise;
     tip-aim: self.room-width / 2;
 }
 
@@ -79,6 +80,8 @@ export component PresetStepper inherits Rectangle {
     in property <length> line-room: 0px;
     /// `above` for a stepper that stands in a title, with free ground over it.
     in property <TipPlace> marks-place;
+    /// How much higher those tips stand there, clear of a line over the title.
+    in property <length> marks-raise: 0px;
     private property <bool> several: MainView.profiles.length > 1;
     private property <bool> own: MainView.profile-own-at(MainView.profile);
     private property <string> whole: MainView.profile-start + MainView.profile-end;
@@ -126,8 +129,9 @@ export component PresetStepper inherits Rectangle {
         height: parent.height;
         tip-place: root.marks-place;
         tip-x: -self.x;
+        tip-y: -root.marks-raise;
         tip-width: root.width;
-        tip-height: root.height + root.line-room;
+        tip-height: root.height + root.line-room + root.marks-raise;
         tip-aim: root.width / 2;
         accessible-role: text;
         name: root.whole;
@@ -154,6 +158,7 @@ export component PresetStepper inherits Rectangle {
 
     if MainView.recommended-for != "" || root.own: PresetMark {
         tip-place: root.marks-place;
+        raise: root.marks-raise;
         room-width: root.width;
         room-height: root.height + root.line-room;
         x: (root.width - root.shown-width) / 2 - self.width - 7 * Size.px;
@@ -166,6 +171,7 @@ export component PresetStepper inherits Rectangle {
 
     if MainView.profile-edited: PresetMark {
         tip-place: root.marks-place;
+        raise: root.marks-raise;
         room-width: root.width;
         room-height: root.height + root.line-room;
         x: (root.width + root.shown-width) / 2 + 7 * Size.px;

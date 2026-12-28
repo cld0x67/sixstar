@@ -224,8 +224,12 @@ export component CustomSettingRow inherits Rectangle {
         x: parent.width - self.width;
         y: round((root.base-height - self.height) / (2 * Size.px)) * Size.px;
         height: 28 * Size.px;
-        // No free ground stands left of the bin: its tip goes above it, then under it.
-        tip-room: 1px;
+        // The first button of the row's right end: its tip stands in the free ground before the
+        // value box.
+        tip-place: TipPlace.left;
+        tip-x: box.x - self.x;
+        tip-width: self.x + self.width - box.x;
+        tip-room: max(1px, box.x - root.row-name-width);
         glyph: Glyphs.remove;
         name: "Remove " + root.label;
         tip: "Remove";
@@ -318,6 +322,11 @@ export component AddSettingForm inherits FocusScope {
                 next-name: "Next setting file";
                 tip: "The file of larp's the setting goes into.";
                 tip-place: TipPlace.above;
+                // Above the form's line it stands in, inside the card and over no words.
+                line-x: 0px;
+                line-y: 0px;
+                line-width: fields-one.width;
+                line-height: fields-one.height;
                 pick(index) => {
                     root.file = index;
                     root.edited();

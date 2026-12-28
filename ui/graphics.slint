@@ -1761,6 +1761,7 @@ export component GraphicsSection inherits Rectangle {
                 full-size: Size.at(16, 18);
                 least-size: Size.at(13, 14);
                 marks-place: TipPlace.above;
+                marks-raise: Size.at(2, 5);
                 line-room: MainView.profile-line != "" && !root.form-open
                     ? about.y + (root.own-preset && root.has-changes
                         ? 32 * Size.px + 3 * Size.px : 0px)

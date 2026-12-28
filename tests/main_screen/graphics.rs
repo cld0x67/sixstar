@@ -2703,3 +2703,68 @@ fn the_add_forms_file_picker_tips_above_the_forms_line() {
         opened.settle();
     }
 }
+
+/// T16: a tip above the Graphics title's buttons covers no bright part of the page title's pink
+/// line.
+#[test]
+fn the_graphics_title_tips_cover_no_bright_part_of_the_page_underscore() {
+    let screen = screens::settings(Section::Graphics);
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.display(&screen);
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let rest = opened.headless.picture(width, height);
+        let bright = |p: [u8; 3]| p[0].saturating_sub(p[1]) > 55 && p[0] > 170;
+        let mut line = (0usize, 0usize);
+        for y in 0..120 {
+            let count = (0..rest.width)
+                .filter(|&x| bright(rest.pixel(x, y)))
+                .count();
+            if count > line.0 {
+                line = (count, y);
+            }
+        }
+        assert!(line.0 > 20, "{what}: no pink line under the page title");
+        let y = line.1;
+        for at in [
+            opened
+                .nodes()
+                .into_iter()
+                .find(|n| n.role == AccessibleRole::Image && n.name == "Recommended")
+                .expect("the star")
+                .edges
+                .centre(),
+            opened
+                .nodes()
+                .into_iter()
+                .find(|n| n.role == AccessibleRole::Image && n.name == "Changed by you")
+                .expect("the pencil")
+                .edges
+                .centre(),
+            opened.control("Reset to recommended").edges.centre(),
+        ] {
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+            opened.headless.point_at(at);
+            opened.headless.advance(Duration::from_millis(450));
+            let tip = opened.tip().expect("a tip");
+            for x in 0..rest.width {
+                let on_line = bright(rest.pixel(x, y));
+                assert!(
+                    !(on_line
+                        && tip.left <= x as f32
+                        && (x as f32) < tip.right
+                        && tip.top <= y as f32
+                        && (y as f32) < tip.bottom),
+                    "{what}: the tip {tip:?} cuts the bright pink line at ({x}, {y})"
+                );
+            }
+        }
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+    }
+}

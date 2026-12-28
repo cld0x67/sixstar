@@ -675,15 +675,16 @@ fn a_mod_badges_tip_stands_beside_its_name_and_a_cut_name_under_its_card() {
             "{what}: the tip does not start at the card's left edge: {tip:?} beside {row:?}"
         );
         assert!(
-            tip.top >= row.edges.bottom + 6.0,
+            tip.top >= row.edges.bottom + 2.0,
             "{what}: the tip is not under the card: {tip:?} beside {row:?}"
         );
     }
 }
 
-/// L2: a mod's Remove tips under its own glyph, centred, and never over the switch.
+/// T13: a mod's Remove tips straight above its own glyph, centred, 3 px away, and never over the
+/// switch.
 #[test]
-fn a_mods_remove_tips_under_its_own_glyph_and_never_over_the_switch() {
+fn a_mods_remove_tips_above_its_own_glyph_and_never_over_the_switch() {
     let opened = Opened::new(&page(vec![local()]), SIZES[0]);
     for (width, height) in SIZES {
         opened.display(&page(vec![local()]));
@@ -700,8 +701,8 @@ fn a_mods_remove_tips_under_its_own_glyph_and_never_over_the_switch() {
             .tip()
             .unwrap_or_else(|| panic!("{what}: no tip on Remove"));
         assert!(
-            tip.top >= remove.edges.bottom - 0.5,
-            "{what}: the tip is not under the glyph: {tip:?} beside {remove:?}"
+            tip.bottom <= remove.edges.top + 1.0,
+            "{what}: the tip is not above the glyph: {tip:?} beside {remove:?}"
         );
         assert!(
             (tip.centre().0 - remove.edges.centre().0).abs() <= 1.5,

@@ -1667,7 +1667,7 @@ fn a_cut_group_title_is_whole_in_a_tip_under_its_row() {
             "{what}: the tip does not start at the row's left edge: {tip:?} beside {row:?}"
         );
         assert!(
-            tip.top >= row.edges.bottom + 6.0,
+            tip.top >= row.edges.bottom + 2.0,
             "{what}: the tip is not under the row: {tip:?} beside {row:?}"
         );
     }

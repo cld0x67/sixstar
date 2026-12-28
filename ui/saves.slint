@@ -1013,6 +1013,8 @@ export component SavesPage inherits Rectangle {
                     name: "Separate saves for " + SavesView.build;
                     tip: self.on ? "This build plays its own saves, apart from the shared ones."
                         : "This build plays the shared saves.";
+                    // Under the row it stands in the middle, clear of the words below.
+                    tip-aim: separate-row.width / 2 - separate-row.spot.x;
                     spot: separate-row.spot;
                     on: SavesView.private-set;
                     enabled: SavesView.ready || SavesView.missing;
@@ -1035,7 +1037,8 @@ export component SavesPage inherits Rectangle {
             }
 
             Rectangle {
-                height: root.gap;
+                // Room for the first row's right-end glyph tips, clear of the title's total.
+                height: root.gap + (SavesView.rows.length > 0 ? 12 * Size.px : 0px);
             }
 
             for row in SavesView.rows: Rectangle {
@@ -1055,6 +1058,8 @@ export component SavesPage inherits Rectangle {
 
             sets-title := SectionTitle {
                 text: "SAVE SETS";
+                // The room its buttons' tips keep above them, clear of the row before it.
+                space-above: Size.at(14, 14);
                 end-room: 12 * Size.px;
 
                 import := IconButton {

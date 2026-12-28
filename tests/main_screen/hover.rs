@@ -1108,7 +1108,12 @@ fn rule6_left(rest: &Picture, after: &Picture, moving: &Moving) -> Vec<String> {
         )]
     })
 }
-fn rule7_place(marks: &Marks, target: &Target, tip: Option<&Tip>) -> Vec<String> {
+fn rule7_place(
+    marks: &Marks,
+    controls: &[Target],
+    target: &Target,
+    tip: Option<&Tip>,
+) -> Vec<String> {
     let Some(tip) = tip else {
         return Vec::new();
     };
@@ -1116,14 +1121,33 @@ fn rule7_place(marks: &Marks, target: &Target, tip: Option<&Tip>) -> Vec<String>
     let beside_left = tip.edges.top < target.edges.bottom
         && target.edges.top < tip.edges.bottom
         && tip.edges.right <= target.edges.left + 1.0;
+    let above = tip.edges.bottom <= target.edges.top + 1.0;
     // Where "Where a tip stands" asks for a free place: a cut text, a slot, a row of a list and
     // Play's tiles do not, since the first three cover what stands there and a tile's tip takes
-    // the heading GRAPHICS's own place.
+    // the heading GRAPHICS's own place. A button at the right end's tip answers when it stands
+    // left of it or above it, as the table puts it.
     let free = match target.kind {
         Kind::CutText | Kind::Slot | Kind::Segment | Kind::Tiles | Kind::ListRow => false,
-        Kind::RightEnd => beside_left,
+        Kind::RightEnd => beside_left || above,
         _ => true,
     };
+    // On a row of a list or of a cut text, where the tip may cover words, it covers a word whole
+    // or none of it: a word of a row as high as the tip's own, as the rows of a list are.
+    if matches!(target.kind, Kind::CutText | Kind::ListRow) {
+        let own = target.edges.bottom - target.edges.top;
+        for (text, ink) in &marks.words {
+            if !tip.edges.overlaps(*ink) || tip.edges.contains(*ink) {
+                continue;
+            }
+            let same_row = controls.iter().any(|c| {
+                c.edges.contains(*ink) && (c.edges.bottom - c.edges.top - own).abs() <= 2.0
+            });
+            if !same_row {
+                continue;
+            }
+            faults.push(format!("tip slices words {text:?} at {}", show(*ink)));
+        }
+    }
     let belongs = |s: Edges| centre_in(target.edges, s.centre());
     if free {
         let words = marks
@@ -1185,12 +1209,18 @@ fn rule7_place(marks: &Marks, target: &Target, tip: Option<&Tip>) -> Vec<String>
         && tip.edges.top >= target.anchor.bottom - 1.0
         && tip.edges.left <= target.edges.left + 1.0
         && tip.edges.right >= target.edges.right - 1.0;
+    // A tip above a button inside a form stands above the form's line, which can be wider than
+    // the button.
+    let form_line = target.pressable
+        && tip.edges.bottom <= target.edges.top + 1.0
+        && target.edges.top - tip.edges.bottom <= 8.0;
     let exempt = target.kind == Kind::Cross
         || target.kind == Kind::Slot
         || preset_mark
         || preset_dot
         || sentence_under
-        || under_span;
+        || under_span
+        || form_line;
     if !exempt {
         let distance = gap(tip.edges, target.anchor);
         if distance > 24.0 {
@@ -1531,7 +1561,7 @@ impl Walk<'_> {
             };
             let found = rule5_words(attended, tip.as_ref(), spec.at, self.controls, self.spots);
             self.note(name, &desc, &spec.label, 5, found);
-            let found = rule7_place(&self.page.marks, target, tip.as_ref());
+            let found = rule7_place(&self.page.marks, self.controls, attended, tip.as_ref());
             self.note(name, &desc, &spec.label, 7, found);
             if pair.is_none() {
                 let crop = b(
@@ -2598,18 +2628,18 @@ fn every_rule_reports_its_fault_and_lets_its_nearest_through() {
     );
     let row = target_of_kind(Kind::Free, b(0.0, 0.0, 10.0, 1.0), "Row");
     let clear = tip_of("tip", b(20.0, 8.0, 24.0, 10.0));
-    reports!(rule7_place(&marks, &row, Some(&covered)));
-    clean!(rule7_place(&marks, &row, Some(&clear)));
+    reports!(rule7_place(&marks, &[], &row, Some(&covered)));
+    clean!(rule7_place(&marks, &[], &row, Some(&clear)));
     let list_row = target_of_kind(Kind::ListRow, b(0.0, 0.0, 10.0, 1.0), "Row");
-    clean!(rule7_place(&marks, &list_row, Some(&covered)));
+    clean!(rule7_place(&marks, &[], &list_row, Some(&covered)));
     let star = spot_of_kind(Kind::Free, b(0.0, 0.0, 10.0, 10.0), "Recommended");
     let far = tip_of("tip", b(40.0, 40.0, 44.0, 42.0));
-    clean!(rule7_place(&marks, &star, Some(&far)));
+    clean!(rule7_place(&marks, &[], &star, Some(&far)));
     let dot = spot_of_kind(Kind::Free, b(0.0, 0.0, 10.0, 10.0), "Low");
-    reports!(rule7_place(&marks, &dot, Some(&far)));
+    reports!(rule7_place(&marks, &[], &dot, Some(&far)));
     let mut preset_dot = target_of_kind(Kind::Free, b(0.0, 0.0, 20.0, 24.0), "Balanced");
     preset_dot.role = AccessibleRole::RadioButton;
-    clean!(rule7_place(&marks, &preset_dot, Some(&far)));
+    clean!(rule7_place(&marks, &[], &preset_dot, Some(&far)));
     let drawn = Marks {
         words: vec![("Row".to_owned(), b(0.0, 0.0, 10.0, 4.0))],
         controls: vec![("Row".to_owned(), b(60.0, 2.0, 70.0, 8.0))],
@@ -2617,14 +2647,14 @@ fn every_rule_reports_its_fault_and_lets_its_nearest_through() {
     };
     let row = target_of_kind(Kind::Free, b(0.0, 0.0, 100.0, 20.0), "Row");
     let empty_cover = tip_of("tip", b(20.0, 2.0, 40.0, 8.0));
-    clean!(rule7_place(&drawn, &row, Some(&empty_cover)));
+    clean!(rule7_place(&drawn, &[], &row, Some(&empty_cover)));
     let drawn_cover = tip_of("tip", b(60.0, 2.0, 72.0, 8.0));
-    reports!(rule7_place(&drawn, &row, Some(&drawn_cover)));
+    reports!(rule7_place(&drawn, &[], &row, Some(&drawn_cover)));
     let remove = target_of_kind(Kind::RightEnd, b(80.0, 0.0, 100.0, 20.0), "Remove");
     let above = tip_of("Remove", b(84.0, -15.0, 96.0, -3.0));
-    clean!(rule7_place(&marks, &remove, Some(&above)));
+    clean!(rule7_place(&marks, &[], &remove, Some(&above)));
     let far_above = tip_of("Remove", b(84.0, -40.0, 96.0, -28.0));
-    reports!(rule7_place(&marks, &remove, Some(&far_above)));
+    reports!(rule7_place(&marks, &[], &remove, Some(&far_above)));
     let covered_a = Answer {
         tip_box: Some(b(9.0, 9.0, 12.0, 12.0)),
         ..answer_at("centre", &out)
@@ -2669,14 +2699,14 @@ fn every_rule_reports_its_fault_and_lets_its_nearest_through() {
     };
     let tile = target_of_kind(Kind::Tiles, b(0.0, 0.0, 10.0, 6.0), "Sound");
     let across = tip_of("Sound", b(0.0, 10.0, 10.0, 14.0));
-    clean!(rule7_place(&heading, &tile, Some(&across)));
+    clean!(rule7_place(&heading, &[], &tile, Some(&across)));
     let sentence = Marks {
         words: vec![("The folder is gone.".to_owned(), b(2.0, 12.0, 30.0, 14.0))],
         ..Marks::default()
     };
     let below = tip_of("/mnt/a/very/long/path", b(0.0, 40.0, 40.0, 50.0));
-    reports!(rule7_place(&Marks::default(), &slot, Some(&below)));
-    clean!(rule7_place(&sentence, &slot, Some(&below)));
+    reports!(rule7_place(&Marks::default(), &[], &slot, Some(&below)));
+    clean!(rule7_place(&sentence, &[], &slot, Some(&below)));
 }
 #[test]
 fn exceptions_match_state_control_rule_or_every_state_and_one_unused_fails() {

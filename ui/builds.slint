@@ -18,6 +18,9 @@ import { TipBox, TipLevel, TipPlace, Tips } from "tips.slint";
 /// The bar stands outside, so that the content's width never depends on its height.
 export component Scroller inherits Rectangle {
     in property <length> content-height;
+    /// Where its content's own children begin inside it: the room kept above them for the rings of
+    /// controls at its top edge.
+    in property <length> content-start;
     /// Its page is in front, so the keyboard's moves are its own.
     in property <bool> active;
     /// What it shows past its left, right and bottom edges, so that the ring of a control at one
@@ -26,8 +29,10 @@ export component Scroller inherits Rectangle {
     out property <length> content-y: flick.content-y;
     /// The width its content gets.
     out property <length> inner-width: self.width;
-    private property <bool> overflows: self.content-height > self.height + 0.5px;
-    private property <length> hidden-height: max(0px, self.content-height - self.height);
+    /// How high its content is below what its own children leave empty above.
+    private property <length> extent: max(0px, self.content-height - self.content-start);
+    private property <bool> overflows: self.extent > self.height + 0.5px;
+    private property <length> hidden-height: max(0px, self.extent - self.height);
     private property <int> spot: FocusSpot.serial;
 
     changed spot => {
@@ -108,7 +113,7 @@ export component Scroller inherits Rectangle {
         y: 0;
         width: 16 * Size.px;
         thumb-x: 8 * Size.px;
-        content: root.content-height;
+        content: root.extent;
         view: root.height;
         hidden-above: -flick.content-y;
         scroll-to(hidden-above) => {
@@ -354,6 +359,7 @@ component BuildButton inherits Control {
     tip-y: 0px;
     tip-width: words.name-cut || words.version-cut ? root.width : shown-name.preferred-width;
     tip-height: root.height;
+    tip-pitch: root.height + 6 * Size.px;
     tip-room: words.name-cut || words.version-cut ? 0px
         : max(1px, shown-version.x - shown-name.preferred-width);
     private property <string> version:
@@ -384,8 +390,9 @@ component BuildButton inherits Control {
 
         shown-name := Text {
             x: 0;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             width: min(self.preferred-width, parent.width);
-            height: parent.height;
+            height: Size.at(18, 20);
             text: root.card.name;
             color: root.usable ? Theme.white : Theme.body;
             font-size: Size.at(13, 14);
@@ -400,6 +407,8 @@ component BuildButton inherits Control {
             visible: self.full-width <= parent.version-room
                 || parent.version-room >= 44 * Size.px;
             x: parent.width - self.width;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+            height: Size.at(15, 16);
             width: min(ceil(self.full-width / 1px) * 1px, max(0px, parent.version-room));
             head: Cut.start(root.version, parent.number-at);
             tail: Cut.rest(root.version, parent.number-at);
@@ -536,6 +545,7 @@ export component BuildSheet inherits Rectangle {
         active: true;
         ring-room: 5 * Size.px;
         content-height: self.ring-room + rows.preferred-height;
+        content-start: self.ring-room;
 
         changed made => {
             self.greeted = self.made;
@@ -1350,10 +1360,15 @@ export component BuildsPage inherits Rectangle {
             ? max(hidden-cancel.height, unavailable.height) + root.gap
             : unavailable.height > 0px ? unavailable.height + root.gap : 0px) - self.ring-room;
         width: root.rows-width;
-        height: max(0px, min(self.content-height, root.height - root.bottom-edge - self.y));
+        /// What stands over the page's bottom edge. A list that lacks a few pixels takes them
+        /// from that edge, so that no bar comes for less than a line.
+        property <length> usual: root.height - root.bottom-edge - self.y;
+        height: max(0px, self.content-height <= self.usual + 6 * Size.px
+            ? self.content-height : self.usual);
         active: root.visible;
         ring-room: 4 * Size.px;
         content-height: self.ring-room + rows.preferred-height;
+        content-start: self.ring-room;
 
         changed height => {
             self.moved += 1;

@@ -295,6 +295,7 @@ component GameRow inherits Rectangle {
         tip-y: root.cut-tip != "" ? -5 * Size.px : root.block-y - 5 * Size.px;
         tip-width: root.cut-tip != "" ? root.width : root.line-end - root.inset - root.step;
         tip-height: root.cut-tip != "" ? root.height : root.line1-height;
+        tip-pitch: root.cut-tip != "" ? root.height : 0px;
         tip-room: root.cut-tip != "" ? 0px : max(0px, root.col-x - root.line-end);
         tip-lined: true;
         wanted: root.wanted;

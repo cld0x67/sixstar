@@ -518,12 +518,14 @@ component VariableRow inherits Row {
         glyph: Glyphs.remove;
         name: "Remove " + root.variable.name;
         tip: "Remove";
-        tip-place: TipPlace.beside;
-        tip-x: root.spot.x - self.x;
+        // In the free ground of the name's line, before the value where one stands beside it.
+        private property <length> start: root.fits ? measure.x - 4 * Size.px : self.x;
+        tip-place: TipPlace.left;
+        tip-x: self.start - self.x;
         tip-y: root.spot.y - self.y;
-        tip-width: root.spot.width;
+        tip-width: self.x + self.width - self.start;
         tip-height: root.spot.height;
-        tip-room: root.spot.room;
+        tip-room: max(1px, self.start - root.spot.x - root.spot.width);
         tip-lined: root.spot.lined;
         activated => {
             root.removed();
@@ -960,9 +962,14 @@ component ExtraFoldersSection inherits VerticalLayout {
             glyph: Glyphs.remove;
             name: "Remove " + folder.path;
             tip: "Remove from the list";
+            // Beside the row's name, clear of the row above and the row below.
+            tip-place: TipPlace.beside;
+            tip-x: row.spot.x - self.x;
+            tip-y: row.spot.y - self.y;
+            tip-width: row.spot.width;
+            tip-height: row.spot.height;
             tip-room: row.spot.room;
-            tip-group: self.x - writable.x + (folder.next-start ? 19 * Size.px : 0px);
-            tip-under: true;
+            tip-lined: row.spot.lined;
             // Its row goes: the keyboard moves to the button that adds one.
             activated => {
                 add.take-focus();

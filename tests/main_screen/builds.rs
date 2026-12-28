@@ -2465,3 +2465,25 @@ fn a_builds_remove_tips_under_its_own_glyph_and_never_over_use() {
         );
     }
 }
+
+/// T15: with the update line at 760x560 the Builds list fits, shows no bar and does not scroll.
+#[test]
+fn the_builds_list_at_760_shows_the_update_line_without_a_scrollbar() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    opened.headless.resize(760, 560);
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
+    let before = opened.text("Wide").edges.top;
+    opened
+        .headless
+        .scroll(opened.control("Update Wide").edges.centre(), -40.0);
+    opened.settle();
+    assert_eq!(opened.text("Wide").edges.top, before, "the list scrolled");
+    assert!(
+        opened
+            .words()
+            .iter()
+            .any(|word| word == "Shaders compile again (10-30 min)."),
+        "the update line is missing"
+    );
+}

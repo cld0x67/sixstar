@@ -2253,3 +2253,37 @@ fn the_writable_toggle_shows_a_ground_under_the_pointer_when_on() {
         opened.settle();
     }
 }
+
+/// T14: a switch that is on answers the pointer as plainly as one that is off.
+#[test]
+fn a_switch_that_is_on_answers_the_pointer_as_plainly_as_one_that_is_off() {
+    let opened = Opened::new(&screens::settings(Section::Proton), SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let resting = opened.headless.picture(width, height);
+        let mut changed = [0usize; 2];
+        for (at, name) in ["Raw mouse input", "Borderless"].into_iter().enumerate() {
+            let box_ = crate::finished::switch_box(&opened, name);
+            opened.headless.point_at(box_.centre());
+            opened.settle();
+            let hovered = opened.headless.picture(width, height);
+            for y in (box_.top as usize)..(box_.bottom as usize) {
+                for x in (box_.left as usize)..(box_.right as usize) {
+                    if resting.pixel(x, y) != hovered.pixel(x, y) {
+                        changed[at] += 1;
+                    }
+                }
+            }
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+        }
+        assert!(
+            changed[0] >= changed[1].max(1) / 2,
+            "{what}: the on switch answers with {changed:?} pixels, the off one with {}",
+            changed[1]
+        );
+    }
+}

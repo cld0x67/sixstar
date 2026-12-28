@@ -542,6 +542,8 @@ fn saves() -> Vec<(&'static str, Screen)> {
         why: "The file chooser needs xdg-desktop-portal. Until it's installed, type the path."
             .into(),
     }));
+    let mut long_build = saves_page();
+    long_build.saves.build = LONG_NAME.into();
     vec![
         ("saves", saves_page()),
         ("saves-empty", empty),
@@ -552,6 +554,7 @@ fn saves() -> Vec<(&'static str, Screen)> {
         ("saves-failed", failed),
         ("saves-answered", answered),
         ("saves-typing", typing),
+        ("saves-long-build", long_build),
     ]
 }
 

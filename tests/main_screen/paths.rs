@@ -209,6 +209,11 @@ fn a_cut_path_is_whole_in_the_tip_under_its_field() {
             assert_eq!(said, words, "{what}");
             assert!(edges.top > field.bottom, "{what}: {edges:?} for {field:?}");
             assert_eq!(
+                edges.left,
+                field.left.round(),
+                "{what}: the tip does not start at the slot's left edge: {edges:?} for {field:?}"
+            );
+            assert_eq!(
                 path_text(&opened).text,
                 shown.text,
                 "{what}: the field changed"

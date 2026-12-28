@@ -221,6 +221,8 @@ export component Control {
     in property <bool> tip-under;
     /// From the left edge of that part; under 0 for none.
     in property <length> tip-aim: -1px;
+    /// How far apart the rows of a list it stands in come; 0 for one that stands alone.
+    in property <length> tip-pitch;
     in property <bool> tip-lined;
     in property <bool> tip-path;
     /// The box the keyboard's focus stands for, around `focus-box-margin`: a box that scrolls
@@ -377,6 +379,7 @@ export component Control {
         group: root.tip-group;
         under: root.tip-under;
         aim: root.tip-aim;
+        pitch: root.tip-pitch;
         lined: root.tip-lined;
         pointed: root.pointer-over;
         keyed: root.has-ring && root.tip-keyed;
@@ -1016,7 +1019,7 @@ export component SwitchBox inherits Rectangle {
     border-width: Size.edge;
     border-radius: 2 * Size.px;
     border-color: root.on || root.hover ? Theme.white : Theme.white.with-alpha(60%);
-    background: root.on ? Theme.white
+    background: root.on ? Theme.white.with-alpha(root.pressed ? 74% : root.hover ? 88% : 100%)
         : root.hover ? Theme.white.with-alpha(12%) : Theme.white.with-alpha(0%);
 
     animate background, border-color { duration: Motion.duration; easing: Motion.easing; }

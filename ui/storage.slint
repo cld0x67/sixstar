@@ -231,8 +231,9 @@ component StorageRow inherits Rectangle {
         name: "Clear " + root.entry.name;
         tip: root.entry.clear-tip;
         tip-room: max(0px, size.x - root.words-x - root.name-width);
-        tip-x: size.x - self.x;
-        tip-width: self.x - size.x + self.width;
+        // Left of the size, with a clear gap before its letters.
+        tip-x: size.x - 4 * Size.px - self.x;
+        tip-width: self.x - size.x + 4 * Size.px + self.width;
         enabled: root.entry.clear-enabled;
         property <bool> asking: StorageView.asking;
         // The answer gives the keyboard back here. Leaving the page puts the question away too.

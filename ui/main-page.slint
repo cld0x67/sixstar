@@ -86,6 +86,7 @@ component MatchRow inherits Control {
     tip-y: 0px;
     tip-width: self.width;
     tip-height: self.height;
+    tip-pitch: self.height;
 
     RowGround {
         border-radius: 0px;
@@ -539,6 +540,7 @@ component CrashPanel inherits Rectangle {
         glyph: Glyphs.copy;
         name: "Copy report";
         tip-room: root.title-room;
+        tip-under: true;
         activated => {
             MainView.copy-report();
         }
@@ -1123,6 +1125,8 @@ export component MainPage inherits Rectangle {
             name: "Graphics settings";
             tip-room: self.x - (untested.visible ? untested.x + untested.width
                 : picture.x + picture.preferred-width);
+            // Under the glyph, in the gap before the preset's name.
+            tip-under: true;
             activated => {
                 MainView.open-graphics();
             }
@@ -1139,6 +1143,7 @@ export component MainPage inherits Rectangle {
             active: root.visible && !BuildsView.sheet;
             ring-room: 6 * Size.px;
             content-height: self.ring-room + profile.height;
+            content-start: self.ring-room;
 
             profile := PresetPicker {
                 x: 0;
