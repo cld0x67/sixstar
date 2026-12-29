@@ -5,19 +5,87 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aws_lc_rs::digest;
+#[cfg(target_os = "linux")]
 use rustix::fs::RenameFlags;
+#[cfg(target_os = "linux")]
 use rustix::io::Errno;
 use tar::EntryType;
 
-use super::archives::{file, folder, link, second_name, tar, tar_gz, zip};
+#[cfg(target_os = "linux")]
+use super::archives::link;
+use super::archives::{file, folder, second_name, tar, tar_gz, zip};
 use super::server::{self, Server};
 use super::{Cancel, FetchError, Scratch, fs, quick};
+#[cfg(target_os = "linux")]
 use crate::engine::builds;
 use crate::engine::list::{self, Kind, Mod, ModFile};
+#[cfg(windows)]
+use crate::engine::mods::fault;
+#[cfg(target_os = "linux")]
 use crate::engine::mods::publish::fault;
 use crate::engine::mods::{self, Error, Store};
+#[cfg(target_os = "linux")]
 use crate::engine::setup::{self, SetupError};
 use crate::engine::state::{DataFolder, Folders, State};
+
+#[cfg(target_os = "linux")]
+const STORE: &str = "tools/.mods";
+#[cfg(windows)]
+const STORE: &str = "tools/.mods-windows";
+#[cfg(target_os = "linux")]
+const INDEX: &str = "tools/.mods/current/installed.json";
+#[cfg(windows)]
+const INDEX: &str = "tools/.mods-windows/installed.json";
+
+/// Where a kill cuts an install or an update: between the two downloads and at each durable step.
+/// A number behind a step is how often it is reached.
+#[cfg(target_os = "linux")]
+const INSTALL_CUTS: &[&str] = &["between", "write", "sync", "rename", "published"];
+#[cfg(windows)]
+const INSTALL_CUTS: &[&str] = &[
+    "founded", "empty", "listed 1", "made 1", "listed 2", "made 2", "between", "packed 1",
+    "packed 2", "written", "renamed",
+];
+/// The cuts of an install in a store that is there already.
+#[cfg(target_os = "linux")]
+const UPDATE_CUTS: &[&str] = INSTALL_CUTS;
+#[cfg(windows)]
+const UPDATE_CUTS: &[&str] = &[
+    "listed 1", "made 1", "listed 2", "made 2", "between", "packed 1", "packed 2", "written",
+    "renamed",
+];
+/// While the replaced packages are deleted.
+#[cfg(target_os = "linux")]
+const CLEANUP_CUTS: &[&str] = &["cleanup", "removed"];
+#[cfg(windows)]
+const CLEANUP_CUTS: &[&str] = &["cleanup 1", "removed 1", "cleanup 2", "removed 2"];
+/// The cuts of a removal, with whether the drive cannot exchange two folders.
+#[cfg(target_os = "linux")]
+const REMOVAL_CUTS: &[(&[&str], bool)] = &[
+    (
+        &[
+            "write",
+            "sync",
+            "rename",
+            "published",
+            "noted",
+            "cleanup",
+            "removed",
+        ],
+        false,
+    ),
+    (
+        &["pending", "detached", "reserved", "linked", "committed"],
+        true,
+    ),
+];
+#[cfg(windows)]
+const REMOVAL_CUTS: &[(&[&str], bool)] = &[(&["written", "renamed", "cleanup", "removed"], false)];
+
+/// Whether the change is through at this one of the [`UPDATE_CUTS`].
+fn is_through(cut: &str) -> bool {
+    matches!(cut, "published" | "renamed")
+}
 
 fn data(root: &Scratch) -> DataFolder {
     open_data(root)
@@ -203,12 +271,34 @@ fn dead_world() -> Server {
 }
 
 fn view_files(data: &DataFolder) -> Vec<(String, Vec<u8>)> {
-    match mods::active(&mods::Tools::find(data.path()).unwrap()).unwrap() {
-        Some(folder) => view_files_at(&folder),
-        None => Vec::new(),
-    }
+    view(data).unwrap()
 }
 
+/// What the store gives the game to load, or why a start is refused.
+#[cfg(target_os = "linux")]
+fn view(data: &DataFolder) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    Ok(match mods::active(&mods::Tools::find(data.path())?)? {
+        Some(folder) => view_files_at(&folder),
+        None => Vec::new(),
+    })
+}
+
+#[cfg(windows)]
+fn view(data: &DataFolder) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let is_on = mods::active(&mods::Tools::find(data.path())?)?;
+    let store = Store::read(data.path())?;
+    let files: Vec<_> = mods::loaded(&store)
+        .into_iter()
+        .map(|(name, slot)| {
+            let file = data.path().join(STORE).join(slot).join(name);
+            (name.to_owned(), fs::read(file).unwrap())
+        })
+        .collect();
+    assert_eq!(is_on, !files.is_empty());
+    Ok(files)
+}
+
+#[cfg(target_os = "linux")]
 fn view_files_at(folder: &Path) -> Vec<(String, Vec<u8>)> {
     let mut files: Vec<_> = fs::read_dir(folder)
         .unwrap()
@@ -231,7 +321,7 @@ fn pairs(expected: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
 
 /// The raw index text, and the helper records it holds.
 fn index_value(data: &DataFolder) -> Option<serde_json::Value> {
-    let text = fs::read_to_string(data.path().join("tools/.mods/current/installed.json")).ok()?;
+    let text = fs::read_to_string(data.path().join(INDEX)).ok()?;
     Some(serde_json::from_str(&text).unwrap())
 }
 
@@ -248,12 +338,19 @@ fn helper_records(data: &DataFolder) -> usize {
 fn helper_file(data: &DataFolder, name: &str) -> PathBuf {
     let value = index_value(data).expect("an index");
     let slot = value["helpers"][0]["slot"].as_str().expect("a helper slot");
-    data.path().join("tools/.mods").join(slot).join(name)
+    data.path().join(STORE).join(slot).join(name)
+}
+
+/// What a start would load. No start folder on Windows loads mods yet.
+#[cfg(windows)]
+fn prepared(data: &DataFolder, _root: &Path) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    view(data)
 }
 
 /// The start folder of a build prepared from the real preparation path, with the files of its
 /// `mods` folder as the game would load them.
-fn prepared(data: &DataFolder, root: &Path) -> Result<Vec<(String, Vec<u8>)>, SetupError> {
+#[cfg(target_os = "linux")]
+fn prepared(data: &DataFolder, root: &Path) -> Result<Vec<(String, Vec<u8>)>, Error> {
     let sdl = root.join("controller");
     if !sdl.join("SDL3.dll").is_file() {
         fs::create_dir_all(&sdl).unwrap();
@@ -275,13 +372,52 @@ fn prepared(data: &DataFolder, root: &Path) -> Result<Vec<(String, Vec<u8>)>, Se
         executable: "game.exe".into(),
         damaged: false,
     };
-    let exe = setup::prepare_build(data, &build, &sdl)?;
+    let exe = setup::prepare_build(data, &build, &sdl).map_err(|error| match error {
+        SetupError::Mods(error) => error,
+        other => panic!("{other:?}"),
+    })?;
     let folder = exe.with_file_name("mods");
     match fs::read_dir(&folder) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(SetupError::Mods(Error::File(error))),
+        Err(error) => Err(Error::File(error)),
         Ok(_) => Ok(view_files_at(&folder)),
     }
+}
+
+/// After a change that follows a cut, the store holds a package with its list for each record and
+/// nothing else. On Linux a cut may leave a folder that nobody uses.
+#[cfg(target_os = "linux")]
+fn assert_tidy(_data: &DataFolder, _cut: &str) {}
+
+#[cfg(windows)]
+fn assert_tidy(data: &DataFolder, cut: &str) {
+    let index = index_value(data).expect("an index");
+    let mut expected = vec!["installed.json".to_owned()];
+    for part in ["installed", "helpers"] {
+        for record in index[part].as_array().expect("records") {
+            let slot = record["slot"].as_str().expect("a slot");
+            expected.extend([slot.to_owned(), format!("{slot}.json")]);
+        }
+    }
+    expected.sort();
+    assert_eq!(store_names(data), expected, "{cut}");
+}
+
+/// The entries of the store's folder.
+fn store_names(data: &DataFolder) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(data.path().join(STORE))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// What is left in a store of no mods, but the records Windows makes first.
+fn leftovers(data: &DataFolder) -> Vec<String> {
+    let mut names = store_names(data);
+    names.retain(|name| cfg!(target_os = "linux") || name != "installed.json");
+    names
 }
 
 fn interrupted(root: &Path, door: std::net::SocketAddr, action: &str, point: &str, deny: bool) {
@@ -316,14 +452,21 @@ fn interrupted_mod_change() {
     let door: std::net::SocketAddr = env::var("MOD_DOOR").unwrap().parse().unwrap();
     let action = env::var("MOD_ACTION").unwrap();
     let point = env::var("MOD_POINT").unwrap();
-    let deny = env::var("MOD_FLAGS").unwrap() == "deny";
-    if deny {
-        fault::deny(
-            RenameFlags::NOREPLACE.union(RenameFlags::EXCHANGE),
-            Errno::INVAL,
-        );
+    #[cfg(target_os = "linux")]
+    {
+        if env::var("MOD_FLAGS").unwrap() == "deny" {
+            fault::deny(
+                RenameFlags::NOREPLACE.union(RenameFlags::EXCHANGE),
+                Errno::INVAL,
+            );
+        }
+        fault::stop_at(point.clone());
     }
-    fault::stop_at(point.clone());
+    #[cfg(windows)]
+    {
+        let (step, time) = point.split_once(' ').unwrap_or((&point, "1"));
+        fault::stop_at(step.to_owned(), time.parse().unwrap());
+    }
     let data = open_data(&root);
     let hooks_one = [hook(door, H_ONE, "/h-one")];
     let hooks_two = [hook(door, H_TWO, "/h-two")];
@@ -502,10 +645,9 @@ fn a_replacement_after_verification_cannot_supply_a_plain_file_or_an_archive() {
     ] {
         let server = Server::of(&good);
         let entry = package(&server, &good, kind, &["kit.asi"]);
-        let path = data.path().join(format!(
-            "tools/.mods/.{}.work/download",
-            super::sha256(&good)
-        ));
+        let path = data
+            .path()
+            .join(format!("{STORE}/.{}.work/download", super::sha256(&good)));
         let mut changed = false;
         let result = mods::install_with(
             &quick(server.door),
@@ -531,6 +673,8 @@ fn a_replacement_after_verification_cannot_supply_a_plain_file_or_an_archive() {
     }
 }
 
+/// Windows moves no folder in which this process holds a file open.
+#[cfg(target_os = "linux")]
 #[test]
 fn replacing_the_store_during_a_download_never_redirects_publication_or_cleanup() {
     let root = Scratch::new("mod-store-move");
@@ -573,6 +717,7 @@ fn replacing_the_store_during_a_download_never_redirects_publication_or_cleanup(
     assert!(!moved.join("current").try_exists().unwrap());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_tools_folder_that_changes_during_a_download_gets_no_mod() {
     for (replaced, chained) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -650,7 +795,7 @@ fn an_edited_listed_mod_never_loads_and_can_be_switched_off_removed_and_installe
     let entry = package(&server, b"pinned", Kind::Plain, &["kit.asi"]);
     let local = root.join("other.dll");
     fs::write(&local, b"other").unwrap();
-    let view = || mods::active(&mods::Tools::find(data.path()).unwrap());
+    let view = || view(&data);
     let import = || {
         mods::inspect(&local)
             .unwrap()
@@ -666,8 +811,7 @@ fn an_edited_listed_mod_never_loads_and_can_be_switched_off_removed_and_installe
         assert!(matches!(import(), Err(Error::Edited(name)) if edited(&name)));
         assert_eq!(Store::read(data.path()).unwrap(), on);
         let off = mods::set_enabled(&data, item, false).unwrap();
-        let there = view().unwrap().unwrap();
-        assert_eq!(fs::read_dir(&there).unwrap().count(), 0);
+        assert_eq!(view().unwrap(), []);
         let item = &off.installed()[0];
         assert!(matches!(
             mods::set_enabled(&data, item, true),
@@ -677,7 +821,7 @@ fn an_edited_listed_mod_never_loads_and_can_be_switched_off_removed_and_installe
         assert_eq!(mods::remove(&data, item).unwrap(), Store::default());
         assert!(!file.try_exists().unwrap());
         let again = install(&data, &server, &entry).unwrap();
-        assert_eq!(fs::read(there.join("kit.asi")).unwrap(), b"pinned");
+        assert_eq!(view().unwrap(), pairs(&[("kit.asi", b"pinned")]));
         let file = again.installed()[0].folder(&data).join("kit.asi");
         fs::write(&file, bytes).unwrap();
         // Removed while it is on.
@@ -685,15 +829,14 @@ fn an_edited_listed_mod_never_loads_and_can_be_switched_off_removed_and_installe
             mods::remove(&data, &again.installed()[0]).unwrap(),
             Store::default()
         );
-        assert_eq!(fs::read_dir(view().unwrap().unwrap()).unwrap().count(), 0);
+        assert_eq!(view().unwrap(), []);
     }
     let on = install(&data, &server, &entry).unwrap();
     let extra = on.installed()[0].folder(&data).join("notes.txt");
     fs::write(&extra, b"mine").unwrap();
     assert!(matches!(view(), Err(Error::Stray(path)) if path == extra));
     fs::rename(&extra, root.join("notes.txt")).unwrap();
-    let there = view().unwrap().unwrap();
-    assert_eq!(fs::read(there.join("kit.asi")).unwrap(), b"pinned");
+    assert_eq!(view().unwrap(), pairs(&[("kit.asi", b"pinned")]));
 }
 
 /// Each of two changed mods must not be what keeps the other one on.
@@ -715,11 +858,11 @@ fn two_edited_listed_mods_can_both_be_switched_off() {
         store = mods::set_enabled(&data, &item, false).unwrap();
     }
     assert!(store.installed().iter().all(|item| !item.enabled()));
-    let tools = mods::Tools::find(data.path()).unwrap();
-    let view = mods::active(&tools).unwrap().unwrap();
-    assert_eq!(fs::read_dir(view).unwrap().count(), 0);
+    assert_eq!(view_files(&data), []);
 }
 
+/// Windows lets nobody replace the lock while it is held.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_replaced_game_lock_stops_publication() {
     let root = Scratch::new("mod-lock-move");
@@ -823,6 +966,7 @@ fn pax_and_long_members_install_exactly() {
     assert_eq!(fs::read(package.join(&long)).unwrap(), b"insideval");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn plain_publication_needs_only_download_space_and_never_replaces_a_file() {
     use crate::engine::mods::publish::fault;
@@ -938,6 +1082,7 @@ fn missing_ambiguous_and_special_members_leave_no_partial_install() {
     let plain = file(b"content", 0o644);
     for (name, packed) in [
         ("absent", plain),
+        #[cfg(target_os = "linux")]
         ("bad", link("kit.dll")),
         ("bad", second_name("kit.dll")),
         ("bad", (EntryType::Fifo, 0o600, b"".as_slice(), "")),
@@ -1020,7 +1165,7 @@ fn an_unsafe_or_missing_within_leaves_nothing_behind() {
         ("mods/a.asi", file(b"code", 0o644)),
         ("readme.txt", file(b"notes", 0o644)),
     ]);
-    let store_root = data.path().join("tools/.mods");
+    let store_root = data.path().join(STORE);
     for within in ["../mods/", "/mods/", "mods"] {
         let server = Server::of(&archive);
         let mut entry = package(&server, &archive, Kind::Zip, &["a.asi"]);
@@ -1032,7 +1177,7 @@ fn an_unsafe_or_missing_within_leaves_nothing_behind() {
         assert_eq!(Store::read(data.path()).unwrap(), Store::default());
         assert!(server.requests().is_empty(), "{within}");
         if store_root.try_exists().unwrap() {
-            assert_eq!(fs::read_dir(&store_root).unwrap().count(), 0, "{within}");
+            assert_eq!(leftovers(&data), [""; 0], "{within}");
         }
     }
     let server = Server::of(&archive);
@@ -1044,7 +1189,7 @@ fn an_unsafe_or_missing_within_leaves_nothing_behind() {
     ));
     assert_eq!(Store::read(data.path()).unwrap(), Store::default());
     assert!(!server.requests().is_empty());
-    assert_eq!(fs::read_dir(&store_root).unwrap().count(), 0);
+    assert_eq!(leftovers(&data), [""; 0]);
 }
 
 /// The package the launcher of `e13b12f` wrote for [`two_file_entry`], measured on its code
@@ -1102,7 +1247,7 @@ fn a_record_of_e13b12f_still_matches_an_entry_without_within() {
     let store = install(&data, &server, &entry).unwrap();
     assert_eq!(store.installed().len(), 1);
     assert!(store.installed()[0].matches(&entry));
-    let index = data.path().join("tools/.mods/current/installed.json");
+    let index = data.path().join(INDEX);
     let text = fs::read_to_string(&index).unwrap();
     let start = text.find("\"package\":\"").expect("a package pin") + "\"package\":\"".len();
     let end = start + 64;
@@ -1146,6 +1291,27 @@ fn a_pin_ignores_the_order_of_files_and_installed_paths() {
             .any(|item| item.matches(&reordered))
     );
     assert!(!store.installed().iter().any(|item| item.matches(&moved)));
+}
+
+/// Windows opens a release's folder under any spelling, so its own files count under any too.
+#[test]
+fn a_persons_file_beside_the_mods_of_a_release_is_named_and_the_releases_own_is_not() {
+    let data = Scratch::new("added-mod");
+    let shipped = if cfg!(windows) {
+        "Mods/One.asi"
+    } else {
+        "mods/one.asi"
+    };
+    let archive = zip(&[(shipped, file(b"one", 0o644))]);
+    let server = Server::of(&archive);
+    let kind = super::Kind::Zip;
+    let release = super::package("1.0", kind, &archive, &[server.address("release")]);
+    let root = super::fetch_quick(&data, &release, server.door).unwrap();
+    let added = || super::super::added(&root, [PathBuf::from("mods")]).unwrap();
+    assert_eq!(added(), None);
+    let own = root.join("mods").join("own.asi");
+    fs::write(&own, b"own").unwrap();
+    assert_eq!(added(), Some(own));
 }
 
 #[test]
@@ -1226,15 +1392,7 @@ fn a_mod_and_the_helper_it_needs_install_together_with_one_progress() {
         view_files(&data),
         pairs(&[(A_NAME, A_ONE), (B_NAME, B_ONE), (H_NAME, H_ONE)])
     );
-    let packages = fs::read_dir(data.path().join("tools/.mods"))
-        .unwrap()
-        .filter(|entry| {
-            entry
-                .as_ref()
-                .is_ok_and(|entry| entry.file_name().to_string_lossy().starts_with("pkg-"))
-        })
-        .count();
-    assert_eq!(packages, 3);
+    assert_eq!(package_names(&data).len(), 3);
 }
 
 #[test]
@@ -1321,6 +1479,7 @@ fn a_failed_cancelled_or_killed_install_leaves_no_mod_without_its_helper() {
         assert!(matches!(result, Err(Error::Download(_))), "{result:?}");
         assert_eq!(Store::read(data.path()).unwrap(), Store::default());
         assert_eq!(helper_records(&data), 0);
+        #[cfg(target_os = "linux")]
         assert!(
             mods::active(&mods::Tools::find(data.path()).unwrap())
                 .unwrap()
@@ -1366,7 +1525,7 @@ fn a_failed_cancelled_or_killed_install_leaves_no_mod_without_its_helper() {
         assert_eq!(prepared(&data, &root).unwrap(), []);
     }
     // A kill between the downloads and at each durable step after them.
-    for point in ["between", "write", "sync", "rename", "published"] {
+    for point in INSTALL_CUTS {
         let root = Scratch::new(&format!("helper-kill-{point}"));
         let data = data(&root);
         let server = world();
@@ -1374,6 +1533,7 @@ fn a_failed_cancelled_or_killed_install_leaves_no_mod_without_its_helper() {
         interrupted(&root, server.door, "install", point, false);
         let data = open_data(&root);
         let store = Store::read(data.path()).unwrap();
+        assert_eq!(store.installed().len(), usize::from(is_through(point)));
         match store.installed() {
             [] => {
                 assert_eq!(view_files(&data), [], "{point}");
@@ -1399,6 +1559,9 @@ fn a_failed_cancelled_or_killed_install_leaves_no_mod_without_its_helper() {
             }
             many => panic!("{point}: {} installed", many.len()),
         }
+        let hooks = [hook(server.door, H_ONE, "/h-one")];
+        install_helpers(&data, &server, &beta(server.door, B_ONE, "/b-one"), &hooks).unwrap();
+        assert_tidy(&data, point);
     }
 }
 
@@ -1406,25 +1569,7 @@ fn a_failed_cancelled_or_killed_install_leaves_no_mod_without_its_helper() {
 /// through the real start path.
 #[test]
 fn a_killed_removal_of_the_last_mod_that_needs_a_helper_keeps_a_whole_record() {
-    let points: [(&[&str], bool); 2] = [
-        (
-            &[
-                "write",
-                "sync",
-                "rename",
-                "published",
-                "noted",
-                "cleanup",
-                "removed",
-            ],
-            false,
-        ),
-        (
-            &["pending", "detached", "reserved", "linked", "committed"],
-            true,
-        ),
-    ];
-    for (steps, deny) in points {
+    for &(steps, deny) in REMOVAL_CUTS {
         for point in steps {
             let root = Scratch::new(&format!("helper-remove-{point}-{deny}"));
             let data = data(&root);
@@ -1469,6 +1614,7 @@ fn a_killed_removal_of_the_last_mod_that_needs_a_helper_keeps_a_whole_record() {
                 assert_eq!(left.installed(), []);
                 assert_eq!(helper_records(&data), 1);
             }
+            assert_tidy(&data, point);
         }
     }
 }
@@ -1783,7 +1929,7 @@ fn an_update_replaces_the_mod_and_helper_in_one_switch() {
         assert!(!store.waits(&a_two, &hooks_two));
         assert_eq!(view_files(&data), new_files());
     }
-    for point in ["between", "write", "sync", "rename", "published"] {
+    for point in UPDATE_CUTS {
         let root = Scratch::new(&format!("update-kill-{point}"));
         let data = data(&root);
         let server = world();
@@ -1799,7 +1945,7 @@ fn an_update_replaces_the_mod_and_helper_in_one_switch() {
         let old = !after.waits(&a_one, &hooks_one);
         let new = !after.waits(&a_two, &hooks_two);
         assert_ne!(old, new, "{point}: a mixture");
-        assert_eq!(old, point != "published", "{point}");
+        assert_eq!(old, !is_through(point), "{point}");
         let expected = if old { old_files() } else { new_files() };
         assert_eq!(view_files(&data), expected, "{point}");
         assert_eq!(prepared(&data, &root).unwrap(), expected, "{point}");
@@ -1813,6 +1959,7 @@ fn an_update_replaces_the_mod_and_helper_in_one_switch() {
             mods::set_enabled(&data, &item, false).unwrap();
             assert_eq!(view_files(&data), [], "{point}");
         }
+        assert_tidy(&data, point);
     }
 }
 
@@ -1983,12 +2130,12 @@ fn a_changed_helper_refuses_play_while_needed_and_install_restores_it() {
     let file = helper_file(&data, H_NAME);
     fs::write(&file, b"hacked hook").unwrap();
     let refused = || match prepared(&data, &root) {
-        Err(SetupError::Mods(Error::Helper { name })) => name,
+        Err(Error::Helper { name }) => name,
         other => panic!("{other:?}"),
     };
     assert_eq!(refused(), H_DISPLAY);
     assert!(matches!(
-        mods::active(&mods::Tools::find(data.path()).unwrap()),
+        view(&data),
         Err(Error::Helper { name }) if name == H_DISPLAY
     ));
     // Turning A off works and Play starts; turning it on refuses again.
@@ -2013,7 +2160,128 @@ fn a_changed_helper_refuses_play_while_needed_and_install_restores_it() {
     );
 }
 
+/// On Windows the likely thief of a file is a virus scanner, and both refusals of a start say so.
+#[test]
+fn a_file_that_is_gone_is_blamed_on_an_antivirus_on_windows_alone() {
+    let root = Scratch::new("mod-gone");
+    let data = data(&root);
+    let server = world();
+    let hooks = [hook(server.door, H_ONE, "/h-one")];
+    let store =
+        install_helpers(&data, &server, &alpha(server.door, A_ONE, "/a-one"), &hooks).unwrap();
+    for (file, is_right) in [
+        (
+            store.installed()[0].folder(&data).join(A_NAME),
+            (|error| matches!(error, Error::Missing { .. })) as fn(&Error) -> bool,
+        ),
+        (helper_file(&data, H_NAME), |error| {
+            matches!(error, Error::Helper { .. })
+        }),
+    ] {
+        let saved = root.join("saved");
+        fs::rename(&file, &saved).unwrap();
+        let error = prepared(&data, &root).unwrap_err();
+        assert!(is_right(&error), "{error:?}");
+        assert_eq!(
+            error.to_string().contains("antivirus"),
+            cfg!(windows),
+            "{error}"
+        );
+        fs::rename(&saved, &file).unwrap();
+    }
+    prepared(&data, &root).unwrap();
+}
+
+/// A person's file in a package that a cut update left behind keeps the whole folder.
+#[cfg(windows)]
+#[test]
+fn a_persons_file_in_a_package_left_by_a_cut_stays_with_everything_beside_it() {
+    let root = Scratch::new("update-notes");
+    let data = data(&root);
+    let server = world();
+    let hooks_one = [hook(server.door, H_ONE, "/h-one")];
+    let a_one = alpha(server.door, A_ONE, "/a-one");
+    let old = install_helpers(&data, &server, &a_one, &hooks_one).unwrap();
+    let package = old.installed()[0].folder(&data);
+    let helper = helper_file(&data, H_NAME);
+    drop(data);
+    interrupted(&root, server.door, "update", "renamed", false);
+    fs::write(package.join("notes.txt"), b"mine").unwrap();
+    let data = open_data(&root);
+    let store = Store::read(data.path()).unwrap();
+    mods::set_enabled(&data, &store.installed()[0], false).unwrap();
+    assert_eq!(fs::read(package.join("notes.txt")).unwrap(), b"mine");
+    assert_eq!(fs::read(package.join(A_NAME)).unwrap(), A_ONE);
+    assert!(!helper.try_exists().unwrap());
+}
+
+/// `tools` may be a junction to another drive. A change that began in one folder is refused once
+/// the junction leads to another, and neither gets a mod.
+#[cfg(windows)]
+#[test]
+fn a_tools_junction_is_followed_and_one_that_moves_during_a_change_refuses_it() {
+    let root = Scratch::new("tools-junction");
+    let data = data(&root);
+    let [first, second] = ["first", "second"].map(|name| root.join(name));
+    for folder in [&first, &second] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let link = data.path().join("tools");
+    junction::create(&first, &link).unwrap();
+    let server = Server::of(b"first");
+    let entry = package(&server, b"first", Kind::Plain, &["kit.asi"]);
+    let mut moved = false;
+    let result = mods::install_with(
+        &quick(server.door),
+        &data,
+        &entry,
+        &[],
+        &Cancel::default(),
+        &mut |progress| {
+            if progress.step == super::Step::Checking && !moved {
+                fs::remove_dir(&link).unwrap();
+                junction::create(&second, &link).unwrap();
+                moved = true;
+            }
+        },
+    );
+    assert!(moved);
+    assert!(matches!(result, Err(Error::MovedTools)), "{result:?}");
+    assert_eq!(fs::read_dir(&second).unwrap().count(), 0);
+    let names = |folder: &Path| -> Vec<String> {
+        fs::read_dir(folder.join(".mods-windows"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    assert_eq!(names(&first), ["installed.json"]);
+    let store = install(&data, &server, &entry).unwrap();
+    assert_eq!(view_files(&data), pairs(&[("kit.asi", b"first")]));
+    assert_eq!(names(&second).len(), 3);
+    mods::remove(&data, &store.installed()[0]).unwrap();
+    assert_eq!(names(&second), ["installed.json"]);
+
+    fs::remove_dir(&second).unwrap_err();
+    fs::rename(&second, root.join("away")).unwrap();
+    assert!(matches!(
+        Store::read(data.path()),
+        Err(Error::LostTools { link: at, .. }) if at == link
+    ));
+    // A junction in a circle.
+    fs::remove_dir(&link).unwrap();
+    fs::create_dir_all(&link).unwrap();
+    let back = root.join("back");
+    junction::create(&link, &back).unwrap();
+    fs::remove_dir(&link).unwrap();
+    junction::create(&back, &link).unwrap();
+    assert!(matches!(
+        Store::read(data.path()),
+        Err(Error::Linked(at)) if at == link
+    ));
+}
+
 /// An update killed on a drive that cannot exchange two folders.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_update_killed_without_an_exchange_leaves_one_pair() {
     for action in ["install", "update"] {
@@ -2056,6 +2324,7 @@ fn an_update_killed_without_an_exchange_leaves_one_pair() {
 }
 
 /// The first change on the old launcher's records is a removal, and it is killed.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_killed_removal_on_the_old_records_keeps_or_removes_the_mod_whole() {
     for (points, deny) in [
@@ -2084,7 +2353,7 @@ fn a_killed_removal_on_the_old_records_keeps_or_removes_the_mod_whole() {
                 let mut a = alpha(server.door, A_ONE, "/a-one");
                 a.needs.clear();
                 install(&data, &server, &a).unwrap();
-                let index = data.path().join("tools/.mods/current/installed.json");
+                let index = data.path().join(INDEX);
                 let mut value: serde_json::Value =
                     serde_json::from_str(&fs::read_to_string(&index).unwrap()).unwrap();
                 let top = value.as_object_mut().unwrap();
@@ -2115,12 +2384,8 @@ fn a_killed_removal_on_the_old_records_keeps_or_removes_the_mod_whole() {
 }
 
 fn package_names(data: &DataFolder) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(data.path().join("tools/.mods"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("pkg-"))
-        .collect();
-    names.sort();
+    let mut names = store_names(data);
+    names.retain(|name| name.starts_with("pkg-") && !name.contains(".json"));
     names
 }
 
@@ -2196,7 +2461,7 @@ fn an_update_and_a_helper_got_anew_delete_the_replaced_packages() {
         assert!(
             !data
                 .path()
-                .join("tools/.mods")
+                .join(STORE)
                 .join(&old_helper)
                 .try_exists()
                 .unwrap()
@@ -2219,7 +2484,7 @@ fn an_update_and_a_helper_got_anew_delete_the_replaced_packages() {
 #[test]
 fn a_kill_while_the_replaced_packages_are_deleted_loads_the_new_pair() {
     let new_files = || pairs(&[(A_NAME, A_TWO), (H_NAME, H_TWO)]);
-    for point in ["cleanup", "removed"] {
+    for point in CLEANUP_CUTS {
         let root = Scratch::new(&format!("update-discard-{point}"));
         let data = data(&root);
         let server = world();
@@ -2244,5 +2509,6 @@ fn a_kill_while_the_replaced_packages_are_deleted_loads_the_new_pair() {
         );
         mods::remove(&data, &store.installed()[0]).unwrap();
         assert_eq!(view_files(&data), [], "{point}");
+        assert_tidy(&data, point);
     }
 }

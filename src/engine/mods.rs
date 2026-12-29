@@ -1,13 +1,43 @@
-//! Installed packages live outside the loader's search path. The index and the links
-//! that expose just the enabled files belong to the same generation.
+//! Installed packages live outside the loader's search path. On Linux the index and the links that
+//! expose just the enabled files belong to the same generation; on Windows the index alone says
+//! what is on.
 
+#[cfg(target_os = "linux")]
 mod files;
+#[cfg(windows)]
+#[path = "mods/windows/files.rs"]
+mod files;
+#[cfg(target_os = "linux")]
 mod game;
+#[cfg(windows)]
+#[path = "mods/windows/game.rs"]
+mod game;
+#[cfg(target_os = "linux")]
 pub(super) mod publish;
+mod rules;
+#[cfg(target_os = "linux")]
 mod tools;
+#[cfg(windows)]
+#[path = "mods/windows/tools.rs"]
+mod tools;
+#[cfg(target_os = "linux")]
+mod transaction;
+#[cfg(windows)]
+#[path = "mods/windows/transaction.rs"]
 mod transaction;
 
-pub(crate) use game::{has_record as game_record_present, sync as sync_game};
+#[cfg(windows)]
+#[cfg(test)]
+#[path = "mods/windows/tests.rs"]
+mod tests;
+
+#[cfg(target_os = "linux")]
+pub(crate) use game::has_record as game_record_present;
+#[cfg_attr(
+    windows,
+    expect(unused_imports, reason = "the start folder will call it")
+)]
+pub(crate) use game::sync as sync_game;
 
 use std::collections::HashSet;
 use std::io;
@@ -16,19 +46,32 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::fetch::{self, Cancel, Conduct, Progress, Sha256};
-use super::launch::GameLock;
+use super::launch::lock::GameLock;
 use super::list;
-use super::state::DataFolder;
-use files::{Contents, validate};
+use super::state::{DataFolder, resolve};
+use rules::{Contents, validate};
 pub use tools::Tools;
 use transaction::{Staged, Transaction};
+#[cfg(all(test, windows))]
+pub(super) use transaction::{fault, loaded};
+#[cfg(target_os = "linux")]
 pub(super) use transaction::{gone, recover};
 
 pub(super) use crate::engine::fetch::unpack::folded;
-pub(super) use files::{Names, component, create, directory, open_file, path, same_origin};
+#[cfg(windows)]
+pub(super) use files::place_new;
+pub(super) use files::{create, directory, open_file, same_origin};
+pub(super) use rules::{Names, component, path};
 
-const ROOT: &str = "tools/.mods";
+/// The store in the data folder. A data folder that both systems use keeps one for each.
+const ROOT: &str = if cfg!(windows) {
+    r"tools\.mods-windows"
+} else {
+    "tools/.mods"
+};
+#[cfg(target_os = "linux")]
 const CURRENT: &str = "current";
+#[cfg(target_os = "linux")]
 const ACTIVE: &str = "active";
 const INDEX: &str = "installed.json";
 const PACKAGES: usize = 256;
@@ -36,6 +79,13 @@ const PACKAGES: usize = 256;
 const NAME: usize = 255;
 /// The index format this launcher writes. An index of a higher one is a newer launcher's.
 const FORMAT: u32 = 2;
+/// Follows a sentence about a file that is gone.
+// PLACEHOLDER(copy)
+const ANTIVIRUS: &str = if cfg!(windows) {
+    ". Your antivirus may have removed it."
+} else {
+    ""
+};
 
 /// Why an operation could not complete. Only a game lock can authorize a change.
 ///
@@ -63,21 +113,30 @@ pub enum Error {
     Limit,
     #[error("a mod package is missing a file or contains an unsafe member")]
     Package,
-    #[error("the records in tools/.mods are incomplete or damaged")]
+    #[error("the records in {} are incomplete or damaged", ROOT)]
     Store,
-    #[error("the records in tools/.mods come from a newer launcher")]
+    #[error("the records in {} come from a newer launcher", ROOT)]
     Newer,
     /// Where the game loads mods from, or beside the files this launcher keeps for one.
     #[error("{} is not from this launcher: move it out", .0.display())]
     Stray(PathBuf),
     #[error("the files of the listed mod {0:?} were changed: remove it and install it again")]
     Edited(String),
-    #[error("the mod {name:?} has lost its file {file:?}: remove it and add it again")]
+    #[error(
+        "the mod {name:?} has lost its file {file:?}: remove it and add it again{}",
+        ANTIVIRUS
+    )]
     Missing { name: String, file: String },
     #[error(
-        "the helper {name:?} was changed or is missing: remove one of its mods and install it again"
+        "the helper {name:?} was changed or is missing: remove one of its mods and install it again{}",
+        ANTIVIRUS
     )]
     Helper { name: String },
+    /// Another program keeps a file open past the wait.
+    // PLACEHOLDER(copy)
+    #[cfg(windows)]
+    #[error("another program is using {}: close it and try again", .0.display())]
+    InUse(PathBuf),
     #[error("{} is a link that cannot be followed", .0.display())]
     Linked(PathBuf),
     #[error("the link {} leads to {}, which is no folder", link.display(), target.display())]
@@ -148,6 +207,11 @@ impl Error {
 
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
+        #[cfg(windows)]
+        let error = match error.downcast::<files::HeldAt>() {
+            Ok(held) => return Self::InUse(held.0),
+            Err(error) => error,
+        };
         match error.downcast::<files::LinkAt>() {
             Ok(link) => Self::Linked(link.0),
             Err(error) => Self::File(error),
@@ -523,7 +587,7 @@ impl Store {
                 || !helper_ids.insert(helper.id.as_str())
                 || helper.name.is_empty()
                 || helper.name.len() > NAME
-                || helper.name.chars().any(files::hidden)
+                || helper.name.chars().any(rules::hidden)
             {
                 return Err(Error::Store);
             }
@@ -536,7 +600,7 @@ impl Store {
                 || !slots.insert(folded(&item.slot))
                 || item.name.is_empty()
                 || item.name.len() > NAME
-                || item.name.chars().any(files::hidden)
+                || item.name.chars().any(rules::hidden)
             {
                 return Err(Error::Store);
             }
@@ -577,7 +641,7 @@ pub struct Selection {
     contents: Contents,
 }
 
-/// Inspects a file or a directory without following links.
+/// Inspects a file or a directory without following links. On Windows a link above it is followed.
 ///
 /// # Errors
 /// Rejects unsafe paths, unreadable files, excessive work and packages with no loadable file.
@@ -595,6 +659,8 @@ pub(crate) fn inspect_kind(
         .and_then(|name| name.to_str())
         .ok_or(Error::Path)?;
     component(name)?;
+    #[cfg(windows)]
+    let path = &files::past_links(path)?;
     let origin = files::origin(path)?;
     if let Some(folder) = folder
         && origin.metadata()?.is_dir() != folder
@@ -626,13 +692,14 @@ impl Selection {
     /// Refuses changed bytes or paths, a busy data folder and an incomplete copy.
     pub fn import(self, data: &DataFolder, cancel: &Cancel) -> Result<Store, Error> {
         let tools = Tools::judged(data)?;
-        let store = tools.store();
-        if self.path.starts_with(&store) || store.starts_with(&self.path) {
+        // Both in the file system's own spelling, whatever way the person chose.
+        let [picked, store] = [&self.path, &tools.store()].map(|path| resolve(path));
+        if picked.starts_with(&store) || store.starts_with(&picked) {
             return Err(Error::Path);
         }
         files::same_origin(&self.path, &self.origin)?;
         let change = Transaction::new(data, tools)?;
-        let dest = change.package()?;
+        let dest = change.package(self.contents.keys().map(String::as_str))?;
         let contents = files::local(&self.path, Some(dest.path()), cancel)?;
         files::same_origin(&self.path, &self.origin)?;
         if contents != self.contents {
@@ -641,6 +708,13 @@ impl Selection {
         let name = change.store.free_name(self.name);
         change.install(dest, name, Origin::Local, contents, cancel)
     }
+}
+
+/// The path of each file these downloads bring.
+fn installed_paths(files: &[list::ModFile]) -> impl Iterator<Item = &str> {
+    files
+        .iter()
+        .flat_map(|part| part.installed.iter().map(String::as_str))
 }
 
 /// Installs exactly the files named by the selected signed entry, and each helper it needs that
@@ -701,7 +775,8 @@ pub(crate) fn install_with(
             continue;
         }
         helpers_ready = false;
-        helper_packages.push((index, change.package()?));
+        let package = change.package(installed_paths(&helper.files))?;
+        helper_packages.push((index, package));
     }
     if keeps_files && keeps_needs && helpers_ready {
         return Err(Error::Installed);
@@ -709,7 +784,7 @@ pub(crate) fn install_with(
     let mod_package = if keeps_files {
         None
     } else {
-        Some(change.package()?)
+        Some(change.package(installed_paths(&entry.files))?)
     };
     {
         let mut units: Vec<(&[list::ModFile], &Path)> = Vec::new();
@@ -805,13 +880,26 @@ pub(crate) fn lock(data: &Path) -> Result<GameLock, Error> {
 }
 
 /// Where the loading view lies below any `tools` folder.
+#[cfg(target_os = "linux")]
 pub(super) const VIEW: &str = ".mods/current/active";
 
+#[cfg(target_os = "linux")]
 pub(super) fn active_path(tools: &Tools) -> PathBuf {
     tools.path().join(VIEW)
 }
 
+/// Whether a mod is on.
+///
+/// # Errors
+/// Refuses damaged records, and an enabled mod or a helper it needs that the game would not get
+/// whole.
+#[cfg(windows)]
+pub(crate) fn active(tools: &Tools) -> Result<bool, Error> {
+    transaction::active(tools)
+}
+
 /// The folder of links to every enabled file, or `None` when no mod was ever installed.
+#[cfg(target_os = "linux")]
 pub(crate) fn active(tools: &Tools) -> Result<Option<PathBuf>, Error> {
     transaction::active(tools)
 }

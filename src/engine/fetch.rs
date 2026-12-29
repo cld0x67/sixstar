@@ -5,17 +5,17 @@
 //! it in `.<version>.work/`, where the next call goes on from it after a cut line or a kill.
 
 mod download;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod mods;
 mod multipart;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) use mods::mod_files_many;
 #[cfg(test)]
 pub(super) use record::fault;
 #[cfg(any(target_os = "linux", windows))]
 pub(super) use record::remove_unchanged;
 pub(super) use record::remove_version;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(super) use record::{Hasher, read_pieces};
 pub(crate) mod record;
 #[cfg(unix)]
@@ -23,10 +23,10 @@ mod system;
 #[cfg(windows)]
 #[path = "fetch/system/windows.rs"]
 mod system;
-#[cfg(windows)]
-pub(super) use system::flush_file;
 #[cfg(all(test, windows))]
 pub(super) use system::flushed;
+#[cfg(windows)]
+pub(super) use system::{flush as flush_tree, flush_file};
 pub(crate) mod unpack;
 
 use std::ffi::{OsStr, OsString};
@@ -292,7 +292,11 @@ pub(crate) fn alternate_version(name: &OsStr) -> Option<&str> {
 
 /// The files folder of a version by where its executable's path starts: there or at the one folder
 /// in it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
+#[cfg_attr(
+    all(windows, not(test)),
+    expect(dead_code, reason = "the start folder will call `added`")
+)]
 fn files_of(root: &Path) -> Option<&Path> {
     let is_files = |folder: &&Path| folder.ends_with(record::FILES_FOLDER);
     root.parent()
@@ -302,7 +306,11 @@ fn files_of(root: &Path) -> Option<&Path> {
 
 /// A file that a person put into one of `folders`, places below the `root` the executable's path
 /// starts at, and that is no part of the version there.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
+#[cfg_attr(
+    all(windows, not(test)),
+    expect(dead_code, reason = "the start folder will call it")
+)]
 pub(crate) fn added(
     root: &Path,
     folders: impl IntoIterator<Item = PathBuf>,
