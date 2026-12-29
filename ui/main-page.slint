@@ -785,8 +785,8 @@ export component MainPage inherits Rectangle {
     private property <length> row-gap: Size.at3(7, 9, 14);
     private property <bool> working: MainView.bar-share >= 0 || MainView.bar-moves;
     private property <bool> idle: !self.working && !MainView.running;
-    /// Down to here a panel may reach: clear of the stars and of the last one's glow.
-    private property <length> panel-bottom: self.stars-y - Stars.glow-reach - 4 * Size.px;
+    /// Down to here a panel may reach: clear of the stars, also while they swell.
+    private property <length> panel-bottom: self.stars-y - self.row-gap;
     /// The row of the advice's button under the status.
     private property <length> elevate-room: MainView.elevation != Elevation.none
         ? elevate.height + Size.at(5, 7) : 0px;

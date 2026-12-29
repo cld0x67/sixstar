@@ -41,9 +41,9 @@ fn with_readiness(screen: Screen, checked: bool, have: u64, total: u64) -> Scree
     }
 }
 
-/// The pink of a filled star, or the lighter one of the last star while all six are full.
+/// The pink of a filled star, or the amber to pink of the last star while all six are full.
 fn is_filled([red, green, blue]: Rgb) -> bool {
-    red >= 235 && (110..=215).contains(&green) && blue >= 150
+    red >= 235 && (80..=190).contains(&green) && blue >= 70
 }
 
 /// The box of the star at `index` in the row at `row`: a square as high as the row, the next one
@@ -1104,7 +1104,7 @@ fn a_key_during_the_opening_only_ends_it() {
 }
 
 /// W5-c: with less motion the window opens on its end picture, the stars filled and the last one
-/// glowing where all six are full.
+/// in its own colours where all six are full.
 #[test]
 fn with_less_motion_the_window_opens_on_its_end_picture() {
     let (width, height) = SIZES[0];
@@ -1131,7 +1131,7 @@ fn with_less_motion_the_window_opens_on_its_end_picture() {
                 "{what}: something moves"
             );
             assert_eq!(slint::platform::duration_until_next_timer_update(), None);
-            // A fill change and the glow end at once too.
+            // A fill change and the last star's change end at once too.
             let mut emptier = screen.clone();
             emptier.exe = Slot::Empty;
             let emptied = settled(&emptier, SIZES[0]);
@@ -1246,10 +1246,10 @@ fn stars_show_readiness_star_by_star() {
     );
 }
 
-/// W5-e: a fill eases to its new place, forward and back; all six full make the last one warm and
-/// glow, and one star less takes both away again.
+/// W5-e: a fill eases to its new place, forward and back; all six full give the last one its own
+/// colours, and one star less takes them away again.
 #[test]
-fn each_fill_change_eases_and_the_last_star_glows_while_all_are_full() {
+fn each_fill_change_eases_and_the_last_star_stands_out_while_all_are_full() {
     let (width, height) = SIZES[0];
     let checked = with_readiness(screens::found(), true, 0, 300);
     let opened = Opened::new(&checked, SIZES[0]);
@@ -1299,39 +1299,41 @@ fn each_fill_change_eases_and_the_last_star_glows_while_all_are_full() {
     let [_, arrived, ..] = read();
     assert!(arrived <= 0.1, "the second star ends at {arrived}");
 
-    // All six full: the last one turns lighter, and its glow lights the page beside it.
+    // All six full: the last one goes from amber down to pink.
     let almost = with_readiness(screens::found(), true, 250, 300);
     let all = with_readiness(screens::found(), true, 300, 300);
     opened.display(&almost);
     let before = opened.headless.picture(width, height);
-    opened.display(&all);
-    let glowing = opened.headless.picture(width, height);
-    glowing.write(&pictures().join(format!("ready-{width}x{height}.ppm")));
+    opened.window.display(&all);
+    for (millis, step) in [(0, 0), (110, 110), (220, 110), (420, 200), (620, 200)] {
+        opened.headless.advance(Duration::from_millis(step));
+        opened
+            .headless
+            .picture(width, height)
+            .write(&pictures().join(format!("lights-up-{millis:03}.ppm")));
+    }
+    let ready = opened.headless.picture(width, height);
+    ready.write(&pictures().join(format!("ready-{width}x{height}.ppm")));
     let last = star_box(opened.stars().edges, 5);
     let star = last.right - last.left;
-    let (across, down) = last.centre();
-    let inside = glowing.pixel(across as usize, down as usize);
-    assert!(
-        inside[1] >= 180 && is_filled(inside),
-        "the last star is not the lighter pink: {inside:?}"
-    );
-    let beside = (0.62_f32.mul_add(star, across) as usize, down as usize);
-    let lit = |picture: &Picture| {
-        let [red, green, blue] = picture.pixel(beside.0, beside.1);
-        u32::from(red) + u32::from(green) + u32::from(blue)
-    };
-    assert!(
-        lit(&glowing) >= lit(&before) + 15,
-        "no glow beside the last star: {} from {}",
-        lit(&glowing),
-        lit(&before)
-    );
+    let (across, _) = last.centre();
+    // On the star's middle line, a fifth and thirteen twentieths down its box.
+    for (down, expected) in [(0.2_f32, [255, 155, 85]), (0.65, [255, 115, 107])] {
+        let shown = ready.pixel(across as usize, down.mul_add(star, last.top) as usize);
+        assert!(
+            shown
+                .iter()
+                .zip(expected)
+                .all(|(&is, to)| is.abs_diff(to) <= 6),
+            "the last star is {shown:?} at {down}, not {expected:?}"
+        );
+    }
     // One star less: back as it was.
     opened.display(&almost);
     assert_eq!(
         opened.headless.picture(width, height).difference(&before),
         None,
-        "the glow stays"
+        "the last star keeps its own look"
     );
 
     // With less motion each of these changes ends at once.
@@ -1341,20 +1343,26 @@ fn each_fill_change_eases_and_the_last_star_glows_while_all_are_full() {
     .expect("a window is open");
     opened.window.display(&all);
     assert_eq!(
-        opened.headless.picture(width, height).difference(&glowing),
+        opened.headless.picture(width, height).difference(&ready),
         None,
-        "the glow rises slowly with less motion"
+        "the last star changes slowly with less motion"
     );
     opened.window.display(&almost);
     assert_eq!(
         opened.headless.picture(width, height).difference(&before),
         None,
-        "the glow goes slowly with less motion"
+        "the last star changes back slowly with less motion"
     );
+    opened.window.display(&all);
+    opened.headless.set_scale(2.0);
+    opened
+        .headless
+        .picture(2 * width, 2 * height)
+        .write(&pictures().join("ready-200-percent.ppm"));
 }
 
-/// W5-f: at rest the stars and the last one's glow lie on nothing of the page, in every state at
-/// both sizes, and nothing moves or ticks while the screen stays as it is.
+/// W5-f: at rest the stars, the larger last one among them, lie on nothing of the page, in every
+/// state at both sizes, and nothing moves or ticks while the screen stays as it is.
 #[test]
 fn stars_at_rest_lie_on_nothing_and_hold_still() {
     let full = |screen: Screen| with_readiness(screen, true, 100, 100);
@@ -1383,24 +1391,24 @@ fn stars_at_rest_lie_on_nothing_and_hold_still() {
                 bottom: f32::from(height),
             };
             assert!(window.contains(row), "{what}: {row:?} leaves the window");
-            // The glow reaches three quarters of a star past the last one, all around.
-            let last = star_box(row, 5);
-            let reach = 0.75 * (row.bottom - row.top);
-            let glow = Edges {
-                left: last.left - reach,
-                top: last.top - reach,
-                right: last.right + reach,
-                bottom: last.bottom + reach,
+            // The last star is a tenth larger than its place, about its middle.
+            let place = star_box(row, 5);
+            let reach = 0.05 * (row.bottom - row.top);
+            let last = Edges {
+                left: place.left - reach,
+                top: place.top - reach,
+                right: place.right + reach,
+                bottom: place.bottom + reach,
             };
             for text in opened.texts() {
                 assert!(
-                    !row.overlaps(text.edges) && !glow.overlaps(text.edges),
+                    !row.overlaps(text.edges) && !last.overlaps(text.edges),
                     "{what}: the stars on {text:?}"
                 );
             }
             for control in opened.controls().into_iter().chain(opened.places()) {
                 assert!(
-                    !row.overlaps(control.edges) && !glow.overlaps(control.edges),
+                    !row.overlaps(control.edges) && !last.overlaps(control.edges),
                     "{what}: the stars on {control:?}"
                 );
             }
