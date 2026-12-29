@@ -238,7 +238,7 @@ fn a_yes_counts_for_the_very_file_that_was_looked_at() {
 }
 
 #[test]
-fn a_choice_that_is_a_junction_holds_one_or_lies_in_the_store_is_refused() {
+fn a_choice_that_is_a_junction_or_holds_one_is_refused_and_one_below_it_is_not() {
     let fixture = Fixture::new();
     let elsewhere = fixture.write("elsewhere/two.ini", "two");
     let elsewhere = elsewhere.parent().unwrap();
@@ -247,8 +247,10 @@ fn a_choice_that_is_a_junction_holds_one_or_lies_in_the_store_is_refused() {
     junction::create(elsewhere, &inside).unwrap();
     let itself = fixture.root.join("itself");
     junction::create(bundle.parent().unwrap(), &itself).unwrap();
-    for (choice, named) in [(bundle.parent().unwrap(), &inside), (&itself, &itself)] {
-        let refused = fixture.import(choice);
+    // As the chooser writes it, with `\\?\` before it.
+    let chosen = fixture.root.canonicalize().unwrap();
+    for (choice, named) in [("bundle", &inside), ("itself", &itself)] {
+        let refused = fixture.import(&chosen.join(choice));
         assert!(
             matches!(&refused, Err(Error::Linked(path)) if path == named),
             "{refused:?}"
@@ -265,17 +267,26 @@ fn a_choice_that_is_a_junction_holds_one_or_lies_in_the_store_is_refused() {
     let store = fixture.import(&itself.join("one.asi")).unwrap();
     let package = fixture.package(&store.installed()[0]);
     assert_eq!(fs::read(package.join("one.asi")).unwrap(), b"one");
+}
 
+#[test]
+fn a_choice_in_the_store_or_around_it_is_refused_however_its_path_is_written() {
+    let fixture = Fixture::new();
+    let store = fixture.add("blue");
+    let package = fixture.package(&store.installed()[0]);
     let there = tree(&fixture.store());
     let tools = fixture.data.path().join("tools");
     write(&tools.join("beside.dll"), "a library");
-    let other_letters = package.to_str().unwrap().to_uppercase();
+    let way = fixture.root.join("way");
+    junction::create(fixture.store(), &way).unwrap();
     for choice in [
         package.clone(),
         package.canonicalize().unwrap(),
-        other_letters.into(),
-        package.join("one.asi"),
-        tools.canonicalize().unwrap(),
+        way.join(store.installed()[0].slot()),
+        package.to_str().unwrap().to_uppercase().into(),
+        package.join("blue.asi"),
+        tools.clone(),
+        tools.with_file_name("TOOLS"),
     ] {
         let refused = fixture.import(&choice);
         assert!(

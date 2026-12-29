@@ -47,6 +47,7 @@ pub(in crate::engine) fn component(name: &str) -> Result<(), Error> {
         || normalized.ends_with(['.', ' '])
         || normalized.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
         || name.chars().any(hidden)
+        || device_name(stem)
     {
         return Err(Error::Path);
     }

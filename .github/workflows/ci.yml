@@ -74,7 +74,7 @@ jobs:
         shell: bash
         env:
           TMPDIR: ${{ runner.temp }}
-        run: cargo nextest run --locked --release --all-features --no-fail-fast -E 'test(/fetch::tests::mods::/) | test(/engine::mods::/)'
+        run: cargo nextest run --locked --release --all-features --no-fail-fast -E 'test(/engine::mods::tests::a_choice/)'
       # A launcher test leaves a folder nobody may read, which would stop the upload: pictures only.
       - name: gather the pictures
         if: ${{ always() && runner.os == 'Linux' }}

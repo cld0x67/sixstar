@@ -317,6 +317,7 @@ impl Transaction {
         };
         // Before anything else goes into the store: a package without records is damage.
         if files::kept(&change.root, INDEX)?.is_none() {
+            replace(&change.root, NEXT_INDEX, INDEX, &change.records()?)?;
             #[cfg(test)]
             fault::stop("empty");
         }
@@ -501,6 +502,8 @@ impl Transaction {
         }
         #[cfg(test)]
         fault::stop("renamed");
+        self.discard_unnamed();
+        self.discard_downloads();
         Ok(())
     }
 
