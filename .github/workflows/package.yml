@@ -1,8 +1,8 @@
 name: package
 
-# Only a push to a dev-package-* branch starts the package builds, so the ordinary CI run pays
-# nothing for them. Nothing here is signed with an identity, selected for release or uploaded
-# anywhere: the files stay artifacts of the run.
+# Only a push to a dev-package-* branch starts the Linux and Windows package builds, so the ordinary
+# CI run pays nothing for them; package-macos.yml builds the macOS one. Nothing here is signed with
+# an identity, selected for release or uploaded anywhere: the files stay artifacts of the run.
 on:
   push:
     branches: ["dev-package-*"]
@@ -146,21 +146,3 @@ jobs:
           New-Item -ItemType File -Force -Path $empty | Out-Null
           $proc = Start-Process -FilePath (Resolve-Path ./dist/sixstar.exe) -ArgumentList "--play" -NoNewWindow -Wait -PassThru -RedirectStandardInput $empty -RedirectStandardOutput (Join-Path $scratch "play.out") -RedirectStandardError (Join-Path $scratch "play.err")
           if ($proc.ExitCode -notin 0, 2) { throw "sixstar.exe --play exited $($proc.ExitCode)" }
-
-  macos:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v7
-      - name: rust toolchain (stable, both slices, std licences)
-        run: |
-          rustup toolchain install stable --profile minimal --component rust-docs
-          rustup default stable
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - name: build the macOS package
-        run: ./packaging/build-macos.sh
-      - uses: actions/upload-artifact@v7
-        with:
-          name: sixstar-macos
-          path: target/package/release/
-          if-no-files-found: error
-          retention-days: 7

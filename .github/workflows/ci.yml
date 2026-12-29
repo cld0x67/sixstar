@@ -38,8 +38,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The images' own rustup, not the dtolnay action: its env-hygiene guard
-      # bails on the runner images' exported BASH_FUNC_ vars (2026-09-22, all
-      # three legs, before any code ran).
+      # bails on the runner images' exported BASH_FUNC_ vars (2026-09-22, on
+      # every image, before any code ran).
       - name: rust toolchain (stable + rustfmt)
         run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
       - name: fmt --check
@@ -48,21 +48,21 @@ jobs:
   # clippy -> test -> release build as sequential steps in ONE job per OS so the
   # dep compile happens once: clippy builds deps + lints, test (nextest) reuses
   # target/, the release binary falls out of it, then uploads as a 1-day
-  # artifact. Matrixed across all 3 OSes: sixstar ships native Windows + macOS
-  # binaries and has platform code of its own, so ubuntu-only clippy would never
+  # artifact. Matrixed across Linux and Windows: sixstar ships a native Windows
+  # binary and has platform code of its own, so ubuntu-only clippy would never
   # see it. mold self-gates on linux. Trade: a clippy failure aborts before
   # test/build on that OS.
+  # No macOS leg: GitHub often finds no Mac for it and cancels it, and one
+  # cancelled leg fails the whole run. The Linux leg type-checks for the Mac;
+  # macos.yml, started by hand, runs the tests on a Mac.
   check:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     name: check / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # The macOS leg may fail without failing the run until its tests have run
-    # on a Mac; every other leg fails the run.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     # These tests need a host this runner is not:
     # - desktop_gives_the_game_one_connection_that_types_records_and_copies_nothing:
     #   Ubuntu 26.04 ships KWin 6.6, whose security-context clients still see
@@ -120,9 +120,9 @@ jobs:
           deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu $codename-backports main restricted universe multiverse
           deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://security.ubuntu.com/ubuntu $codename-security main restricted universe multiverse
           EOF
-      # mold is the fast linker on linux; self-gates so the mac/windows legs
-      # fall back to the platform default. Runs before rust-cache so RUSTFLAGS
-      # is part of the cache key.
+      # mold is the fast linker on linux; self-gates so the windows leg falls
+      # back to the platform default. Runs before rust-cache so RUSTFLAGS is
+      # part of the cache key.
       - name: fast linker (mold on linux)
         if: runner.os == 'Linux'
         run: |
@@ -259,21 +259,18 @@ jobs:
           AWS_LC_SYS_SYSTEM_DIR="$awslc" AWS_LC_SYS_SYSTEM_SKIP_VERSION_CHECK=1 \
             cargo check --locked --all-targets --target aarch64-apple-darwin
       # nextest's own installer, not the taiki-e action: the shared
-      # install-action hygiene guard bails on the mac/windows images' bash
-      # startup (the same 2026-09-22 regression as the toolchain action above).
-      # The mac image's package-managed rustup leaves no ~/.cargo/bin, so it
-      # exists only after a rust-cache hit (measured 2026-11-12); cargo searches
-      # its home's bin dir for subcommands even off PATH (rust-lang/cargo#11020),
-      # so creating it suffices. The windows image's curl checks certificate
-      # revocation through Schannel and fails the whole leg when the revocation
-      # server is offline (CRYPT_E_REVOCATION_OFFLINE, 2026-12-15); best effort
-      # still refuses a revoked certificate.
+      # install-action hygiene guard bails on the windows image's bash startup
+      # (the same 2026-09-22 regression as the toolchain action above). The
+      # windows image's curl checks certificate revocation through Schannel and
+      # fails the whole leg when the revocation server is offline
+      # (CRYPT_E_REVOCATION_OFFLINE, 2026-12-15); best effort still refuses a
+      # revoked certificate.
       - name: install nextest
         shell: bash
         run: |
           bin="${CARGO_HOME:-$HOME/.cargo}/bin"
           mkdir -p "$bin"
-          curl -LsSf ${{ matrix.os == 'windows-latest' && '--ssl-revoke-best-effort' || '' }} https://get.nexte.st/latest/${{ matrix.os == 'windows-latest' && 'windows-tar' || matrix.os == 'macos-latest' && 'mac' || 'linux' }} | tar zxf - -C "$bin"
+          curl -LsSf ${{ matrix.os == 'windows-latest' && '--ssl-revoke-best-effort' || '' }} https://get.nexte.st/latest/${{ matrix.os == 'windows-latest' && 'windows-tar' || 'linux' }} | tar zxf - -C "$bin"
       # `--locked` on every leg that resolves dependencies, so a `Cargo.lock` the
       # committed manifest no longer matches reds here instead of being silently
       # updated in the runner and thrown away with it.
@@ -361,8 +358,8 @@ jobs:
           fi
       # nextest can't run doctests, so cover them with cargo test. Self-gates on
       # a doctest target so a bin-only crate skips instead of erroring with "no
-      # library targets found". shell: bash so bash's [[ ]] works on all 3 OS
-      # legs (windows runners ship Git Bash).
+      # library targets found". shell: bash so bash's [[ ]] works on both legs
+      # (windows runners ship Git Bash).
       - name: doctests
         shell: bash
         run: |

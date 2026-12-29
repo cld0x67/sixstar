@@ -1,14 +1,12 @@
-//! A failed step of the CI's Windows leg fails the whole run: no `continue-on-error` lets it
-//! through. Only the macOS leg may fail without failing the run, until its tests have run on a Mac.
-//! And the package steps read Ubuntu's archive alone, ignoring any source the runner image adds.
+//! A failed step of the CI's Linux or Windows leg fails the whole run: no `continue-on-error` lets
+//! it through. The macOS checks and the macOS package run apart, started by hand alone: a Mac GitHub
+//! does not find would fail the run of a push. And the package steps read Ubuntu's archive alone,
+//! ignoring any source the runner image adds.
 
 use std::fs;
 use std::path::Path;
 
 use sixstar::engine::request;
-
-/// What `continue-on-error` may say: never, or for the macOS leg alone.
-const ALLOWED: [&str; 2] = ["false", "${{ matrix.os == 'macos-latest' }}"];
 
 /// The source list the workflow writes for apt, naming Ubuntu's archive alone.
 const UBUNTU_LIST: &str = "$RUNNER_TEMP/ubuntu.list";
@@ -16,9 +14,31 @@ const UBUNTU_LIST: &str = "$RUNNER_TEMP/ubuntu.list";
 /// Ubuntu's archive and security hosts; the apt source list may name no other.
 const ARCHIVE_HOSTS: [&str; 2] = ["archive.ubuntu.com", "security.ubuntu.com"];
 
-fn workflow() -> String {
-    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml"))
+fn workflow(file: &str) -> String {
+    let workflows = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    fs::read_to_string(workflows.join(file))
         .expect("read the workflow")
+        // A Windows checkout can give the file its own line ends.
+        .replace("\r\n", "\n")
+}
+
+/// The lines that let a job or a step fail without failing its run, whatever their value.
+fn lets_through(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#') && line.contains("continue-on-error"))
+        .collect()
+}
+
+/// The lines under a workflow's `on:` key: its triggers and what limits them.
+fn triggers(text: &str) -> Vec<&str> {
+    text.lines()
+        .skip_while(|line| *line != "on:")
+        .skip(1)
+        .take_while(|line| line.is_empty() || line.starts_with([' ', '#']))
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect()
 }
 
 /// The lines of the job `name`, from its key to the next job's key.
@@ -39,44 +59,39 @@ fn job<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
 }
 
 #[test]
-fn no_job_or_step_lets_a_windows_leg_fail_without_failing_the_run() {
-    let text = workflow();
-    let lets_through: Vec<&str> = text
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("continue-on-error:"))
-        .map(str::trim)
-        .filter(|value| !ALLOWED.contains(value))
-        .collect();
-    assert_eq!(lets_through, Vec::<&str>::new());
+fn the_run_of_a_push_has_a_linux_and_a_windows_leg_and_neither_fails_silently() {
+    let text = workflow("ci.yml");
+    assert_eq!(lets_through(&text), Vec::<&str>::new());
     let check = job(&text, "check");
     let legs = check
         .iter()
         .find_map(|line| line.trim().strip_prefix("os: "))
         .expect("the check job's legs");
-    assert!(legs.contains("windows-latest"), "{legs}");
+    assert_eq!(legs, "[ubuntu-latest, windows-latest]");
 }
 
+/// Every workflow of the folder, so that a new one cannot wait for a Mac on a push either.
 #[test]
-fn the_comment_over_the_checks_continue_on_error_names_macos_alone() {
-    let text = workflow();
-    let check = job(&text, "check");
-    let Some(at) = check
-        .iter()
-        .position(|line| line.trim().starts_with("continue-on-error:"))
-    else {
-        return;
-    };
-    let comment: Vec<&str> = check[..at]
-        .iter()
-        .rev()
-        .take_while(|line| line.trim().starts_with('#'))
-        .map(|line| line.trim())
+fn a_job_on_a_mac_starts_by_hand_alone_and_never_fails_silently() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    let mut files: Vec<String> = fs::read_dir(folder)
+        .expect("list the workflows")
+        .map(|entry| entry.expect("read the folder").file_name())
+        .map(|name| name.into_string().expect("a readable file name"))
         .collect();
-    let comment = comment.join(" ");
-    assert!(
-        comment.contains("macOS") && !comment.to_lowercase().contains("windows"),
-        "{comment}"
-    );
+    files.sort();
+    let mut on_a_mac = Vec::new();
+    for file in files {
+        let text = workflow(&file);
+        assert_eq!(lets_through(&text), Vec::<&str>::new(), "{file}");
+        // GitHub's names for its Macs: `macos-latest`, `macos-15`.
+        let names_a_mac = |line: &str| !line.starts_with('#') && line.contains("macos-");
+        if text.lines().map(str::trim).any(names_a_mac) {
+            assert_eq!(triggers(&text), ["workflow_dispatch:"], "{file}");
+            on_a_mac.push(file);
+        }
+    }
+    assert_eq!(on_a_mac, ["macos.yml", "package-macos.yml"]);
 }
 
 /// The job finder on a workflow of the test's own.
@@ -151,7 +166,7 @@ fn apt_findings(text: &str) -> Vec<String> {
 
 #[test]
 fn the_ubuntu_package_steps_read_ubuntus_archive_alone() {
-    let text = workflow();
+    let text = workflow("ci.yml");
     assert_eq!(apt_findings(&text), Vec::<String>::new());
     let apt_frontend = text.replace("sudo apt-get -o ", "sudo apt -o ");
     assert!(
@@ -180,33 +195,42 @@ fn the_ubuntu_package_steps_read_ubuntus_archive_alone() {
 }
 
 #[test]
-fn package_workflow_runs_apart_and_reads_only() {
-    let text = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/package.yml"),
-    )
-    .expect("read the package workflow")
-    // A Windows checkout can give the file its own line ends.
-    .replace("\r\n", "\n");
-    assert!(text.contains("branches: [\"dev-package-*\"]"), "{text}");
-    assert!(text.contains("permissions:\n  contents: read\n"), "{text}");
-    assert!(!text.contains("contents: write"), "{text}");
-    assert!(!text.contains("packages: write"), "{text}");
-    for job in ["linux:", "windows:", "windows-run:", "macos:"] {
-        assert!(text.contains(&format!("\n  {job}")), "{job}");
-    }
-    for script in [
-        "packaging/build-linux.sh",
-        "packaging/build-windows.sh",
-        "packaging/build-macos.sh",
-    ] {
-        assert!(text.contains(&format!("run: ./{script}")), "{script}");
-    }
+fn package_workflows_run_apart_and_read_only() {
+    let pushed = workflow("package.yml");
     assert_eq!(
-        text.matches("cargo test --locked --release --test package")
+        triggers(&pushed),
+        ["push:", "branches: [\"dev-package-*\"]"]
+    );
+    assert_eq!(
+        pushed
+            .matches("cargo test --locked --release --test package")
             .count(),
         1
     );
-    assert_eq!(text.matches("actions/upload-artifact@v7").count(), 3);
+    let by_hand = workflow("package-macos.yml");
+    for (text, jobs, scripts) in [
+        (
+            &pushed,
+            &["linux", "windows", "windows-run"][..],
+            &["build-linux.sh", "build-windows.sh"][..],
+        ),
+        (&by_hand, &["macos"], &["build-macos.sh"]),
+    ] {
+        assert!(text.contains("permissions:\n  contents: read\n"), "{text}");
+        assert!(!text.contains("contents: write"), "{text}");
+        assert!(!text.contains("packages: write"), "{text}");
+        for name in jobs {
+            assert!(!job(text, name).is_empty(), "{name}");
+        }
+        for script in scripts {
+            let run = format!("run: ./packaging/{script}");
+            assert!(text.contains(&run), "{script}");
+        }
+        assert_eq!(
+            text.matches("actions/upload-artifact@v7").count(),
+            scripts.len()
+        );
+    }
 }
 
 /// The issue form GitHub shows for a build request.

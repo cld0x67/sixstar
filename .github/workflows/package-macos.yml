@@ -1,0 +1,40 @@
+name: package-macos
+
+# The macOS package, started by hand alone: GitHub often finds no Mac for the job and cancels it,
+# which would fail the run of a push beside the Linux and Windows packages. Nothing here is signed
+# with an identity, selected for release or uploaded anywhere: the files stay artifacts of the run.
+on:
+  workflow_dispatch:
+
+# Least privilege: the workflow reads the repository and writes nothing back.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "10"
+  CARGO_HTTP_MULTIPLEXING: "false"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: rust toolchain (stable, both slices, std licences)
+        run: |
+          rustup toolchain install stable --profile minimal --component rust-docs
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: build the macOS package
+        run: ./packaging/build-macos.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sixstar-macos
+          path: target/package/release/
+          if-no-files-found: error
+          retention-days: 7
