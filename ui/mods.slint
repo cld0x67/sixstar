@@ -865,10 +865,11 @@ export component ModsPage inherits Rectangle {
         }
     }
 
-    // The rows are laid out before the next turn reads their places.
+    // The rows are laid out before the next turn reads their places. A hidden page waits with it
+    // until it is shown, so that the window comes to rest.
     Timer {
         interval: 0ms;
-        running: root.laid-out-again;
+        running: root.visible && root.laid-out-again;
         triggered => {
             root.laid-out-again = false;
             root.seen-id = "";
