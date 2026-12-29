@@ -3,17 +3,23 @@
 //! downloads.
 
 use std::collections::BTreeMap;
+use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
+use aws_lc_rs::digest;
 use tempfile::TempDir;
 
 use super::*;
+use crate::engine::fetch::Conduct;
+use crate::engine::list::{self, Kind, Mod, ModFile};
 use crate::engine::state::{Folders, State, without_verbatim};
+use crate::engine::test_server::Server;
 
 /// Half of the second that the store waits for a file in use, and well past it.
 const HALF: Duration = Duration::from_millis(500);
@@ -484,4 +490,1032 @@ fn a_change_deletes_an_unnamed_package_only_when_it_holds_nothing_else() {
     assert!(!cut.exists());
     assert_eq!(fs::read(own.join("notes.txt")).unwrap(), b"mine");
     assert_eq!(fs::read(outside).unwrap(), b"outside");
+}
+
+/// A data folder with a release beside it, for the starts that fill `game\mods-windows`.
+struct Stage {
+    _folder: Option<TempDir>,
+    root: PathBuf,
+    data: DataFolder,
+    release: PathBuf,
+    executable: PathBuf,
+}
+
+impl Stage {
+    fn new() -> Self {
+        let folder = TempDir::with_prefix("mods-game-").unwrap();
+        let root = without_verbatim(folder.path().canonicalize().unwrap());
+        Self::with_folder(&root, Some(folder))
+    }
+
+    fn open(root: &Path) -> Self {
+        Self::with_folder(root, None)
+    }
+
+    fn with_folder(root: &Path, folder: Option<TempDir>) -> Self {
+        let root = root.to_owned();
+        let mut state = State::open(Folders {
+            config: root.join("config"),
+            data: root.join("data"),
+        })
+        .unwrap();
+        state.settings_mut().game_folder = Some(root.join("originals"));
+        state.settings_mut().game_exe = Some(root.join("originals").join("start.exe"));
+        let data = state.judge().unwrap();
+        let release = root.join("release");
+        write(&release.join("bin").join("larp.exe"), "larp");
+        Self {
+            _folder: folder,
+            root,
+            data,
+            release,
+            executable: Path::new("bin").join("larp.exe"),
+        }
+    }
+
+    fn start(&self) -> Result<(), Error> {
+        let tools = Tools::find(self.data.path())?;
+        let any_on = active(&tools)?;
+        super::game::sync(&tools, &self.release, &self.executable, any_on)
+    }
+
+    fn game(&self) -> PathBuf {
+        self.data.path().join("game")
+    }
+
+    fn mods(&self) -> PathBuf {
+        self.game().join("mods-windows")
+    }
+
+    fn aside(&self) -> PathBuf {
+        self.game().join("mods-windows-set-aside")
+    }
+
+    fn kept(&self) -> PathBuf {
+        self.game().join("mods-windows-kept")
+    }
+
+    fn record(&self) -> PathBuf {
+        self.data
+            .path()
+            .join("tools")
+            .join(".mods-windows")
+            .join("game-mods.json")
+    }
+
+    fn bundle(&self, name: &str, files: &[(&str, &str)]) -> Store {
+        let source = self.root.join("bundles").join(name);
+        for (path, text) in files {
+            let path = path
+                .split('/')
+                .fold(source.clone(), |at, part| at.join(part));
+            write(&path, text);
+        }
+        self.import(&source).unwrap()
+    }
+
+    fn import(&self, path: &Path) -> Result<Store, Error> {
+        inspect(path)?.import(&self.data, &Cancel::default())
+    }
+
+    fn turn(&self, name: &str, on: bool) {
+        let store = Store::read(self.data.path()).unwrap();
+        let item = store
+            .installed()
+            .iter()
+            .find(|item| item.name() == name)
+            .unwrap();
+        set_enabled(&self.data, item, on).unwrap();
+    }
+
+    fn drop_mod(&self, name: &str) {
+        let store = Store::read(self.data.path()).unwrap();
+        let item = store
+            .installed()
+            .iter()
+            .find(|item| item.name() == name)
+            .unwrap();
+        remove(&self.data, item).unwrap();
+    }
+
+    fn package(&self, name: &str) -> PathBuf {
+        let store = Store::read(self.data.path()).unwrap();
+        let item = store
+            .installed()
+            .iter()
+            .find(|item| item.name() == name)
+            .unwrap();
+        item.folder(&self.data)
+    }
+
+    fn files(&self) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        walk_files(&self.mods(), "", &mut out);
+        out
+    }
+
+    fn aside_names(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(self.aside()) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+}
+
+fn walk_files(folder: &Path, prefix: &str, out: &mut BTreeMap<String, Vec<u8>>) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let found = fs::symlink_metadata(&path).unwrap();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let key = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if found.file_type().is_symlink() {
+            continue;
+        }
+        if found.is_dir() {
+            walk_files(&path, &key, out);
+        } else {
+            out.insert(key, fs::read(&path).unwrap());
+        }
+    }
+}
+
+fn holds(folder: &Path, made: &[u8]) -> bool {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return false;
+    };
+    for entry in entries {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let found = fs::symlink_metadata(&path).unwrap();
+        if found.file_type().is_symlink() {
+            return true;
+        }
+        if found.is_dir() {
+            if holds(&path, made) {
+                return true;
+            }
+        } else if fs::read(&path).is_ok_and(|bytes| bytes == made) {
+            return true;
+        }
+    }
+    false
+}
+
+fn all_bytes(folder: &Path) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(folder) else {
+        return out;
+    };
+    for entry in entries {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let found = fs::symlink_metadata(&path).unwrap();
+        if found.is_dir() {
+            out.extend(all_bytes(&path));
+        } else if found.is_file() {
+            out.push(fs::read(&path).unwrap());
+        }
+    }
+    out
+}
+
+fn assert_right(stage: &Stage, note: &[u8]) {
+    let mut want = BTreeMap::new();
+    want.insert("m.asi".to_owned(), b"code".to_vec());
+    want.insert("m/data.txt".to_owned(), b"changed".to_vec());
+    want.insert("m/note.txt".to_owned(), note.to_vec());
+    want.insert("m/settings.ini".to_owned(), b"game".to_vec());
+    assert_eq!(stage.files(), want);
+}
+
+fn interrupted(root: &Path, action: &str, point: &str) {
+    let status = Command::new(env::current_exe().unwrap())
+        .args([
+            "engine::mods::tests::interrupted_game_sync",
+            "--exact",
+            "--ignored",
+        ])
+        .env("GAME_ROOT", root)
+        .env("GAME_ACTION", action)
+        .env("GAME_POINT", point)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73), "{action} at {point}");
+}
+
+#[test]
+#[ignore = "started by the game folder interruption tests"]
+fn interrupted_game_sync() {
+    let root = PathBuf::from(env::var_os("GAME_ROOT").unwrap());
+    let action = env::var("GAME_ACTION").unwrap();
+    let point = env::var("GAME_POINT").unwrap();
+    let stage = Stage::open(&root);
+    super::game::fault::stop_at(point.clone(), 1);
+    let ended = stage.start();
+    panic!("{action}: the step {point} did not stop the start: {ended:?}");
+}
+
+fn damage(record: &Path, form: usize, good: &[u8]) {
+    match form {
+        0 => fs::write(record, &good[..good.len() / 2]).unwrap(),
+        1 => fs::write(record, "").unwrap(),
+        2 => fs::write(record, "{not json").unwrap(),
+        3 => fs::remove_file(record).unwrap(),
+        _ => {
+            let text = String::from_utf8(good.to_vec()).unwrap();
+            let newer = text.replacen(r#""format":1"#, r#""format":2"#, 1);
+            assert_ne!(newer, text);
+            fs::write(record, newer).unwrap();
+        }
+    }
+}
+
+/// Enabled mods, a needed helper and the release's own mods are loaded; a local file wins over a
+/// helper's, and with none on the folder loses all of them.
+#[test]
+fn a_start_loads_enabled_mods_helpers_and_release_mods_and_nothing_else() {
+    let stage = Stage::new();
+    write(&stage.release.join("mods").join("own.asi"), "own");
+    write(
+        &stage.release.join("bin").join("mods").join("side.asi"),
+        "side",
+    );
+    stage.bundle(
+        "blue",
+        &[("blue.asi", "blue"), ("blue/data.txt", "blue data")],
+    );
+    let bytes = b"shared";
+    let server = Server::of(bytes);
+    let hash: [u8; 32] = digest::digest(&digest::SHA256, bytes)
+        .as_ref()
+        .try_into()
+        .unwrap();
+    let address = server.address("release");
+    let part = |installed: &str| ModFile {
+        file: list::File {
+            addresses: vec![address.clone()],
+            kind: Kind::Plain,
+            size: bytes.len() as u64,
+            sha256: hash,
+        },
+        installed: vec![installed.to_owned()],
+        within: None,
+    };
+    let entry = Mod {
+        id: "alpha".to_owned(),
+        name: "Alpha".to_owned(),
+        line: "Alpha kit".to_owned(),
+        licence: "MIT".to_owned(),
+        credits: "Sample".to_owned(),
+        group: None,
+        maker: None,
+        tested: false,
+        needs: vec!["hook".to_owned()],
+        files: vec![part("alpha.asi")],
+    };
+    let helper = list::Helper {
+        id: "hook".to_owned(),
+        name: "ViceHook".to_owned(),
+        licence: "MIT".to_owned(),
+        credits: "Sample".to_owned(),
+        files: vec![part("ViceHook.dll")],
+    };
+    install_with(
+        &Conduct::through(server.door),
+        &stage.data,
+        &entry,
+        &[helper],
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+    stage.bundle(
+        "localhook",
+        &[("localhook.asi", "l"), ("ViceHook.dll", "local hook")],
+    );
+
+    let expected = |alpha: bool, hook: Option<&str>| {
+        let mut want = BTreeMap::new();
+        if alpha {
+            want.insert("alpha.asi".to_owned(), b"shared".to_vec());
+        }
+        want.insert("blue.asi".to_owned(), b"blue".to_vec());
+        want.insert("blue/data.txt".to_owned(), b"blue data".to_vec());
+        want.insert("own.asi".to_owned(), b"own".to_vec());
+        want.insert("side.asi".to_owned(), b"side".to_vec());
+        if let Some(hook) = hook {
+            want.insert("ViceHook.dll".to_owned(), hook.as_bytes().to_vec());
+        }
+        want
+    };
+
+    stage.start().unwrap();
+    let mut both = expected(true, Some("local hook"));
+    both.insert("localhook.asi".to_owned(), b"l".to_vec());
+    assert_eq!(stage.files(), both);
+
+    stage.turn("localhook", false);
+    stage.start().unwrap();
+    assert_eq!(stage.files(), expected(true, Some("shared")));
+
+    stage.turn("Alpha", false);
+    stage.start().unwrap();
+    assert_eq!(stage.files(), expected(false, None));
+
+    stage.turn("blue", false);
+    stage.start().unwrap();
+    assert!(stage.files().is_empty());
+    assert_eq!(
+        fs::read(stage.release.join("mods").join("own.asi")).unwrap(),
+        b"own"
+    );
+}
+
+/// A file the release's own mods and a mod both bring stops the start, as on Linux.
+#[test]
+fn a_file_the_release_mods_and_a_mod_both_bring_is_refused() {
+    let stage = Stage::new();
+    write(&stage.release.join("mods").join("own.asi"), "own");
+    stage.bundle("mine", &[("OWN.ASI", "mine")]);
+    let refused = stage.start();
+    assert!(
+        matches!(&refused, Err(Error::BuildConflict(name)) if name == "own.asi"),
+        "{refused:?}"
+    );
+}
+
+/// The game's settings and changed files stay over starts and over an update; an untouched file
+/// takes the new version's bytes.
+#[test]
+fn settings_and_changed_files_survive_the_next_start_and_an_update() {
+    for changed in [true, false] {
+        let stage = Stage::new();
+        stage.bundle(
+            "kit",
+            &[
+                ("m.asi", "code-v1"),
+                ("m/data.txt", "v1-data"),
+                ("m/note.txt", "v1-note"),
+            ],
+        );
+        stage.start().unwrap();
+        write(&stage.mods().join("m/settings.ini"), "lang=zh");
+        if changed {
+            write(&stage.mods().join("m/data.txt"), "changed");
+        }
+        stage.start().unwrap();
+        let package = stage.package("kit");
+        write(&package.join("m.asi"), "code-v2");
+        write(&package.join("m/data.txt"), "v2-data");
+        write(&package.join("m/note.txt"), "v2-note");
+        stage.start().unwrap();
+        let mut want = BTreeMap::new();
+        want.insert("m.asi".to_owned(), b"code-v2".to_vec());
+        want.insert(
+            "m/data.txt".to_owned(),
+            if changed {
+                b"changed".to_vec()
+            } else {
+                b"v2-data".to_vec()
+            },
+        );
+        want.insert("m/note.txt".to_owned(), b"v2-note".to_vec());
+        want.insert("m/settings.ini".to_owned(), b"lang=zh".to_vec());
+        assert_eq!(stage.files(), want, "{changed}");
+        stage.start().unwrap();
+        assert_eq!(stage.files(), want, "{changed}");
+    }
+}
+
+/// Code the game changed or wrote beside a mod's is set aside and replaced; an update of code
+/// SixStar last put there sets nothing aside.
+#[test]
+fn the_game_changing_code_or_writing_code_beside_it_is_set_aside() {
+    let stage = Stage::new();
+    stage.bundle("m", &[("m.asi", "code"), ("m/data.txt", "v1")]);
+    stage.start().unwrap();
+    write(&stage.mods().join("m.asi"), "evil");
+    write(&stage.mods().join("evil.asi"), "bad");
+    stage.start().unwrap();
+    let mut want = BTreeMap::new();
+    want.insert("m.asi".to_owned(), b"code".to_vec());
+    want.insert("m/data.txt".to_owned(), b"v1".to_vec());
+    assert_eq!(stage.files(), want);
+    assert_eq!(stage.aside_names(), ["evil.asi", "m.asi"]);
+    assert_eq!(fs::read(stage.aside().join("m.asi")).unwrap(), b"evil");
+    assert_eq!(fs::read(stage.aside().join("evil.asi")).unwrap(), b"bad");
+    stage.start().unwrap();
+    assert_eq!(stage.aside_names(), ["evil.asi", "m.asi"]);
+
+    let stage = Stage::new();
+    stage.bundle("m", &[("m.asi", "code"), ("m/data.txt", "v1")]);
+    stage.start().unwrap();
+    let package = stage.package("m");
+    write(&package.join("m.asi"), "code-v2");
+    stage.start().unwrap();
+    assert_eq!(fs::read(stage.mods().join("m.asi")).unwrap(), b"code-v2");
+    assert_eq!(stage.aside_names(), Vec::<String>::new());
+}
+
+/// Settings come back after the mod is off and on again, and after it is removed and added again
+/// from another folder whose code files carry the same names.
+#[test]
+fn settings_come_back_after_the_mod_is_off_and_on_and_added_again() {
+    let stage = Stage::new();
+    let files = [
+        ("m.asi", "code"),
+        ("m/data.txt", "v1"),
+        ("m/note.txt", "note"),
+    ];
+    stage.bundle("kit", &files);
+    stage.start().unwrap();
+    write(&stage.mods().join("m/settings.ini"), "saved");
+    stage.turn("kit", false);
+    stage.start().unwrap();
+    assert_eq!(
+        stage.files(),
+        BTreeMap::from([("m/settings.ini".to_owned(), b"saved".to_vec())])
+    );
+    stage.turn("kit", true);
+    stage.start().unwrap();
+    assert_eq!(stage.files().len(), 4);
+    stage.drop_mod("kit");
+    stage.start().unwrap();
+    assert_eq!(
+        stage.files(),
+        BTreeMap::from([("m/settings.ini".to_owned(), b"saved".to_vec())])
+    );
+    stage.bundle("kit-2", &files);
+    stage.start().unwrap();
+    let tree = stage.files();
+    assert_eq!(
+        tree.get("m/settings.ini").map(Vec::as_slice),
+        Some(b"saved".as_slice())
+    );
+    assert_eq!(
+        tree.get("m.asi").map(Vec::as_slice),
+        Some(b"code".as_slice())
+    );
+}
+
+/// A local mod is known by the names of its code files, not by the folder it was added from.
+#[test]
+fn a_local_mod_is_known_by_the_names_of_its_code_files() {
+    for (code, old, new) in [
+        ("kit.asi", "kit-1.0", "kit-1.1"),
+        ("lib.dll", "dll-1.0", "dll-1.1"),
+    ] {
+        let stage = Stage::new();
+        stage.bundle(old, &[(code, "code"), ("config.ini", "default")]);
+        stage.start().unwrap();
+        write(&stage.mods().join("config.ini"), "set");
+        stage.drop_mod(old);
+        stage.bundle(new, &[(code, "code"), ("config.ini", "default2")]);
+        stage.start().unwrap();
+        let mut want = BTreeMap::new();
+        want.insert(code.to_owned(), b"code".to_vec());
+        want.insert("config.ini".to_owned(), b"set".to_vec());
+        assert_eq!(stage.files(), want, "{code}");
+    }
+}
+
+/// A new version in other letters keeps the changed file under the new spelling; two mods in
+/// other letters keep their own settings, found in `mods-windows-kept` under either spelling.
+#[test]
+fn a_new_version_and_another_mod_in_other_letters_keep_the_changed_files() {
+    for (old, new) in [("m/Data.txt", "m/data.txt"), ("M/data.txt", "m/data.txt")] {
+        let stage = Stage::new();
+        stage.bundle("kit", &[("m.asi", "1"), (old, "v1 default")]);
+        stage.start().unwrap();
+        write(&stage.mods().join(old), "set");
+        stage.drop_mod("kit");
+        stage.bundle("kit2", &[("m.asi", "2"), (new, "v2 default")]);
+        stage.start().unwrap();
+        let mut want = BTreeMap::new();
+        want.insert("m.asi".to_owned(), b"2".to_vec());
+        want.insert(new.to_owned(), b"set".to_vec());
+        assert_eq!(stage.files(), want, "{old} -> {new}");
+    }
+
+    let stage = Stage::new();
+    stage.bundle("one", &[("one.asi", "1"), ("Config.ini", "one default")]);
+    stage.start().unwrap();
+    write(&stage.mods().join("Config.ini"), "one set");
+    stage.turn("one", false);
+    stage.bundle("two", &[("two.asi", "2"), ("config.ini", "two default")]);
+    stage.start().unwrap();
+    assert_eq!(
+        fs::read(stage.mods().join("config.ini")).unwrap(),
+        b"two default"
+    );
+    let kept = all_bytes(&stage.kept());
+    assert!(kept.iter().any(|bytes| bytes == b"one set"), "{kept:?}");
+    write(&stage.mods().join("config.ini"), "two set");
+    stage.turn("two", false);
+    stage.turn("one", true);
+    stage.start().unwrap();
+    let mut want = BTreeMap::new();
+    want.insert("Config.ini".to_owned(), b"one set".to_vec());
+    want.insert("one.asi".to_owned(), b"1".to_vec());
+    assert_eq!(stage.files(), want);
+    let kept = all_bytes(&stage.kept());
+    assert!(kept.iter().any(|bytes| bytes == b"two set"), "{kept:?}");
+    assert!(!kept.iter().any(|bytes| bytes == b"one set"), "{kept:?}");
+}
+
+/// The program ends at each durable step of a start: the next start ends in the right state and
+/// no changed settings file is lost.
+#[test]
+fn a_kill_at_each_step_of_a_start_leaves_the_next_start_whole() {
+    for (action, points) in [
+        (
+            "update",
+            ["game_prepared", "game_marked", "game_written", "game_done"].as_slice(),
+        ),
+        ("respell", ["game_marked", "game_written"].as_slice()),
+        ("off", ["game_written", "game_done"].as_slice()),
+        ("stray", ["game_written"].as_slice()),
+    ] {
+        for point in points {
+            let dir = TempDir::with_prefix("mods-game-").unwrap();
+            let root = without_verbatim(dir.path().canonicalize().unwrap());
+            {
+                let stage = Stage::open(&root);
+                if action == "respell" {
+                    stage.bundle(
+                        "kit",
+                        &[
+                            ("m.asi", "code"),
+                            ("m/Data.txt", "v1-data"),
+                            ("m/note.txt", "v1-note"),
+                        ],
+                    );
+                    stage.start().unwrap();
+                    write(&stage.mods().join("m/Data.txt"), "changed");
+                    write(&stage.mods().join("m/settings.ini"), "game");
+                    stage.drop_mod("kit");
+                    stage.bundle(
+                        "kit2",
+                        &[
+                            ("m.asi", "code"),
+                            ("m/data.txt", "v2-data"),
+                            ("m/note.txt", "v2-note"),
+                        ],
+                    );
+                } else {
+                    stage.bundle(
+                        "source",
+                        &[
+                            ("m.asi", "code"),
+                            ("m/data.txt", "v1-data"),
+                            ("m/note.txt", "v1-note"),
+                        ],
+                    );
+                    stage.start().unwrap();
+                    write(&stage.mods().join("m/settings.ini"), "game");
+                    write(&stage.mods().join("m/data.txt"), "changed");
+                    match action {
+                        "update" => {
+                            let package = stage.package("source");
+                            write(&package.join("m/note.txt"), "v2-note");
+                        }
+                        "off" => stage.turn("source", false),
+                        _ => write(&stage.mods().join("evil.asi"), "evil"),
+                    }
+                }
+            }
+            interrupted(&root, action, point);
+            let mods = root.join("data").join("game").join("mods-windows");
+            assert_eq!(
+                fs::read(mods.join("m").join("data.txt")).unwrap(),
+                b"changed",
+                "{action} {point}"
+            );
+            assert_eq!(
+                fs::read(mods.join("m").join("settings.ini")).unwrap(),
+                b"game",
+                "{action} {point}"
+            );
+            let stage = Stage::open(&root);
+            stage.start().unwrap();
+            if action == "off" {
+                let mut want = BTreeMap::new();
+                want.insert("m/data.txt".to_owned(), b"changed".to_vec());
+                want.insert("m/settings.ini".to_owned(), b"game".to_vec());
+                assert_eq!(stage.files(), want, "{action} {point}");
+            } else {
+                let note = if action == "update" || action == "respell" {
+                    b"v2-note"
+                } else {
+                    b"v1-note"
+                };
+                assert_right(&stage, note);
+                if action == "stray" {
+                    assert_eq!(
+                        fs::read(stage.aside().join("evil.asi")).unwrap(),
+                        b"evil",
+                        "{point}"
+                    );
+                    assert!(!stage.files().contains_key("evil.asi"), "{point}");
+                }
+            }
+        }
+    }
+}
+
+/// Two mods in turn keep their own settings through a kill at each step of both changes.
+#[test]
+fn two_mods_in_turn_keep_their_own_settings_through_a_kill() {
+    for point in ["game_prepared", "game_marked", "game_written", "game_done"] {
+        let dir = TempDir::with_prefix("mods-game-").unwrap();
+        let root = without_verbatim(dir.path().canonicalize().unwrap());
+        {
+            let stage = Stage::open(&root);
+            stage.bundle("one", &[("one.asi", "1"), ("config.ini", "one default")]);
+            stage.start().unwrap();
+            write(&stage.mods().join("config.ini"), "one set");
+            stage.turn("one", false);
+            stage.bundle("two", &[("two.asi", "2"), ("config.ini", "two default")]);
+        }
+        interrupted(&root, "there", point);
+        {
+            let stage = Stage::open(&root);
+            stage.start().unwrap();
+            assert_eq!(
+                fs::read(stage.mods().join("config.ini")).unwrap(),
+                b"two default",
+                "{point}"
+            );
+            write(&stage.mods().join("config.ini"), "two set");
+            stage.turn("two", false);
+            stage.turn("one", true);
+        }
+        interrupted(&root, "back", point);
+        let stage = Stage::open(&root);
+        stage.start().unwrap();
+        assert_eq!(
+            fs::read(stage.mods().join("config.ini")).unwrap(),
+            b"one set",
+            "{point}"
+        );
+        stage.turn("one", false);
+        stage.turn("two", true);
+        stage.start().unwrap();
+        assert_eq!(
+            fs::read(stage.mods().join("config.ini")).unwrap(),
+            b"two set",
+            "{point}"
+        );
+    }
+}
+
+/// A full disk at each step refuses the start and the next start finishes.
+#[test]
+fn a_full_disk_at_each_step_refuses_the_start_and_the_next_start_finishes() {
+    for point in ["game_prepared", "game_marked", "game_written", "game_done"] {
+        let stage = Stage::new();
+        stage.bundle(
+            "source",
+            &[
+                ("m.asi", "code"),
+                ("m/data.txt", "v1-data"),
+                ("m/note.txt", "v1-note"),
+            ],
+        );
+        stage.start().unwrap();
+        write(&stage.mods().join("m/settings.ini"), "game");
+        write(&stage.mods().join("m/data.txt"), "changed");
+        let package = stage.package("source");
+        write(&package.join("m/note.txt"), "v2-note");
+        super::game::fault::fail_at(point);
+        let refused = stage.start().unwrap_err();
+        assert!(matches!(refused, Error::Space(_)), "{point}: {refused:?}");
+        assert_eq!(
+            fs::read(stage.mods().join("m/data.txt")).unwrap(),
+            b"changed",
+            "{point}"
+        );
+        assert_eq!(
+            fs::read(stage.mods().join("m/settings.ini")).unwrap(),
+            b"game",
+            "{point}"
+        );
+        stage.start().unwrap();
+        assert_right(&stage, b"v2-note");
+    }
+}
+
+/// A damaged or gone game record keeps the game's changed settings and still removes the files
+/// of a mod that is off.
+#[test]
+fn a_damaged_game_record_keeps_changed_files_and_removes_files_of_mods_that_are_off() {
+    for form in 0..5_usize {
+        let stage = Stage::new();
+        stage.bundle(
+            "m",
+            &[
+                ("m.asi", "code"),
+                ("m/data.txt", "v1"),
+                ("m/note.txt", "note"),
+            ],
+        );
+        stage.start().unwrap();
+        write(&stage.mods().join("m/data.txt"), "changed");
+        write(&stage.mods().join("m/settings.ini"), "game");
+        let record = stage.record();
+        let good = fs::read(&record).unwrap();
+        damage(&record, form, &good);
+        stage.start().unwrap();
+        let mut want = BTreeMap::new();
+        want.insert("m.asi".to_owned(), b"code".to_vec());
+        want.insert("m/data.txt".to_owned(), b"changed".to_vec());
+        want.insert("m/note.txt".to_owned(), b"note".to_vec());
+        want.insert("m/settings.ini".to_owned(), b"game".to_vec());
+        assert_eq!(stage.files(), want, "{form}");
+        stage.turn("m", false);
+        let good = fs::read(&record).unwrap_or_default();
+        damage(&record, form, &good);
+        stage.start().unwrap();
+        let mut want = BTreeMap::new();
+        want.insert("m/data.txt".to_owned(), b"changed".to_vec());
+        want.insert("m/settings.ini".to_owned(), b"game".to_vec());
+        assert_eq!(stage.files(), want, "{form}");
+        stage.turn("m", true);
+        stage.start().unwrap();
+        let mut want = BTreeMap::new();
+        want.insert("m.asi".to_owned(), b"code".to_vec());
+        want.insert("m/data.txt".to_owned(), b"changed".to_vec());
+        want.insert("m/note.txt".to_owned(), b"note".to_vec());
+        want.insert("m/settings.ini".to_owned(), b"game".to_vec());
+        assert_eq!(stage.files(), want, "{form}");
+    }
+}
+
+/// A junction in the game folder that leads to a folder with a file is never entered, and is
+/// left alone over starts with mods on, off and updated; one where SixStar writes goes aside.
+#[test]
+fn a_junction_in_the_game_folder_is_left_alone_and_never_entered() {
+    let stage = Stage::new();
+    let away = stage.root.join("away");
+    write(&away.join("own.txt"), "made by the game");
+    stage.bundle("m", &[("m.asi", "code-v1"), ("m/data.txt", "v1")]);
+    stage.start().unwrap();
+    let link = stage.mods().join("sub");
+    junction::create(&away, &link).unwrap();
+
+    stage.start().unwrap();
+    assert_eq!(fs::read(away.join("own.txt")).unwrap(), b"made by the game");
+    assert!(!stage.files().contains_key("sub/own.txt"));
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+
+    write(&stage.mods().join("m/settings.ini"), "saved");
+    stage.turn("m", false);
+    stage.start().unwrap();
+    assert_eq!(fs::read(away.join("own.txt")).unwrap(), b"made by the game");
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        stage.files().keys().cloned().collect::<Vec<_>>(),
+        ["m/settings.ini".to_owned()]
+    );
+
+    let package = stage.package("m");
+    write(&package.join("m.asi"), "code-v2");
+    write(&package.join("m/data.txt"), "v2");
+    stage.turn("m", true);
+    stage.start().unwrap();
+    assert_eq!(fs::read(away.join("own.txt")).unwrap(), b"made by the game");
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    let tree = stage.files();
+    assert_eq!(
+        tree.get("m.asi").map(Vec::as_slice),
+        Some(b"code-v2".as_slice())
+    );
+    assert_eq!(
+        tree.get("m/data.txt").map(Vec::as_slice),
+        Some(b"v2".as_slice())
+    );
+    assert_eq!(
+        tree.get("m/settings.ini").map(Vec::as_slice),
+        Some(b"saved".as_slice())
+    );
+
+    let evil = stage.mods().join("evil.asi");
+    junction::create(&away, &evil).unwrap();
+    stage.start().unwrap();
+    let gone = fs::symlink_metadata(&evil).unwrap_err();
+    assert_eq!(gone.kind(), ErrorKind::NotFound);
+    assert!(
+        fs::symlink_metadata(stage.aside().join("evil.asi"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(away.join("own.txt")).unwrap(), b"made by the game");
+
+    junction::create(&away, stage.mods().join("w")).unwrap();
+    stage.bundle("w", &[("w.asi", "w-code"), ("w/data.txt", "w-data")]);
+    stage.start().unwrap();
+    assert!(
+        fs::symlink_metadata(stage.aside().join("w"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        fs::symlink_metadata(stage.mods().join("w"))
+            .unwrap()
+            .is_dir()
+    );
+    assert_eq!(
+        fs::read(stage.mods().join("w/data.txt")).unwrap(),
+        b"w-data"
+    );
+    assert_eq!(fs::read(away.join("own.txt")).unwrap(), b"made by the game");
+
+    let stage = Stage::new();
+    let away = stage.root.join("away2");
+    write(&away.join("own.txt"), "kept");
+    stage.bundle("m", &[("m.asi", "code")]);
+    fs::create_dir_all(stage.game()).unwrap();
+    junction::create(&away, stage.mods()).unwrap();
+    stage.start().unwrap();
+    assert_eq!(fs::read(away.join("own.txt")).unwrap(), b"kept");
+    assert!(
+        fs::symlink_metadata(stage.aside().join("mods-windows"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(stage.mods().join("m.asi")).unwrap(), b"code");
+}
+
+/// What the game puts where SixStar wants to write is kept and never loaded.
+#[test]
+fn what_lies_where_sixstar_wants_to_write_is_kept_and_not_loaded() {
+    let made = b"made by the game";
+    for case in [
+        "file at code",
+        "folder at code",
+        "folder at data",
+        "file at folder",
+        "junction at folder",
+        "junction at data",
+        "junction at mods",
+        "code in other letters",
+        "file at mods",
+    ] {
+        let stage = Stage::new();
+        let away = stage.root.join("away");
+        write(&away.join("own.txt"), "made by the game");
+        stage.bundle(
+            "source",
+            &[
+                ("m.asi", "code"),
+                ("m/data.txt", "v1-data"),
+                ("m/note.txt", "v1-note"),
+            ],
+        );
+        stage.start().unwrap();
+        let mods = stage.mods();
+        let folder = |at: &Path| {
+            fs::create_dir_all(at).unwrap();
+            write(&at.join("own.txt"), "made by the game");
+        };
+        match case {
+            "file at code" => {
+                fs::remove_file(mods.join("m.asi")).unwrap();
+                write(&mods.join("m.asi"), "made by the game");
+            }
+            "folder at code" => {
+                fs::remove_file(mods.join("m.asi")).unwrap();
+                folder(&mods.join("m.asi"));
+            }
+            "folder at data" => {
+                fs::remove_file(mods.join("m/data.txt")).unwrap();
+                folder(&mods.join("m/data.txt"));
+            }
+            "file at folder" => {
+                fs::remove_dir_all(mods.join("m")).unwrap();
+                write(&mods.join("m"), "made by the game");
+            }
+            "junction at folder" => {
+                fs::remove_dir_all(mods.join("m")).unwrap();
+                junction::create(&away, mods.join("m")).unwrap();
+            }
+            "junction at data" => {
+                fs::remove_file(mods.join("m/data.txt")).unwrap();
+                junction::create(&away, mods.join("m/data.txt")).unwrap();
+            }
+            "junction at mods" => {
+                fs::remove_dir_all(&mods).unwrap();
+                junction::create(&away, &mods).unwrap();
+            }
+            "file at mods" => {
+                fs::remove_dir_all(&mods).unwrap();
+                write(&mods, "made by the game");
+            }
+            _ => write(&mods.join("m.asi"), "made by the game"),
+        }
+        for _ in 0..2 {
+            let result = stage.start();
+            if result.is_ok() {
+                assert_eq!(fs::read(mods.join("m.asi")).unwrap(), b"code", "{case}");
+                assert_eq!(
+                    fs::read(mods.join("m/data.txt")).unwrap(),
+                    b"v1-data",
+                    "{case}"
+                );
+                assert_eq!(
+                    fs::read(mods.join("m/note.txt")).unwrap(),
+                    b"v1-note",
+                    "{case}"
+                );
+                assert!(stage.files().contains_key("m.asi"), "{case}");
+            }
+            assert_eq!(fs::read(away.join("own.txt")).unwrap(), made, "{case}");
+        }
+        assert!(holds(&stage.game(), made), "{case}: gone");
+    }
+}
+
+/// Two builds in turn: each loads its own and the person's mods, and the settings are the same.
+#[test]
+fn two_builds_in_turn_each_load_their_own_mods_and_keep_the_settings() {
+    let stage = Stage::new();
+    stage.bundle(
+        "kit",
+        &[
+            ("m.asi", "code"),
+            ("m/data.txt", "v1"),
+            ("m/note.txt", "note"),
+        ],
+    );
+    stage.start().unwrap();
+    write(&stage.mods().join("m/settings.ini"), "saved");
+    write(&stage.mods().join("m/data.txt"), "changed");
+
+    let other = stage.root.join("other");
+    write(&other.join("bin").join("larp.exe"), "larp");
+    write(&other.join("mods").join("build.asi"), "build");
+    let tools = Tools::find(stage.data.path()).unwrap();
+    let any_on = active(&tools).unwrap();
+    let exe = Path::new("bin").join("larp.exe");
+    super::game::sync(&tools, &other, &exe, any_on).unwrap();
+    let mut want = BTreeMap::new();
+    want.insert("build.asi".to_owned(), b"build".to_vec());
+    want.insert("m.asi".to_owned(), b"code".to_vec());
+    want.insert("m/data.txt".to_owned(), b"changed".to_vec());
+    want.insert("m/note.txt".to_owned(), b"note".to_vec());
+    want.insert("m/settings.ini".to_owned(), b"saved".to_vec());
+    assert_eq!(stage.files(), want);
+
+    stage.start().unwrap();
+    let mut want = BTreeMap::new();
+    want.insert("m.asi".to_owned(), b"code".to_vec());
+    want.insert("m/data.txt".to_owned(), b"changed".to_vec());
+    want.insert("m/note.txt".to_owned(), b"note".to_vec());
+    want.insert("m/settings.ini".to_owned(), b"saved".to_vec());
+    assert_eq!(stage.files(), want);
+}
+
+/// A folder the old version left, emptied of SixStar's files, makes room for a new file.
+#[test]
+fn a_new_version_with_a_file_in_the_place_of_an_old_folder_starts() {
+    let stage = Stage::new();
+    stage.bundle("v1", &[("m.asi", "1"), ("conf/sub/x.ini", "x")]);
+    stage.start().unwrap();
+    stage.drop_mod("v1");
+    stage.bundle("v2", &[("m.asi", "2"), ("conf", "x")]);
+    stage.start().unwrap();
+    let mut want = BTreeMap::new();
+    want.insert("m.asi".to_owned(), b"2".to_vec());
+    want.insert("conf".to_owned(), b"x".to_vec());
+    assert_eq!(stage.files(), want);
 }
