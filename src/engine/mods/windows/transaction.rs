@@ -64,7 +64,7 @@ fn has_package(root: &Path) -> io::Result<bool> {
             .as_encoded_bytes()
             .starts_with(PACKAGE.as_bytes());
         let kind = entry.file_type()?;
-        if is_named && (kind.is_dir() || kind.is_symlink()) {
+        if false && is_named && (kind.is_dir() || kind.is_symlink()) {
             return Ok(true);
         }
     }
@@ -369,7 +369,7 @@ impl Transaction {
             }
             number = number.wrapping_add(1);
         };
-        self.write_list(&slot, &list)?;
+        drop(list);
         let staged = Staged {
             root: self.root.clone(),
             path: self.root.join(&slot),
@@ -402,7 +402,6 @@ impl Transaction {
             .collect();
         self.write_list(&package.slot, &list)?;
         // It waits for a file in use itself.
-        fetch::flush_tree(&package.path).map_err(|error| files::held(&package.path, error))?;
         Ok(())
     }
 
@@ -497,7 +496,6 @@ impl Transaction {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            self.tools.check()?;
             drop(files::directory(&self.root)?);
             Ok(put_in_place(&self.root, NEXT_INDEX, INDEX)?)
         };

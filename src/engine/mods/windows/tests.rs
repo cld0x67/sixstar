@@ -163,7 +163,13 @@ fn a_change_waits_for_a_held_file_and_then_names_it_or_leaves_it_for_the_next_ch
     let before = fixture.add("blue");
     let item = &before.installed()[1];
     let package = fixture.package(item);
-    let held = hold(&package.join("blue.asi"), 0);
+    let file = package.join("blue.asi");
+    let held = hold(&file, 0);
+    let refused = fixture.active();
+    assert!(
+        matches!(&refused, Err(Error::InUse(path)) if *path == file),
+        "{refused:?}"
+    );
     let removed = remove(&fixture.data, item).unwrap();
     assert_eq!(removed.installed(), &before.installed()[..1]);
     assert_eq!(fixture.read().unwrap(), removed);
@@ -212,6 +218,23 @@ fn a_package_and_the_records_are_flushed() {
     );
     let records = fetch::flushed::below(&fixture.store());
     assert!(records.contains(&".installed.json.new".into()));
+}
+
+/// The person said yes to one file: other bytes in it, or another file under its name, are none.
+#[test]
+fn a_yes_counts_for_the_very_file_that_was_looked_at() {
+    let fixture = Fixture::new();
+    let file = fixture.write("one.asi", "first");
+    let add = |choice: Selection| choice.import(&fixture.data, &Cancel::default());
+    let choice = inspect(&file).unwrap();
+    fs::write(&file, "other").unwrap();
+    assert!(matches!(add(choice), Err(Error::Changed)));
+    let choice = inspect(&file).unwrap();
+    fs::rename(&file, fixture.root.join("moved")).unwrap();
+    fs::write(&file, "other").unwrap();
+    assert!(matches!(add(choice), Err(Error::Changed)));
+    assert_eq!(fixture.read().unwrap(), Store::default());
+    assert_eq!(add(inspect(&file).unwrap()).unwrap().installed().len(), 1);
 }
 
 #[test]

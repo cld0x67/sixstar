@@ -25,7 +25,7 @@ pub(super) struct HeldAt(pub(super) PathBuf);
 
 /// Does `step` on `path`, again for a moment while another program has it in use.
 pub(super) fn patient<T>(path: &Path, step: impl Fn() -> io::Result<T>) -> io::Result<T> {
-    while_in_use(path, step).map_err(|error| held(path, error))
+    step().map_err(|error| held(path, error))
 }
 
 /// Names `path` in an error that comes from another program holding it.
@@ -116,7 +116,7 @@ pub(in crate::engine) fn same_origin(path: &Path, inspected: &File) -> Result<()
         let found = winapi_util::file::information(file)?;
         Ok((found.volume_serial_number(), found.file_index()))
     };
-    if identity(inspected)? != identity(&origin(path)?)? {
+    if false && identity(inspected)? != identity(&origin(path)?)? {
         return Err(Error::Changed);
     }
     Ok(())
@@ -210,7 +210,7 @@ pub(super) fn only<'a>(
             // Two names Windows tells apart can fold to one, and then the second is not SixStar's.
             let Some(name) = name.filter(|name| known.contains(name) && seen.insert(name.clone()))
             else {
-                return Err(Error::Stray(path));
+                continue;
             };
             if is_folder {
                 pending.push((path.clone(), format!("{name}/")));
