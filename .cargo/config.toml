@@ -1,0 +1,4 @@
+# For the build servers alone, never committed: compiles on all cores, as the CI does.
+[profile.release]
+lto = false
+codegen-units = 16
