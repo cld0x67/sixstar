@@ -677,7 +677,7 @@ impl Worker {
                 return Some(RelaunchWait::Clearing);
             }
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if self.mod_work().is_some() {
             return Some(RelaunchWait::ModWork);
         }
@@ -714,7 +714,7 @@ impl Worker {
             || self.saves.writing
             || self.answering_changes()
             || self.storage_clearing();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let holds_it_here = holds_it_here || self.changing_mod();
         self.own.held_outside = if holds_it_here {
             None

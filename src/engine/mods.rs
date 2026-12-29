@@ -76,7 +76,6 @@ const NAME: usize = 255;
 /// The index format this launcher writes. An index of a higher one is a newer launcher's.
 const FORMAT: u32 = 2;
 /// Follows a sentence about a file that is gone.
-// PLACEHOLDER(copy)
 const ANTIVIRUS: &str = if cfg!(windows) {
     ". Your antivirus may have removed it."
 } else {
@@ -129,7 +128,6 @@ pub enum Error {
     )]
     Helper { name: String },
     /// Another program keeps a file open past the wait.
-    // PLACEHOLDER(copy)
     #[cfg(windows)]
     #[error("another program is using {}: close it and try again", .0.display())]
     InUse(PathBuf),
@@ -560,6 +558,16 @@ impl Store {
         &self.installed
     }
 
+    /// The places below the mods folder of the files of each helper the mod `item` needs.
+    #[cfg(windows)]
+    pub(crate) fn helper_files(&self, item: &Installed) -> Vec<&str> {
+        self.helpers
+            .iter()
+            .filter(|helper| item.needs.contains(&helper.id))
+            .flat_map(|helper| helper.contents.keys().map(String::as_str))
+            .collect()
+    }
+
     fn listed_at(&self, id: &str) -> Option<usize> {
         self.installed
             .iter()
@@ -751,6 +759,12 @@ impl Selection {
 
     pub fn count(&self) -> usize {
         self.contents.len()
+    }
+
+    /// The places below the mods folder of the files the selection would copy.
+    #[cfg(windows)]
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.contents.keys().map(String::as_str)
     }
 
     /// Copies the selected package after the person has confirmed this warning.

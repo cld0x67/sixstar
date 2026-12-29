@@ -1,4 +1,5 @@
 use std::env;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
@@ -2594,7 +2595,7 @@ fn an_update_keeps_a_listed_package_edited_by_hand() {
     fs::write(old.join("config.ini"), "mine").unwrap();
     assert!(matches!(
         prepared(&data, &root),
-        Err(SetupError::Mods(Error::Edited(name))) if name == "one"
+        Err(Error::Edited(name)) if name == "one"
     ));
     install(&data, &server, &next)
         .map(|_| ())
@@ -2605,6 +2606,7 @@ fn an_update_keeps_a_listed_package_edited_by_hand() {
 }
 
 /// An update finishes when the replaced package cannot be deleted.
+#[cfg(unix)]
 #[test]
 fn an_update_that_cannot_delete_the_replaced_package_still_finishes() {
     let root = Scratch::new("update-shut-package");

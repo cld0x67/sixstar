@@ -11,6 +11,8 @@ use crate::engine::fetch::{self, Cancel};
 use crate::engine::launch;
 use crate::engine::list::{Helper, Mod};
 use crate::engine::mods::{self, Error, Installed, ListedKey, Selection, Store};
+#[cfg(windows)]
+use crate::engine::setup;
 use crate::engine::state::{DataFolder, State};
 use crate::ui::PortalError;
 use crate::ui::screen::{BuildWork, Choice, ModAction, ModCard, ModTyping, ModWarning, Mods, Page};
@@ -381,26 +383,7 @@ impl Worker {
         self.folder_refusal()
             .or_else(|| self.library.unreadable.clone())
             .or_else(|| self.build_work_underway())
-            .or_else(|| self.save_work_for_mods())
-    }
-
-    /// Why a mod change waits for the saves: a look at them or a change of them holds the game's
-    /// lock.
-    #[cfg(target_os = "linux")]
-    fn save_work_for_mods(&self) -> Option<String> {
-        self.save_work()
-    }
-
-    /// As `saves` says its own busy, which only Linux's `save_work` reaches.
-    #[cfg(windows)]
-    fn save_work_for_mods(&self) -> Option<String> {
-        if self.saves.writing || self.screen.saves.state == crate::ui::SaveState::Working {
-            // The same words as `saves`'s own `BUSY`, which no module outside it can read.
-            return Some("A game or save operation is still running.".to_owned());
-        }
-        self.saves
-            .reading
-            .then(|| super::saves::CHECKING.to_owned())
+            .or_else(|| self.save_work())
     }
 
     /// Whether [`Self::mods_unavailable`] tells of a folder that cannot be opened or a list of mods
@@ -857,6 +840,18 @@ impl Worker {
                 return;
             }
         };
+        #[cfg(windows)]
+        if let Some(sentence) = self.too_long(&data, &change) {
+            match problem_key(listed.as_ref(), &key) {
+                Some(target) => {
+                    self.library.problems.insert(target, sentence);
+                }
+                None => {
+                    self.library.problem = Some(sentence);
+                }
+            }
+            return;
+        }
         if let Some(target) = problem_key(listed.as_ref(), &key) {
             self.library.problems.remove(&target);
         }
@@ -908,6 +903,39 @@ impl Worker {
             }
         }
     }
+
+    /// The sentence for a change with a file that would lie past 259 UTF-16 units at the game's
+    /// path, in the start folder of the larp or build chosen now.
+    #[cfg(windows)]
+    fn too_long(&self, data: &DataFolder, change: &Change) -> Option<String> {
+        let updates = self.updates.as_ref()?;
+        let files = self.start_files(updates, &self.more, data.path()).ok()?;
+        let (name, paths): (&str, Vec<&str>) = match change {
+            Change::Install { entry, helpers } => {
+                (entry.name.as_str(), install_paths(entry, helpers))
+            }
+            Change::Import(selection) => (selection.name(), selection.paths().collect()),
+            Change::Enable(..) | Change::Remove(_) => return None,
+        };
+        setup::check_mod_paths(data.path(), &files, name, paths)
+            .err()
+            .map(|error| error.to_string())
+    }
+}
+
+/// The places below the mods folder of a listed mod and of each helper it needs.
+#[cfg(windows)]
+fn install_paths<'a>(entry: &'a Mod, helpers: &'a [Helper]) -> Vec<&'a str> {
+    let files = entry.files.iter().chain(
+        entry
+            .needs
+            .iter()
+            .filter_map(|id| helpers.iter().find(|helper| helper.id == *id))
+            .flat_map(|helper| &helper.files),
+    );
+    files
+        .flat_map(|part| part.installed.iter().map(String::as_str))
+        .collect()
 }
 
 /// Inspects a chosen or typed mod path as a FILE or FOLDER, with the sentence a person sees when

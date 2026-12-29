@@ -22,7 +22,7 @@ use crate::ui::{BackupRow, Choice, Page, SaveAction, SaveState, SavesPage, SetTa
 use sets::{JobExtra, Outcome};
 
 pub(super) const BACKED_UP: &str = words::SAVES_BACKED_UP;
-const BUSY: &str = "A game or save operation is still running.";
+pub(super) const BUSY: &str = "A game or save operation is still running.";
 pub(super) const CHECKING: &str = "Checking your saves.";
 const CHANGED: &str = "The saves changed. Choose the backup again.";
 const MISSING: &str =
@@ -664,7 +664,7 @@ impl Worker {
         );
         let busy = self.job.is_some();
         // A change of the mods holds the game's lock, which every look at the saves takes too.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let busy = busy || self.changing_mod();
         let was = self.screen.saves.state.clone();
         if playing {
@@ -735,7 +735,7 @@ impl Worker {
 
     /// Why a change of the mods waits: a look at the saves or a change of them holds the game's
     /// lock.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(super) fn save_work(&self) -> Option<String> {
         if self.saves.writing || self.screen.saves.state == SaveState::Working {
             return Some(BUSY.to_owned());

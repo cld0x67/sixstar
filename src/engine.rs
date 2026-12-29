@@ -12,13 +12,6 @@ pub mod host_environment;
 pub mod launch;
 pub mod list;
 #[cfg(any(target_os = "linux", windows))]
-#[cfg_attr(
-    windows,
-    expect(
-        dead_code,
-        reason = "the start folder and the window will call the rest"
-    )
-)]
 pub mod mods;
 pub mod preset;
 pub mod request;

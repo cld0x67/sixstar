@@ -768,7 +768,7 @@ impl Worker {
 
     /// Why nothing can be installed, updated, removed or looked up now.
     pub(super) fn builds_unavailable(&self) -> Option<String> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some(reason) = self.mod_work() {
             return Some(reason);
         }

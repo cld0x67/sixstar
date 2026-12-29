@@ -3956,6 +3956,38 @@ fn a_renamed_data_folder_points_the_junction_at_the_new_place() {
     assert!(moved.join("tools/.mods-windows/installed.json").is_file());
 }
 
+/// A listed mod called `name` with the one file `file`, needing a helper `hook` with the one file
+/// `helper_file`, both served as the bytes `code`.
+fn listed_with_helper(
+    folder: &Path,
+    name: &str,
+    file: &str,
+    helper_file: &str,
+) -> (crate::engine::list::Mod, Vec<crate::engine::list::Helper>) {
+    let bytes = b"code";
+    let sum = digest::digest(&digest::SHA256, bytes);
+    let hash: String = sum
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let mut list: Value = serde_json::from_str(BUILT_IN).expect("the built-in list");
+    list["mods"] = json!([{
+        "id": "tall", "name": name, "line": "Warm light", "credits": "Light kit", "licence": "MIT",
+        "needs": ["hook"],
+        "files": [{"kind": "plain", "size": bytes.len(), "sha256": &hash,
+            "addresses": ["https://mods.example/tall"], "installed": [file]}]
+    }]);
+    list["helpers"] = json!([{
+        "id": "hook", "name": "Shared hook", "licence": "MIT", "credits": "Hook kit",
+        "files": [{"kind": "plain", "size": bytes.len(), "sha256": &hash,
+            "addresses": ["https://mods.example/hook"], "installed": [helper_file]}]
+    }]);
+    let lists = Lists::open_from(folder, LIST_KEY, &list.to_string()).expect("the test list");
+    let current = lists.current();
+    (current.mods[0].clone(), current.helpers.clone())
+}
+
 /// MW-9: a data folder so long that a mod's file comes to 260 units at the game's path and less in
 /// `game\mods-windows` is refused before any download; installed at 259, a build chosen whose
 /// start folder is longer refuses Play with that sentence.
@@ -3982,10 +4014,10 @@ fn a_mod_path_over_259_units_is_refused_at_install_and_play() {
     assert_eq!(refused.name, "Tall");
     assert_eq!(refused.path.as_os_str().encode_wide().count(), 260);
     let sentence = refused.to_string();
-    assert!(sentence.contains("Tall"), "{sentence}");
-    assert!(
-        sentence.contains("the data folder's path is too long"),
-        "{sentence}"
+    assert_eq!(
+        sentence,
+        "The path of your data folder is too long for the mod \"Tall\". Move the data folder to a \
+         shorter path."
     );
     assert!(
         !long.join("tools").exists(),
@@ -4043,13 +4075,44 @@ fn a_mod_path_over_259_units_is_refused_at_install_and_play() {
         "{refused:?}"
     );
     let sentence = refused.to_string();
-    assert!(sentence.contains("Tall"), "{sentence}");
-    assert!(
-        sentence.contains("the data folder's path is too long"),
-        "{sentence}"
+    assert_eq!(
+        sentence,
+        "The path of your data folder is too long for the mod \"Tall\". Move the data folder to a \
+         shorter path."
     );
     assert!(
         !at_259.join("tools/.setup/makers").exists(),
+        "Play wrote before the refusal"
+    );
+
+    // A helper's file is counted at Play too: the mod's own file fits, the helper's does not.
+    let helper_file = "a-long-helper-file-name.dll";
+    let (entry, helpers) = listed_with_helper(&base.join("list"), "Tall", file, helper_file);
+    let server = Server::of(b"code");
+    let with_helper = claim_in(&base, &shorter);
+    mods::install_with(
+        &Conduct::through(server.door),
+        &with_helper,
+        &entry,
+        &helpers,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("install the mod with its helper");
+    assert_eq!(game_path_len(&shorter, &files, file), 259);
+    let refused = prepare(&with_helper, &files, &Cancel::default(), &mut |_| {})
+        .expect_err("the helper's file is too long at Play");
+    assert!(
+        matches!(&refused, SetupError::TooLong(error) if error.name == "Tall"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "The path of your data folder is too long for the mod \"Tall\". Move the data folder to a \
+         shorter path."
+    );
+    assert!(
+        !shorter.join("tools/.setup").exists(),
         "Play wrote before the refusal"
     );
 }

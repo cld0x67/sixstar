@@ -275,9 +275,9 @@ pub enum SetupError {
 /// A mod whose file at the game is longer than Windows opens: 259 UTF-16 units.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "the data folder's path is too long to load the mod {name:?}: move the data folder to a \
-     shorter path"
-)] // PLACEHOLDER(copy)
+    "The path of your data folder is too long for the mod {name:?}. Move the data folder to a \
+     shorter path."
+)]
 pub struct TooLong {
     /// The mod's name.
     pub name: String,
@@ -527,6 +527,7 @@ fn check_enabled_paths(data_folder: &DataFolder, files: &Files) -> Result<(), Se
             Err(error) => return Err(mods::Error::File(error).into()),
         };
         check_paths_in(&mods_dir, item.name(), &paths)?;
+        check_paths_in(&mods_dir, item.name(), store.helper_files(item))?;
     }
     Ok(())
 }

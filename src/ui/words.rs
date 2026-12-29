@@ -1861,7 +1861,6 @@ pub(crate) const MOD_DELISTED: &str = "Previously listed";
 pub(crate) const MOD_OTHER: &str = "Other";
 
 /// How larp says how many code files of its own it loads from another folder.
-// PLACEHOLDER(copy)
 pub(crate) fn other_mods(count: usize) -> String {
     if count == 1 {
         "larp also loads 1 mod from another folder.".to_owned()
@@ -1907,7 +1906,6 @@ const MOD_STORE: &str = r"tools\.mods-windows";
 
 /// Follows a sentence about a mod file or a helper that is gone on Windows, which an antivirus
 /// scanner most often removed. Empty on Linux.
-// PLACEHOLDER(copy)
 #[cfg(any(target_os = "linux", windows))]
 const ANTIVIRUS: &str = if cfg!(windows) {
     " Your antivirus may have removed it."
@@ -1973,7 +1971,6 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
         }
         #[cfg(windows)]
         Error::InUse(path) => {
-            // PLACEHOLDER(copy)
             return format!(
                 "Another program is using {}. Close it and try again.",
                 mod_place(path)
@@ -2004,14 +2001,6 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
             return format!(
                 "Your own mods are in the way at {}. Move them out, or turn every mod off on the \
                  Mods page.",
-                mod_place(path)
-            );
-        }
-        #[cfg(windows)]
-        Error::InUse(path) => {
-            // PLACEHOLDER(copy)
-            return format!(
-                "Another program is using {}. Close it and try again.",
                 mod_place(path)
             );
         }
@@ -2863,7 +2852,7 @@ pub(crate) fn relaunch_waits(what: RelaunchWait) -> String {
         RelaunchWait::BuildWork => {
             "Relaunch waits while a build is installed or removed.".to_owned()
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         RelaunchWait::ModWork => "Relaunch waits while a mod changes.".to_owned(),
         RelaunchWait::Clearing => "Relaunch waits while files are cleared.".to_owned(),
         RelaunchWait::Finishing => {
@@ -2881,7 +2870,7 @@ pub(crate) enum RelaunchWait {
     #[cfg(target_os = "linux")]
     WinecfgOpen,
     BuildWork,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     ModWork,
     Clearing,
     /// Something the person asked for whose outcome a closed window would lose: a search from a

@@ -94,7 +94,7 @@ impl Worker {
         if self.shelf.working() || self.news.downloading() {
             return Some(words::STORAGE_BUSY.to_owned());
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if self.changing_mod() {
             return Some(words::STORAGE_BUSY.to_owned());
         }
