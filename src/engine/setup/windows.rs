@@ -21,11 +21,12 @@
 
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fmt::Write as _;
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufReader, Read, Write as _};
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::digest;
@@ -33,12 +34,14 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 use crate::engine::builds;
+use crate::engine::fetch::unpack::folded;
 use crate::engine::fetch::{self, Cancel, Existing, FetchError, Package, Progress, Sha256, Step};
 use crate::engine::find::{identity, same_name};
 use crate::engine::hardware::Card;
 use crate::engine::launch::lock::GameLock;
 use crate::engine::launch::{LARP_LOG, LARP_LOGS};
 use crate::engine::list::{self, CardMaker, Component, List, System};
+use crate::engine::mods::{self, Tools};
 use crate::engine::state::{DataFolder, Settings, SourcePart, Sources};
 use crate::engine::storage::{Own, same_bytes};
 use crate::engine::update::{Before, Updates, Use};
@@ -74,6 +77,14 @@ const OWN_CACHE: &str = "-windows";
 const BIN: &str = "bin";
 const LARP_EXE: &str = "larp.exe";
 const SDL3: &str = "SDL3.dll";
+/// The folder below `game\` the game loads the mods that are on from; a junction named `mods`
+/// beside the program leads to it.
+const GAME_MODS: &str = "mods-windows";
+/// The folder the game loads mods from beside its program, and at the top of a release.
+const MODS: &str = "mods";
+/// The most UTF-16 units the path the game opens for a mod, `<start folder>\...\mods\<file>`,
+/// may have.
+const LONGEST_GAME_PATH: usize = 259;
 /// The space a version takes unpacked, per byte of its download: the list names only the
 /// download. The same bound as Linux's setup takes for every archive of the list.
 const UNPACKED_PER_DOWNLOADED: u64 = 5;
@@ -253,6 +264,37 @@ pub enum SetupError {
     InUse { path: PathBuf },
     #[error("cannot use {}: {source}", path.display())]
     File { path: PathBuf, source: io::Error },
+    /// The mods of the data folder refused the start, as on Linux.
+    #[error(transparent)]
+    Mods(#[from] mods::Error),
+    /// A mod that is on brings a file whose path the game opens is longer than Windows opens.
+    #[error(transparent)]
+    TooLong(#[from] TooLong),
+}
+
+/// A mod whose file at the game is longer than Windows opens: 259 UTF-16 units.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the data folder's path is too long to load the mod {name:?}: move the data folder to a \
+     shorter path"
+)] // PLACEHOLDER(copy)
+pub struct TooLong {
+    /// The mod's name.
+    pub name: String,
+    /// The path the game would open, in the start folder of the larp or build chosen now.
+    pub path: PathBuf,
+}
+
+impl TooLong {
+    /// Whether the refusal still stands: a mod of this name is still on in `data`.
+    pub(crate) fn still_holds(&self, data: &Path) -> bool {
+        mods::Store::read(data).map_or(true, |store| {
+            store
+                .installed()
+                .iter()
+                .any(|item| item.enabled() && item.name() == self.name)
+        })
+    }
 }
 
 impl Files {
@@ -436,6 +478,8 @@ pub fn prepare(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<Ready, SetupError> {
+    // A mod that is on whose path at the game is too long stops Play before anything is written.
+    check_enabled_paths(data_folder, files)?;
     // The mark tells other launchers this Play gets the game ready; a DataFolder that already
     // holds it for its own start keeps it. A second setup or a clear is refused.
     if let Err(error) = data_folder.mark_setup() {
@@ -463,6 +507,132 @@ pub fn prepare(
         cancel,
         report,
     )
+}
+
+/// Refuses Play when a mod that is on brings a file whose path the game opens at the start
+/// folder of `files` is longer than Windows opens.
+fn check_enabled_paths(data_folder: &DataFolder, files: &Files) -> Result<(), SetupError> {
+    let Some(start) = start_folder(data_folder.path(), files) else {
+        return Ok(());
+    };
+    let executable = start_executable(files);
+    let mods_dir = game_mods_of(&start, &executable);
+    let store = mods::Store::read(data_folder.path())?;
+    for item in store.installed().iter().filter(|item| item.enabled()) {
+        let package = item.folder(data_folder);
+        let paths = match package_files(&package) {
+            Ok(paths) => paths,
+            // A missing package is the missing mod file `mods::active` names in the setup.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(mods::Error::File(error).into()),
+        };
+        check_paths_in(&mods_dir, item.name(), &paths)?;
+    }
+    Ok(())
+}
+
+/// The folder a start of `files` in `data_folder` lies in, whether it is there yet or not: the
+/// prepared larp folder for the official larp, or the chosen build's prepared folder. Reads the
+/// installed list's record of a build's release, and changes nothing.
+pub fn start_folder(data_folder: &Path, files: &Files) -> Option<PathBuf> {
+    if let Some(build) = &files.build {
+        let tools = data_folder.join(TOOLS);
+        let mut folder = builds::prepared_program(&tools, build);
+        for _ in build.executable.components() {
+            folder.pop();
+        }
+        Some(folder)
+    } else {
+        prepared_larp(data_folder, files)
+    }
+}
+
+/// Where the program of a start of `files` lies below its start folder.
+fn start_executable(files: &Files) -> PathBuf {
+    match &files.build {
+        Some(build) => build.executable.clone(),
+        None => Path::new(BIN).join(LARP_EXE),
+    }
+}
+
+/// The folder the game opens the mods of `start` at: `mods` beside the program `executable`.
+fn game_mods_of(start: &Path, executable: &Path) -> PathBuf {
+    let parent = executable.parent().unwrap_or_else(|| Path::new(""));
+    start.join(parent).join(MODS)
+}
+
+/// Refuses the mod `name` when the path the game opens for one of its `files` (places below the
+/// mods folder, as the store keeps them: `m.asi`, `m/data.txt`) in the start folder of `files`
+/// would be longer than Windows opens: 259 UTF-16 units. Called before a mod is downloaded or
+/// copied, and by Play for a mod that is on.
+///
+/// # Errors
+///
+/// [`TooLong`] naming the mod and the path that is too long.
+pub fn check_mod_paths<S: AsRef<str>>(
+    data_folder: &Path,
+    files: &Files,
+    name: &str,
+    paths: impl IntoIterator<Item = S>,
+) -> Result<(), TooLong> {
+    let Some(start) = start_folder(data_folder, files) else {
+        return Ok(());
+    };
+    let mods_dir = game_mods_of(&start, &start_executable(files));
+    check_paths_in(&mods_dir, name, paths)
+}
+
+/// As [`check_mod_paths`], for the folder the game opens the mods at itself.
+fn check_paths_in<S: AsRef<str>>(
+    mods_dir: &Path,
+    name: &str,
+    paths: impl IntoIterator<Item = S>,
+) -> Result<(), TooLong> {
+    for file in paths {
+        let mut path = mods_dir.to_owned();
+        for part in file.as_ref().split('/') {
+            if !part.is_empty() {
+                path.push(part);
+            }
+        }
+        if path.as_os_str().encode_wide().count() > LONGEST_GAME_PATH {
+            return Err(TooLong {
+                name: name.to_owned(),
+                path,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Every file below a mod's package folder, by its place in it as the store names it.
+fn package_files(folder: &Path) -> io::Result<Vec<String>> {
+    fn walk(root: &Path, folder: &Path, files: &mut Vec<String>) -> io::Result<()> {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                walk(root, &path, files)?;
+            } else if meta.is_file() {
+                let place = path
+                    .strip_prefix(root)
+                    .map_err(|_| io::Error::other("a file lies outside the package"))?;
+                let parts: Vec<String> = place
+                    .components()
+                    .filter_map(|part| part.as_os_str().to_str().map(str::to_owned))
+                    .collect();
+                files.push(parts.join("/"));
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(folder, folder, &mut files)?;
+    Ok(files)
 }
 
 /// The space that the parts of `files` still missing in `data_folder` take there, downloaded and
@@ -533,7 +703,7 @@ pub fn proved_larp(data_folder: &Path, files: &Files) -> Option<PathBuf> {
     }
     let larp = prepared_larp(data_folder, files)?;
     let expected = expected_files(data_folder, files)?;
-    holds_only(&larp, &expected)
+    holds_only(&larp, &expected, data_folder)
         .unwrap_or(false)
         .then_some(larp)
 }
@@ -606,8 +776,10 @@ pub(crate) fn prepare_with(
     let sdl3_files = fetcher.fetch(Part::ControllerSupport, &files.sdl3)?;
     let report = fetcher.report;
     let sdl3 = sdl3_files.join(SDL3);
+    let tools = Tools::find(data_folder)?;
+    let any_on = mods::active(&tools)?;
     let mut mended = Mended::default();
-    let (larp, larp_exe) = match (&files.build, larp_files) {
+    let (larp, larp_exe, release, executable) = match (&files.build, larp_files) {
         (Some(build), _) => {
             report(Event::Preparing { part: Part::Build });
             if !sdl3.is_file() {
@@ -617,10 +789,10 @@ pub(crate) fn prepare_with(
                 });
             }
             let larp;
-            (larp, mended) = prepare_build(data_folder, build, &sdl3, cancel)?;
+            (larp, mended) = prepare_build(data_folder, build, &sdl3, cancel, any_on)?;
             let exe = larp.join(&build.executable);
             report(Event::Done { part: Part::Build });
-            (larp, exe)
+            (larp, exe, build.root.clone(), build.executable.clone())
         }
         (None, Some(larp_files)) => {
             report(Event::Preparing { part: Part::Larp });
@@ -632,28 +804,30 @@ pub(crate) fn prepare_with(
                     missing: PathBuf::from(SDL3),
                 });
             }
-            let larp = larp_folder(
-                &data_folder.join(SETUP).join(LARP_FOLDERS),
-                &larp_name(
-                    files,
-                    files.larp.as_ref().ok_or_else(|| SetupError::Incomplete {
-                        part: Part::Larp,
-                        missing: PathBuf::from("larp"),
-                    })?,
-                ),
-                &release,
-                &sdl3,
-                cancel,
-            )?;
+            let folders = data_folder.join(SETUP).join(LARP_FOLDERS);
+            let name = larp_name(
+                files,
+                files.larp.as_ref().ok_or_else(|| SetupError::Incomplete {
+                    part: Part::Larp,
+                    missing: PathBuf::from("larp"),
+                })?,
+            );
+            if !any_on {
+                // SixStar's junction goes first, so the release's own `mods` can come back in.
+                let start = folders.join(&name);
+                remove_mods_junctions(&start).map_err(|source| on_disk(&start, source))?;
+            }
+            let larp = larp_folder(&folders, &name, &release, &sdl3, cancel)?;
             let exe = larp.join(BIN).join(LARP_EXE);
             report(Event::Done { part: Part::Larp });
-            (larp, exe)
+            (larp, exe, release, Path::new(BIN).join(LARP_EXE))
         }
         (None, None) => unreachable!("an official start fetches larp's package"),
     };
     report(Event::Done {
         part: Part::ControllerSupport,
     });
+    settle_mods(&tools, data_folder, &larp, &release, &executable, any_on)?;
 
     let game = data_folder.join(GAME);
     let saves = game.join(SAVES);
@@ -678,7 +852,8 @@ pub(crate) fn prepare_with(
 
 /// Makes the folder a chosen build starts from, below `tools/.setup/makers/<key>/<version>`: hard
 /// links or copies of the release's root with a copy of `SDL3.dll` beside the executable, no
-/// symlink and no `mods` view. [`fill_prepared`] says what a start puts back in it and what stays.
+/// symlink and no `mods` view. [`fill_prepared`] says what a start puts back in it and what stays;
+/// while a mod is on, the release's own `mods` folders stay out of it.
 /// The version's folder name is cut as the checksum digits are when the longest path would reach
 /// 260.
 fn prepare_build(
@@ -686,6 +861,7 @@ fn prepare_build(
     build: &builds::Installed,
     sdl3: &Path,
     cancel: &Cancel,
+    any_on: bool,
 ) -> Result<(PathBuf, Mended), SetupError> {
     let executable = &build.executable;
     let no_program = || SetupError::Incomplete {
@@ -729,7 +905,11 @@ fn prepare_build(
         .unwrap_or(0)
         .max(PREPARED_MARK.len());
     let ready = makers.join(builds::prepared_name(&makers, &build.version, longest));
-    let mended = fill_prepared(&ready, &release, &entries, &mark, cancel)?;
+    if !any_on {
+        // SixStar's junction goes first, so the release's own `mods` can come back in.
+        remove_mods_junctions(&ready).map_err(|source| on_disk(&ready, source))?;
+    }
+    let mended = fill_prepared(&ready, &release, &entries, &mark, cancel, any_on)?;
     Ok((ready, mended))
 }
 
@@ -1062,6 +1242,7 @@ fn fill_prepared(
     entries: &BTreeMap<PathBuf, Shape>,
     mark: &str,
     cancel: &Cancel,
+    any_on: bool,
 ) -> Result<Mended, SetupError> {
     match metadata_if_there(ready).map_err(|source| on_disk(ready, source))? {
         None => fs::create_dir_all(ready).map_err(|source| on_disk(ready, source))?,
@@ -1083,9 +1264,14 @@ fn fill_prepared(
             .chain([release.sdl3_sha256])
             .collect(),
     });
-    if !is_marked && let Some(previous) = &previous {
+    let folder = release.executable.parent().unwrap_or_else(|| Path::new(""));
+    let is_mod = |place: &Path| {
+        starts_with_place(place, Path::new(MODS))
+            || (!folder.as_os_str().is_empty() && starts_with_place(place, &folder.join(MODS)))
+    };
+    if let Some(previous) = &previous {
         for (place, shape) in previous.places.iter().rev() {
-            if !entries.contains_key(place) {
+            if !entries.contains_key(place) || any_on && is_mod(place) {
                 placed
                     .take_back(ready, place, *shape)
                     .map_err(|source| on_disk(&ready.join(place), source))?;
@@ -1097,7 +1283,6 @@ fn fill_prepared(
         made: None,
         holding: BTreeSet::new(),
     };
-    let folder = release.executable.parent().unwrap_or_else(|| Path::new(""));
     if !(release.has_still(ready, release.executable)?
         && release.has_still(ready, release.beside)?)
     {
@@ -1122,6 +1307,9 @@ fn fill_prepared(
             if cancel.is_cancelled() {
                 return Err(SetupError::Cancelled);
             }
+            if any_on && is_mod(place) {
+                continue;
+            }
             let is_fixed = wanted == Shape::File && release.is_fixed(place);
             if !lies_in_real_folders(ready, place) {
                 continue;
@@ -1129,7 +1317,7 @@ fn fill_prepared(
             let target = ready.join(place);
             let failed = |source| on_disk(&target, source);
             let there = metadata_if_there(&target).map_err(failed)?;
-            if there.is_none() && is_filled && wanted == Shape::File {
+            if there.is_none() && is_filled && wanted == Shape::File && !is_mod(place) {
                 put_back.insert(place.clone());
             }
             if let Some(meta) = there {
@@ -1177,12 +1365,491 @@ fn write_mark(ready: &Path, mark: &str) -> Result<(), SetupError> {
     rename_in_use(&temp, &path).map_err(|source| on_disk(&path, source))
 }
 
+/// Removes the junction at `path` itself: the reparse point goes by itself and nothing it leads
+/// to is touched, then the empty folder it leaves behind.
+fn remove_junction(path: &Path) -> Result<(), SetupError> {
+    crate::engine::saves::while_in_use(path, || junction::delete(path))
+        .map_err(|source| on_disk(path, source))?;
+    // Deleting a junction's reparse point leaves an empty folder where the junction stood.
+    match crate::engine::saves::while_in_use(path, || fs::remove_dir(path)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other.map_err(|source| on_disk(path, source)),
+    }
+}
+
+/// Whether `path` is a junction SixStar made: one that leads to a folder named
+/// `game\mods-windows`.
+fn is_sixstar_junction(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink())
+        && junction::get_target(path).is_ok_and(|target| ends_at_game_mods(&plain(&target)))
+}
+
+/// Removes the junctions SixStar made in the start folder `root`, each by itself, before anything
+/// clears a start folder; nothing one leads to is touched.
+///
+/// # Errors
+///
+/// A junction another program holds open past the wait, or a folder that cannot be read.
+pub(crate) fn remove_mods_junctions(root: &Path) -> io::Result<()> {
+    let meta = match fs::symlink_metadata(root) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    if meta.is_symlink() || !meta.is_dir() {
+        return Ok(());
+    }
+    let mut pending = vec![root.to_owned()];
+    while let Some(folder) = pending.pop() {
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.is_symlink() {
+                if is_sixstar_junction(&path) {
+                    crate::engine::saves::while_in_use(&path, || junction::delete(&path))?;
+                    // Deleting a junction's reparse point leaves an empty folder; it goes too.
+                    match crate::engine::saves::while_in_use(&path, || fs::remove_dir(&path)) {
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        other => other?,
+                    }
+                }
+            } else if meta.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Brings the start folder's mods in line with the enabled mods: `game\mods-windows` holds the
+/// mods that are on, a junction named `mods` beside the program leads to it, the release's own
+/// `mods` folders lie outside the start folder while a mod is on and inside it as released when
+/// none is, and a `mods` folder or junction of the person's is refused by its path while a mod is
+/// on and left untouched otherwise.
+fn settle_mods(
+    tools: &Tools,
+    data_folder: &Path,
+    start: &Path,
+    release: &Path,
+    executable: &Path,
+    any_on: bool,
+) -> Result<(), SetupError> {
+    let places = mods_places(executable);
+    let own = own_mods(release, &places);
+    if any_on {
+        refuse_own_mods(release, &places, &own)?;
+        refuse_added(release, executable)?;
+        refuse_start_mods(start, release, &places, &own, executable)?;
+        mods::sync_game(tools, release, executable, true)?;
+        // A file put into the release's own `mods` while the sync ran is refused too.
+        refuse_added(release, executable)?;
+        for place in &own {
+            remove_release_mods(&start.join(place), &release.join(place))?;
+        }
+        make_junction(data_folder, start, &places, executable)?;
+    } else {
+        clear_junctions(start, &places, executable)?;
+        mods::sync_game(tools, release, executable, false)?;
+        restore_release_mods(start, release, &own)?;
+    }
+    Ok(())
+}
+
+/// The places below a start folder or a release where a release brings its own `mods`: at its top
+/// and beside its program, one place when the program lies at the top.
+fn mods_places(executable: &Path) -> Vec<PathBuf> {
+    let top = PathBuf::from(MODS);
+    let beside = program_place(executable);
+    if beside == top {
+        vec![top]
+    } else {
+        vec![top, beside]
+    }
+}
+
+/// The place of the junction beside the program `executable` lies at.
+fn program_place(executable: &Path) -> PathBuf {
+    executable
+        .parent()
+        .unwrap_or_else(|| Path::new(""))
+        .join(MODS)
+}
+
+/// Whether two names are the same to Windows, which ignores the case of letters.
+fn folded_eq(one: &OsStr, other: &OsStr) -> bool {
+    one == other
+        || match (one.to_str(), other.to_str()) {
+            (Some(one), Some(other)) => folded(one) == folded(other),
+            _ => false,
+        }
+}
+
+/// Whether `path` is `place` or lies below it, in the letters Windows compares names in.
+fn starts_with_place(path: &Path, place: &Path) -> bool {
+    let mut path = path.components();
+    place.components().all(|part| {
+        path.next()
+            .is_some_and(|next| folded_eq(next.as_os_str(), part.as_os_str()))
+    })
+}
+
+/// `path` without the `\\?\` prefix a canonical path carries, which a junction does not.
+fn plain(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => path.to_owned(),
+    }
+}
+
+/// Whether `target`, a junction's target, is or ends in `game\mods-windows`.
+fn ends_at_game_mods(target: &Path) -> bool {
+    let parts: Vec<&OsStr> = target
+        .components()
+        .map(std::path::Component::as_os_str)
+        .collect();
+    parts.len() >= 2
+        && folded_eq(parts[parts.len() - 2], OsStr::new(GAME))
+        && folded_eq(parts[parts.len() - 1], OsStr::new(GAME_MODS))
+}
+
+/// Whether two paths name the same place, in the letters Windows compares names in.
+fn same_path(one: &Path, other: &Path) -> bool {
+    let (one, other) = (plain(one), plain(other));
+    let mut one = one.components();
+    let mut other = other.components();
+    loop {
+        match (one.next(), other.next()) {
+            (None, None) => return true,
+            (Some(one), Some(other)) if folded_eq(one.as_os_str(), other.as_os_str()) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// The `files` folder of the version `release` lies in and the place of `release` inside it.
+fn version_files(release: &Path) -> Option<(PathBuf, PathBuf)> {
+    if let Some(version) = release
+        .parent()
+        .filter(|parent| fetch::record::read(parent).is_some())
+    {
+        return Some((version.to_owned(), PathBuf::new()));
+    }
+    let files = release.parent()?;
+    let version = files.parent()?;
+    fetch::record::read(version)?;
+    let inside = release.strip_prefix(files).ok()?.to_owned();
+    Some((version.to_owned(), inside))
+}
+
+/// The files the version `release` lies in holds, by their places below `release`; `None` without
+/// a record this launcher reads.
+fn release_files(release: &Path) -> Option<Vec<PathBuf>> {
+    let (version, inside) = version_files(release)?;
+    let files = fetch::record::files_of(&version)?;
+    Some(
+        files
+            .into_iter()
+            .filter_map(|file| file.strip_prefix(&inside).ok().map(Path::to_path_buf))
+            .collect(),
+    )
+}
+
+/// The places of `places` where `release` brings its own `mods`: a real folder there whose files
+/// the version's record names, or one with no record to tell by.
+fn own_mods(release: &Path, places: &[PathBuf]) -> Vec<PathBuf> {
+    let packed = release_files(release);
+    let mut own = Vec::new();
+    for place in places {
+        let Ok(meta) = fs::symlink_metadata(release.join(place)) else {
+            continue;
+        };
+        if meta.is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        let named = packed
+            .as_ref()
+            .is_none_or(|files| files.iter().any(|file| starts_with_place(file, place)));
+        if named {
+            own.push(place.clone());
+        }
+    }
+    own
+}
+
+/// Refuses a `mods` folder or junction of the person's in the release's version folder by its
+/// path, while a mod is on.
+fn refuse_own_mods(release: &Path, places: &[PathBuf], own: &[PathBuf]) -> Result<(), mods::Error> {
+    for place in places {
+        let path = release.join(place);
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => return Err(mods::Error::File(source)),
+            Ok(meta) if meta.is_symlink() || !meta.is_dir() || !own.contains(place) => {
+                return Err(mods::Error::OwnFolder(path));
+            }
+            Ok(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Refuses by its path a file the person put into the release's own `mods` folder, while a mod is
+/// on.
+fn refuse_added(release: &Path, executable: &Path) -> Result<(), SetupError> {
+    let folders = mods_places(executable);
+    match fetch::added(release, folders).map_err(mods::Error::File)? {
+        Some(added) => Err(mods::Error::Stray(added).into()),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a `mods` folder, junction or file of the person's in the start folder `start`, and a
+/// file put into the release's own `mods` there, by its path, while a mod is on; changes nothing.
+fn refuse_start_mods(
+    start: &Path,
+    release: &Path,
+    places: &[PathBuf],
+    own: &[PathBuf],
+    executable: &Path,
+) -> Result<(), SetupError> {
+    let program = program_place(executable);
+    for place in places {
+        let path = start.join(place);
+        let meta = match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(on_disk(&path, source)),
+            Ok(meta) => meta,
+        };
+        if meta.is_symlink() {
+            if junction::get_target(&path).is_ok_and(|target| ends_at_game_mods(&plain(&target))) {
+                continue;
+            }
+            return Err(mods::Error::OwnFolder(path).into());
+        }
+        if !meta.is_dir() {
+            return Err(mods::Error::OwnFolder(path).into());
+        }
+        if own.contains(place) {
+            same_as_release(&path, &release.join(place))?;
+            continue;
+        }
+        // An empty folder at the junction's place is what a cut start left: it is removed.
+        if place == &program
+            && fs::read_dir(&path)
+                .map_err(|source| on_disk(&path, source))?
+                .next()
+                .is_none()
+        {
+            continue;
+        }
+        return Err(mods::Error::OwnFolder(path).into());
+    }
+    Ok(())
+}
+
+/// Checks that every entry of `start` is the release's own at `release`, by its place, kind and
+/// bytes; anything else is refused by its path.
+fn same_as_release(start: &Path, release: &Path) -> Result<(), mods::Error> {
+    let entries = fs::read_dir(start).map_err(mods::Error::File)?;
+    for entry in entries {
+        let entry = entry.map_err(mods::Error::File)?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(mods::Error::File)?;
+        if meta.is_symlink() {
+            return Err(mods::Error::Stray(path));
+        }
+        let Some(beside) = find_named(release, &entry.file_name())? else {
+            return Err(mods::Error::Stray(path));
+        };
+        let beside_meta = fs::symlink_metadata(&beside).map_err(mods::Error::File)?;
+        if beside_meta.is_symlink() {
+            return Err(mods::Error::Stray(path));
+        }
+        if meta.is_dir() && beside_meta.is_dir() {
+            same_as_release(&path, &beside)?;
+        } else if !(meta.is_file()
+            && beside_meta.is_file()
+            && same_bytes(&path, &beside).map_err(mods::Error::File)?)
+        {
+            return Err(mods::Error::Stray(path));
+        }
+    }
+    Ok(())
+}
+
+/// The entry of `folder` whose name is `name` in the letters Windows compares names in.
+fn find_named(folder: &Path, name: &OsStr) -> Result<Option<PathBuf>, mods::Error> {
+    for entry in fs::read_dir(folder).map_err(mods::Error::File)? {
+        let entry = entry.map_err(mods::Error::File)?;
+        if folded_eq(&entry.file_name(), name) {
+            return Ok(Some(entry.path()));
+        }
+    }
+    Ok(None)
+}
+
+/// Removes from the start folder the release's own `mods` at `start`, the same files as at
+/// `release`; what else is there stays.
+fn remove_release_mods(start: &Path, release: &Path) -> Result<(), SetupError> {
+    let meta = match fs::symlink_metadata(start) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(on_disk(start, source)),
+        Ok(meta) => meta,
+    };
+    if meta.is_symlink() || !meta.is_dir() {
+        return Ok(());
+    }
+    let entries = fs::read_dir(start).map_err(|source| on_disk(start, source))?;
+    for entry in entries {
+        let entry = entry.map_err(|source| on_disk(start, source))?;
+        let path = entry.path();
+        let Some(beside) = find_named(release, &entry.file_name()).map_err(SetupError::Mods)?
+        else {
+            continue;
+        };
+        let (Ok(meta), Ok(beside_meta)) =
+            (fs::symlink_metadata(&path), fs::symlink_metadata(&beside))
+        else {
+            continue;
+        };
+        if meta.is_symlink() || beside_meta.is_symlink() {
+            continue;
+        }
+        if meta.is_dir() && beside_meta.is_dir() {
+            remove_release_mods(&path, &beside)?;
+            remove_empty(&path).map_err(|source| on_disk(&path, source))?;
+        } else if meta.is_file()
+            && beside_meta.is_file()
+            && same_bytes(&path, &beside).unwrap_or(false)
+        {
+            remove_file(&path)?;
+        }
+    }
+    remove_empty(start).map_err(|source| on_disk(start, source))?;
+    Ok(())
+}
+
+/// Puts the junction named `mods` beside the program of the start folder `start`, leading to
+/// `game\mods-windows` in `data_folder`. A junction of SixStar's that leads elsewhere is pointed at
+/// the present data folder; the empty folder of a cut start is removed first.
+fn make_junction(
+    data_folder: &Path,
+    start: &Path,
+    places: &[PathBuf],
+    executable: &Path,
+) -> Result<(), SetupError> {
+    let program = program_place(executable);
+    let target = data_folder.join(GAME).join(GAME_MODS);
+    for place in places {
+        if place == &program {
+            continue;
+        }
+        let path = start.join(place);
+        if is_sixstar_junction(&path) {
+            remove_junction(&path)?;
+        }
+    }
+    let link = start.join(&program);
+    match fs::symlink_metadata(&link) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(on_disk(&link, source)),
+        Ok(meta) if meta.is_symlink() => match junction::get_target(&link) {
+            Ok(current) if same_path(&current, &target) => return Ok(()),
+            Ok(current) if ends_at_game_mods(&plain(&current)) => remove_junction(&link)?,
+            Ok(_) | Err(_) => return Err(mods::Error::OwnFolder(link).into()),
+        },
+        Ok(meta) if meta.is_dir() => {
+            remove_empty(&link).map_err(|source| on_disk(&link, source))?;
+        }
+        Ok(_) => return Err(mods::Error::OwnFolder(link).into()),
+    }
+    junction::create(&target, &link).map_err(|source| on_disk(&link, source))
+}
+
+/// Removes SixStar's junctions from the start folder's mods places and the empty folder of a cut
+/// start; what is the person's stays as it is.
+fn clear_junctions(start: &Path, places: &[PathBuf], executable: &Path) -> Result<(), SetupError> {
+    let program = program_place(executable);
+    for place in places {
+        let path = start.join(place);
+        let meta = match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(on_disk(&path, source)),
+            Ok(meta) => meta,
+        };
+        if meta.is_symlink() {
+            if is_sixstar_junction(&path) {
+                remove_junction(&path)?;
+            }
+            continue;
+        }
+        if place == &program && meta.is_dir() {
+            remove_empty(&path).map_err(|source| on_disk(&path, source))?;
+        }
+    }
+    Ok(())
+}
+
+/// Puts the release's own `mods` back into the start folder `start` from `release`, as the release
+/// brings them; what is already there, and what is the person's, stays.
+fn restore_release_mods(start: &Path, release: &Path, own: &[PathBuf]) -> Result<(), SetupError> {
+    for place in own {
+        if !lies_in_real_folders(start, place) {
+            continue;
+        }
+        let target = start.join(place);
+        match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.is_symlink() || !meta.is_dir() => continue,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(&target).map_err(|source| on_disk(&target, source))?;
+            }
+            Err(source) => return Err(on_disk(&target, source)),
+        }
+        copy_missing(&release.join(place), &target)?;
+    }
+    Ok(())
+}
+
+/// Places below `into` every file of `from` that is missing there, and makes the folders; what is
+/// there stays, also a link of the person's.
+fn copy_missing(from: &Path, into: &Path) -> Result<(), SetupError> {
+    for entry in fs::read_dir(from).map_err(|source| on_disk(from, source))? {
+        let entry = entry.map_err(|source| on_disk(from, source))?;
+        let source = entry.path();
+        let meta = fs::symlink_metadata(&source).map_err(|error| on_disk(&source, error))?;
+        if meta.is_symlink() {
+            continue;
+        }
+        let target = into.join(entry.file_name());
+        if meta.is_dir() {
+            match fs::symlink_metadata(&target) {
+                Ok(meta) if !meta.is_symlink() && meta.is_dir() => {}
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    fs::create_dir_all(&target).map_err(|source| on_disk(&target, source))?;
+                }
+                Err(source) => return Err(on_disk(&target, source)),
+            }
+            copy_missing(&source, &target)?;
+        } else if fs::symlink_metadata(&target)
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            place(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
 /// Deletes from the prepared folder of a build whose versions lie in `maker` what SixStar placed at
 /// the places its mark names, the copy of the run log that the end of a game puts there and the
 /// half of a file a kill left, then the mark, and the folder itself when nothing else is left. What
 /// a person put there stays, in the place of a release's file and behind a link too. A folder
-/// without a mark this launcher reads goes only when it is empty.
+/// without a mark this launcher reads goes only when it is empty. SixStar's junction goes first,
+/// by itself.
 pub(crate) fn clear_prepared_folder(folder: &Path, maker: &Path) -> io::Result<()> {
+    remove_mods_junctions(folder)?;
     let path = folder.join(PREPARED_MARK);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
@@ -1479,7 +2146,11 @@ fn placed_entries(data_folder: &Path, package: &Package) -> Option<BTreeMap<Path
 
 /// Whether `larp` holds each of `expected` unchanged, and its `bin\` nothing else. Looks at every
 /// name before it reads a file.
-fn holds_only(larp: &Path, expected: &BTreeMap<PathBuf, Placed>) -> io::Result<bool> {
+fn holds_only(
+    larp: &Path,
+    expected: &BTreeMap<PathBuf, Placed>,
+    data_folder: &Path,
+) -> io::Result<bool> {
     if !fs::symlink_metadata(larp)?.is_dir() {
         return Ok(false);
     }
@@ -1494,7 +2165,7 @@ fn holds_only(larp: &Path, expected: &BTreeMap<PathBuf, Placed>) -> io::Result<b
             return Ok(false);
         }
     }
-    if !adds_nothing(larp, Path::new(BIN), expected)? {
+    if !adds_nothing(larp, Path::new(BIN), expected, data_folder)? {
         return Ok(false);
     }
     for (path, entry) in expected {
@@ -1507,11 +2178,14 @@ fn holds_only(larp: &Path, expected: &BTreeMap<PathBuf, Placed>) -> io::Result<b
     Ok(true)
 }
 
-/// Whether everything in `folder` of `larp` is among `expected`, or a folder that leads there.
+/// Whether everything in `folder` of `larp` is among `expected`, or a folder that leads there,
+/// leaving out SixStar's junction at `bin\mods` and the empty folder of a cut start, and nothing
+/// else.
 fn adds_nothing(
     larp: &Path,
     folder: &Path,
     expected: &BTreeMap<PathBuf, Placed>,
+    data_folder: &Path,
 ) -> io::Result<bool> {
     let whole = larp.join(folder);
     if !fs::symlink_metadata(&whole)?.is_dir() {
@@ -1520,9 +2194,11 @@ fn adds_nothing(
     for entry in fs::read_dir(&whole)? {
         let entry = entry?;
         let path = folder.join(entry.file_name());
-        let known = if entry.file_type()?.is_dir() {
+        let known = if folder == Path::new(BIN) && folded_eq(&entry.file_name(), OsStr::new(MODS)) {
+            is_mods_junction_or_empty(&larp.join(&path), data_folder)?
+        } else if entry.file_type()?.is_dir() {
             expected.keys().any(|below| below.starts_with(&path))
-                && adds_nothing(larp, &path, expected)?
+                && adds_nothing(larp, &path, expected, data_folder)?
         } else {
             expected.contains_key(&path)
         };
@@ -1531,6 +2207,23 @@ fn adds_nothing(
         }
     }
     Ok(true)
+}
+
+/// Whether what lies at `path`, the place of the junction beside larp's program, is SixStar's
+/// junction leading to a `game\mods-windows`, or the empty folder a cut start left.
+fn is_mods_junction_or_empty(path: &Path, data_folder: &Path) -> io::Result<bool> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_symlink() {
+        return Ok(junction::get_target(path).is_ok_and(|target| {
+            let target = plain(&target);
+            ends_at_game_mods(&target)
+                || same_path(&target, &data_folder.join(GAME).join(GAME_MODS))
+        }));
+    }
+    if meta.is_dir() {
+        return Ok(fs::read_dir(path)?.next().is_none());
+    }
+    Ok(false)
 }
 
 fn sha256_of(path: &Path) -> io::Result<Sha256> {

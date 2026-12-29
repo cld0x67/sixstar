@@ -3220,3 +3220,836 @@ fn listed_build_with_executable(executable: &str) -> crate::engine::list::Build 
         not_makers: Vec::new(),
     }
 }
+
+// ---- Mods in the start folder on Windows: MW-4, MW-5, MW-6, MW-9 ----
+
+/// A judged data folder for `data`, as Play claims it, with a game folder beside it.
+fn claim_in(root: &Path, data: &Path) -> crate::engine::state::DataFolder {
+    let game = root.join("claim-game");
+    fs::create_dir_all(&game).expect("make the game's folder");
+    fs::write(game.join("game.exe"), b"MZ").expect("write the game's exe");
+    let mut state = State::open(Folders {
+        config: root.join("claim-config"),
+        data: data.to_owned(),
+    })
+    .expect("open the state");
+    state.settings_mut().game_folder = Some(game.clone());
+    state.settings_mut().game_exe = Some(game.join("game.exe"));
+    state.judge().expect("judge the data folder")
+}
+
+/// Imports an enabled local mod called `name` with `files` into `data`.
+fn add_mod(
+    root: &Path,
+    data: &crate::engine::state::DataFolder,
+    name: &str,
+    files: &[(&str, &[u8])],
+) {
+    let source = root.join("mod-sources").join(name);
+    for (path, bytes) in files {
+        let path = source.join(path);
+        fs::create_dir_all(path.parent().expect("a folder")).expect("make the folder");
+        fs::write(path, bytes).expect("write the mod's file");
+    }
+    crate::engine::mods::inspect(&source)
+        .expect("inspect the mod")
+        .import(data, &Cancel::default())
+        .expect("import the mod");
+}
+
+/// Turns the mod called `name` on or off in `data`.
+fn set_mod(data: &crate::engine::state::DataFolder, name: &str, on: bool) {
+    let store = crate::engine::mods::Store::read(data.path()).expect("the store");
+    let item = store
+        .installed()
+        .iter()
+        .find(|item| item.name() == name)
+        .expect("the mod");
+    crate::engine::mods::set_enabled(data, item, on).expect("set the mod");
+}
+
+/// `path` without the `\\?\` prefix `fs::canonicalize` adds on Windows, which a junction target
+/// does not carry.
+fn plain(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => path.to_owned(),
+    }
+}
+
+/// A junction's target without the `\\?\` prefix a canonical path carries.
+fn junction_target(link: &Path) -> PathBuf {
+    plain(&junction::get_target(link).expect("the junction's target"))
+}
+
+/// Every entry below `root` with its bytes; a junction is written as its target and not entered.
+fn entries_of(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, folder: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(folder).expect("list a folder") {
+            let path = entry.expect("an entry").path();
+            let name = path
+                .strip_prefix(root)
+                .expect("below the root")
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            let meta = fs::symlink_metadata(&path).expect("the entry's kind");
+            if meta.is_symlink() {
+                let target = junction::get_target(&path).expect("the junction's target");
+                out.insert(name, format!("-> {}", target.display()).into_bytes());
+            } else if meta.is_dir() {
+                out.insert(name, b"<dir>".to_vec());
+                walk(root, &path, out);
+            } else {
+                out.insert(name, fs::read(&path).expect("read a file"));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+/// `files` carrying `extra` files beyond larp's complete package.
+fn files_carrying(fixture: &Fixture, version: &str, extra: &[(&str, &str)]) -> Files {
+    let mut entries: Vec<(&str, &str)> = COMPLETE.iter().map(|name| (*name, *name)).collect();
+    entries.extend_from_slice(extra);
+    Files {
+        larp: Some(fixture.package(LARP_PACKAGE, version, zip_of(&entries))),
+        build: None,
+        maker: Some(CardMaker::Nvidia),
+        sdl3: fixture.package(SDL3_PACKAGE, "3", zip(&["SDL3.dll"])),
+    }
+}
+
+/// The path the game opens for `file` in `files`' start folder in `data`, in UTF-16 units.
+fn game_path_len(data: &Path, files: &Files, file: &str) -> usize {
+    let start = start_folder(data, files).expect("the start folder");
+    let executable = match &files.build {
+        Some(build) => build.executable.clone(),
+        None => PathBuf::from("bin").join("larp.exe"),
+    };
+    let path = start
+        .join(executable.parent().unwrap_or_else(|| Path::new("")))
+        .join("mods")
+        .join(file);
+    path.as_os_str().encode_wide().count()
+}
+
+/// A data folder below `base` whose path is `len` UTF-16 units long.
+fn data_folder_of_len(base: &Path, len: usize) -> PathBuf {
+    let mut folder = base.to_owned();
+    let mut need = len - base.as_os_str().encode_wide().count();
+    assert!(need >= 2, "the base path is too long");
+    while need > 0 {
+        let mut take = (need - 1).min(60);
+        if need - (take + 1) == 1 {
+            take -= 1;
+        }
+        assert!(take > 0, "cannot make a path of {len} units");
+        folder.push("d".repeat(take));
+        need -= take + 1;
+    }
+    fs::create_dir_all(&folder).expect("make the data folder");
+    folder
+}
+
+/// MW-4: the official larp's start folder shows the enabled mod through the junction beside its
+/// program, has no `mods` at the top, and `proved_larp` leaves out only SixStar's junction and an
+/// empty folder.
+#[test]
+fn the_official_larp_shows_enabled_mods_beside_its_program_through_the_junction() {
+    let fixture = Fixture::new();
+    let files = fixture.files("v1", &COMPLETE);
+    let folder = TempDir::with_prefix("mods-official-").expect("a folder");
+    let root = fs::canonicalize(folder.path()).expect("the folder exists");
+    let data = claim_in(&root, &fixture.data);
+    add_mod(&root, &data, "Mod", &[("m.asi", b"code")]);
+    let game_mods = fixture.data.join("game/mods-windows");
+    fs::create_dir_all(&game_mods).expect("the game's mods folder");
+    fs::write(game_mods.join("m.asi"), b"code").expect("what the game loads");
+
+    // With the mod on, the junction beside the program leads to game\mods-windows.
+    let ready = fixture
+        .prepare(&files)
+        .0
+        .expect("the setup with the mod on");
+    let start = ready.larp;
+    let link = start.join("bin/mods");
+    assert!(
+        fs::symlink_metadata(&link)
+            .expect("the junction")
+            .is_symlink()
+    );
+    assert_eq!(
+        junction_target(&link),
+        plain(&fs::canonicalize(&game_mods).expect("the game's mods folder"))
+    );
+    assert_eq!(
+        fs::read(link.join("m.asi")).expect("the mod's file"),
+        b"code"
+    );
+    assert!(
+        fs::symlink_metadata(start.join("mods")).is_err(),
+        "the top has no mods"
+    );
+    assert_eq!(proved_larp(&fixture.data, &files), Some(start.clone()));
+
+    // With the mod off, the junction is gone and the start folder is as before any mod.
+    set_mod(&data, "Mod", false);
+    let ready = fixture
+        .prepare(&files)
+        .0
+        .expect("the setup with the mod off");
+    assert_eq!(ready.larp, start);
+    fs::symlink_metadata(start.join("bin/mods")).unwrap_err();
+    assert_eq!(proved_larp(&fixture.data, &files), Some(start.clone()));
+
+    // `proved_larp` leaves out the empty folder of a cut start, and nothing else.
+    fs::create_dir_all(start.join("bin/mods")).expect("the empty folder");
+    assert_eq!(proved_larp(&fixture.data, &files), Some(start.clone()));
+    fs::write(start.join("bin/mods/own.asi"), b"mine").expect("the person's mod");
+    assert_eq!(proved_larp(&fixture.data, &files), None);
+    fs::remove_file(start.join("bin/mods/own.asi")).expect("take it away");
+    fs::remove_dir(start.join("bin/mods")).expect("take the folder away");
+    let elsewhere = root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("a folder of the person's");
+    junction::create(&elsewhere, start.join("bin/mods")).expect("the person's junction");
+    assert_eq!(proved_larp(&fixture.data, &files), None);
+}
+
+/// MW-4: a build's start folder, with its program in `bin\` or at the top and with `mods` of its
+/// own at the top and beside the program: with a mod on the junction beside the program shows
+/// the mod's bytes, the top has no `mods`, the release's own mods are out of the start folder;
+/// all off restores the start folder whole.
+#[test]
+fn a_builds_start_folder_shows_enabled_mods_and_hides_the_releases_own_mods() {
+    type OwnMods<'a> = &'a [(&'a str, &'a [u8])];
+    let cases: [(&str, OwnMods<'_>); 4] = [
+        (
+            "bin/run.exe",
+            &[("mods/top.asi", b"top"), ("bin/mods/side.asi", b"side")],
+        ),
+        ("run.exe", &[("mods/top.asi", b"top")]),
+        ("bin/run.exe", &[]),
+        ("run.exe", &[]),
+    ];
+    for (at, own_mods) in cases {
+        let folder = TempDir::with_prefix("mods-build-").expect("a folder");
+        let root = fs::canonicalize(folder.path()).expect("the folder exists");
+        let data = root.join("data");
+        fs::create_dir_all(&data).expect("make the data folder");
+        let updates = updates_with(
+            &root.join("config"),
+            json!([build_json("fast", "Fast", FAST_REPO, at, &["windows"], &[])]),
+        );
+        let build = listed(&updates, "fast");
+        let mut entries = probe_archive("", at);
+        for (name, bytes) in own_mods {
+            entries.push(((*name).to_owned(), (*bytes).to_vec()));
+        }
+        let installed = install_entries(&data, &build, "v1", 1, &entries);
+        let fixture = Fixture::new();
+        let files = build_files(&fixture, installed.clone());
+        let claim = claim_in(&root, &data);
+        add_mod(&root, &claim, "Mod", &[("m.asi", b"code")]);
+        let game_mods = data.join("game/mods-windows");
+        fs::create_dir_all(&game_mods).expect("the game's mods folder");
+        fs::write(game_mods.join("m.asi"), b"code").expect("what the game loads");
+
+        // Off first: the start folder as the release brings it, before any mod.
+        set_mod(&claim, "Mod", false);
+        let before = prepare_with(
+            &Conduct::through(fixture.server.door),
+            &data,
+            &files,
+            &Cancel::default(),
+            &mut |_| {},
+        )
+        .expect("the setup before any mod")
+        .larp;
+        let before_tree = entries_of(&before);
+
+        // On: the junction beside the program; the release's own mods out of the start folder.
+        set_mod(&claim, "Mod", true);
+        let ready = prepare_with(
+            &Conduct::through(fixture.server.door),
+            &data,
+            &files,
+            &Cancel::default(),
+            &mut |_| {},
+        )
+        .expect("the setup with the mod on");
+        assert_eq!(ready.larp, before);
+        let parent = Path::new(at).parent().expect("the program's folder");
+        let link = ready.larp.join(parent).join("mods");
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("the junction")
+                .is_symlink(),
+            "{at}"
+        );
+        assert_eq!(
+            junction_target(&link),
+            plain(&fs::canonicalize(&game_mods).expect("the game's mods folder")),
+            "{at}"
+        );
+        assert_eq!(
+            fs::read(link.join("m.asi")).expect("the mod's file"),
+            b"code",
+            "{at}"
+        );
+        if parent.as_os_str().is_empty() {
+            // The program lies at the top: the junction is the top's `mods`.
+            assert!(
+                fs::symlink_metadata(ready.larp.join("mods"))
+                    .expect("the top")
+                    .is_symlink()
+            );
+        } else {
+            assert!(
+                fs::symlink_metadata(ready.larp.join("mods")).is_err(),
+                "{at}: the top has no mods"
+            );
+        }
+        for (name, bytes) in own_mods {
+            assert!(
+                !ready.larp.join(*name).exists(),
+                "{at}: {name} lies in the start folder"
+            );
+            // The release's own file stays where the release brought it.
+            assert_eq!(
+                fs::read(installed.root.join(*name)).expect("the release's file"),
+                *bytes,
+                "{at}: {name}"
+            );
+        }
+        assert_eq!(
+            fs::read(game_mods.join("m.asi")).expect("the game's mod"),
+            b"code",
+            "{at}"
+        );
+
+        // Off again: the start folder exactly as it was before any mod.
+        set_mod(&claim, "Mod", false);
+        let after = prepare_with(
+            &Conduct::through(fixture.server.door),
+            &data,
+            &files,
+            &Cancel::default(),
+            &mut |_| {},
+        )
+        .expect("the setup with the mod off")
+        .larp;
+        assert_eq!(after, before, "{at}");
+        assert_eq!(
+            entries_of(&after),
+            before_tree,
+            "{at}: the start folder changed"
+        );
+    }
+}
+
+/// MW-6: a person's `mods` folder at the top or beside the program, an `own.asi` in the release's
+/// own `mods`, and a junction leading elsewhere or nowhere: each refused with its path while a
+/// mod is on, untouched, and as today with none on.
+#[test]
+fn a_persons_mods_stop_play_only_while_a_mod_is_on() {
+    use crate::engine::mods;
+
+    let fixture = Fixture::new();
+    let files = fixture.files("v1", &COMPLETE);
+    let folder = TempDir::with_prefix("mods-person-").expect("a folder");
+    let root = fs::canonicalize(folder.path()).expect("the folder exists");
+    let data = claim_in(&root, &fixture.data);
+    add_mod(&root, &data, "Mod", &[("m.asi", b"code")]);
+    let start = fixture.prepare(&files).0.expect("the first setup").larp;
+    set_mod(&data, "Mod", false);
+
+    // 1. A person's `mods` folder at the top.
+    let top = start.join("mods");
+    fs::create_dir_all(&top).expect("the person's top mods");
+    fs::write(top.join("own.asi"), b"mine").expect("the person's mod");
+    set_mod(&data, "Mod", true);
+    let refused = fixture.prepare(&files).0.expect_err("top mods refused");
+    assert!(
+        matches!(&refused, SetupError::Mods(mods::Error::OwnFolder(at)) if *at == top),
+        "{refused:?}"
+    );
+    assert_eq!(
+        fs::read(top.join("own.asi")).expect("the person's mod"),
+        b"mine"
+    );
+    set_mod(&data, "Mod", false);
+    fixture
+        .prepare(&files)
+        .0
+        .expect("none on loads it as today");
+    assert_eq!(
+        fs::read(top.join("own.asi")).expect("the person's mod"),
+        b"mine"
+    );
+    fs::remove_dir_all(&top).expect("clean up the top mods");
+
+    // 2. A person's `mods` folder beside the program.
+    let beside = start.join("bin/mods");
+    fs::create_dir_all(&beside).expect("the person's beside mods");
+    fs::write(beside.join("own.asi"), b"mine").expect("the person's mod");
+    set_mod(&data, "Mod", true);
+    let refused = fixture.prepare(&files).0.expect_err("beside mods refused");
+    assert!(
+        matches!(&refused, SetupError::Mods(mods::Error::OwnFolder(at)) if *at == beside),
+        "{refused:?}"
+    );
+    assert_eq!(
+        fs::read(beside.join("own.asi")).expect("the person's mod"),
+        b"mine"
+    );
+    set_mod(&data, "Mod", false);
+    fixture
+        .prepare(&files)
+        .0
+        .expect("none on loads it as today");
+    assert_eq!(
+        fs::read(beside.join("own.asi")).expect("the person's mod"),
+        b"mine"
+    );
+    fs::remove_dir_all(&beside).expect("clean up the beside mods");
+
+    // 3. A junction that leads elsewhere.
+    let elsewhere = root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("a folder of the person's");
+    fs::write(elsewhere.join("mine.asi"), b"mine").expect("a file behind it");
+    junction::create(&elsewhere, &beside).expect("the person's junction");
+    set_mod(&data, "Mod", true);
+    let refused = fixture
+        .prepare(&files)
+        .0
+        .expect_err("a junction elsewhere refused");
+    assert!(
+        matches!(&refused, SetupError::Mods(mods::Error::OwnFolder(at)) if *at == beside),
+        "{refused:?}"
+    );
+    assert_eq!(junction_target(&beside), plain(&elsewhere));
+    assert_eq!(
+        fs::read(elsewhere.join("mine.asi")).expect("behind it"),
+        b"mine"
+    );
+    set_mod(&data, "Mod", false);
+    fixture
+        .prepare(&files)
+        .0
+        .expect("none on leaves it as today");
+    assert_eq!(junction_target(&beside), plain(&elsewhere));
+    fs::remove_dir(&beside).expect("remove the junction");
+
+    // 4. A junction that leads nowhere.
+    let nowhere = root.join("nowhere");
+    junction::create(&nowhere, &beside).expect("the broken junction");
+    set_mod(&data, "Mod", true);
+    let refused = fixture
+        .prepare(&files)
+        .0
+        .expect_err("a junction nowhere refused");
+    assert!(
+        matches!(&refused, SetupError::Mods(mods::Error::OwnFolder(at)) if *at == beside),
+        "{refused:?}"
+    );
+    assert!(
+        fs::symlink_metadata(&beside)
+            .expect("the junction")
+            .is_symlink()
+    );
+    assert_eq!(junction_target(&beside), plain(&nowhere));
+    set_mod(&data, "Mod", false);
+    fixture
+        .prepare(&files)
+        .0
+        .expect("none on leaves it as today");
+    assert!(
+        fs::symlink_metadata(&beside)
+            .expect("the junction stays")
+            .is_symlink()
+    );
+    fs::remove_dir(&beside).expect("remove the junction");
+    drop(data);
+
+    // 5. An `own.asi` in the release's own `mods`, in the version's folder and in the start
+    // folder, on an official larp whose release carries a mod of its own.
+    let fixture = Fixture::new();
+    let files = files_carrying(&fixture, "v1", &[("Larp/bin/mods/release.asi", "release")]);
+    let folder = TempDir::with_prefix("mods-release-").expect("a folder");
+    let root = fs::canonicalize(folder.path()).expect("the folder exists");
+    let data = claim_in(&root, &fixture.data);
+    add_mod(&root, &data, "Mod", &[("m.asi", b"code")]);
+    set_mod(&data, "Mod", false);
+    let start = fixture.prepare(&files).0.expect("no mod is on yet").larp;
+    assert_eq!(
+        fs::read(start.join("bin/mods/release.asi")).expect("the release's own mod"),
+        b"release"
+    );
+    let release_mods = fixture
+        .data
+        .join("tools")
+        .join(LARP_PACKAGE)
+        .join("v1")
+        .join("files/Larp/bin/mods");
+    let added = release_mods.join("own.asi");
+    fs::write(&added, b"mine").expect("the person's file in the version's mods");
+    set_mod(&data, "Mod", true);
+    let refused = fixture
+        .prepare(&files)
+        .0
+        .expect_err("release mods added file refused");
+    assert!(
+        matches!(&refused, SetupError::Mods(mods::Error::Stray(at)) if *at == added),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read(&added).expect("still there"), b"mine");
+    set_mod(&data, "Mod", false);
+    fixture
+        .prepare(&files)
+        .0
+        .expect("none on loads it as today");
+    fs::remove_file(&added).expect("clean up");
+
+    let in_start = start.join("bin/mods/own.asi");
+    fs::write(&in_start, b"mine").expect("the person's file in the start folder's mods");
+    set_mod(&data, "Mod", true);
+    let refused = fixture
+        .prepare(&files)
+        .0
+        .expect_err("start mods added file refused");
+    assert!(
+        matches!(&refused, SetupError::Mods(mods::Error::Stray(at)) if *at == in_start),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read(&in_start).expect("still there"), b"mine");
+    assert_eq!(
+        fs::read(start.join("bin/mods/release.asi")).expect("the release's own mod stays"),
+        b"release"
+    );
+    set_mod(&data, "Mod", false);
+    fixture
+        .prepare(&files)
+        .0
+        .expect("none on loads it as today");
+    assert_eq!(fs::read(&in_start).expect("still there"), b"mine");
+    fs::remove_file(&in_start).expect("clean up");
+}
+
+/// MW-5: removing a build and installing a newer version of it with a mod on leave
+/// `game\mods-windows`, the store and a settings file the game wrote as they were, and take the
+/// start folder and its junction by themselves.
+#[test]
+fn a_builds_removal_and_update_with_a_mod_on_keep_the_games_mods() {
+    let folder = TempDir::with_prefix("mods-build-clear-").expect("a folder");
+    let root = fs::canonicalize(folder.path()).expect("the folder exists");
+    let data = root.join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let updates = updates_with(
+        &root.join("config"),
+        json!([build_json(
+            "fast",
+            "Fast",
+            FAST_REPO,
+            "bin/run.exe",
+            &["windows"],
+            &[]
+        )]),
+    );
+    let build = listed(&updates, "fast");
+    let v1 = install_entries(&data, &build, "v1", 1, &probe_archive("", "bin/run.exe"));
+    let fixture = Fixture::new();
+    let mut files = build_files(&fixture, v1);
+    let claim = claim_in(&root, &data);
+    add_mod(&root, &claim, "Mod", &[("m.asi", b"code")]);
+    let game_mods = data.join("game/mods-windows");
+    fs::create_dir_all(game_mods.join("m")).expect("the game's mods folder");
+    fs::write(game_mods.join("m.asi"), b"code").expect("the mod's code");
+    fs::write(game_mods.join("m/settings.ini"), b"set").expect("a settings file the game wrote");
+    let store = data.join("tools/.mods-windows");
+    let kept_mods = entries_of(&game_mods);
+    let kept_store = entries_of(&store);
+
+    let v1_start = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &data,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("the start with the mod on")
+    .larp;
+    assert_eq!(
+        junction_target(&v1_start.join("bin/mods")),
+        plain(&fs::canonicalize(&game_mods).expect("the game's mods folder"))
+    );
+    // A file a mod or the game wrote is reached at the path the game opens it by.
+    assert_eq!(
+        fs::read(v1_start.join("bin/mods/m/settings.ini")).expect("the settings file"),
+        b"set"
+    );
+
+    // Installing a newer version removes the old start folder and its junction by themselves.
+    let v2_archive = zip_bytes(&probe_archive("", "bin/run.exe"));
+    let server = Server::of(&v2_archive);
+    let v2 = release_of(&build, "v2", 2, &server, &v2_archive);
+    let updated = builds::install_with(
+        &Conduct::through(server.door),
+        &data,
+        &build,
+        &v2,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("the update");
+    assert!(
+        !v1_start.exists(),
+        "the old start folder goes with its junction"
+    );
+    assert_eq!(
+        entries_of(&game_mods),
+        kept_mods,
+        "game\\mods-windows changed"
+    );
+    assert_eq!(entries_of(&store), kept_store, "the store changed");
+
+    files.build = Some(updated);
+    let v2_start = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &data,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("the start of the newer build")
+    .larp;
+    assert_eq!(
+        junction_target(&v2_start.join("bin/mods")),
+        plain(&fs::canonicalize(&game_mods).expect("the game's mods folder"))
+    );
+    assert_eq!(
+        fs::read(v2_start.join("bin/mods/m/settings.ini")).expect("the settings file"),
+        b"set"
+    );
+    assert_eq!(
+        entries_of(&game_mods),
+        kept_mods,
+        "game\\mods-windows changed"
+    );
+    assert_eq!(entries_of(&store), kept_store, "the store changed");
+
+    // Removing the build takes its start folder and junction, and nothing else.
+    builds::remove_in(&data, &build).expect("remove the build");
+    assert!(
+        !v2_start.exists(),
+        "the start folder goes with its junction"
+    );
+    assert_eq!(
+        entries_of(&game_mods),
+        kept_mods,
+        "game\\mods-windows changed"
+    );
+    assert_eq!(entries_of(&store), kept_store, "the store changed");
+    assert_eq!(
+        fs::read(game_mods.join("m/settings.ini")).expect("the settings file"),
+        b"set"
+    );
+    drop(claim);
+}
+
+/// MW-5: a start ended between the junction's two steps leaves an empty `mods` folder; the next
+/// start removes it and is whole.
+#[test]
+fn an_empty_mods_folder_at_the_junctions_place_is_made_a_junction_again() {
+    let fixture = Fixture::new();
+    let files = fixture.files("v1", &COMPLETE);
+    let folder = TempDir::with_prefix("mods-cut-").expect("a folder");
+    let root = fs::canonicalize(folder.path()).expect("the folder exists");
+    let data = claim_in(&root, &fixture.data);
+    add_mod(&root, &data, "Mod", &[("m.asi", b"code")]);
+    let game_mods = fixture.data.join("game/mods-windows");
+    fs::create_dir_all(&game_mods).expect("the game's mods folder");
+    fs::write(game_mods.join("m.asi"), b"code").expect("what the game loads");
+
+    let start = fixture
+        .prepare(&files)
+        .0
+        .expect("the start with the mod on")
+        .larp;
+    let link = start.join("bin/mods");
+    junction::delete(&link).expect("take the junction away");
+    fs::create_dir_all(&link).expect("what a cut between the junction's two steps leaves");
+    assert!(
+        fs::symlink_metadata(&link)
+            .expect("the empty folder")
+            .is_dir()
+    );
+
+    let again = fixture.prepare(&files).0.expect("the next start");
+    assert_eq!(again.larp, start);
+    assert!(
+        fs::symlink_metadata(&link)
+            .expect("the junction")
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read(link.join("m.asi")).expect("the mod's file"),
+        b"code"
+    );
+}
+
+/// MW-5: a data folder renamed by hand and chosen again has the junction pointed at the new
+/// place, and nothing is read from or written to the old one.
+#[test]
+fn a_renamed_data_folder_points_the_junction_at_the_new_place() {
+    let fixture = Fixture::new();
+    let files = fixture.files("v1", &COMPLETE);
+    let root = fixture
+        .data
+        .parent()
+        .expect("the fixture's folder")
+        .to_owned();
+    let old = fixture.data.clone();
+    let data = claim_in(&root, &old);
+    add_mod(&root, &data, "Mod", &[("m.asi", b"code")]);
+    let game_mods = old.join("game/mods-windows");
+    fs::create_dir_all(&game_mods).expect("the game's mods folder");
+    fs::write(game_mods.join("m.asi"), b"code").expect("what the game loads");
+    let start = fixture
+        .prepare(&files)
+        .0
+        .expect("the start before the move")
+        .larp;
+    assert_eq!(
+        junction_target(&start.join("bin/mods")),
+        plain(&fs::canonicalize(old.join("game/mods-windows")).expect("the game's mods folder"))
+    );
+    drop(data);
+
+    let moved = root.join("moved-data");
+    fs::rename(&old, &moved).expect("rename the data folder by hand");
+    assert!(!old.exists());
+    let ready = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &moved,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("the start in the renamed data folder");
+    let link = ready.larp.join("bin/mods");
+    assert_eq!(
+        junction_target(&link),
+        plain(
+            &fs::canonicalize(moved.join("game/mods-windows")).expect("the new game's mods folder")
+        )
+    );
+    assert_eq!(
+        fs::read(link.join("m.asi")).expect("the mod's file"),
+        b"code"
+    );
+    assert!(!old.exists(), "nothing was written to the old place");
+    assert!(moved.join("tools/.mods-windows/installed.json").is_file());
+}
+
+/// MW-9: a data folder so long that a mod's file comes to 260 units at the game's path and less in
+/// `game\mods-windows` is refused before any download; installed at 259, a build chosen whose
+/// start folder is longer refuses Play with that sentence.
+#[test]
+fn a_mod_path_over_259_units_is_refused_at_install_and_play() {
+    let fixture = Fixture::new();
+    let files = fixture.files("v1", &COMPLETE);
+    let base = TempDir::with_prefix("mods-long-").expect("a folder");
+    let base = plain(&fs::canonicalize(base.path()).expect("the folder exists"));
+    let file = "m.asi";
+    let probe = data_folder_of_len(&base, 120);
+    let probe_len = game_path_len(&probe, &files, file);
+    let long = data_folder_of_len(&base, 120 + (260 - probe_len));
+    assert_eq!(game_path_len(&long, &files, file), 260);
+    let windows_path = long
+        .join("game/mods-windows")
+        .join(file)
+        .as_os_str()
+        .encode_wide()
+        .count();
+    assert!(windows_path < 260, "{windows_path}");
+    let refused =
+        check_mod_paths(&long, &files, "Tall", [file]).expect_err("a path of 260 units is refused");
+    assert_eq!(refused.name, "Tall");
+    assert_eq!(refused.path.as_os_str().encode_wide().count(), 260);
+    let sentence = refused.to_string();
+    assert!(sentence.contains("Tall"), "{sentence}");
+    assert!(
+        sentence.contains("the data folder's path is too long"),
+        "{sentence}"
+    );
+    assert!(
+        !long.join("tools").exists(),
+        "nothing was downloaded or copied"
+    );
+
+    let shorter = data_folder_of_len(&base, 120 + (259 - probe_len));
+    assert_eq!(game_path_len(&shorter, &files, file), 259);
+    check_mod_paths(&shorter, &files, "Tall", [file]).expect("259 units are allowed");
+
+    // Installed at 259 under a build whose program is at its top, then a build chosen whose start
+    // folder is longer: Play is refused with that sentence.
+    let at_259 = data_folder_of_len(&base, 208);
+    let updates = updates_with(
+        &base.join("updates"),
+        json!([
+            build_json("fast", "Fast", FAST_REPO, "run.exe", &["windows"], &[]),
+            build_json(
+                "slow",
+                "Slow",
+                "https://forge.example/maker/slow",
+                "run.exe",
+                &["windows"],
+                &[],
+            ),
+        ]),
+    );
+    let fast = listed(&updates, "fast");
+    let slow = listed(&updates, "slow");
+    let short_entries = [("run.exe".to_owned(), b"run".to_vec())];
+    let fast_installed = install_entries(&at_259, &fast, "v1", 1, &short_entries);
+    let slow_installed = install_entries(&at_259, &slow, "v1.0", 1, &short_entries);
+    let short_files = build_files(&fixture, fast_installed);
+    let long_files = build_files(&fixture, slow_installed);
+    assert_eq!(game_path_len(&at_259, &short_files, file), 259);
+    let long_len = game_path_len(&at_259, &long_files, file);
+    assert!(long_len > 259, "{long_len}");
+    let short_start = start_folder(&at_259, &short_files).expect("the short start folder");
+    let long_start = start_folder(&at_259, &long_files).expect("the long start folder");
+    assert!(
+        long_start.as_os_str().encode_wide().count()
+            > short_start.as_os_str().encode_wide().count()
+    );
+    check_mod_paths(&at_259, &short_files, "Tall", [file]).expect("installed at 259");
+    let refused = check_mod_paths(&at_259, &long_files, "Tall", [file])
+        .expect_err("the longer build is refused");
+    assert_eq!(refused.name, "Tall");
+
+    let claim = claim_in(&base, &at_259);
+    add_mod(&base, &claim, "Tall", &[(file, b"code")]);
+    let refused = prepare(&claim, &long_files, &Cancel::default(), &mut |_| {})
+        .expect_err("Play is refused for the longer build");
+    assert!(
+        matches!(&refused, SetupError::TooLong(error) if error.name == "Tall"),
+        "{refused:?}"
+    );
+    let sentence = refused.to_string();
+    assert!(sentence.contains("Tall"), "{sentence}");
+    assert!(
+        sentence.contains("the data folder's path is too long"),
+        "{sentence}"
+    );
+    assert!(
+        !at_259.join("tools/.setup/makers").exists(),
+        "Play wrote before the refusal"
+    );
+}

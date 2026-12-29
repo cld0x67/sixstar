@@ -1105,4 +1105,134 @@ mod tests {
         assert!(personal_plan(&folders, &report, false).is_err());
         assert_data_folder_empty(&folders);
     }
+
+    /// ML-8 and MW-4: `--play` and `print-start` both prepare the start folder of a start with a
+    /// mod on: the junction beside the program shows the mod's bytes, and a person's `mods` folder
+    /// at the top is refused with its path.
+    #[test]
+    fn a_windows_command_start_with_a_mod_on_prepares_the_junction_beside_the_program() {
+        let root = tempfile::tempdir().expect("a folder for the command");
+        let folders = command_folders(root.path());
+        let game = root.path().join("game");
+        fs::create_dir_all(&game).expect("the game folder");
+        let exe = game.join("game.exe");
+        fs::write(&exe, b"MZ").expect("the game's exe");
+        fs::write(game.join(CONFIG_FILE), b"<Game/>").expect("the game's config");
+        let mut settings = Settings::default();
+        settings.sound = false;
+        settings.daily_update_check = false;
+        settings.game_folder = Some(game);
+        settings.game_exe = Some(exe);
+        settings.save(&folders.config).expect("save the settings");
+        let lists = Lists::open(&folders.config);
+        let list = lists.current().clone();
+        let official = list
+            .larp
+            .iter()
+            .find(|larp| {
+                larp.system == sixstar::engine::list::System::Windows
+                    && larp.maker == CardMaker::Nvidia
+            })
+            .expect("a Windows larp")
+            .clone();
+        let place = |name: &str, version: &str, file: &sixstar::engine::list::File| {
+            let folder = folders.data.join("tools").join(name).join(version);
+            let files = folder.join("files");
+            fs::create_dir_all(&files).expect("the version's files");
+            let record = serde_json::json!({"sha256": fetch::Sha256::from(file.sha256), "kind": "Zip", "entries": []});
+            fs::write(folder.join("record.json"), record.to_string()).expect("the record");
+            files
+        };
+        let larp = place("larp-windows", &official.version, &official.file);
+        let sdl = place("sdl3-windows", &list.sdl3.version, &list.sdl3.files[0]);
+        fs::write(sdl.join("SDL3.dll"), b"controller").expect("SDL3.dll");
+        let bin = larp.join("bin");
+        for dir in ["shader-replace", "D3D12", "dlss", "fsr"] {
+            fs::create_dir_all(bin.join(dir)).expect("a larp folder");
+        }
+        for name in [
+            "D3D12/D3D12Core.dll",
+            "msvcp140.dll",
+            "vcruntime140.dll",
+            "vcruntime140_1.dll",
+        ] {
+            fs::write(bin.join(name), b"library").expect("a larp file");
+        }
+        fs::write(bin.join("larp.exe"), b"official").expect("larp's exe");
+
+        // A local mod, on, with its bytes in game\mods-windows as the sync places them.
+        let source = root.path().join("mod-source");
+        fs::create_dir_all(&source).expect("the mod's source");
+        fs::write(source.join("m.asi"), b"code").expect("the mod's file");
+        let claim = {
+            let mut state = State::open(Folders {
+                config: folders.config.clone(),
+                data: folders.data.clone(),
+            })
+            .expect("open the state");
+            state.settings_mut().game_folder = Some(root.path().join("game"));
+            state.settings_mut().game_exe = Some(root.path().join("game/game.exe"));
+            state.judge().expect("judge the data folder")
+        };
+        sixstar::engine::mods::inspect(&source)
+            .expect("inspect the mod")
+            .import(&claim, &Cancel::default())
+            .expect("import the mod");
+        drop(claim);
+        let game_mods = folders.data.join("game/mods-windows");
+        fs::create_dir_all(&game_mods).expect("the game's mods folder");
+        fs::write(game_mods.join("m.asi"), b"code").expect("what the game loads");
+
+        for play in [false, true] {
+            let planned =
+                plan_available(play, &folders).unwrap_or_else(|error| panic!("{play}: {error}"));
+            let start = planned.start.folder.clone();
+            assert_eq!(planned.start.program, start.join("bin/larp.exe"), "{play}");
+            let link = start.join("bin/mods");
+            assert!(
+                fs::symlink_metadata(&link)
+                    .expect("the junction")
+                    .is_symlink(),
+                "{play}"
+            );
+            let plain = |target: std::path::PathBuf| {
+                let text = target.to_string_lossy().into_owned();
+                std::path::PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+            };
+            assert_eq!(
+                plain(junction::get_target(&link).expect("the junction's target")),
+                plain(fs::canonicalize(&game_mods).expect("the game's mods folder")),
+                "{play}"
+            );
+            assert_eq!(
+                fs::read(link.join("m.asi")).expect("the mod's file"),
+                b"code",
+                "{play}"
+            );
+            assert!(
+                fs::symlink_metadata(start.join("mods")).is_err(),
+                "{play}: the top has no mods"
+            );
+        }
+
+        // A person's `mods` folder at the top stops both commands with the same sentence.
+        let planned = plan_available(true, &folders).expect("the --play plan");
+        let top = planned.start.folder.join("mods");
+        drop(planned);
+        fs::create_dir_all(&top).expect("the person's top mods");
+        fs::write(top.join("own.asi"), b"mine").expect("the person's mod");
+        let expected =
+            setup::SetupError::Mods(sixstar::engine::mods::Error::OwnFolder(top.clone()))
+                .to_string();
+        for play in [false, true] {
+            let refused = plan_available(play, &folders)
+                .err()
+                .unwrap_or_else(|| panic!("{play}: the top mods were not refused"));
+            assert_eq!(refused, expected, "{play}");
+            assert_eq!(
+                fs::read(top.join("own.asi")).expect("the person's mod"),
+                b"mine"
+            );
+        }
+    }
 }

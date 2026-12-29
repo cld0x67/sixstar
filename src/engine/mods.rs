@@ -33,10 +33,6 @@ mod tests;
 
 #[cfg(target_os = "linux")]
 pub(crate) use game::has_record as game_record_present;
-#[cfg_attr(
-    windows,
-    expect(unused_imports, reason = "the start folder will call it")
-)]
 pub(crate) use game::sync as sync_game;
 
 use std::collections::HashSet;

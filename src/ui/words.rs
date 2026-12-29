@@ -1773,6 +1773,8 @@ pub(crate) fn setup_error(error: &SetupError) -> String {
             source,
         } => fetch_error(*part, version, source),
         SetupError::InUse { .. } => setup_in_use(),
+        SetupError::Mods(error) => mod_error(error),
+        SetupError::TooLong(error) => error.to_string(),
         SetupError::Incomplete { .. } | SetupError::DiskFull { .. } | SetupError::File { .. } => {
             FAULT.to_owned()
         }
@@ -1881,7 +1883,7 @@ pub(crate) fn mod_wrong_kind(folder: bool) -> String {
 }
 
 /// Why a mod was refused, on the card of the mod that caused it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
     use crate::engine::mods::Error;
     match error {
@@ -1960,6 +1962,14 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
                 mod_place(path)
             );
         }
+        #[cfg(windows)]
+        Error::InUse(path) => {
+            // PLACEHOLDER(copy)
+            return format!(
+                "Another program is using {}. Close it and try again.",
+                mod_place(path)
+            );
+        }
         Error::Prepared(path) => {
             return format!(
                 "{} was changed by hand. Move it out, then press Play to make it again.",
@@ -2003,6 +2013,22 @@ fn mod_place(path: &Path) -> String {
         Path::new("tools").join(inside)
     };
     format!("{:?}", shown.to_string_lossy())
+}
+
+/// As [`mod_place`] for Windows, where the store's folder is `tools\.mods-windows` and a path is
+/// written with single backslashes.
+#[cfg(windows)]
+fn mod_place(path: &Path) -> String {
+    let own = |part: &std::path::Component<'_>| {
+        matches!(part.as_os_str().to_str(), Some(".mods-windows" | ".setup"))
+    };
+    let inside: std::path::PathBuf = path.components().skip_while(|part| !own(part)).collect();
+    let shown = if inside.as_os_str().is_empty() {
+        path.to_owned()
+    } else {
+        Path::new("tools").join(inside)
+    };
+    format!("\"{}\"", shown.display())
 }
 
 /// G7: the person cancelled the downloads, or stopped what the setup was doing.

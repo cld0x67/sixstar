@@ -177,6 +177,23 @@ impl Cause {
             _ => Self::Start,
         }
     }
+
+    /// Why a Windows start's setup did not finish, as [`Self::of_setup`] on Linux.
+    #[cfg(windows)]
+    fn of_setup(error: setup::SetupError) -> Self {
+        match error {
+            setup::SetupError::Mods(error) => Self::Mods(Box::new(error)),
+            setup::SetupError::TooLong(error) => Self::TooLong(error),
+            setup::SetupError::Cancelled
+            | setup::SetupError::Busy
+            | setup::SetupError::Offline { .. }
+            | setup::SetupError::Fetch { .. }
+            | setup::SetupError::Incomplete { .. }
+            | setup::SetupError::DiskFull { .. }
+            | setup::SetupError::InUse { .. }
+            | setup::SetupError::File { .. } => Self::Start,
+        }
+    }
 }
 
 pub(super) struct Started {
@@ -319,13 +336,23 @@ impl Job {
     }
 
     #[cfg(windows)]
-    fn prepare(&self) -> Result<setup::Ready, String> {
+    fn prepare(&self) -> Result<setup::Ready, Refusal> {
         (self.calls.prepare)(&self.data, &self.files, &self.cancel, &mut |event| {
             self.tell(Told::Setup(event));
         })
         .map_err(|error| {
-            self.tell(Told::Unready);
-            self.failed("the setup", &error, words::setup_error(&error))
+            // Mods stop a start whatever version it is of: the person mends them, not the version.
+            if !matches!(
+                error,
+                setup::SetupError::Mods(_) | setup::SetupError::TooLong(_)
+            ) {
+                self.tell(Told::Unready);
+            }
+            let sentence = self.failed("the setup", &error, words::setup_error(&error));
+            Refusal {
+                sentence,
+                cause: Cause::of_setup(error),
+            }
         })
     }
 
@@ -719,4 +746,222 @@ fn join_game(
         },
         joined,
     )
+}
+
+/// The window's Play on Windows prepares the start folder through the same `setup::prepare` as
+/// `--play` does: with a mod on the junction beside the program shows the mod's bytes, and a
+/// start refused for a mod keeps a yes to a new larp waiting.
+#[cfg(all(test, windows))]
+mod tests {
+    use std::sync::{Arc, mpsc};
+
+    use crate::engine::fetch::{self, Cancel};
+    use crate::engine::find::CONFIG_FILE;
+    use crate::engine::list::{CardMaker, Lists};
+    use crate::engine::mods;
+    use crate::engine::setup::SetupError;
+    use crate::engine::state::{Folders, Settings, State};
+    use crate::engine::update::Updates;
+    use crate::ui::words;
+
+    use super::*;
+
+    /// The files of a start of the official larp, whose package and `SDL3.dll` lie complete in
+    /// `data`.
+    fn official_files(data: &Path) -> Files {
+        let place = |name: &str, version: &str, sha: fetch::Sha256, files: &[(&str, &[u8])]| {
+            let folder = data.join("tools").join(name).join(version);
+            let contents = folder.join("files");
+            fs::create_dir_all(&contents).expect("the version's files");
+            for (path, bytes) in files {
+                let path = contents.join(*path);
+                fs::create_dir_all(path.parent().expect("a folder")).expect("make the folder");
+                fs::write(path, *bytes).expect("write a file");
+            }
+            let record = serde_json::json!({"sha256": sha, "kind": "Zip", "entries": []});
+            fs::write(folder.join("record.json"), record.to_string()).expect("the record");
+        };
+        let larp = fetch::Sha256::from([0x11; 32]);
+        let sdl3 = fetch::Sha256::from([0x22; 32]);
+        let larp_files: &[(&str, &[u8])] = &[
+            ("bin/larp.exe", b"official"),
+            ("bin/shader-replace/a.bin", b"shader"),
+            ("bin/D3D12/D3D12Core.dll", b"core"),
+            ("bin/dlss/x.bin", b"dlss"),
+            ("bin/fsr/x.bin", b"fsr"),
+            ("bin/msvcp140.dll", b"lib"),
+            ("bin/vcruntime140.dll", b"lib"),
+            ("bin/vcruntime140_1.dll", b"lib"),
+        ];
+        place("larp-windows", "v1", larp, larp_files);
+        place("sdl3-windows", "3", sdl3, &[("SDL3.dll", b"controller")]);
+        Files {
+            larp: Some(fetch::Package {
+                name: "larp-windows".to_owned(),
+                version: "v1".to_owned(),
+                addresses: vec!["https://files.example/larp.zip".to_owned()],
+                size: 1,
+                sha256: larp,
+                kind: fetch::Kind::Zip,
+                unpacked_size: 1 << 20,
+            }),
+            build: None,
+            maker: Some(CardMaker::Nvidia),
+            sdl3: fetch::Package {
+                name: "sdl3-windows".to_owned(),
+                version: "3".to_owned(),
+                addresses: vec!["https://files.example/sdl3.zip".to_owned()],
+                size: 1,
+                sha256: sdl3,
+                kind: fetch::Kind::Zip,
+                unpacked_size: 1 << 20,
+            },
+        }
+    }
+
+    /// A Play job of the window with its data folder judged and claimed, and what it tells.
+    fn play_job(root: &Path) -> (Job, mpsc::Receiver<Message>) {
+        let folders = Folders {
+            config: root.join("config"),
+            data: root.join("data"),
+        };
+        fs::create_dir_all(&folders.config).expect("the config folder");
+        fs::create_dir_all(&folders.data).expect("the data folder");
+        let game = root.join("game");
+        fs::create_dir_all(&game).expect("the game's folder");
+        fs::write(game.join("game.exe"), b"MZ").expect("the game's exe");
+        fs::write(game.join(CONFIG_FILE), b"<Game/>").expect("the game's config");
+        let mut settings = Settings::default();
+        settings.game_folder = Some(game.clone());
+        settings.game_exe = Some(game.join("game.exe"));
+        settings.save(&folders.config).expect("save the settings");
+        let data = {
+            let mut state = State::open(folders.clone()).expect("open the state");
+            state.settings_mut().game_folder = Some(game.clone());
+            state.settings_mut().game_exe = Some(game.join("game.exe"));
+            state.judge().expect("judge the data folder")
+        };
+        let lists = Lists::open(&folders.config);
+        let updates =
+            Updates::start(lists, &folders.config, None, false, |_| {}).expect("the update thread");
+        let files = official_files(data.path());
+        let (sender, receiver) = mpsc::channel();
+        let log: Arc<Log> = Arc::new(|_line: &str| {});
+        let job = Job {
+            number: 1,
+            kind: Kind::Game,
+            data,
+            saves: None,
+            files,
+            home: None,
+            cancel: Cancel::default(),
+            settings,
+            preset: Vec::new(),
+            preset_info: None,
+            updates: Arc::new(updates),
+            calls: Calls {
+                prepare: setup::prepare,
+                start: launch::start,
+            },
+            log,
+            sender,
+        };
+        (job, receiver)
+    }
+
+    /// Imports an enabled local mod called `name` with `m.asi` into the job's data folder.
+    fn add_mod(root: &Path, job: &Job, name: &str) {
+        let source = root.join("mod-sources").join(name);
+        fs::create_dir_all(&source).expect("the mod's source");
+        fs::write(source.join("m.asi"), b"code").expect("the mod's file");
+        mods::inspect(&source)
+            .expect("inspect the mod")
+            .import(&job.data, &Cancel::default())
+            .expect("import the mod");
+    }
+
+    /// MW-4 and ML-8: the window's Play prepares the start folder as `--play` does, and a start
+    /// refused for a mod keeps a yes to a new larp waiting.
+    #[test]
+    fn the_windows_play_start_prepares_the_mod_junction_and_keeps_a_yes_on_a_mod_refusal() {
+        let root = tempfile::tempdir().expect("a folder");
+        let (job, receiver) = play_job(root.path());
+        add_mod(root.path(), &job, "Mod");
+        let game_mods = job.data.path().join("game/mods-windows");
+        fs::create_dir_all(&game_mods).expect("the game's mods folder");
+        fs::write(game_mods.join("m.asi"), b"code").expect("what the game loads");
+
+        let ready = match job.prepare() {
+            Ok(ready) => ready,
+            Err(refused) => panic!("the start failed: {}", refused.sentence),
+        };
+        let start = ready.larp.clone();
+        assert_eq!(ready.larp_exe, start.join("bin/larp.exe"));
+        let link = start.join("bin/mods");
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("the junction")
+                .is_symlink()
+        );
+        assert_eq!(
+            junction::get_target(&link).expect("the junction's target"),
+            game_mods
+        );
+        assert_eq!(
+            fs::read(link.join("m.asi")).expect("the mod's file"),
+            b"code"
+        );
+        fs::symlink_metadata(start.join("mods")).unwrap_err();
+        while receiver.try_recv().is_ok() {}
+
+        // A person's `mods` folder at the top refuses Play by its path, and sends no Unready.
+        let top = start.join("mods");
+        fs::create_dir_all(&top).expect("the person's top mods");
+        fs::write(top.join("own.asi"), b"mine").expect("the person's mod");
+        let Err(refused) = job.prepare() else {
+            panic!("the person's top mods were not refused");
+        };
+        assert_eq!(
+            refused.sentence,
+            words::setup_error(&SetupError::Mods(mods::Error::OwnFolder(top.clone())))
+        );
+        assert!(
+            matches!(&refused.cause, Cause::Mods(error) if error.still_holds(job.data.path())),
+            "{:?}",
+            refused.sentence
+        );
+        let mut told_unready = false;
+        while let Ok(message) = receiver.try_recv() {
+            if let Message::Job(_, Told::Unready) = message {
+                told_unready = true;
+            }
+        }
+        assert!(!told_unready, "a mod refusal took a yes back");
+        assert_eq!(
+            fs::read(top.join("own.asi")).expect("the person's mod"),
+            b"mine"
+        );
+    }
+
+    /// MW-9: a too-long mod path stays in the Play refusal's cause while the mod is on, and lets
+    /// the sentence go once it is turned off.
+    #[test]
+    fn a_too_long_refusal_is_a_cause_until_the_mod_is_turned_off() {
+        let root = tempfile::tempdir().expect("a folder");
+        let (job, _receiver) = play_job(root.path());
+        add_mod(root.path(), &job, "Mod");
+        let cause = Cause::of_setup(SetupError::TooLong(setup::TooLong {
+            name: "Mod".to_owned(),
+            path: job.data.path().join("long"),
+        }));
+        assert!(cause.holds(job.data.path()));
+        let store = mods::Store::read(job.data.path()).expect("the store");
+        let item = store
+            .installed()
+            .iter()
+            .find(|item| item.name() == "Mod")
+            .expect("the mod");
+        mods::set_enabled(&job.data, item, false).expect("turn the mod off");
+        assert!(!cause.holds(job.data.path()));
+    }
 }

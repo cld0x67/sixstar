@@ -3273,3 +3273,89 @@ fn clearing_downloaded_updates_keeps_an_own_builds_installed_and_waiting_version
         );
     }
 }
+
+/// MW-5: clearing an old official larp folder that holds SixStar's junction in Storage removes the
+/// junction by itself and leaves `game\mods-windows`, the store and a settings file the game wrote
+/// with their bytes, as clearing the caches does.
+#[cfg(windows)]
+#[test]
+fn clearing_an_old_larp_folder_and_the_caches_with_a_mod_on_keeps_the_games_mods() {
+    let scratch = Scratch::new("mods-clear");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+
+    // The larp in use, an old larp version, and the old version's prepared start folder.
+    version(&data, LARP_PACKAGE, "v1.3.1", &[("bin/larp.exe", 8)]);
+    let old = version(&data, LARP_PACKAGE, "v1.2.0", &[("bin/larp.exe", 6)]);
+    let old_sdl = version(&data, SDL3_PACKAGE, "3.4.22", &[("SDL3.dll", 4)]);
+    let prepared = data.join("tools/.setup/larp/v1.2.0+3.4.22+aaaaaaaaaaaaaaaa+bbbbbbbbbbbbbbbb");
+    fs::create_dir_all(prepared.join("bin")).expect("the prepared folder's bin");
+    fs::hard_link(
+        old.path.join("files/bin/larp.exe"),
+        prepared.join("bin/larp.exe"),
+    )
+    .expect("link larp's program");
+    fs::hard_link(
+        old_sdl.path.join("files/SDL3.dll"),
+        prepared.join("bin/SDL3.dll"),
+    )
+    .expect("link SDL3.dll");
+
+    // A mod is on: game\mods-windows holds its code and a settings file the game wrote, the
+    // junction beside the old start folder leads to it, and the store holds the package.
+    let game_mods = data.join("game/mods-windows");
+    write_file(&game_mods.join("m.asi"), b"code");
+    write_file(&game_mods.join("m/settings.ini"), b"set");
+    link_dir(&game_mods, &prepared.join("bin/mods"));
+    let store = data.join("tools/.mods-windows");
+    write_file(&store.join("installed.json"), b"{}");
+    write_file(&store.join("pkg-1/m.asi"), b"code");
+
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert!(cleared.stayed.is_empty(), "{:?}", cleared.stayed);
+    assert!(
+        !prepared.exists(),
+        "the old start folder goes with its junction"
+    );
+    assert!(
+        fs::read_dir(prepared.parent().expect("the larp folder"))
+            .expect("list the prepared larp folders")
+            .next()
+            .is_none(),
+        "a leftover stays in tools\\.setup\\larp"
+    );
+    assert!(!old.path.exists());
+    assert_eq!(
+        fs::read(game_mods.join("m.asi")).expect("the mod's code"),
+        b"code"
+    );
+    assert_eq!(
+        fs::read(game_mods.join("m/settings.ini")).expect("the game's settings"),
+        b"set"
+    );
+    assert_eq!(
+        fs::read(store.join("installed.json")).expect("the records"),
+        b"{}"
+    );
+    assert_eq!(
+        fs::read(store.join("pkg-1/m.asi")).expect("the package"),
+        b"code"
+    );
+
+    write_file(&data.join("game/cache/larp/a.bin"), b"cache");
+    let cleared = storage::clear(&data_folder, Clearable::ShaderCache, &context).expect("caches");
+    assert_eq!(cleared.freed, 5);
+    assert_eq!(
+        fs::read(game_mods.join("m.asi")).expect("the mod's code"),
+        b"code"
+    );
+    assert_eq!(
+        fs::read(game_mods.join("m/settings.ini")).expect("the game's settings"),
+        b"set"
+    );
+}

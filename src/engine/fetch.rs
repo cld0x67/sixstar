@@ -293,10 +293,6 @@ pub(crate) fn alternate_version(name: &OsStr) -> Option<&str> {
 /// The files folder of a version by where its executable's path starts: there or at the one folder
 /// in it.
 #[cfg(any(target_os = "linux", windows))]
-#[cfg_attr(
-    all(windows, not(test)),
-    expect(dead_code, reason = "the start folder will call `added`")
-)]
 fn files_of(root: &Path) -> Option<&Path> {
     let is_files = |folder: &&Path| folder.ends_with(record::FILES_FOLDER);
     root.parent()
@@ -307,10 +303,6 @@ fn files_of(root: &Path) -> Option<&Path> {
 /// A file that a person put into one of `folders`, places below the `root` the executable's path
 /// starts at, and that is no part of the version there.
 #[cfg(any(target_os = "linux", windows))]
-#[cfg_attr(
-    all(windows, not(test)),
-    expect(dead_code, reason = "the start folder will call it")
-)]
 pub(crate) fn added(
     root: &Path,
     folders: impl IntoIterator<Item = PathBuf>,

@@ -1984,13 +1984,6 @@ pub(crate) fn prepared_folder(tools: &Path, key: Sha256) -> PathBuf {
 
 /// The program that a start of `installed` runs, below the prepared folders of `tools`.
 #[cfg(any(target_os = "linux", windows))]
-#[cfg_attr(
-    all(windows, not(test)),
-    expect(
-        dead_code,
-        reason = "Linux's run log and Windows' tests name the prepared program; setup reports it"
-    )
-)]
 pub(crate) fn prepared_program(tools: &Path, installed: &Installed) -> PathBuf {
     let folder = prepared_folder(tools, installed.source);
     #[cfg(windows)]

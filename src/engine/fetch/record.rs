@@ -310,10 +310,6 @@ fn packed(version: &Path) -> Option<HashSet<PathBuf>> {
 /// A file that a person put into one of `folders`, places below the version's files folder. `None`
 /// too without a readable record, which every version that starts has.
 #[cfg(any(target_os = "linux", windows))]
-#[cfg_attr(
-    all(windows, not(test)),
-    expect(dead_code, reason = "the start folder will call it")
-)]
 pub(super) fn added(version: &Path, mut folders: Vec<PathBuf>) -> io::Result<Option<PathBuf>> {
     // Windows takes two spellings of a name for one.
     let spelled = |place: PathBuf| {

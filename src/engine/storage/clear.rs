@@ -349,6 +349,12 @@ impl Clearing {
                 continue;
             }
             let path = folders.join(&name);
+            // SixStar's junction goes first, by itself: the folder then goes as it does today.
+            #[cfg(windows)]
+            if let Err(error) = crate::engine::setup::remove_mods_junctions(&path) {
+                self.stay(&path, reason_of(&error));
+                continue;
+            }
             let own = Own::of(&self.root, &name);
             // No start looks for a name with a dot in front.
             let aside = if name.as_encoded_bytes().starts_with(b".") {

@@ -1082,8 +1082,11 @@ enum Cause {
     /// This file or folder is not there: gone once it is.
     Absent(PathBuf),
     /// The mods, the files of one or a clash with the build's own.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     Mods(Box<crate::engine::mods::Error>),
+    /// A mod that is on has a path at the game longer than Windows opens.
+    #[cfg(windows)]
+    TooLong(crate::engine::setup::TooLong),
     /// The Proton that was picked: gone once another one is.
     #[cfg(target_os = "linux")]
     Proton(Proton),
@@ -1100,8 +1103,10 @@ impl Cause {
             Self::Running => launch::is_running(data_folder).unwrap_or(true),
             Self::InTheWay(paths) => paths.iter().any(is_there),
             Self::Absent(path) => !is_there(path),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             Self::Mods(error) => error.still_holds(data_folder),
+            #[cfg(windows)]
+            Self::TooLong(error) => error.still_holds(data_folder),
             // What the window looks at anyway tells the others, or only another try does.
             _ => true,
         }
