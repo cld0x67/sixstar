@@ -1181,6 +1181,67 @@ fn two_mods_in_turn_keep_their_own_settings_through_a_kill() {
     }
 }
 
+/// A kill while a next version gets its copies leaves it with all of them, and the old version
+/// with its own.
+#[test]
+fn a_kill_while_a_next_version_gets_its_copies_loses_no_setting() {
+    for point in ["game_prepared", "game_marked", "game_written"] {
+        let dir = TempDir::with_prefix("mods-game-").unwrap();
+        let root = without_verbatim(dir.path().canonicalize().unwrap());
+        {
+            let stage = Stage::open(&root);
+            for (name, text) in [("kit-1.0", "v1"), ("kit-1.1", "v2")] {
+                stage.bundle(name, &[("kit.asi", text), ("a.ini", text), ("b.ini", text)]);
+            }
+            stage.start().unwrap();
+            write(&stage.mods().join("a.ini"), "a set");
+            write(&stage.mods().join("b.ini"), "b set");
+            stage.turn("kit-1.0", false);
+            stage.turn("kit-1.1", true);
+        }
+        interrupted(&root, "copy", point);
+        let stage = Stage::open(&root);
+        stage.start().unwrap();
+        let read =
+            || ["a.ini", "b.ini"].map(|name| fs::read_to_string(stage.mods().join(name)).unwrap());
+        assert_eq!(read(), ["a set", "b set"], "{point}");
+        write(&stage.mods().join("a.ini"), "a new");
+        stage.turn("kit-1.1", false);
+        stage.turn("kit-1.0", true);
+        stage.start().unwrap();
+        assert_eq!(read(), ["a set", "b set"], "{point}");
+    }
+}
+
+/// The disk is full while a next version gets its copies, and the old version is played once more
+/// before the next one is tried again.
+#[test]
+fn a_next_version_whose_first_start_was_cut_still_gets_every_setting() {
+    let stage = Stage::new();
+    for (name, text) in [("kit-1.0", "v1"), ("kit-1.1", "v2")] {
+        stage.bundle(name, &[("aa.asi", text), ("a.ini", text), ("b.ini", text)]);
+    }
+    stage.start().unwrap();
+    write(&stage.mods().join("a.ini"), "a set");
+    write(&stage.mods().join("b.ini"), "b set");
+    stage.turn("kit-1.0", false);
+    stage.turn("kit-1.1", true);
+    super::game::fault::fail_at("game_done");
+    let cut = stage.start().is_err();
+    assert!(cut);
+    stage.turn("kit-1.1", false);
+    stage.turn("kit-1.0", true);
+    stage.start().unwrap();
+    write(&stage.mods().join("a.ini"), "a last");
+    stage.turn("kit-1.0", false);
+    stage.turn("kit-1.1", true);
+    stage.start().unwrap();
+    assert_eq!(
+        ["a.ini", "b.ini"].map(|name| fs::read_to_string(stage.mods().join(name)).unwrap()),
+        ["a last", "b set"]
+    );
+}
+
 /// A full disk at each step refuses the start and the next start finishes.
 #[test]
 fn a_full_disk_at_each_step_refuses_the_start_and_the_next_start_finishes() {

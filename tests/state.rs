@@ -348,6 +348,7 @@ fn written_by_another(root: &Path) -> Settings {
         ("private_saves", choice(1)),
         ("retired_private_saves", choice(2)),
         ("automatic_backups", serde_json::json!(false)),
+        ("mods_agreed", serde_json::json!(true)),
         ("used_data_folder", serde_json::json!(stored_path("/used"))),
         (
             "earlier_data_folders",

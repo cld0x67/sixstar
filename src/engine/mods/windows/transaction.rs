@@ -408,6 +408,7 @@ impl Transaction {
         mut packages: Vec<Staged>,
         cancel: &Cancel,
     ) -> Result<Store, Error> {
+        let edited = edited_packages(&self.store, &store, &self.root)?;
         self.store = store;
         self.store.validate()?;
         check_enabled(&self.root, &self.store, cancel)?;
@@ -416,6 +417,11 @@ impl Transaction {
             self.complete(package, contents)?;
             #[cfg(test)]
             fault::point("packed")?;
+        }
+        // Only the list beside a package lets a later change delete it: an edited package this
+        // update replaces keeps its folder whole by losing its list before the new records.
+        for slot in &edited {
+            remove_file(&self.root.join(format!("{slot}{LIST}")))?;
         }
         self.publish(cancel)?;
         for package in &mut packages {
@@ -553,6 +559,25 @@ fn contents_of<'a>(store: &'a Store, slot: &str) -> Option<&'a Contents> {
     mods.chain(helpers)
         .find(|(known, _)| *known == slot)
         .map(|(_, contents)| contents)
+}
+
+/// The packages of listed mods that a new store replaces and a person changed by hand (a file's
+/// bytes differ from the record or it is gone): their lists go before the rename, so no cut and
+/// no later change deletes the folder.
+fn edited_packages(old: &Store, new: &Store, root: &Path) -> Result<Vec<String>, Error> {
+    let mut edited = Vec::new();
+    for item in &old.installed {
+        let kept = new.installed.iter().any(|other| other.slot == item.slot)
+            || new.helpers.iter().any(|helper| helper.slot == item.slot);
+        if item.is_local() || kept {
+            continue;
+        }
+        let now = files::payload(&root.join(&item.slot), &item.contents, &Cancel::default())?;
+        if now != item.contents {
+            edited.push(item.slot.clone());
+        }
+    }
+    Ok(edited)
 }
 
 /// Lets a test end its process at a step as a kill does, where no destructor runs, or fill the disk

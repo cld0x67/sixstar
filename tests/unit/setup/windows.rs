@@ -3312,6 +3312,20 @@ fn entries_of(root: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// The store's entries, but the game record a start writes: a start that writes or rewrites it
+/// with the same meaning loses nothing, while a package or `installed.json` with other bytes does.
+fn store_without_record(store: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut entries = entries_of(store);
+    entries.remove("game-mods.json");
+    entries
+}
+
+/// The game record of what is in `game\mods-windows`, as JSON.
+fn game_record(store: &Path) -> serde_json::Value {
+    let text = fs::read_to_string(store.join("game-mods.json")).expect("the game record");
+    serde_json::from_str(&text).expect("the game record as JSON")
+}
+
 /// `files` carrying `extra` files beyond larp's complete package.
 fn files_carrying(fixture: &Fixture, version: &str, extra: &[(&str, &str)]) -> Files {
     let mut entries: Vec<(&str, &str)> = COMPLETE.iter().map(|name| (*name, *name)).collect();
@@ -3422,8 +3436,8 @@ fn the_official_larp_shows_enabled_mods_beside_its_program_through_the_junction(
 
 /// MW-4: a build's start folder, with its program in `bin\` or at the top and with `mods` of its
 /// own at the top and beside the program: with a mod on the junction beside the program shows
-/// the mod's bytes, the top has no `mods`, the release's own mods are out of the start folder;
-/// all off restores the start folder whole.
+/// the mod's bytes and the release's own mods, and no `mods` folder of the release lies in the
+/// start folder; all off restores the start folder whole.
 #[test]
 fn a_builds_start_folder_shows_enabled_mods_and_hides_the_releases_own_mods() {
     type OwnMods<'a> = &'a [(&'a str, &'a [u8])];
@@ -3515,9 +3529,15 @@ fn a_builds_start_folder_shows_enabled_mods_and_hides_the_releases_own_mods() {
             );
         }
         for (name, bytes) in own_mods {
-            assert!(
-                !ready.larp.join(*name).exists(),
-                "{at}: {name} lies in the start folder"
+            // The game finds the release's own mod behind the junction.
+            let inside = name
+                .strip_prefix("mods/")
+                .or_else(|| name.split_once("/mods/").map(|(_, inside)| inside))
+                .expect("a file of a mods folder");
+            assert_eq!(
+                fs::read(link.join(inside)).expect("the release's own mod"),
+                *bytes,
+                "{at}: {name}"
             );
             // The release's own file stays where the release brought it.
             assert_eq!(
@@ -3772,7 +3792,7 @@ fn a_builds_removal_and_update_with_a_mod_on_keep_the_games_mods() {
     fs::write(game_mods.join("m/settings.ini"), b"set").expect("a settings file the game wrote");
     let store = data.join("tools/.mods-windows");
     let kept_mods = entries_of(&game_mods);
-    let kept_store = entries_of(&store);
+    let kept_store = store_without_record(&store);
 
     let v1_start = prepare_with(
         &Conduct::through(fixture.server.door),
@@ -3783,6 +3803,7 @@ fn a_builds_removal_and_update_with_a_mod_on_keep_the_games_mods() {
     )
     .expect("the start with the mod on")
     .larp;
+    let kept_record = game_record(&store);
     assert_eq!(
         junction_target(&v1_start.join("bin/mods")),
         plain(&fs::canonicalize(&game_mods).expect("the game's mods folder"))
@@ -3815,7 +3836,12 @@ fn a_builds_removal_and_update_with_a_mod_on_keep_the_games_mods() {
         kept_mods,
         "game\\mods-windows changed"
     );
-    assert_eq!(entries_of(&store), kept_store, "the store changed");
+    assert_eq!(
+        store_without_record(&store),
+        kept_store,
+        "the store changed"
+    );
+    assert_eq!(game_record(&store), kept_record, "the game record changed");
 
     files.build = Some(updated);
     let v2_start = prepare_with(
@@ -3840,7 +3866,12 @@ fn a_builds_removal_and_update_with_a_mod_on_keep_the_games_mods() {
         kept_mods,
         "game\\mods-windows changed"
     );
-    assert_eq!(entries_of(&store), kept_store, "the store changed");
+    assert_eq!(
+        store_without_record(&store),
+        kept_store,
+        "the store changed"
+    );
+    assert_eq!(game_record(&store), kept_record, "the game record changed");
 
     // Removing the build takes its start folder and junction, and nothing else.
     builds::remove_in(&data, &build).expect("remove the build");
@@ -3853,7 +3884,12 @@ fn a_builds_removal_and_update_with_a_mod_on_keep_the_games_mods() {
         kept_mods,
         "game\\mods-windows changed"
     );
-    assert_eq!(entries_of(&store), kept_store, "the store changed");
+    assert_eq!(
+        store_without_record(&store),
+        kept_store,
+        "the store changed"
+    );
+    assert_eq!(game_record(&store), kept_record, "the game record changed");
     assert_eq!(
         fs::read(game_mods.join("m/settings.ini")).expect("the settings file"),
         b"set"

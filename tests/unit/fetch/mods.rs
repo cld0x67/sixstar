@@ -18,7 +18,6 @@ use super::archives::link;
 use super::archives::{file, folder, second_name, tar, tar_gz, zip};
 use super::server::{self, Server};
 use super::{Cancel, FetchError, Scratch, fs, quick};
-#[cfg(target_os = "linux")]
 use crate::engine::builds;
 use crate::engine::list::{self, Kind, Mod, ModFile};
 #[cfg(windows)]
@@ -26,7 +25,6 @@ use crate::engine::mods::fault;
 #[cfg(target_os = "linux")]
 use crate::engine::mods::publish::fault;
 use crate::engine::mods::{self, Error, Store};
-#[cfg(target_os = "linux")]
 use crate::engine::setup::{self, SetupError};
 use crate::engine::state::{DataFolder, Folders, State};
 
@@ -38,6 +36,21 @@ const STORE: &str = "tools/.mods-windows";
 const INDEX: &str = "tools/.mods/current/installed.json";
 #[cfg(windows)]
 const INDEX: &str = "tools/.mods-windows/installed.json";
+/// The folder the game loads the mods that are on from inside the data folder.
+#[cfg(target_os = "linux")]
+const GAME_MODS: &str = "game/mods";
+#[cfg(windows)]
+const GAME_MODS: &str = "game/mods-windows";
+/// Where the changed files of a mod wait for it.
+#[cfg(target_os = "linux")]
+const GAME_KEPT: &str = "game/mods-kept";
+#[cfg(windows)]
+const GAME_KEPT: &str = "game/mods-windows-kept";
+/// Where a code file the game or a person wrote is set aside.
+#[cfg(target_os = "linux")]
+const GAME_ASIDE: &str = "game/mods-set-aside";
+#[cfg(windows)]
+const GAME_ASIDE: &str = "game/mods-windows-set-aside";
 
 /// Where a kill cuts an install or an update: between the two downloads and at each durable step.
 /// A number behind a step is how often it is reached.
@@ -300,16 +313,27 @@ fn view(data: &DataFolder) -> Result<Vec<(String, Vec<u8>)>, Error> {
     Ok(files)
 }
 
-#[cfg(target_os = "linux")]
+/// The files below `folder` by their path in it, as the game finds them.
 fn view_files_at(folder: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut files: Vec<_> = fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| {
+    fn visit(folder: &Path, prefix: &str, files: &mut Vec<(String, Vec<u8>)>) {
+        for entry in fs::read_dir(folder).unwrap() {
             let entry = entry.unwrap();
             let name = entry.file_name().to_string_lossy().into_owned();
-            (name, fs::read(entry.path()).unwrap())
-        })
-        .collect();
+            let key = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let path = entry.path();
+            if fs::metadata(&path).unwrap().is_dir() {
+                visit(&path, &key, files);
+            } else {
+                files.push((key, fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    visit(folder, "", &mut files);
     files.sort();
     files
 }
@@ -341,12 +365,6 @@ fn helper_file(data: &DataFolder, name: &str) -> PathBuf {
     let value = index_value(data).expect("an index");
     let slot = value["helpers"][0]["slot"].as_str().expect("a helper slot");
     data.path().join(STORE).join(slot).join(name)
-}
-
-/// What a start would load. No start folder on Windows loads mods yet.
-#[cfg(windows)]
-fn prepared(data: &DataFolder, _root: &Path) -> Result<Vec<(String, Vec<u8>)>, Error> {
-    view(data)
 }
 
 /// The start folder of a build prepared from the real preparation path, with the files of its
@@ -386,6 +404,75 @@ fn prepared(data: &DataFolder, root: &Path) -> Result<Vec<(String, Vec<u8>)>, Er
     }
 }
 
+/// The server that gives `SDL3.dll` for the starts of [`prepared`] on Windows, made once.
+#[cfg(windows)]
+fn sdl3_server() -> &'static Server {
+    static SERVER: std::sync::OnceLock<Server> = std::sync::OnceLock::new();
+    SERVER.get_or_init(|| Server::of(b"sdl"))
+}
+
+/// The `SDL3.dll` package the start of a build asks for on Windows, made once.
+#[cfg(windows)]
+fn sdl3_package() -> crate::engine::fetch::Package {
+    let file = b"sdl";
+    crate::engine::fetch::Package {
+        name: "sdl3-windows".to_owned(),
+        version: "3".to_owned(),
+        addresses: vec![sdl3_server().address("sdl")],
+        size: file.len() as u64,
+        sha256: super::sha256(file),
+        kind: crate::engine::fetch::Kind::File {
+            name: "SDL3.dll".to_owned(),
+        },
+        unpacked_size: 0,
+    }
+}
+
+/// The start folder of a build prepared from the real preparation path, with the files the game
+/// finds behind the junction of its `mods` folder.
+#[cfg(windows)]
+fn prepared(data: &DataFolder, root: &Path) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let release = root.join("release/files");
+    if !release.join("game.exe").is_file() {
+        fs::create_dir_all(&release).unwrap();
+        fs::write(release.join("game.exe"), b"MZ").unwrap();
+    }
+    let build = builds::Installed {
+        source: [1; 32].into(),
+        sha256: [0; 32].into(),
+        id: "test".to_owned(),
+        version: "v1".to_owned(),
+        published: 1,
+        fraction: String::new(),
+        root: release,
+        executable: "game.exe".into(),
+        damaged: false,
+    };
+    let files = setup::Files {
+        larp: None,
+        build: Some(build),
+        maker: Some(list::CardMaker::Nvidia),
+        sdl3: sdl3_package(),
+    };
+    let ready = setup::prepare_with(
+        &quick(sdl3_server().door),
+        data.path(),
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .map_err(|error| match error {
+        SetupError::Mods(error) => error,
+        other => panic!("{other:?}"),
+    })?;
+    let folder = ready.larp.join("mods");
+    match fs::read_dir(&folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(Error::File(error)),
+        Ok(_) => Ok(view_files_at(&folder)),
+    }
+}
+
 /// After a change that follows a cut, the store holds a package with its list for each record and
 /// nothing else. On Linux a cut may leave a folder that nobody uses.
 #[cfg(target_os = "linux")]
@@ -402,7 +489,10 @@ fn assert_tidy(data: &DataFolder, cut: &str) {
         }
     }
     expected.sort();
-    assert_eq!(store_names(data), expected, "{cut}");
+    // The record of the game folder is a start's, which writes it beside the store's own.
+    let mut found = store_names(data);
+    found.retain(|name| name != "game-mods.json");
+    assert_eq!(found, expected, "{cut}");
 }
 
 /// The entries of the store's folder.
@@ -1628,6 +1718,291 @@ fn import_local(data: &DataFolder, folder: &Path) -> Store {
         .unwrap()
 }
 
+// ---- What a mod saves: each added mod keeps its own settings ----
+
+/// Adds a local mod called `name` with `files`, as a person adds a folder of their own.
+fn added(root: &Path, data: &DataFolder, name: &str, files: &[(&str, &[u8])]) {
+    let source = root.join("added").join(name);
+    for (path, bytes) in files {
+        let path = source.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    import_local(data, &source);
+}
+
+/// Prepares the start of the test's build and gives the files the game loads.
+fn start(data: &DataFolder, root: &Path) -> Vec<(String, Vec<u8>)> {
+    prepared(data, root).unwrap()
+}
+
+/// Turns the mod called `name` on or off.
+fn turn_mod(data: &DataFolder, name: &str, on: bool) {
+    let store = Store::read(data.path()).unwrap();
+    let item = store
+        .installed()
+        .iter()
+        .find(|item| item.name() == name)
+        .unwrap();
+    mods::set_enabled(data, item, on).unwrap();
+}
+
+/// Removes the mod called `name`.
+fn drop_mod(data: &DataFolder, name: &str) {
+    let store = Store::read(data.path()).unwrap();
+    let item = store
+        .installed()
+        .iter()
+        .find(|item| item.name() == name)
+        .unwrap();
+    mods::remove(data, item).unwrap();
+}
+
+/// The folder the game loads the mods that are on from.
+fn game_mods(data: &DataFolder) -> PathBuf {
+    data.path().join(GAME_MODS)
+}
+
+/// Every file below `folder`, by its path in it, sorted.
+fn files_below(folder: &Path) -> Vec<(String, Vec<u8>)> {
+    fn visit(folder: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
+        let Ok(entries) = fs::read_dir(folder) else {
+            return;
+        };
+        for entry in entries {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let key = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let path = entry.path();
+            if fs::symlink_metadata(&path).unwrap().is_dir() {
+                visit(&path, &key, out);
+            } else {
+                out.push((key, fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit(folder, "", &mut out);
+    out.sort();
+    out
+}
+
+/// The files that wait for local mods, by their path in the mod's own folder.
+fn kept_files(root: &Path) -> Vec<(String, String)> {
+    files_below(&root.join("data").join(GAME_KEPT))
+        .into_iter()
+        .map(|(path, bytes)| {
+            let inside = path.splitn(3, '/').nth(2).unwrap().to_owned();
+            (inside, String::from_utf8(bytes).unwrap())
+        })
+        .collect()
+}
+
+/// Two different mods that a person added have code files of one name. The new one starts with a
+/// copy of the other's settings, and from then on each has its own.
+#[test]
+fn two_added_mods_with_one_code_name_each_keep_their_settings() {
+    for code in ["main.asi", "main.dll"] {
+        let root = Scratch::new(&format!("mods-one-code-{code}"));
+        let data = data(&root);
+        let file = game_mods(&data).join("config.ini");
+        let read = || fs::read_to_string(&file).unwrap();
+        added(
+            &root,
+            &data,
+            "one",
+            &[(code, b"1"), ("config.ini", b"one default")],
+        );
+        start(&data, &root);
+        fs::write(&file, b"one set").unwrap();
+        turn_mod(&data, "one", false);
+        added(
+            &root,
+            &data,
+            "two",
+            &[(code, b"2"), ("config.ini", b"two default")],
+        );
+        start(&data, &root);
+        assert_eq!(read(), "one set", "{code}: the new one starts with a copy");
+        fs::write(&file, b"two set").unwrap();
+        turn_mod(&data, "two", false);
+        turn_mod(&data, "one", true);
+        start(&data, &root);
+        assert_eq!(read(), "one set", "{code}: the first one keeps its own");
+        turn_mod(&data, "one", false);
+        turn_mod(&data, "two", true);
+        start(&data, &root);
+        assert_eq!(read(), "two set", "{code}: the new one keeps its own");
+    }
+}
+
+/// Of several older versions the next one takes the settings changed last.
+#[test]
+fn a_next_version_starts_with_the_settings_changed_last() {
+    for (first, second) in [("kit-1.0", "kit-1.1"), ("kit-1.1", "kit-1.0")] {
+        let root = Scratch::new(&format!("mods-changed-last-{second}"));
+        let data = data(&root);
+        let file = game_mods(&data).join("kit.ini");
+        let now = std::time::SystemTime::now();
+        for (name, text, later) in [(first, "older", 0), (second, "newer", 10)] {
+            added(
+                &root,
+                &data,
+                name,
+                &[("kit.asi", name.as_bytes()), ("kit.ini", b"default")],
+            );
+            start(&data, &root);
+            fs::write(&file, text).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(now + std::time::Duration::from_secs(later))
+                .unwrap();
+            turn_mod(&data, name, false);
+        }
+        added(
+            &root,
+            &data,
+            "kit-1.2",
+            &[("kit.asi", b"kit-1.2"), ("kit.ini", b"default")],
+        );
+        start(&data, &root);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "newer", "{second}");
+    }
+}
+
+/// A person deletes a settings file to get the mod's defaults back while an older version keeps
+/// changed ones.
+#[test]
+fn a_settings_file_deleted_by_hand_comes_back_with_the_defaults() {
+    let root = Scratch::new("mods-deleted-defaults");
+    let data = data(&root);
+    let file = game_mods(&data).join("kit.ini");
+    added(
+        &root,
+        &data,
+        "kit-1.0",
+        &[("kit.asi", b"1"), ("kit.ini", b"v1 default")],
+    );
+    start(&data, &root);
+    fs::write(&file, b"set").unwrap();
+    drop_mod(&data, "kit-1.0");
+    added(
+        &root,
+        &data,
+        "kit-1.1",
+        &[("kit.asi", b"2"), ("kit.ini", b"v2 default")],
+    );
+    start(&data, &root);
+    fs::remove_file(&file).unwrap();
+    start(&data, &root);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "v2 default");
+    turn_mod(&data, "kit-1.1", false);
+    start(&data, &root);
+    turn_mod(&data, "kit-1.1", true);
+    start(&data, &root);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "v2 default");
+}
+
+/// Two files of one folder wait, each under the letters that the mod in its place gave the folder.
+#[test]
+fn files_that_wait_in_two_spellings_of_their_folder_both_come_back() {
+    for (two, three) in [("Conf/x.ini", "conf/y.ini"), ("conf/x.ini", "Conf/y.ini")] {
+        let root = Scratch::new(&format!("mods-two-spellings-{}", two.replace('/', "-")));
+        let data = data(&root);
+        let folder = game_mods(&data).join("Conf");
+        added(
+            &root,
+            &data,
+            "one",
+            &[
+                ("one.asi", b"1"),
+                ("Conf/x.ini", b"default"),
+                ("Conf/y.ini", b"default"),
+            ],
+        );
+        start(&data, &root);
+        fs::write(folder.join("x.ini"), b"x set").unwrap();
+        fs::write(folder.join("y.ini"), b"y set").unwrap();
+        turn_mod(&data, "one", false);
+        for (name, code, file) in [("two", "two.asi", two), ("three", "three.asi", three)] {
+            added(&root, &data, name, &[(code, b"code"), (file, b"other")]);
+            start(&data, &root);
+            turn_mod(&data, name, false);
+        }
+        turn_mod(&data, "one", true);
+        start(&data, &root);
+        assert_eq!(
+            ["x.ini", "y.ini"].map(|name| fs::read_to_string(folder.join(name)).unwrap()),
+            ["x set", "y set"],
+            "{two} {three}"
+        );
+    }
+}
+
+/// A file already lies in the place where a mod's changed file is to wait.
+#[test]
+fn a_changed_file_never_replaces_one_that_waits() {
+    #[cfg(target_os = "linux")]
+    let denied_cases: &[bool] = &[false, true];
+    #[cfg(not(target_os = "linux"))]
+    let denied_cases: &[bool] = &[false];
+    for &denied in denied_cases {
+        let root = Scratch::new(&format!("mods-kept-occupied-{denied}"));
+        let data = data(&root);
+        let file = game_mods(&data).join("config.ini");
+        added(
+            &root,
+            &data,
+            "one",
+            &[("one.asi", b"1"), ("config.ini", b"one default")],
+        );
+        start(&data, &root);
+        fs::write(&file, b"set").unwrap();
+        let place = fs::read_dir(data.path().join(GAME_KEPT))
+            .unwrap()
+            .flat_map(|code| fs::read_dir(code.unwrap().path()).unwrap())
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        fs::write(place.join("config.ini"), b"put back by hand").unwrap();
+        turn_mod(&data, "one", false);
+        added(
+            &root,
+            &data,
+            "two",
+            &[("two.asi", b"2"), ("config.ini", b"two default")],
+        );
+        #[cfg(target_os = "linux")]
+        if denied {
+            fault::deny(
+                RenameFlags::NOREPLACE.union(RenameFlags::EXCHANGE),
+                Errno::INVAL,
+            );
+        }
+        let played = prepared(&data, &root);
+        #[cfg(target_os = "linux")]
+        fault::reset();
+        assert!(played.is_ok(), "{denied}: {played:?}");
+        assert_eq!(
+            kept_files(&root),
+            [("config.ini".to_owned(), "put back by hand".to_owned())],
+            "{denied}"
+        );
+        assert_eq!(
+            fs::read(data.path().join(GAME_ASIDE).join("config.ini")).unwrap(),
+            b"set",
+            "{denied}"
+        );
+    }
+}
+
 #[test]
 fn a_local_copy_of_a_helpers_file_wins_and_the_helper_returns_when_it_goes() {
     let root = Scratch::new("helper-local");
@@ -2217,6 +2592,44 @@ fn a_persons_file_in_a_package_left_by_a_cut_stays_with_everything_beside_it() {
     assert!(!helper.try_exists().unwrap());
 }
 
+/// An update replaces a listed mod whose package a person edited: the old folder stays whole,
+/// also when the update is cut between its list's removal and the rename, or right after the
+/// rename, and a later change runs.
+#[cfg(windows)]
+#[test]
+fn an_edited_listed_package_an_update_replaces_stays_whole_after_a_cut() {
+    for (point, again) in [("written", true), ("renamed", false)] {
+        let root = Scratch::new(&format!("update-edited-cut-{point}"));
+        let data = data(&root);
+        let server = world();
+        let a_one = alpha(server.door, A_ONE, "/a-one");
+        let a_two = alpha(server.door, A_TWO, "/a-two");
+        let hooks_one = [hook(server.door, H_ONE, "/h-one")];
+        let hooks_two = [hook(server.door, H_TWO, "/h-two")];
+        let old = install_helpers(&data, &server, &a_one, &hooks_one).unwrap();
+        let package = old.installed()[0].folder(&data);
+        fs::write(package.join(A_NAME), b"mine").unwrap();
+        drop(data);
+        interrupted(&root, server.door, "update", point, false);
+        let data = open_data(&root);
+        let expected = if again {
+            install_helpers(&data, &server, &a_two, &hooks_two).unwrap();
+            pairs(&[(A_NAME, A_TWO), (H_NAME, H_TWO)])
+        } else {
+            install_helpers(
+                &data,
+                &server,
+                &beta(server.door, B_ONE, "/b-one"),
+                &hooks_two,
+            )
+            .unwrap();
+            pairs(&[(A_NAME, A_TWO), (B_NAME, B_ONE), (H_NAME, H_TWO)])
+        };
+        assert_eq!(prepared(&data, &root).unwrap(), expected, "{point}");
+        assert_eq!(fs::read(package.join(A_NAME)).unwrap(), b"mine", "{point}");
+    }
+}
+
 /// `tools` may be a junction to another drive. A change that began in one folder is refused once
 /// the junction leads to another, and neither gets a mod.
 #[cfg(windows)]
@@ -2538,7 +2951,7 @@ fn named(data: &DataFolder, id: &str) -> mods::Installed {
 }
 
 fn game_file(data: &DataFolder, name: &str) -> String {
-    let path = data.path().join("game/mods").join(name);
+    let path = data.path().join(GAME_MODS).join(name);
     fs::read_to_string(path).unwrap_or_else(|error| format!("<{:?}>", error.kind()))
 }
 
@@ -2557,7 +2970,7 @@ fn a_listed_update_while_off_finds_its_changed_file() {
             install(&data, &server, &one).unwrap();
             prepared(&data, &root).unwrap();
             if changed {
-                fs::write(data.path().join("game/mods").join(old), "set").unwrap();
+                fs::write(data.path().join(GAME_MODS).join(old), "set").unwrap();
             }
             mods::set_enabled(&data, &named(&data, "one"), false).unwrap();
             if waits {
