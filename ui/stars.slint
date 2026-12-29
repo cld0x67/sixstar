@@ -3,7 +3,6 @@ import { Size, Theme } from "theme.slint";
 export global Stars {
     out property <length> size: Size.at3(34, 50, 72);
     out property <length> width: self.size * 7.1;
-    out property <length> glow-reach: self.size * 0.75;
 }
 
 export global Opening {
@@ -74,10 +73,11 @@ component Star inherits Rectangle {
     in property <angle> turn;
     in property <color> light;
     private property <float> shown: self.share;
-    private property <color> filled: self.warm ? Theme.error : Theme.pink;
+    private property <color> top: self.warm ? Theme.amber : Theme.pink;
+    private property <color> foot: self.warm ? Theme.hot-pink : Theme.pink;
 
     animate shown { enabled: Opening.animate-readiness; duration: 450ms; easing: cubic-bezier(0.05, 0.7, 0.1, 1); }
-    animate filled { enabled: Opening.animate-readiness; duration: 520ms; easing: ease-out; }
+    animate top, foot { enabled: Opening.animate-readiness; duration: 520ms; easing: ease-out; }
 
     StarShape {
         x: 0;
@@ -101,7 +101,9 @@ component Star inherits Rectangle {
             y: 0;
             width: root.width;
             height: root.height;
-            fill: root.filled.mix(#FFFFFF, root.landing);
+            // The shape's own top and feet lie a twentieth inside its box.
+            fill: @linear-gradient(180deg, root.top.mix(#FFFFFF, root.landing) 5%,
+                root.foot.mix(#FFFFFF, root.landing) 95%);
         }
     }
 }
@@ -187,31 +189,18 @@ export component StarRow inherits Rectangle {
     private property <float> landing: Opening.ease(self.time, 176, 190);
     private property <float> breath: self.ready ? 1 : 0;
     private property <float> grown: 1 + 0.055 * sin(180deg * self.breath);
-    private property <float> glow: self.ready ? 1 : 0;
+    /// What the last star is larger by while everything is ready.
+    private property <float> extra: self.ready ? 0.1 : 0;
 
     animate breath { enabled: Opening.animate-readiness; duration: root.ready ? 480ms : 0ms; easing: linear; }
-    animate glow { enabled: Opening.animate-readiness; delay: root.ready ? 300ms : 0ms; duration: 520ms; easing: ease-out; }
+    // The way up goes past its end: 0.17 after 220 ms.
+    animate extra { enabled: Opening.animate-readiness; duration: root.ready ? 620ms : 520ms; easing: root.ready ? cubic-bezier(0.29, 3.11, 0.5, 1) : ease-out; }
 
     width: Stars.width;
     height: Stars.size;
     accessible-role: progress-indicator;
     accessible-label: root.name;
     accessible-value: root.value;
-
-    Rectangle {
-        x: 5 * root.pitch + (Stars.size - self.width) / 2;
-        y: (Stars.size - self.height) / 2;
-        width: Stars.size * 2.5;
-        height: self.width;
-        border-radius: self.width / 2;
-        opacity: root.glow * Opening.ease(root.time, 185, 190);
-        background: @radial-gradient(circle,
-            Theme.white.with-alpha(80%) 0%,
-            Theme.error.with-alpha(55%) 16%,
-            Theme.pink.with-alpha(30%) 34%,
-            Theme.pink.with-alpha(10%) 52%,
-            Theme.pink.with-alpha(0%) 68%);
-    }
 
     for filled[index] in root.shares: Flight {
         origin-x: root.origin-x;
@@ -223,7 +212,8 @@ export component StarRow inherits Rectangle {
         target-y: Stars.size / 2 - root.origin-y;
         share: filled;
         warm: root.ready && index == 5;
-        growth: root.grown;
+        // The last star's own swell takes the place of the row's breath.
+        growth: index == 5 ? 1 + root.extra * root.landing : root.grown;
         landing: root.landing;
         glide: root.glide;
     }

@@ -489,8 +489,16 @@ component CrashPanel inherits Rectangle {
     changed copies => { root.show-confirmation(); }
     changed panel-height => { root.show-confirmation(); }
     changed shown-content => { root.show-confirmation(); }
+    // It went away, a list of paths taking its room: its tip goes with it.
+    changed visible => {
+        if (!root.visible) {
+            Tips.hide();
+        }
+    }
 
     height: self.around + min(self.content, max(24 * Size.px, self.room - self.around));
+    /// Its room holds its head and at least 24 px of its body: it stands only where it does.
+    out property <bool> fits: self.room >= self.height;
     background: Theme.card.with-alpha(86%);
     border-width: Size.edge;
     border-color: Theme.white.with-alpha(14%);
@@ -785,8 +793,8 @@ export component MainPage inherits Rectangle {
     private property <length> row-gap: Size.at3(7, 9, 14);
     private property <bool> working: MainView.bar-share >= 0 || MainView.bar-moves;
     private property <bool> idle: !self.working && !MainView.running;
-    /// Down to here a panel may reach: clear of the stars and of the last one's glow.
-    private property <length> panel-bottom: self.stars-y - Stars.glow-reach - 4 * Size.px;
+    /// Down to here a panel may reach: clear of the stars, also while they swell.
+    private property <length> panel-bottom: self.stars-y - self.row-gap;
     /// The row of the advice's button under the status.
     private property <length> elevate-room: MainView.elevation != Elevation.none
         ? elevate.height + Size.at(5, 7) : 0px;
@@ -979,14 +987,15 @@ export component MainPage inherits Rectangle {
         }
     }
 
-    // The panel shows only where it has room above the stars: a list of paths to pick from can
-    // take that room, and the pick comes first.
-    if MainView.panel == Panel.crash && root.panel-room >= 90 * Size.px: CrashPanel {
+    // The panel shows only where its own measured height fits above the stars: a list of paths to
+    // pick from can take that room, and the pick comes first.
+    if MainView.panel == Panel.crash: CrashPanel {
         x: root.left-x;
         y: root.panel-top;
         width: root.left-width;
         room: root.panel-room;
-        in-front: root.visible;
+        visible: self.fits;
+        in-front: root.visible && self.fits;
         fixed => {
             play.take-focus();
         }

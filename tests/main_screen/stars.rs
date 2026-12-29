@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use i_slint_core::{MotionPreference, context};
-use sixstar::ui::{AppWindow, Event, Readiness, Screen, Slot};
+use sixstar::ui::{AppWindow, CrashNews, Event, Match, Origin, Readiness, Screen, Slot};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition};
 
@@ -41,9 +41,9 @@ fn with_readiness(screen: Screen, checked: bool, have: u64, total: u64) -> Scree
     }
 }
 
-/// The pink of a filled star, or the lighter one of the last star while all six are full.
+/// The pink of a filled star, or the amber to pink of the last star while all six are full.
 fn is_filled([red, green, blue]: Rgb) -> bool {
-    red >= 235 && (110..=215).contains(&green) && blue >= 150
+    red >= 235 && (80..=190).contains(&green) && blue >= 70
 }
 
 /// The box of the star at `index` in the row at `row`: a square as high as the row, the next one
@@ -1104,7 +1104,7 @@ fn a_key_during_the_opening_only_ends_it() {
 }
 
 /// W5-c: with less motion the window opens on its end picture, the stars filled and the last one
-/// glowing where all six are full.
+/// in its own colours where all six are full.
 #[test]
 fn with_less_motion_the_window_opens_on_its_end_picture() {
     let (width, height) = SIZES[0];
@@ -1131,7 +1131,7 @@ fn with_less_motion_the_window_opens_on_its_end_picture() {
                 "{what}: something moves"
             );
             assert_eq!(slint::platform::duration_until_next_timer_update(), None);
-            // A fill change and the glow end at once too.
+            // A fill change and the last star's change end at once too.
             let mut emptier = screen.clone();
             emptier.exe = Slot::Empty;
             let emptied = settled(&emptier, SIZES[0]);
@@ -1246,10 +1246,10 @@ fn stars_show_readiness_star_by_star() {
     );
 }
 
-/// W5-e: a fill eases to its new place, forward and back; all six full make the last one warm and
-/// glow, and one star less takes both away again.
+/// W5-e: a fill eases to its new place, forward and back; all six full give the last one its own
+/// colours, and one star less takes them away again.
 #[test]
-fn each_fill_change_eases_and_the_last_star_glows_while_all_are_full() {
+fn each_fill_change_eases_and_the_last_star_stands_out_while_all_are_full() {
     let (width, height) = SIZES[0];
     let checked = with_readiness(screens::found(), true, 0, 300);
     let opened = Opened::new(&checked, SIZES[0]);
@@ -1299,39 +1299,41 @@ fn each_fill_change_eases_and_the_last_star_glows_while_all_are_full() {
     let [_, arrived, ..] = read();
     assert!(arrived <= 0.1, "the second star ends at {arrived}");
 
-    // All six full: the last one turns lighter, and its glow lights the page beside it.
+    // All six full: the last one goes from amber down to pink.
     let almost = with_readiness(screens::found(), true, 250, 300);
     let all = with_readiness(screens::found(), true, 300, 300);
     opened.display(&almost);
     let before = opened.headless.picture(width, height);
-    opened.display(&all);
-    let glowing = opened.headless.picture(width, height);
-    glowing.write(&pictures().join(format!("ready-{width}x{height}.ppm")));
+    opened.window.display(&all);
+    for (millis, step) in [(0, 0), (110, 110), (220, 110), (420, 200), (620, 200)] {
+        opened.headless.advance(Duration::from_millis(step));
+        opened
+            .headless
+            .picture(width, height)
+            .write(&pictures().join(format!("lights-up-{millis:03}.ppm")));
+    }
+    let ready = opened.headless.picture(width, height);
+    ready.write(&pictures().join(format!("ready-{width}x{height}.ppm")));
     let last = star_box(opened.stars().edges, 5);
     let star = last.right - last.left;
-    let (across, down) = last.centre();
-    let inside = glowing.pixel(across as usize, down as usize);
-    assert!(
-        inside[1] >= 180 && is_filled(inside),
-        "the last star is not the lighter pink: {inside:?}"
-    );
-    let beside = (0.62_f32.mul_add(star, across) as usize, down as usize);
-    let lit = |picture: &Picture| {
-        let [red, green, blue] = picture.pixel(beside.0, beside.1);
-        u32::from(red) + u32::from(green) + u32::from(blue)
-    };
-    assert!(
-        lit(&glowing) >= lit(&before) + 15,
-        "no glow beside the last star: {} from {}",
-        lit(&glowing),
-        lit(&before)
-    );
+    let (across, _) = last.centre();
+    // On the star's middle line, a fifth and thirteen twentieths down its box.
+    for (down, expected) in [(0.2_f32, [255, 155, 85]), (0.65, [255, 115, 107])] {
+        let shown = ready.pixel(across as usize, down.mul_add(star, last.top) as usize);
+        assert!(
+            shown
+                .iter()
+                .zip(expected)
+                .all(|(&is, to)| is.abs_diff(to) <= 6),
+            "the last star is {shown:?} at {down}, not {expected:?}"
+        );
+    }
     // One star less: back as it was.
     opened.display(&almost);
     assert_eq!(
         opened.headless.picture(width, height).difference(&before),
         None,
-        "the glow stays"
+        "the last star keeps its own look"
     );
 
     // With less motion each of these changes ends at once.
@@ -1341,25 +1343,37 @@ fn each_fill_change_eases_and_the_last_star_glows_while_all_are_full() {
     .expect("a window is open");
     opened.window.display(&all);
     assert_eq!(
-        opened.headless.picture(width, height).difference(&glowing),
+        opened.headless.picture(width, height).difference(&ready),
         None,
-        "the glow rises slowly with less motion"
+        "the last star changes slowly with less motion"
     );
     opened.window.display(&almost);
     assert_eq!(
         opened.headless.picture(width, height).difference(&before),
         None,
-        "the glow goes slowly with less motion"
+        "the last star changes back slowly with less motion"
     );
+    opened.window.display(&all);
+    opened.headless.set_scale(2.0);
+    opened
+        .headless
+        .picture(2 * width, 2 * height)
+        .write(&pictures().join("ready-200-percent.ppm"));
 }
 
-/// W5-f: at rest the stars and the last one's glow lie on nothing of the page, in every state at
-/// both sizes, and nothing moves or ticks while the screen stays as it is.
+/// W5-f: at rest the stars, the larger last one among them, lie on nothing of the page, in every
+/// state at both sizes, and nothing moves or ticks while the screen stays as it is.
 #[test]
 fn stars_at_rest_lie_on_nothing_and_hold_still() {
     let full = |screen: Screen| with_readiness(screen, true, 100, 100);
+    // All a crash panel can hold, which fills the room it has above the stars.
+    let mut long_crash = screens::crash_with_a_step();
+    long_crash.no_backup =
+        Some("Not enough room for the backup. Free up space and try again.".into());
+    long_crash.more.advanced.sandbox_off = true;
     let states: Vec<(String, Screen)> = screens::all()
         .into_iter()
+        .chain([("long crash", long_crash)])
         .flat_map(|(state, screen)| {
             [
                 (state.to_owned(), screen.clone()),
@@ -1374,7 +1388,10 @@ fn stars_at_rest_lie_on_nothing_and_hold_still() {
             let what = format!("{state} at {width}x{height}");
             opened.headless.resize(width, height);
             opened.settle();
-            opened.headless.picture(width, height);
+            let picture = opened.headless.picture(width, height);
+            if state == "long crash, all six full" {
+                picture.write(&pictures().join(format!("long-crash-{width}x{height}.ppm")));
+            }
             let row = opened.stars().edges;
             let window = Edges {
                 left: 0.0,
@@ -1383,24 +1400,31 @@ fn stars_at_rest_lie_on_nothing_and_hold_still() {
                 bottom: f32::from(height),
             };
             assert!(window.contains(row), "{what}: {row:?} leaves the window");
-            // The glow reaches three quarters of a star past the last one, all around.
-            let last = star_box(row, 5);
-            let reach = 0.75 * (row.bottom - row.top);
-            let glow = Edges {
-                left: last.left - reach,
-                top: last.top - reach,
-                right: last.right + reach,
-                bottom: last.bottom + reach,
+            // The last star is a tenth larger than its place, about its middle.
+            let place = star_box(row, 5);
+            let reach = 0.05 * (row.bottom - row.top);
+            let last = Edges {
+                left: place.left - reach,
+                top: place.top - reach,
+                right: place.right + reach,
+                bottom: place.bottom + reach,
             };
-            for text in opened.texts() {
+            // A clipped text ends with the box around it.
+            for text in opened.texts().iter().filter(|text| !text.is_clipped) {
                 assert!(
-                    !row.overlaps(text.edges) && !glow.overlaps(text.edges),
+                    !row.overlaps(text.edges) && !last.overlaps(text.edges),
                     "{what}: the stars on {text:?}"
+                );
+            }
+            for scrolling in tree::scroll_boxes(&opened.window) {
+                assert!(
+                    !row.overlaps(scrolling) && !last.overlaps(scrolling),
+                    "{what}: the stars on a box at {scrolling:?}"
                 );
             }
             for control in opened.controls().into_iter().chain(opened.places()) {
                 assert!(
-                    !row.overlaps(control.edges) && !glow.overlaps(control.edges),
+                    !row.overlaps(control.edges) && !last.overlaps(control.edges),
                     "{what}: the stars on {control:?}"
                 );
             }
@@ -1415,6 +1439,204 @@ fn stars_at_rest_lie_on_nothing_and_hold_still() {
             );
         }
     }
+}
+
+/// A crash whose one-sentence cause is `title`, a folder slot with `matches` game folders found
+/// in it, and the sandbox off: the red line over the page, as in the reported case.
+fn crash_with(title: &str, matches: usize) -> Screen {
+    let mut screen = screens::crash();
+    screen.crash = CrashNews {
+        cause: Some(title.to_owned()),
+        ..CrashNews::default()
+    };
+    screen.more.advanced.sandbox_off = true;
+    if matches > 0 {
+        screen.folder = Slot::Several {
+            path: Some(PathBuf::from("/mnt/games/pack")),
+            sentence: "Multiple game folders found.".to_owned(),
+            matches: (0..matches)
+                .map(|index| Match {
+                    path: PathBuf::from(format!("/mnt/games/pack/game-{index}")),
+                    origin: Some(Origin::FoundInside),
+                })
+                .collect(),
+        };
+    }
+    screen
+}
+
+/// The card of the crash panel around its title: the smallest painted box that holds the title.
+fn crash_card(opened: &Opened, title: &str) -> Edges {
+    let title = opened.text(title).edges;
+    tree::painted(&opened.window)
+        .into_iter()
+        .filter(|card| card.contains(title))
+        .min_by(|one, other| (one.bottom - one.top).total_cmp(&(other.bottom - other.top)))
+        .expect("a painted card around the crash panel's title")
+}
+
+/// F1, W5-f: at rest the crash panel never reaches into the row of stars: it stands only where
+/// its room holds its head and 24 px of its body, and where it stands it ends above the stars.
+/// With the room gone to a list of paths the list comes first, nothing of the panel is drawn or
+/// takes the keyboard or a press, and the pick brings the panel back.
+#[test]
+fn the_crash_panel_stands_only_where_it_fits_above_the_stars() {
+    // Titles that wrap to one, two and three lines at both sizes.
+    let titles = [
+        "The game crashed",
+        "The Series S profile has no room for native 1080p upscaling",
+        "The game quit before it could show its first picture because a file it needed could not be read",
+    ];
+    // With the sandbox off the page has this room above panel-bottom for none, three and four
+    // matches found, and the panel takes this least height (its head and 24 px of its body) with
+    // a title of one, two and three lines:
+    //   size       room: none, three, four   least: 1, 2, 3 lines
+    //   1000x680   251, 93, 57               111, 125, 143
+    //   760x560    256, 114, 114             106, 118, 135
+    let rooms = [[251.0, 93.0, 57.0], [256.0, 114.0, 114.0]];
+    let least = [[111.0, 125.0, 143.0], [106.0, 118.0, 135.0]];
+    let found = [0usize, 3, 4];
+    let opened = Opened::new(&Screen::default(), SIZES[0]);
+    for (size, (width, height)) in SIZES.into_iter().enumerate() {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.settle();
+        for (column, matches) in found.into_iter().enumerate() {
+            for (lines, title) in titles.into_iter().enumerate() {
+                let case = format!("{what}, {matches} matches, a title of {} lines", lines + 1);
+                opened.display(&crash_with(title, matches));
+                let shown = opened
+                    .controls()
+                    .iter()
+                    .any(|control| control.name == "Copy report");
+                let row = opened.stars().edges;
+                if shown {
+                    let card = crash_card(&opened, title);
+                    let place = star_box(row, 5);
+                    let reach = 0.05 * (row.bottom - row.top);
+                    let last = Edges {
+                        left: place.left - reach,
+                        top: place.top - reach,
+                        right: place.right + reach,
+                        bottom: place.bottom + reach,
+                    };
+                    assert!(
+                        !card.overlaps(row) && !card.overlaps(last),
+                        "{case}: the panel {card:?} reaches the stars at {row:?}"
+                    );
+                    let body = tree::scroll_boxes(&opened.window)
+                        .into_iter()
+                        .find(|box_| card.contains(*box_))
+                        .expect("the panel's scrolling body");
+                    assert!(
+                        body.bottom - body.top >= 24.0 - 0.01,
+                        "{case}: the panel shows {} px of its body",
+                        body.bottom - body.top
+                    );
+                    if matches == 0 {
+                        // Each title wraps to the lines it is named for at both sizes: one line
+                        // of the title's letters is 1.2 of their size.
+                        let drawn = opened.text(title);
+                        let height = drawn.edges.bottom - drawn.edges.top;
+                        let expected = ((lines + 1) as f32 * 1.2 * drawn.size).ceil();
+                        assert!(
+                            (height - expected).abs() <= 1.0,
+                            "{case}: the title is {height} px high, not {expected} px"
+                        );
+                    }
+                } else {
+                    // Away: nothing of the panel is drawn or reachable, and the list is there.
+                    assert!(
+                        opened.words().iter().all(|word| word != title),
+                        "{case}: the panel's title is drawn"
+                    );
+                    assert!(
+                        opened
+                            .controls()
+                            .iter()
+                            .all(|control| control.name != "Copy report"
+                                && control.name != "Open full log"),
+                        "{case}: the panel's control is reachable"
+                    );
+                    if matches > 0 {
+                        opened.text("Multiple game folders found.");
+                    }
+                }
+                let fits = rooms[size][column] >= least[size][lines];
+                assert_eq!(
+                    shown,
+                    fits,
+                    "{case}: the panel is {} where its room is {} px and it needs {} px",
+                    if shown { "shown" } else { "away" },
+                    rooms[size][column],
+                    least[size][lines]
+                );
+            }
+        }
+    }
+
+    // The reported case: 1000x680 with the sandbox off, a title of two lines and three game
+    // folders found leave 93 px of room where the panel needs 125 px.
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
+    opened.settle();
+    opened.display(&crash_with(titles[0], 0));
+    let play = opened.control("Play").edges;
+    let card = crash_card(&opened, titles[0]);
+    let copy = opened.control("Copy report").edges;
+    let copy_in_card = (copy.centre().0 - card.left, copy.centre().1 - card.top);
+    // The tip of the panel's button goes with the panel when a list takes its room.
+    opened.headless.point_at(copy.centre());
+    opened.headless.advance(Duration::from_millis(450));
+    assert!(opened.tip().is_some(), "no tip on the panel's button");
+    let away = crash_with(titles[1], 3);
+    opened.display(&away);
+    assert!(
+        opened
+            .controls()
+            .iter()
+            .all(|control| control.name != "Copy report")
+    );
+    opened.headless.advance(Duration::from_millis(250));
+    assert_eq!(
+        opened.tip(),
+        None,
+        "the panel went and its button's tip stayed"
+    );
+    // Tab walks the page's controls and never enters the panel.
+    opened.clear_focus();
+    let mut reached = Vec::new();
+    for _ in 0..30 {
+        opened.headless.press(Key::Tab);
+        if let Some(name) = opened.focused() {
+            reached.push(name);
+        }
+    }
+    assert!(reached.iter().any(|name| name == "Play"), "{reached:?}");
+    assert!(
+        reached
+            .iter()
+            .all(|name| name != "Copy report" && name != "Open full log" && name != "Fix and play"),
+        "{reached:?}"
+    );
+    assert_eq!(opened.events(), [], "the keyboard walk reported something");
+    // A press where the panel's COPY button would stand, the taller status line between Play and
+    // the panel, copies nothing.
+    let status = opened.text("Choose the game folder.").edges;
+    let top = card.top
+        + (opened.control("Play").edges.bottom - play.bottom)
+        + (status.bottom - status.top);
+    opened
+        .headless
+        .click((card.left + copy_in_card.0, top + copy_in_card.1));
+    assert_eq!(opened.events(), [], "the away panel took a press");
+    // Picking one of the folders gives the panel its room back.
+    let picked = Screen {
+        folder: screens::filled("/mnt/games/pack/game-0", Origin::Chosen),
+        ..away
+    };
+    opened.display(&picked);
+    opened.text(titles[1]);
+    assert!(!crash_card(&opened, titles[1]).overlaps(opened.stars().edges));
 }
 
 /// W5-g: the pool float has left the window, the markup and the drawings.

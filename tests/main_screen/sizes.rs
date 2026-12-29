@@ -431,8 +431,8 @@ fn pictures_of_every_place_at_three_sizes_with_every_text_readable() {
     }
 }
 
-/// W13-g, W13-e: Play with all six stars full and the sandbox off, at every size: the stars'
-/// glow and the red line take no text's contrast.
+/// W13-g, W13-e: Play with all six stars full and the sandbox off, at every size: the stars
+/// and the red line take no text's contrast.
 #[test]
 fn play_ready_with_the_sandbox_off_is_readable_at_every_size() {
     let dir = pictures();
