@@ -267,6 +267,76 @@ impl Installed {
     pub(crate) fn slot(&self) -> &str {
         &self.slot
     }
+
+    /// Whose this mod's files in the game's own mods folder are, the same after an update. The code
+    /// of a local mod is the names of its top-level `.asi` files, or of its `.dll` files when it
+    /// has none: a next version has them too when its folder has another name. The mod itself is
+    /// known by its name and its files, because a name is free again once its mod is removed.
+    fn owner(&self) -> Owner {
+        if let Some(id) = self.id() {
+            return Owner::new("listed", id);
+        }
+        let top = |ending: &str| {
+            let mut names: Vec<String> = self
+                .contents
+                .keys()
+                .filter(|name| {
+                    let extension = Path::new(name).extension();
+                    !name.contains('/')
+                        && extension.is_some_and(|found| found.eq_ignore_ascii_case(ending))
+                })
+                .map(|name| folded(name))
+                .collect();
+            names.sort_unstable();
+            names
+        };
+        let mut names = top("asi");
+        if names.is_empty() {
+            names = top("dll");
+        }
+        let files = self.contents.iter();
+        let own: Vec<String> = std::iter::once(folded(&self.name))
+            .chain(files.map(|(name, (_, sha256))| format!("{}/{sha256}", folded(name))))
+            .collect();
+        Owner {
+            code: Some(hash_name("code", &names.join("\n"))),
+            ..Owner::new("local", &own.join("\n"))
+        }
+    }
+}
+
+/// Whose a file in the game's own mods folder is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Owner {
+    id: Sha256,
+    /// The same for every version of a local mod, and for another mod whose code files have the
+    /// same names. None for what is not a local mod.
+    code: Option<Sha256>,
+}
+
+impl Owner {
+    fn new(kind: &str, name: &str) -> Self {
+        Self {
+            id: hash_name(kind, name),
+            code: None,
+        }
+    }
+
+    /// Where its changed files wait, below the folder for all of them. The local mods of one code
+    /// lie side by side.
+    fn folder(&self) -> PathBuf {
+        let code = self.code.map(|code| code.to_string());
+        code.into_iter().chain([self.id.to_string()]).collect()
+    }
+}
+
+fn hash_name(kind: &str, name: &str) -> Sha256 {
+    let mut hash = fetch::Hasher::new();
+    hash.update(kind.as_bytes());
+    hash.update(&[0]);
+    hash.update(name.as_bytes());
+    hash.finish()
 }
 
 fn kind_name(kind: list::Kind) -> &'static str {

@@ -2361,25 +2361,3 @@ fn an_update_that_cannot_delete_the_replaced_package_still_finishes() {
     assert!(played.is_ok(), "{played:?}");
     assert_eq!(updated, Ok(()));
 }
-
-/// A record written before it named whose file each copy is still brings the mod's files forward.
-#[test]
-fn a_record_without_owners_is_read() {
-    let root = Scratch::new("record-no-owners");
-    let data = data(&root);
-    let folder = root.join("kit");
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("kit.asi"), b"1").unwrap();
-    fs::write(folder.join("note.txt"), b"v1").unwrap();
-    let store = import_local(&data, &folder);
-    prepared(&data, &root).unwrap();
-    let record = data.path().join("tools/.mods/game-mods.json");
-    let mut value: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
-    value.as_object_mut().unwrap().remove("whose");
-    fs::write(&record, value.to_string()).unwrap();
-    let package = store.installed()[0].folder(&data);
-    fs::write(package.join("note.txt"), b"v2").unwrap();
-    prepared(&data, &root).unwrap();
-    assert_eq!(game_file(&data, "note.txt"), "v2");
-}

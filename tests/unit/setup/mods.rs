@@ -7,8 +7,8 @@ use crate::engine::state::{DataFolder, Folders, State};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
-use aws_lc_rs::digest;
 use rustix::fs::RenameFlags;
 use rustix::io::Errno;
 
@@ -273,6 +273,11 @@ fn start(data: &DataFolder, build: &Installed) -> Result<PathBuf, SetupError> {
 }
 
 fn game_tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    tree(&root.join("data/game/mods"))
+}
+
+/// Every file below a folder, by its path in it.
+fn tree(folder: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     fn visit(folder: &Path, prefix: &str, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
         let Ok(entries) = fs::read_dir(folder) else {
             return;
@@ -294,7 +299,7 @@ fn game_tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
         }
     }
     let mut out = std::collections::BTreeMap::new();
-    visit(&root.join("data/game/mods"), "", &mut out);
+    visit(folder, "", &mut out);
     out
 }
 
@@ -975,34 +980,15 @@ fn holds(folder: &Path, made: &[u8]) -> bool {
     })
 }
 
-/// The one folder of waiting files under `game/mods-kept`.
-fn kept_folder(root: &Path) -> PathBuf {
-    let mut entries = fs::read_dir(root.join("data/game/mods-kept")).unwrap();
-    let only = entries.next().unwrap().unwrap().path();
-    assert!(entries.next().is_none());
-    only
-}
-
-/// The owner the state before finding 5 wrote for a local mod of this name.
-fn old_owner(name: &str) -> String {
-    let mut bytes = b"local\0".to_vec();
-    bytes.extend_from_slice(name.as_bytes());
-    let hash = digest::digest(&digest::SHA256, &bytes);
-    let bytes: &[u8] = hash.as_ref();
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// Puts these owners into the record as the state before wrote them.
-fn set_owners(root: &Path, owners: &[(&str, String)]) {
-    let path = root.join("data/tools/.mods/game-mods.json");
-    let mut value: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    let whose = value["whose"].as_object_mut().unwrap();
-    for (key, owner) in owners {
-        assert!(whose.contains_key(*key), "{key}");
-        whose.insert((*key).to_owned(), serde_json::Value::String(owner.clone()));
-    }
-    fs::write(&path, value.to_string()).unwrap();
+/// The files that wait for local mods, by their path in the mod's own folder.
+fn kept_files(root: &Path) -> Vec<(String, String)> {
+    tree(&root.join("data/game/mods-kept"))
+        .into_iter()
+        .map(|(path, bytes)| {
+            let inside = path.splitn(3, '/').nth(2).unwrap().to_owned();
+            (inside, String::from_utf8(bytes).unwrap())
+        })
+        .collect()
 }
 
 /// Two mods name one file in other letters and are on in turn.
@@ -1169,8 +1155,8 @@ fn a_drive_without_noreplace_still_keeps_a_mods_settings() {
             "{first} {second}: {played:?} {again:?}"
         );
         assert_eq!(
-            fs::read_to_string(kept_folder(&root).join(second)).unwrap(),
-            "one set",
+            kept_files(&root),
+            [(second.to_owned(), "one set".to_owned())],
             "{first} {second}"
         );
         assert_eq!(
@@ -1270,99 +1256,321 @@ fn a_local_mod_in_another_folder_keeps_its_settings() {
     }
 }
 
-/// A record written before local mods were known by their code files keeps their changed files.
+/// Two different mods that a person added have code files of one name. The new one starts with a
+/// copy of the other's settings, and from then on each has its own.
 #[test]
-fn an_old_record_keeps_a_changed_file_with_its_local_mod() {
-    // The changed file lies in `game/mods` and follows the mod into its next folder.
-    {
+fn two_added_mods_with_one_code_name_each_keep_their_settings() {
+    for code in ["main.asi", "main.dll"] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let data = claim(&root);
         let build = plane(&root);
-        let mods = root.join("data/game/mods");
+        let file = root.join("data/game/mods/config.ini");
+        let read = || fs::read_to_string(&file).unwrap();
         bundle(
-            &root.join("1"),
-            &data,
-            "kit-1.0",
-            &[("kit.asi", b"1"), ("kit.ini", b"v1 default")],
-        );
-        start(&data, &build).unwrap();
-        fs::write(mods.join("kit.ini"), b"set").unwrap();
-        set_owners(&root, &[("kit.ini", old_owner("kit-1.0"))]);
-        start(&data, &build).unwrap();
-        assert_eq!(fs::read_to_string(mods.join("kit.ini")).unwrap(), "set");
-        drop_mod(&data, "kit-1.0");
-        bundle(
-            &root.join("1"),
-            &data,
-            "kit-1.1",
-            &[("kit.asi", b"2"), ("kit.ini", b"v2 default")],
-        );
-        start(&data, &build).unwrap();
-        assert_eq!(fs::read_to_string(mods.join("kit.ini")).unwrap(), "set");
-    }
-    // A changed file that waits for its mod comes back to its next version.
-    {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let data = claim(&root);
-        let build = plane(&root);
-        let mods = root.join("data/game/mods");
-        bundle(
-            &root.join("1"),
+            &root,
             &data,
             "one",
-            &[("one.asi", b"1"), ("kit.ini", b"one v1")],
+            &[(code, b"1"), ("config.ini", b"one default")],
         );
         start(&data, &build).unwrap();
-        fs::write(mods.join("kit.ini"), b"one set").unwrap();
+        fs::write(&file, b"one set").unwrap();
         turn(&data, "one", false);
         bundle(
-            &root.join("1"),
+            &root,
             &data,
             "two",
-            &[("two.asi", b"2"), ("kit.ini", b"two default")],
+            &[(code, b"2"), ("config.ini", b"two default")],
         );
         start(&data, &build).unwrap();
-        let waiting = kept_folder(&root);
-        fs::rename(&waiting, waiting.with_file_name(old_owner("one"))).unwrap();
-        set_owners(&root, &[("kit.ini", old_owner("two"))]);
+        assert_eq!(read(), "one set", "{code}: the new one starts with a copy");
+        fs::write(&file, b"two set").unwrap();
         turn(&data, "two", false);
         turn(&data, "one", true);
         start(&data, &build).unwrap();
-        assert_eq!(fs::read_to_string(mods.join("kit.ini")).unwrap(), "one set");
+        assert_eq!(read(), "one set", "{code}: the first one keeps its own");
+        turn(&data, "one", false);
+        turn(&data, "two", true);
+        start(&data, &build).unwrap();
+        assert_eq!(read(), "two set", "{code}: the new one keeps its own");
     }
-    // A changed file of a mod that is gone is not handed to the mod that ships its path now.
-    {
+}
+
+/// A kill while a next version gets its copies leaves it with all of them, and the old version with
+/// its own.
+#[test]
+fn a_kill_while_a_next_version_gets_its_copies_loses_no_setting() {
+    for point in [Point::GamePrepared, Point::GameMarked, Point::GameWritten] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mods = root.join("data/game/mods");
+        let read = || ["a.ini", "b.ini"].map(|name| fs::read_to_string(mods.join(name)).unwrap());
+        {
+            let data = claim(&root);
+            let build = plane(&root);
+            for (name, text) in [("kit-1.0", b"v1"), ("kit-1.1", b"v2")] {
+                bundle(
+                    &root,
+                    &data,
+                    name,
+                    &[("kit.asi", text), ("a.ini", text), ("b.ini", text)],
+                );
+            }
+            start(&data, &build).unwrap();
+            fs::write(mods.join("a.ini"), b"a set").unwrap();
+            fs::write(mods.join("b.ini"), b"b set").unwrap();
+            turn(&data, "kit-1.0", false);
+            turn(&data, "kit-1.1", true);
+        }
+        interrupted(&root, "copy", point);
+        let data = claim(&root);
+        let build = plane(&root);
+        start(&data, &build).unwrap();
+        assert_eq!(read(), ["a set", "b set"], "{point:?}");
+        fs::write(mods.join("a.ini"), b"a new").unwrap();
+        turn(&data, "kit-1.1", false);
+        turn(&data, "kit-1.0", true);
+        start(&data, &build).unwrap();
+        assert_eq!(read(), ["a set", "b set"], "{point:?}");
+    }
+}
+
+/// Of several older versions the next one takes the settings changed last.
+#[test]
+fn a_next_version_starts_with_the_settings_changed_last() {
+    for (first, second) in [("kit-1.0", "kit-1.1"), ("kit-1.1", "kit-1.0")] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let data = claim(&root);
         let build = plane(&root);
-        let mods = root.join("data/game/mods");
+        let file = root.join("data/game/mods/kit.ini");
+        let now = SystemTime::now();
+        for (name, text, later) in [(first, "older", 0), (second, "newer", 10)] {
+            bundle(
+                &root,
+                &data,
+                name,
+                &[("kit.asi", name.as_bytes()), ("kit.ini", b"default")],
+            );
+            start(&data, &build).unwrap();
+            fs::write(&file, text).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(now + Duration::from_secs(later))
+                .unwrap();
+            turn(&data, name, false);
+        }
         bundle(
-            &root.join("1"),
+            &root,
+            &data,
+            "kit-1.2",
+            &[("kit.asi", b"code"), ("kit.ini", b"default")],
+        );
+        start(&data, &build).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "newer", "{second}");
+    }
+}
+
+/// Each version lies in a folder of one name. The third gets the name of the first, which is removed
+/// by then, and not its old settings.
+#[test]
+fn a_third_version_starts_with_the_settings_of_the_second() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let data = claim(&root);
+    let build = plane(&root);
+    let file = root.join("data/game/mods/kit.ini");
+    let add = |version: &str| {
+        bundle(
+            &root.join(version),
+            &data,
+            "kit",
+            &[("kit.asi", version.as_bytes()), ("kit.ini", b"default")],
+        );
+    };
+    add("1");
+    start(&data, &build).unwrap();
+    fs::write(&file, b"first set").unwrap();
+    add("2");
+    turn(&data, "kit", false);
+    turn(&data, "kit (2)", true);
+    start(&data, &build).unwrap();
+    fs::write(&file, b"second set").unwrap();
+    drop_mod(&data, "kit");
+    add("3");
+    turn(&data, "kit (2)", false);
+    turn(&data, "kit", true);
+    start(&data, &build).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "second set");
+}
+
+/// The disk is full while a next version gets its copies, and the old version is played once more
+/// before the next one is tried again.
+#[test]
+fn a_next_version_whose_first_start_was_cut_still_gets_every_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let data = claim(&root);
+    let build = plane(&root);
+    let mods = root.join("data/game/mods");
+    for (name, text) in [("kit-1.0", b"v1"), ("kit-1.1", b"v2")] {
+        bundle(
+            &root,
+            &data,
+            name,
+            &[("aa.asi", text), ("a.ini", text), ("b.ini", text)],
+        );
+    }
+    start(&data, &build).unwrap();
+    fs::write(mods.join("a.ini"), b"a set").unwrap();
+    fs::write(mods.join("b.ini"), b"b set").unwrap();
+    turn(&data, "kit-1.0", false);
+    turn(&data, "kit-1.1", true);
+    fault::reset();
+    fault::fail_full_at(Point::GameDone);
+    let cut = start(&data, &build).is_err();
+    fault::reset();
+    assert!(cut);
+    turn(&data, "kit-1.1", false);
+    turn(&data, "kit-1.0", true);
+    start(&data, &build).unwrap();
+    fs::write(mods.join("a.ini"), b"a last").unwrap();
+    turn(&data, "kit-1.0", false);
+    turn(&data, "kit-1.1", true);
+    start(&data, &build).unwrap();
+    assert_eq!(
+        ["a.ini", "b.ini"].map(|name| fs::read_to_string(mods.join(name)).unwrap()),
+        ["a last", "b set"]
+    );
+}
+
+/// A person deletes a settings file to get the mod's defaults back while an older version keeps
+/// changed ones.
+#[test]
+fn a_settings_file_deleted_by_hand_comes_back_with_the_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let data = claim(&root);
+    let build = plane(&root);
+    let file = root.join("data/game/mods/kit.ini");
+    bundle(
+        &root,
+        &data,
+        "kit-1.0",
+        &[("kit.asi", b"1"), ("kit.ini", b"v1 default")],
+    );
+    start(&data, &build).unwrap();
+    fs::write(&file, b"set").unwrap();
+    drop_mod(&data, "kit-1.0");
+    bundle(
+        &root,
+        &data,
+        "kit-1.1",
+        &[("kit.asi", b"2"), ("kit.ini", b"v2 default")],
+    );
+    start(&data, &build).unwrap();
+    fs::remove_file(&file).unwrap();
+    start(&data, &build).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "v2 default");
+    turn(&data, "kit-1.1", false);
+    start(&data, &build).unwrap();
+    turn(&data, "kit-1.1", true);
+    start(&data, &build).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "v2 default");
+}
+
+/// Two files of one folder wait, each under the letters that the mod in its place gave the folder.
+#[test]
+fn files_that_wait_in_two_spellings_of_their_folder_both_come_back() {
+    for (two, three) in [("Conf/x.ini", "conf/y.ini"), ("conf/x.ini", "Conf/y.ini")] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let data = claim(&root);
+        let build = plane(&root);
+        let folder = root.join("data/game/mods/Conf");
+        bundle(
+            &root,
             &data,
             "one",
-            &[("one.asi", b"1"), ("kit.ini", b"one default")],
+            &[
+                ("one.asi", b"1"),
+                ("Conf/x.ini", b"default"),
+                ("Conf/y.ini", b"default"),
+            ],
         );
         start(&data, &build).unwrap();
-        fs::write(mods.join("kit.ini"), b"one set").unwrap();
-        drop_mod(&data, "one");
-        set_owners(&root, &[("kit.ini", old_owner("one"))]);
+        fs::write(folder.join("x.ini"), b"x set").unwrap();
+        fs::write(folder.join("y.ini"), b"y set").unwrap();
+        turn(&data, "one", false);
+        for (name, code, file) in [("two", "two.asi", two), ("three", "three.asi", three)] {
+            bundle(&root, &data, name, &[(code, b"code"), (file, b"other")]);
+            start(&data, &build).unwrap();
+            turn(&data, name, false);
+        }
+        turn(&data, "one", true);
+        start(&data, &build).unwrap();
+        assert_eq!(
+            ["x.ini", "y.ini"].map(|name| fs::read_to_string(folder.join(name)).unwrap()),
+            ["x set", "y set"],
+            "{two} {three}"
+        );
+    }
+}
+
+/// A file already lies in the place where a mod's changed file is to wait, also on a drive that has
+/// no rename without replacing.
+#[test]
+fn a_changed_file_never_replaces_one_that_waits() {
+    for denied in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let data = claim(&root);
+        let build = plane(&root);
+        let game = root.join("data/game");
+        let file = game.join("mods/config.ini");
         bundle(
-            &root.join("2"),
+            &root,
+            &data,
+            "one",
+            &[("one.asi", b"1"), ("config.ini", b"one default")],
+        );
+        start(&data, &build).unwrap();
+        fs::write(&file, b"set").unwrap();
+        let place = fs::read_dir(game.join("mods-kept"))
+            .unwrap()
+            .flat_map(|code| fs::read_dir(code.unwrap().path()).unwrap())
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        fs::write(place.join("config.ini"), b"put back by hand").unwrap();
+        turn(&data, "one", false);
+        bundle(
+            &root,
             &data,
             "two",
-            &[("two.asi", b"2"), ("kit.ini", b"two default")],
+            &[("two.asi", b"2"), ("config.ini", b"two default")],
         );
-        start(&data, &build).unwrap();
+        if denied {
+            fault::deny(
+                RenameFlags::NOREPLACE.union(RenameFlags::EXCHANGE),
+                Errno::INVAL,
+            );
+        }
+        let played = start(&data, &build);
+        fault::reset();
+        assert!(played.is_ok(), "{denied}: {played:?}");
         assert_eq!(
-            fs::read_to_string(mods.join("kit.ini")).unwrap(),
-            "two default"
+            kept_files(&root),
+            [("config.ini".to_owned(), "put back by hand".to_owned())],
+            "{denied}"
         );
         assert_eq!(
-            fs::read_to_string(kept_folder(&root).join("kit.ini")).unwrap(),
-            "one set"
+            fs::read(game.join("mods-set-aside/config.ini")).unwrap(),
+            b"set",
+            "{denied}"
         );
     }
 }
