@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::thread;
 
@@ -11,7 +12,7 @@ use crate::engine::launch;
 use crate::engine::list::{Helper, Mod};
 use crate::engine::mods::{self, Error, Installed, ListedKey, Selection, Store};
 use crate::engine::state::{DataFolder, State};
-use crate::ui::portal::PortalError;
+use crate::ui::PortalError;
 use crate::ui::screen::{BuildWork, Choice, ModAction, ModCard, ModTyping, ModWarning, Mods, Page};
 use crate::ui::words;
 
@@ -28,8 +29,24 @@ pub(super) struct Library {
     work: Option<Work>,
     problems: HashMap<ProblemKey, String>,
     problem: Option<String>,
+    /// The listed mod whose INSTALL waits on the question before the first install on Windows.
+    pub(super) consent: Option<String>,
+    /// The mods larp loads of its own from `%LOCALAPPDATA%\larp\mods`, read when the page opens
+    /// and after a game.
+    other: Option<OtherFolder>,
+    /// Where the other folder's `%LOCALAPPDATA%` lies in a test, in the place of the system's.
+    #[cfg(test)]
+    pub(super) other_door: Option<PathBuf>,
     #[cfg(test)]
     pub(super) server: Option<std::net::SocketAddr>,
+}
+
+/// Where larp loads mods of its own from, and how many `.dll` and `.asi` files lie directly in
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct OtherFolder {
+    pub(super) folder: PathBuf,
+    pub(super) count: usize,
 }
 
 struct Request {
@@ -107,6 +124,7 @@ impl Library {
     /// Reads the store again: a person can repair, delete or change it with a file manager while
     /// the window is open. Every card keeps its key and its problem while the store is the same.
     pub(super) fn reload(&mut self) {
+        self.reload_other();
         let Some(folder) = self.folder.clone().filter(|_| self.work.is_none()) else {
             return;
         };
@@ -114,6 +132,19 @@ impl Library {
             Ok(store) if store == self.store => self.unreadable = None,
             Ok(_) | Err(_) => self.load(Some(&folder)),
         }
+    }
+
+    /// Reads again where larp loads mods of its own from and how many it holds.
+    pub(super) fn reload_other(&mut self) {
+        self.other = self.other_source();
+    }
+
+    fn other_source(&self) -> Option<OtherFolder> {
+        #[cfg(test)]
+        if let Some(base) = &self.other_door {
+            return other_folder_in(Some(base.as_os_str()));
+        }
+        other_folder()
     }
 
     fn installed_key(&self, item: &Installed) -> String {
@@ -311,6 +342,7 @@ impl Worker {
         {
             cancel.cancel();
         }
+        self.library.consent = None;
     }
 
     pub(super) fn end_mod_work(&mut self) {
@@ -339,7 +371,9 @@ impl Worker {
         if let Some(job) = &self.job {
             let why = match job.kind {
                 Kind::Game => "Mods can't change while the game is running or getting ready.",
+                #[cfg(target_os = "linux")]
                 Kind::Winecfg if job.open => words::WINECFG_OPEN,
+                #[cfg(target_os = "linux")]
                 Kind::Reset | Kind::Winecfg => words::WINDOWS_FOLDER,
             };
             return Some(why.to_owned());
@@ -347,7 +381,26 @@ impl Worker {
         self.folder_refusal()
             .or_else(|| self.library.unreadable.clone())
             .or_else(|| self.build_work_underway())
-            .or_else(|| self.save_work())
+            .or_else(|| self.save_work_for_mods())
+    }
+
+    /// Why a mod change waits for the saves: a look at them or a change of them holds the game's
+    /// lock.
+    #[cfg(target_os = "linux")]
+    fn save_work_for_mods(&self) -> Option<String> {
+        self.save_work()
+    }
+
+    /// As `saves` says its own busy, which only Linux's `save_work` reaches.
+    #[cfg(windows)]
+    fn save_work_for_mods(&self) -> Option<String> {
+        if self.saves.writing || self.screen.saves.state == crate::ui::SaveState::Working {
+            // The same words as `saves`'s own `BUSY`, which no module outside it can read.
+            return Some("A game or save operation is still running.".to_owned());
+        }
+        self.saves
+            .reading
+            .then(|| super::saves::CHECKING.to_owned())
     }
 
     /// Whether [`Self::mods_unavailable`] tells of a folder that cannot be opened or a list of mods
@@ -391,6 +444,8 @@ impl Worker {
             request: library.selection.as_ref().map(|request| request.number),
             warning: None,
             typing: None,
+            consent: library.consent.clone(),
+            other_mods: library.other.as_ref().map(|other| other.count),
         };
         // A local mod has no card yet.
         if let Some(request) = &library.selection {
@@ -456,6 +511,23 @@ impl Worker {
             }
             return;
         }
+        if matches!(action, ModAction::OpenOtherFolder) {
+            self.open_other_mods();
+            return;
+        }
+        if let ModAction::ConfirmInstall(yes) = action {
+            let Some(key) = self.library.consent.take() else {
+                return;
+            };
+            if yes {
+                // The yes is kept the moment the question is answered, before anything can fail.
+                self.more.mods_agreed = true;
+                self.touched = true;
+                self.save();
+                self.install_listed(key);
+            }
+            return;
+        }
         if self.mods_unavailable().is_some() || self.mod_work().is_some() {
             return;
         }
@@ -481,21 +553,15 @@ impl Worker {
             ModAction::ChooseFile(number) => self.choose_mod(number, Choice::ModFile),
             ModAction::ChooseFolder(number) => self.choose_mod(number, Choice::ModFolder),
             ModAction::Install(key) => {
-                let Some(updates) = self.updates.as_ref() else {
-                    return;
-                };
-                let offered = updates.with_lists(|lists| {
-                    let list = lists.current();
-                    list.mods
-                        .iter()
-                        .find(|entry| self.library.listed_key(list.serial, entry) == key)
-                        .map(|entry| (entry.clone(), list.helpers.clone()))
-                });
-                if let Some((entry, helpers)) = offered
+                #[cfg(windows)]
+                if !self.more.mods_agreed
+                    && let Some((entry, _)) = self.offered(&key)
                     && self.library.store.listed(&entry.id).is_none()
                 {
-                    self.change_mod(key, Change::Install { entry, helpers });
+                    self.library.consent = Some(key);
+                    return;
                 }
+                self.install_listed(key);
             }
             ModAction::Update(key) => {
                 let Some(item) = self
@@ -533,8 +599,57 @@ impl Worker {
             ModAction::Cancel(_)
             | ModAction::Discard(_)
             | ModAction::Confirm(_)
+            | ModAction::ConfirmInstall(_)
+            | ModAction::OpenOtherFolder
             | ModAction::Typed(_)
             | ModAction::StopTyping => {}
+        }
+    }
+
+    /// The listed mod behind `key`, in the list in use, with the list's helpers.
+    fn offered(&self, key: &str) -> Option<(Mod, Vec<Helper>)> {
+        let updates = self.updates.as_ref()?;
+        updates.with_lists(|lists| {
+            let list = lists.current();
+            list.mods
+                .iter()
+                .find(|entry| self.library.listed_key(list.serial, entry) == key)
+                .map(|entry| (entry.clone(), list.helpers.clone()))
+        })
+    }
+
+    /// Installs the listed mod behind `key`, when the list in use still offers it and it is not
+    /// installed.
+    fn install_listed(&mut self, key: String) {
+        if let Some((entry, helpers)) = self.offered(&key)
+            && self.library.store.listed(&entry.id).is_none()
+        {
+            self.change_mod(key, Change::Install { entry, helpers });
+        }
+    }
+
+    /// Opens the folder larp loads mods of its own from in the system's file manager, on a
+    /// thread of its own.
+    fn open_other_mods(&mut self) {
+        let Some(folder) = self
+            .library
+            .other
+            .as_ref()
+            .map(|other| other.folder.clone())
+        else {
+            return;
+        };
+        let portal = self.parts.portal.clone();
+        let log = Arc::clone(&self.parts.log);
+        if let Err(error) = thread::Builder::new()
+            .name("other mods open".into())
+            .spawn(move || {
+                if let Err(error) = portal.open_folder(&folder) {
+                    log(&format!("opening {}: {error}", folder.display()));
+                }
+            })
+        {
+            self.log("the other mods open thread", &error);
         }
     }
 
@@ -604,7 +719,12 @@ impl Worker {
         match answer {
             Ok(None) => self.discard_mod(),
             Err(error) => {
-                if !matches!(error, PortalError::NotAFile(_)) {
+                // The Linux portal's way of saying the window gave no file is no fault to log.
+                #[cfg(target_os = "linux")]
+                let quiet = matches!(error, PortalError::NotAFile(_));
+                #[cfg(not(target_os = "linux"))]
+                let quiet = false;
+                if !quiet {
                     self.log("the mod chooser", &error);
                 }
                 // No chooser opened: the box takes the path to type, as Play and Folders do.
@@ -835,6 +955,53 @@ fn past_links(path: &Path) -> Result<PathBuf, Error> {
         return Err(Error::Path);
     };
     Ok(folder.canonicalize()?.join(name))
+}
+
+/// Where larp loads mods of its own from: `%LOCALAPPDATA%\larp\mods`, on Windows.
+#[cfg(windows)]
+fn other_folder() -> Option<OtherFolder> {
+    other_folder_in(std::env::var_os("LOCALAPPDATA").as_deref())
+}
+
+/// Another system has no folder where larp loads mods of its own.
+#[cfg(not(windows))]
+fn other_folder() -> Option<OtherFolder> {
+    None
+}
+
+/// The folder under `%LOCALAPPDATA%` that larp loads mods of its own from, `larp\mods`, and how
+/// many `.dll` and `.asi` files lie directly in it. `None` when the variable names no absolute
+/// folder, the folder cannot be read or it holds no such file.
+#[cfg(any(windows, test))]
+pub(super) fn other_folder_in(local_appdata: Option<&std::ffi::OsStr>) -> Option<OtherFolder> {
+    let base = local_appdata.map(Path::new)?;
+    if base.as_os_str().is_empty() || !base.is_absolute() {
+        return None;
+    }
+    let folder = base.join("larp").join("mods");
+    let count = count_code_files(&folder)?;
+    Some(OtherFolder { folder, count })
+}
+
+/// How many `.dll` and `.asi` files lie directly in `folder`, in any case of letters. `None`
+/// when the folder cannot be read or holds none; a folder inside it does not count.
+#[cfg(any(windows, test))]
+#[expect(
+    clippy::filetype_is_file,
+    reason = "a folder named like a code file is no regular file and larp loads none from it"
+)]
+pub(super) fn count_code_files(folder: &Path) -> Option<usize> {
+    let count = std::fs::read_dir(folder)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter(|entry| {
+            entry.path().extension().is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("dll") || extension.eq_ignore_ascii_case("asi")
+            })
+        })
+        .count();
+    (count > 0).then_some(count)
 }
 
 impl Change {

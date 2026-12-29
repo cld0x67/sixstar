@@ -278,6 +278,12 @@ pub struct Mods {
     pub warning: Option<ModWarning>,
     /// A box to type a local mod's path in, where no chooser opened, and why it is there.
     pub typing: Option<ModTyping>,
+    /// The key of a listed mod whose INSTALL waits on the question before the first install of a
+    /// listed mod on Windows.
+    pub consent: Option<String>,
+    /// How many `.dll` and `.asi` files larp loads of its own from `%LOCALAPPDATA%\larp\mods`;
+    /// `None` when that folder is gone, unreadable or holds none.
+    pub other_mods: Option<usize>,
 }
 
 /// A box to type a local mod's path in, where no window to choose in opened.
@@ -332,6 +338,11 @@ pub enum ModAction {
     StopTyping,
     Discard(i32),
     Confirm(i32),
+    /// The answer to the question before the first install of a listed mod on Windows: `true`
+    /// installs the mod that waited for it.
+    ConfirmInstall(bool),
+    /// The button of the line about the mods larp loads from another folder.
+    OpenOtherFolder,
     Install(String),
     Update(String),
     Enable(String, bool),
@@ -2571,6 +2582,22 @@ impl Choice {
                 Some(("Archives", "zip"))
             }
             Self::ExportSave | Self::SettingsFile => Some(("Settings", "ini")),
+            _ => None,
+        }
+    }
+
+    /// The kinds Windows' file dialog offers first: a name for its dropdown and the extensions
+    /// its files end in, in any case. `None` for a folder chooser, whose dialog lists folders
+    /// alone.
+    #[must_use]
+    pub fn file_filters(&self) -> Option<(&'static str, &'static [&'static str])> {
+        match self {
+            Self::Slot(Which::Exe) => Some(("Programs", &["exe"])),
+            Self::ModFile => Some(("Mods", &["dll", "asi"])),
+            Self::ReportSave | Self::SaveSet { .. } | Self::SaveArchive => {
+                Some(("Archives", &["zip"]))
+            }
+            Self::ExportSave | Self::SettingsFile => Some(("Settings", &["ini"])),
             _ => None,
         }
     }

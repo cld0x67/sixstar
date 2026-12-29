@@ -29,6 +29,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen, folder_changed: bool)
             view.get_has_list(),
             view.get_no_hit(),
             view.get_empty(),
+            view.get_other_line(),
         );
         // Nobody knows what an unread folder holds: its reason stands there instead.
         view.set_empty_blocked(mods.unread && mods.status.is_some());
@@ -38,6 +39,9 @@ pub(super) fn display(window: &AppWindow, screen: &Screen, folder_changed: bool)
         view.set_typing(mods.typing.is_some());
         view.set_typing_note(text(mods.typing.as_ref().map(|typing| typing.why.as_str())));
         view.set_typing_folder(mods.typing.as_ref().is_some_and(|typing| typing.folder));
+        view.set_install_question(mods.consent.is_some() && mods.warning.is_none());
+        let other = mods.other_mods.map(words::other_mods);
+        view.set_other_line(text(other.as_deref()));
         let is_working = mods.cards.iter().any(|card| card.work.is_some());
         view.set_enabled(mods.status.is_none() && !is_working);
         view.set_can_add((mods.status.is_none() || mods.choosing) && !is_working);
@@ -55,7 +59,8 @@ pub(super) fn display(window: &AppWindow, screen: &Screen, folder_changed: bool)
             || before.1 != view.get_problem()
             || before.2 != view.get_has_list()
             || before.3 != view.get_no_hit()
-            || before.4 != view.get_empty();
+            || before.4 != view.get_empty()
+            || before.5 != view.get_other_line();
         if layout_changed {
             let serial = view.get_layout_serial().wrapping_add(1);
             view.set_layout_serial(serial);
@@ -71,10 +76,12 @@ pub(super) fn display(window: &AppWindow, screen: &Screen, folder_changed: bool)
         }
         return;
     }
+    let asking = question.get_asking();
+    let consent = mods.consent.is_some() && mods.warning.is_none();
     if let Some(warning) = &mods.warning
         && current != 0
         && warning.request == current
-        && question.get_asking() == Asking::Nothing
+        && asking == Asking::Nothing
     {
         let view = window.global::<ModsView<'_>>();
         view.set_warning_title(slint::format!("Add {}?", printable(&warning.name)));
@@ -87,7 +94,9 @@ pub(super) fn display(window: &AppWindow, screen: &Screen, folder_changed: bool)
              damage your files. {copied}"
         ));
         question.invoke_ask(Asking::ImportMod);
-    } else if question.get_asking() == Asking::ImportMod && mods.warning.is_none() {
+    } else if consent && asking == Asking::Nothing {
+        question.invoke_ask(Asking::ImportMod);
+    } else if asking == Asking::ImportMod && mods.warning.is_none() && !consent {
         question.invoke_discard_selection();
         question.set_asking(Asking::Nothing);
     }
@@ -326,5 +335,13 @@ pub(super) fn connect(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_stop_typing({
         let report = Rc::clone(report);
         move || report(Event::Mod(ModAction::StopTyping))
+    });
+    view.on_open_other_mods({
+        let report = Rc::clone(report);
+        move || report(Event::Mod(ModAction::OpenOtherFolder))
+    });
+    view.on_answer_install({
+        let report = Rc::clone(report);
+        move |yes| report(Event::Mod(ModAction::ConfirmInstall(yes)))
     });
 }

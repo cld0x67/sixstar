@@ -78,8 +78,9 @@ fn show_changes(view: &SettingsView<'_>, changes: &ChangesQuestion) {
 fn show_places(view: &SettingsView<'_>, screen: &Screen) {
     let linux = screen.platform == Platform::Linux;
     let macos = screen.platform == Platform::MacOs;
-    // Mods load beside the build Linux prepares for each start; no other system prepares one.
-    view.set_mods_here(linux);
+    // Mods load beside the build Linux prepares for each start and through SixStar's junction on
+    // Windows; macOS starts no game yet, so it has no Mods page.
+    view.set_mods_here(!macos);
     // macOS starts no game yet, so there are no saves to look after.
     view.set_saves_here(!macos);
     view.set_macos(macos);

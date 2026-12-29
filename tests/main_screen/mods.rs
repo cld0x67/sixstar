@@ -6,7 +6,7 @@ use i_slint_core::items::AccessibleRole;
 use sixstar::engine::state::Settings;
 use sixstar::ui::{
     BuildCard, BuildRef, BuildSource, Event, ModAction, ModCard, ModTyping, ModWarning, Mods, Page,
-    Screen, Stage,
+    Platform, Screen, Stage,
 };
 use slint::platform::Key;
 
@@ -2584,4 +2584,206 @@ fn the_mods_page_pictures_zero_one_three_and_twelve_installed() {
 fn captured_edge(picture: &crate::common::Picture, card: crate::common::tree::Edges) -> [u8; 3] {
     let (middle, _) = card.centre();
     picture.pixel(middle.round() as usize, card.top.round() as usize)
+}
+
+/// The Windows screen of the Mods page with these cards.
+fn windows_page(cards: Vec<ModCard>) -> Screen {
+    Screen {
+        platform: Platform::Windows,
+        ..page(cards)
+    }
+}
+
+/// MW-14: on Windows the first INSTALL of a listed mod asks first, with CANCEL as the safe answer;
+/// its two buttons answer INSTALL or CANCEL, and Escape is CANCEL. Linux asks nothing.
+#[test]
+fn windows_first_install_asks_first_and_answers_cancel_or_install() {
+    let without = windows_page(vec![listed()]);
+    let mut screen = without.clone();
+    screen.mods.consent = Some(listed().key);
+    let opened = Opened::new(&without, SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.display(&screen);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        opened.text("Install mods on Windows?");
+        opened.text("There is no sandbox on Windows. Mods can read and change all your files.");
+        assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+        let cancel = opened.control("Cancel");
+        let install = opened.control("Install");
+        assert!(cancel.enabled && install.enabled);
+        check_picture(&opened, "win-install-question", (width, height));
+        for (button, answer) in [("Cancel", false), ("Install", true)] {
+            opened.display(&screen);
+            opened.events();
+            opened.invoke(button);
+            opened.settle();
+            assert_eq!(
+                opened.events(),
+                [Event::Mod(ModAction::ConfirmInstall(answer))],
+                "{button} at {width}x{height}"
+            );
+            // One frame passes between the answer and the next question, as in the window.
+            drop(opened.headless.picture(width, height));
+        }
+        opened.display(&screen);
+        opened.events();
+        opened.text("Install mods on Windows?");
+        assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+        opened.headless.press(Key::Escape);
+        opened.settle();
+        assert_eq!(
+            opened.events(),
+            [Event::Mod(ModAction::ConfirmInstall(false))],
+            "Escape at {width}x{height}"
+        );
+        drop(opened.headless.picture(width, height));
+    }
+
+    // Linux: INSTALL needs no question.
+    opened.display(&page(vec![listed()]));
+    opened.events();
+    opened.invoke("Install Night lights");
+    assert_eq!(
+        opened.events(),
+        [Event::Mod(ModAction::Install(listed().key))]
+    );
+}
+
+/// MW-15: on Windows the line about the mods larp loads from another folder stands under the
+/// installed mods, or in their place when there are none; it names one mod or their count, and
+/// its open-folder button reports the act.
+#[test]
+fn windows_other_mods_line_stands_under_the_installed_mods_and_opens_the_folder() {
+    let with_other = |count: usize, screen: Screen| {
+        let mut screen = Screen {
+            platform: Platform::Windows,
+            ..screen
+        };
+        screen.mods.other_mods = Some(count);
+        screen
+    };
+    let three = three_installed();
+    let opened = Opened::new(&with_other(2, three.clone()), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&with_other(2, three.clone()));
+        opened.clear_focus();
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let line = opened.text("larp also loads 2 mods from another folder.");
+        let last = opened.control("Lamp kit 3, Curated");
+        assert!(
+            line.edges.top >= last.edges.bottom - 0.5,
+            "{width}x{height}: the line at {:?} is not under the installed cards, the last ending at {}",
+            line.edges,
+            last.edges.bottom
+        );
+        let button = opened.control("Open the other mods folder");
+        assert!(button.enabled);
+        check_picture(&opened, "win-other-mods", (width, height));
+        opened.events();
+        opened.headless.click(button.edges.centre());
+        opened.settle();
+        assert_eq!(opened.events(), [Event::Mod(ModAction::OpenOtherFolder)]);
+    }
+
+    // One mod: the singular line. In their place when none are installed: above "More mods".
+    for (width, height) in SIZES {
+        opened.display(&with_other(1, windows_page(catalogue())));
+        opened.clear_focus();
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let line = opened.text("larp also loads 1 mod from another folder.");
+        let more = opened.text("More mods");
+        assert!(
+            line.edges.bottom <= more.edges.top,
+            "the line at {:?} is not in the place of the installed mods, above More mods at {:?}",
+            line.edges,
+            more.edges
+        );
+        check_picture(&opened, "win-other-mods-one", (width, height));
+    }
+
+    // No other folder, or none with `.dll` or `.asi` files: no line and no button.
+    let without = windows_page(vec![listed()]);
+    opened.display(&without);
+    opened.settle();
+    assert!(
+        !opened
+            .words()
+            .iter()
+            .any(|word| word.contains("larp also loads"))
+    );
+    assert!(
+        !opened
+            .controls()
+            .iter()
+            .any(|node| node.name == "Open the other mods folder")
+    );
+}
+
+/// MW-17: pictures of the Windows Mods page at both sizes: nothing installed, three installed,
+/// the other-folder line, a search, a card in progress, UPDATE, one held back by "Keep the first",
+/// the question before the first install, and ADD MOD with its two tiles.
+#[test]
+fn pictures_of_the_windows_mods_page_cover_its_states() {
+    let opened = Opened::new(&windows_page(catalogue()), SIZES[0]);
+    let picture = |opened: &Opened, state: &str, screen: &Screen| {
+        opened.display(screen);
+        opened.clear_focus();
+        capture(opened, state);
+    };
+    let three = Screen {
+        platform: Platform::Windows,
+        ..three_installed()
+    };
+    picture(&opened, "win-nothing-installed", &windows_page(catalogue()));
+    picture(&opened, "win-three-installed", &three);
+
+    let mut other = three.clone();
+    other.mods.other_mods = Some(2);
+    picture(&opened, "win-other-mods", &other);
+
+    opened.display(&three);
+    opened.clear_focus();
+    type_search(&opened, "glow");
+    capture(&opened, "win-search-hits");
+    opened.headless.press(Key::Escape);
+    opened.settle();
+    // Back to the top of the page, as the Linux pictures go on from a page at its start.
+    let box_ = list_box(&opened);
+    opened.headless.scroll(box_.centre(), 8000.0);
+    opened.settle();
+
+    let mut busy = three.clone();
+    busy.mods.cards[8].work = Some("Downloading: 41%".into());
+    busy.mods.cards[8].progress = Some(41);
+    busy.mods.cards[8].cancel = true;
+    picture(&opened, "win-in-progress", &busy);
+
+    let mut update = three.clone();
+    update.mods.cards[0].update = true;
+    picture(&opened, "win-update", &update);
+
+    let mut held = three;
+    held.mods.cards[0].enabled = Some(false);
+    held.mods.cards[0].problem = Some(format!(
+        "{} (curated) already uses lamp.dll.",
+        catalogue_name(1)
+    ));
+    picture(&opened, "win-keep-first", &held);
+
+    let mut question = windows_page(vec![listed()]);
+    question.mods.consent = Some(listed().key);
+    picture(&opened, "win-install-question", &question);
+
+    opened.display(&windows_page(catalogue()));
+    opened.settle();
+    opened.invoke("Add mod");
+    opened.settle();
+    opened.clear_focus();
+    capture(&opened, "win-add-mod");
 }

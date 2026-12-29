@@ -560,6 +560,7 @@ fn an_edited_listed_mod_is_removed_and_installed_again_from_the_window() {
         let install = worker.screen.mods.cards[0].key.clone();
         worker.event(Event::Mod(ModAction::Install(install)));
         finish(&mut worker, &rx);
+        assert_eq!(worker.screen.mods.consent, None, "Linux asks nothing");
         let card = worker.screen.mods.cards[0].clone();
         assert_eq!((card.enabled, card.problem), (Some(true), None));
         assert_eq!(fs::read(&loads).unwrap(), b"listed");
@@ -897,4 +898,77 @@ fn a_conflict_names_its_owner_once_with_the_first_file_and_more() {
         listed.problem.as_deref(),
         Some("kit (local) already uses shared.asi.")
     );
+}
+
+/// MW-15: the folder larp loads mods of its own from holds only `.dll` and `.asi` files
+/// directly in it, in any case of letters; no folder, a file where it should be, or only other
+/// files gives none.
+#[test]
+fn the_other_mods_folder_counts_only_code_files_directly_in_it() {
+    use super::mods::{count_code_files, other_folder_in};
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    assert_eq!(other_folder_in(None), None);
+    assert_eq!(other_folder_in(Some(std::ffi::OsStr::new(""))), None);
+    assert_eq!(
+        other_folder_in(Some(std::ffi::OsStr::new("relative"))),
+        None
+    );
+    // No folder at all.
+    assert_eq!(other_folder_in(Some(base.as_os_str())), None);
+    let folder = base.join("larp").join("mods");
+    fs::create_dir_all(&folder).unwrap();
+    // Nothing in it.
+    assert_eq!(other_folder_in(Some(base.as_os_str())), None);
+    // Only a text file.
+    fs::write(folder.join("notes.txt"), b"note").unwrap();
+    assert_eq!(other_folder_in(Some(base.as_os_str())), None);
+    // One code file.
+    fs::write(folder.join("one.dll"), b"code").unwrap();
+    let found = other_folder_in(Some(base.as_os_str())).unwrap();
+    assert_eq!((found.folder, found.count), (folder.clone(), 1));
+    // More: an `.asi`, one upper-case ending, a text file, a folder with a code file inside and
+    // a folder named like one.
+    fs::write(folder.join("two.asi"), b"code").unwrap();
+    fs::write(folder.join("THREE.DLL"), b"code").unwrap();
+    fs::write(folder.join("readme.txt"), b"text").unwrap();
+    fs::create_dir_all(folder.join("nested")).unwrap();
+    fs::write(folder.join("nested/four.asi"), b"code").unwrap();
+    fs::create_dir_all(folder.join("dir.dll")).unwrap();
+    assert_eq!(other_folder_in(Some(base.as_os_str())).unwrap().count, 3);
+    assert_eq!(count_code_files(&folder), Some(3));
+    // A path that cannot be read as a folder: `larp/mods` is a file.
+    fs::remove_dir_all(&folder).unwrap();
+    fs::write(&folder, b"not a folder").unwrap();
+    assert_eq!(other_folder_in(Some(base.as_os_str())), None);
+}
+
+/// MW-15: the count is read whenever the Mods page opens, and the line is there in its place.
+#[test]
+fn the_mods_page_reads_the_other_folder_when_it_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut worker, _rx) = worker(&root, Lists::open(&root.join("config")));
+    let base = root.join("localappdata");
+    let folder = base.join("larp").join("mods");
+    fs::create_dir_all(&folder).unwrap();
+    worker.library.other_door = Some(base);
+    worker.event(Event::OpenMods);
+    worker.show();
+    assert_eq!(worker.screen.mods.other_mods, None);
+    fs::write(folder.join("one.dll"), b"code").unwrap();
+    worker.event(Event::OpenMods);
+    worker.show();
+    assert_eq!(worker.screen.mods.other_mods, Some(1));
+    fs::write(folder.join("two.asi"), b"code").unwrap();
+    worker.event(Event::OpenMods);
+    worker.show();
+    assert_eq!(worker.screen.mods.other_mods, Some(2));
+    fs::remove_file(folder.join("one.dll")).unwrap();
+    fs::remove_file(folder.join("two.asi")).unwrap();
+    fs::write(folder.join("notes.txt"), b"text").unwrap();
+    worker.event(Event::OpenMods);
+    worker.show();
+    assert_eq!(worker.screen.mods.other_mods, None);
+    worker.quit();
 }
