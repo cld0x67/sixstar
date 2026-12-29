@@ -163,7 +163,13 @@ fn a_change_waits_for_a_held_file_and_then_names_it_or_leaves_it_for_the_next_ch
     let before = fixture.add("blue");
     let item = &before.installed()[1];
     let package = fixture.package(item);
-    let held = hold(&package.join("blue.asi"), 0);
+    let file = package.join("blue.asi");
+    let held = hold(&file, 0);
+    let refused = fixture.active();
+    assert!(
+        matches!(&refused, Err(Error::InUse(path)) if *path == file),
+        "{refused:?}"
+    );
     let removed = remove(&fixture.data, item).unwrap();
     assert_eq!(removed.installed(), &before.installed()[..1]);
     assert_eq!(fixture.read().unwrap(), removed);
@@ -214,8 +220,25 @@ fn a_package_and_the_records_are_flushed() {
     assert!(records.contains(&".installed.json.new".into()));
 }
 
+/// The person said yes to one file: other bytes in it, or another file under its name, are none.
 #[test]
-fn a_choice_that_is_a_junction_holds_one_or_lies_in_the_store_is_refused() {
+fn a_yes_counts_for_the_very_file_that_was_looked_at() {
+    let fixture = Fixture::new();
+    let file = fixture.write("one.asi", "first");
+    let add = |choice: Selection| choice.import(&fixture.data, &Cancel::default());
+    let choice = inspect(&file).unwrap();
+    fs::write(&file, "other").unwrap();
+    assert!(matches!(add(choice), Err(Error::Changed)));
+    let choice = inspect(&file).unwrap();
+    fs::rename(&file, fixture.root.join("moved")).unwrap();
+    fs::write(&file, "other").unwrap();
+    assert!(matches!(add(choice), Err(Error::Changed)));
+    assert_eq!(fixture.read().unwrap(), Store::default());
+    assert_eq!(add(inspect(&file).unwrap()).unwrap().installed().len(), 1);
+}
+
+#[test]
+fn a_choice_that_is_a_junction_or_holds_one_is_refused_and_one_below_it_is_not() {
     let fixture = Fixture::new();
     let elsewhere = fixture.write("elsewhere/two.ini", "two");
     let elsewhere = elsewhere.parent().unwrap();
@@ -224,8 +247,10 @@ fn a_choice_that_is_a_junction_holds_one_or_lies_in_the_store_is_refused() {
     junction::create(elsewhere, &inside).unwrap();
     let itself = fixture.root.join("itself");
     junction::create(bundle.parent().unwrap(), &itself).unwrap();
-    for (choice, named) in [(bundle.parent().unwrap(), &inside), (&itself, &itself)] {
-        let refused = fixture.import(choice);
+    // As the chooser writes it, with `\\?\` before it.
+    let chosen = fixture.root.canonicalize().unwrap();
+    for (choice, named) in [("bundle", &inside), ("itself", &itself)] {
+        let refused = fixture.import(&chosen.join(choice));
         assert!(
             matches!(&refused, Err(Error::Linked(path)) if path == named),
             "{refused:?}"
@@ -242,17 +267,26 @@ fn a_choice_that_is_a_junction_holds_one_or_lies_in_the_store_is_refused() {
     let store = fixture.import(&itself.join("one.asi")).unwrap();
     let package = fixture.package(&store.installed()[0]);
     assert_eq!(fs::read(package.join("one.asi")).unwrap(), b"one");
+}
 
+#[test]
+fn a_choice_in_the_store_or_around_it_is_refused_however_its_path_is_written() {
+    let fixture = Fixture::new();
+    let store = fixture.add("blue");
+    let package = fixture.package(&store.installed()[0]);
     let there = tree(&fixture.store());
     let tools = fixture.data.path().join("tools");
     write(&tools.join("beside.dll"), "a library");
-    let other_letters = package.to_str().unwrap().to_uppercase();
+    let way = fixture.root.join("way");
+    junction::create(fixture.store(), &way).unwrap();
     for choice in [
         package.clone(),
         package.canonicalize().unwrap(),
-        other_letters.into(),
-        package.join("one.asi"),
-        tools.canonicalize().unwrap(),
+        way.join(store.installed()[0].slot()),
+        package.to_str().unwrap().to_uppercase().into(),
+        package.join("blue.asi"),
+        tools.clone(),
+        tools.with_file_name("TOOLS"),
     ] {
         let refused = fixture.import(&choice);
         assert!(
@@ -368,7 +402,8 @@ fn a_junction_in_the_store_is_named_and_nothing_behind_it_is_touched() {
 }
 
 /// Of the packages no record names, a change deletes those that hold nothing but the files of
-/// their list. A person's file, a junction or a list of files elsewhere keeps the folder whole.
+/// their list. A person's file, a junction or a missing list keeps the folder whole, and a list that
+/// names a file elsewhere deletes nothing there.
 #[test]
 fn a_change_deletes_an_unnamed_package_only_when_it_holds_nothing_else() {
     let fixture = Fixture::new();
@@ -418,7 +453,13 @@ fn a_change_deletes_an_unnamed_package_only_when_it_holds_nothing_else() {
     set_enabled(&fixture.data, &store.installed()[0], false).unwrap();
 
     let after = tree(&fixture.store());
-    for gone in ["pkg-whole", "pkg-edited", "pkg-short", "pkg-gone"] {
+    for gone in [
+        "pkg-whole",
+        "pkg-edited",
+        "pkg-short",
+        "pkg-escaping",
+        "pkg-gone",
+    ] {
         assert!(!place(gone).exists(), "{gone}");
         assert!(!place(&format!("{gone}.json")).exists(), "{gone}");
     }
@@ -427,7 +468,6 @@ fn a_change_deletes_an_unnamed_package_only_when_it_holds_nothing_else() {
         "pkg-inner",
         "pkg-junction",
         "pkg-unlisted",
-        "pkg-escaping",
         store.installed()[0].slot(),
     ] {
         let of = |tree: &BTreeMap<PathBuf, Vec<u8>>| -> BTreeMap<PathBuf, Vec<u8>> {

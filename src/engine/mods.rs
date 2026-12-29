@@ -729,8 +729,9 @@ pub(crate) fn inspect_kind(
         .and_then(|name| name.to_str())
         .ok_or(Error::Path)?;
     component(name)?;
+    // A refusal names the path as a person writes it.
     #[cfg(windows)]
-    let path = &files::past_links(path)?;
+    let path = &super::state::without_verbatim(path.to_owned());
     let origin = files::origin(path)?;
     if let Some(folder) = folder
         && origin.metadata()?.is_dir() != folder

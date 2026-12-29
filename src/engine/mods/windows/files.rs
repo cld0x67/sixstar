@@ -12,7 +12,6 @@ pub(super) use super::rules::LinkAt;
 use super::rules::{Budget, Contents, ENTRIES, folders, path, validate};
 use super::{Cancel, Error, fetch, folded};
 use crate::engine::saves::{is_in_use, while_in_use};
-use crate::engine::state::resolve;
 
 /// `FILE_FLAG_BACKUP_SEMANTICS` and `FILE_FLAG_OPEN_REPARSE_POINT`: opens a folder too, and a link
 /// itself.
@@ -77,15 +76,6 @@ fn links(file: &File) -> io::Result<u64> {
 
 fn is_local(path: &Path) -> bool {
     path.is_absolute() && !path.components().any(|part| part == Component::ParentDir)
-}
-
-/// The path of a choice with the links above it followed; the choice itself stays as it is, so that
-/// one which is a link is refused.
-pub(super) fn past_links(path: &Path) -> Result<PathBuf, Error> {
-    match (path.parent(), path.file_name()) {
-        (Some(folder), Some(name)) if is_local(path) => Ok(resolve(folder).join(name)),
-        _ => Err(Error::Path),
-    }
 }
 
 /// Opens the entry without a claim on it: the person may still move or change it, but its number

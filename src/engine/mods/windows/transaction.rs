@@ -8,7 +8,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::rules::{Contents, path};
+use super::rules::Contents;
 use super::{
     Cancel, Error, GameLock, INDEX, Installed, InstalledHelper, Names, Origin, Sha256, Store,
     Tools, fetch, files, folded, lock,
@@ -219,13 +219,10 @@ fn remove_file(path: &Path) -> io::Result<()> {
     }
 }
 
-/// The list beside a package. One that names a path outside it is no list.
+/// The list beside a package. Its names are compared with what lies there and never opened.
 fn list_of(root: &Path, slot: &str) -> Result<Option<List>, Error> {
-    let Some(bytes) = read_file(root, &format!("{slot}{LIST}"))? else {
-        return Ok(None);
-    };
-    let list: Option<List> = serde_json::from_slice(&bytes).ok();
-    Ok(list.filter(|list| list.keys().all(|name| path(name).is_ok())))
+    let bytes = read_file(root, &format!("{slot}{LIST}"))?;
+    Ok(bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
 }
 
 /// Deletes a package that no record names, file by file from its list, then the empty folders. One
@@ -350,9 +347,7 @@ impl Transaction {
         &self,
         names: impl Iterator<Item = &'a str>,
     ) -> Result<Staged, Error> {
-        let list = names
-            .map(|name| path(name).map(|()| (name.to_owned(), None)))
-            .collect::<Result<List, Error>>()?;
+        let list = names.map(|name| (name.to_owned(), None)).collect();
         // The time, so that no package gets the name of one that is gone.
         let mut number = SystemTime::now()
             .duration_since(UNIX_EPOCH)
