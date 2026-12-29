@@ -391,7 +391,8 @@ fn a_junction_in_the_store_is_named_and_nothing_behind_it_is_touched() {
 }
 
 /// Of the packages no record names, a change deletes those that hold nothing but the files of
-/// their list. A person's file, a junction or a list of files elsewhere keeps the folder whole.
+/// their list. A person's file, a junction or a missing list keeps the folder whole, and a list that
+/// names a file elsewhere deletes nothing there.
 #[test]
 fn a_change_deletes_an_unnamed_package_only_when_it_holds_nothing_else() {
     let fixture = Fixture::new();
@@ -441,7 +442,13 @@ fn a_change_deletes_an_unnamed_package_only_when_it_holds_nothing_else() {
     set_enabled(&fixture.data, &store.installed()[0], false).unwrap();
 
     let after = tree(&fixture.store());
-    for gone in ["pkg-whole", "pkg-edited", "pkg-short", "pkg-gone"] {
+    for gone in [
+        "pkg-whole",
+        "pkg-edited",
+        "pkg-short",
+        "pkg-escaping",
+        "pkg-gone",
+    ] {
         assert!(!place(gone).exists(), "{gone}");
         assert!(!place(&format!("{gone}.json")).exists(), "{gone}");
     }
@@ -450,7 +457,6 @@ fn a_change_deletes_an_unnamed_package_only_when_it_holds_nothing_else() {
         "pkg-inner",
         "pkg-junction",
         "pkg-unlisted",
-        "pkg-escaping",
         store.installed()[0].slot(),
     ] {
         let of = |tree: &BTreeMap<PathBuf, Vec<u8>>| -> BTreeMap<PathBuf, Vec<u8>> {

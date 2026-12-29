@@ -82,7 +82,7 @@ const FORMAT: u32 = 2;
 /// Follows a sentence about a file that is gone.
 // PLACEHOLDER(copy)
 const ANTIVIRUS: &str = if cfg!(windows) {
-    ""
+    ". Your antivirus may have removed it."
 } else {
     ""
 };
@@ -693,7 +693,7 @@ impl Selection {
     pub fn import(self, data: &DataFolder, cancel: &Cancel) -> Result<Store, Error> {
         let tools = Tools::judged(data)?;
         // Both in the file system's own spelling, whatever way the person chose.
-        let [picked, store] = [&self.path, &tools.store()].map(|path| path.clone());
+        let [picked, store] = [&self.path, &tools.store()].map(|path| resolve(path));
         if picked.starts_with(&store) || store.starts_with(&picked) {
             return Err(Error::Path);
         }

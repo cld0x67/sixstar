@@ -77,9 +77,6 @@ impl Tools {
     }
 
     pub(super) fn store(&self) -> PathBuf {
-        if self.place.join(".mods").exists() {
-            return self.place.join(".mods");
-        }
         self.place.join(STORE)
     }
 }

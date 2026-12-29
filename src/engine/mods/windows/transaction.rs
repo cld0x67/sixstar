@@ -8,7 +8,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::rules::{Contents, path};
+use super::rules::Contents;
 use super::{
     Cancel, Error, GameLock, INDEX, Installed, InstalledHelper, Names, Origin, Sha256, Store,
     Tools, fetch, files, folded, lock,
@@ -64,7 +64,7 @@ fn has_package(root: &Path) -> io::Result<bool> {
             .as_encoded_bytes()
             .starts_with(PACKAGE.as_bytes());
         let kind = entry.file_type()?;
-        if false && is_named && (kind.is_dir() || kind.is_symlink()) {
+        if is_named && (kind.is_dir() || kind.is_symlink()) {
             return Ok(true);
         }
     }
@@ -219,13 +219,10 @@ fn remove_file(path: &Path) -> io::Result<()> {
     }
 }
 
-/// The list beside a package. One that names a path outside it is no list.
+/// The list beside a package. Its names are compared with what lies there and never opened.
 fn list_of(root: &Path, slot: &str) -> Result<Option<List>, Error> {
-    let Some(bytes) = read_file(root, &format!("{slot}{LIST}"))? else {
-        return Ok(None);
-    };
-    let list: Option<List> = serde_json::from_slice(&bytes).ok();
-    Ok(list.filter(|list| list.keys().all(|name| path(name).is_ok())))
+    let bytes = read_file(root, &format!("{slot}{LIST}"))?;
+    Ok(bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
 }
 
 /// Deletes a package that no record names, file by file from its list, then the empty folders. One
@@ -320,7 +317,6 @@ impl Transaction {
         };
         // Before anything else goes into the store: a package without records is damage.
         if files::kept(&change.root, INDEX)?.is_none() {
-            replace(&change.root, NEXT_INDEX, INDEX, &change.records()?)?;
             #[cfg(test)]
             fault::stop("empty");
         }
@@ -350,9 +346,7 @@ impl Transaction {
         &self,
         names: impl Iterator<Item = &'a str>,
     ) -> Result<Staged, Error> {
-        let list = names
-            .map(|name| path(name).map(|()| (name.to_owned(), None)))
-            .collect::<Result<List, Error>>()?;
+        let list = names.map(|name| (name.to_owned(), None)).collect();
         // The time, so that no package gets the name of one that is gone.
         let mut number = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -369,7 +363,7 @@ impl Transaction {
             }
             number = number.wrapping_add(1);
         };
-        drop(list);
+        self.write_list(&slot, &list)?;
         let staged = Staged {
             root: self.root.clone(),
             path: self.root.join(&slot),
@@ -402,6 +396,7 @@ impl Transaction {
             .collect();
         self.write_list(&package.slot, &list)?;
         // It waits for a file in use itself.
+        fetch::flush_tree(&package.path).map_err(|error| files::held(&package.path, error))?;
         Ok(())
     }
 
@@ -496,6 +491,7 @@ impl Transaction {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
+            self.tools.check()?;
             drop(files::directory(&self.root)?);
             Ok(put_in_place(&self.root, NEXT_INDEX, INDEX)?)
         };
@@ -505,8 +501,6 @@ impl Transaction {
         }
         #[cfg(test)]
         fault::stop("renamed");
-        self.discard_unnamed();
-        self.discard_downloads();
         Ok(())
     }
 

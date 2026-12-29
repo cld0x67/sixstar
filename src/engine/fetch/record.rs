@@ -318,7 +318,7 @@ pub(super) fn added(version: &Path, mut folders: Vec<PathBuf>) -> io::Result<Opt
     // Windows takes two spellings of a name for one.
     let spelled = |place: PathBuf| {
         if cfg!(windows) {
-            place
+            PathBuf::from(super::unpack::folded(&place.to_string_lossy()))
         } else {
             place
         }
