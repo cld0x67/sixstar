@@ -598,7 +598,11 @@ impl Transaction {
             .ok_or(Error::Changed)
     }
 
-    pub(super) fn package(&self) -> Result<Staged, Error> {
+    /// Makes an empty package. Only Windows needs to know the files that go into it.
+    pub(super) fn package<'a>(
+        &self,
+        _names: impl Iterator<Item = &'a str>,
+    ) -> Result<Staged, Error> {
         Staged::new(&self.root, PACKAGE)
     }
 

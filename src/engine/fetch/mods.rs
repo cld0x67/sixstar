@@ -145,8 +145,14 @@ pub(crate) fn mod_files_many(
                     return Err(Error::Path);
                 }
                 budget.entry(job.size)?;
-                source.sync_all()?;
-                mods::publish::plain(&work, &places.download, &destination, name)?;
+                #[cfg(target_os = "linux")]
+                {
+                    source.sync_all()?;
+                    mods::publish::plain(&work, &places.download, &destination, name)?;
+                }
+                // Windows flushes no file that is open to read: the change flushes the package.
+                #[cfg(windows)]
+                mods::place_new(&places.download, &dest.join(name))?;
                 mods::same_origin(&dest.join(name), &source)?;
             } else {
                 source.seek(SeekFrom::Start(0))?;

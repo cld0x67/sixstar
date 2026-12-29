@@ -6,7 +6,7 @@ mod archives;
 #[cfg(any(target_os = "linux", windows))]
 mod larp;
 mod limits;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod mods;
 mod network;
 

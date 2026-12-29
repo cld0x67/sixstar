@@ -77,7 +77,7 @@ pub(super) fn flush_names(_folder: &Path) -> io::Result<()> {
 
 /// Returns once the bytes of every file below the folder are on the disk. Windows flushes a whole
 /// drive only for an administrator, so each file gets a flush of its own.
-pub(super) fn flush(folder: &Path) -> io::Result<()> {
+pub(in crate::engine) fn flush(folder: &Path) -> io::Result<()> {
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
         let (path, kind) = (entry.path(), entry.file_type()?);

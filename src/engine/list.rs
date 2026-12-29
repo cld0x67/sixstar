@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use content::Key;
 pub(in crate::engine) use content::excerpt;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) use content::is_within;
 pub use content::{
     ArchiveBudget, ArchiveFault, Build, CardMaker, Choice, Component, Crash, Date, Fault, File,

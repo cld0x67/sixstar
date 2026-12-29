@@ -309,11 +309,24 @@ fn packed(version: &Path) -> Option<HashSet<PathBuf>> {
 
 /// A file that a person put into one of `folders`, places below the version's files folder. `None`
 /// too without a readable record, which every version that starts has.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
+#[cfg_attr(
+    all(windows, not(test)),
+    expect(dead_code, reason = "the start folder will call it")
+)]
 pub(super) fn added(version: &Path, mut folders: Vec<PathBuf>) -> io::Result<Option<PathBuf>> {
+    // Windows takes two spellings of a name for one.
+    let spelled = |place: PathBuf| {
+        if cfg!(windows) {
+            PathBuf::from(super::unpack::folded(&place.to_string_lossy()))
+        } else {
+            place
+        }
+    };
     let Some(packed) = packed(version) else {
         return Ok(None);
     };
+    let packed: HashSet<PathBuf> = packed.into_iter().map(spelled).collect();
     let files = version.join(FILES_FOLDER);
     let mut added = Vec::new();
     while let Some(place) = folders.pop() {
@@ -326,7 +339,7 @@ pub(super) fn added(version: &Path, mut folders: Vec<PathBuf>) -> io::Result<Opt
             let place = place.join(entry.file_name());
             if entry.file_type()?.is_dir() {
                 folders.push(place);
-            } else if !packed.contains(&place) {
+            } else if !packed.contains(&spelled(place)) {
                 added.push(entry.path());
             }
         }
