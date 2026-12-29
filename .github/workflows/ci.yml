@@ -74,7 +74,7 @@ jobs:
         shell: bash
         env:
           TMPDIR: ${{ runner.temp }}
-        run: cargo nextest run --locked --release --all-features --no-fail-fast -E 'binary(main_screen) & (test(=stars::stars_show_readiness_star_by_star) | test(=stars::each_fill_change_eases_and_the_last_star_stands_out_while_all_are_full) | test(=sizes::play_ready_with_the_sandbox_off_is_readable_at_every_size) | test(=sizes::pictures_of_every_place_at_three_sizes_with_every_text_readable) | test(=stars::the_push_softens_the_path_and_chevron_then_hands_over_a_sharp_page) | test(=stars::the_desktop_push_lands_on_the_live_stars_at_the_resized_scale) | test(=rest::pictures_of_the_crash_the_preset_the_offers_and_the_last_game) | test(=rest::the_last_game_stands_over_the_stars))'
+        run: cargo nextest run --locked --release --all-features --no-fail-fast -E 'binary(main_screen) & test(=stars::stars_at_rest_lie_on_nothing_and_hold_still)'
       # A launcher test leaves a folder nobody may read, which would stop the upload: pictures only.
       - name: gather the pictures
         if: ${{ always() && runner.os == 'Linux' }}

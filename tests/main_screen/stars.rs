@@ -1366,8 +1366,14 @@ fn each_fill_change_eases_and_the_last_star_stands_out_while_all_are_full() {
 #[test]
 fn stars_at_rest_lie_on_nothing_and_hold_still() {
     let full = |screen: Screen| with_readiness(screen, true, 100, 100);
+    // All a crash panel can hold, which fills the room it has above the stars.
+    let mut long_crash = screens::crash_with_a_step();
+    long_crash.no_backup =
+        Some("Not enough room for the backup. Free up space and try again.".into());
+    long_crash.more.advanced.sandbox_off = true;
     let states: Vec<(String, Screen)> = screens::all()
         .into_iter()
+        .chain([("long crash", long_crash)])
         .flat_map(|(state, screen)| {
             [
                 (state.to_owned(), screen.clone()),
@@ -1382,7 +1388,10 @@ fn stars_at_rest_lie_on_nothing_and_hold_still() {
             let what = format!("{state} at {width}x{height}");
             opened.headless.resize(width, height);
             opened.settle();
-            opened.headless.picture(width, height);
+            let picture = opened.headless.picture(width, height);
+            if state == "long crash, all six full" {
+                picture.write(&pictures().join(format!("long-crash-{width}x{height}.ppm")));
+            }
             let row = opened.stars().edges;
             let window = Edges {
                 left: 0.0,
@@ -1400,10 +1409,17 @@ fn stars_at_rest_lie_on_nothing_and_hold_still() {
                 right: place.right + reach,
                 bottom: place.bottom + reach,
             };
-            for text in opened.texts() {
+            // A clipped text ends with the box around it.
+            for text in opened.texts().iter().filter(|text| !text.is_clipped) {
                 assert!(
                     !row.overlaps(text.edges) && !last.overlaps(text.edges),
                     "{what}: the stars on {text:?}"
+                );
+            }
+            for scrolling in tree::scroll_boxes(&opened.window) {
+                assert!(
+                    !row.overlaps(scrolling) && !last.overlaps(scrolling),
+                    "{what}: the stars on a box at {scrolling:?}"
                 );
             }
             for control in opened.controls().into_iter().chain(opened.places()) {
