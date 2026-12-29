@@ -74,7 +74,7 @@ jobs:
         shell: bash
         env:
           TMPDIR: ${{ runner.temp }}
-        run: cargo nextest run --locked --release --all-features --no-fail-fast -E 'binary(main_screen) & test(/pictures_of_the_windows_mods_page_cover_its_states/)'
+        run: cargo nextest run --locked --release --all-features --no-fail-fast -E 'binary(main_screen) & test(/windows_other_mods_line_stands_under_the_installed_mods_and_opens_the_folder/)'
       # A launcher test leaves a folder nobody may read, which would stop the upload: pictures only.
       - name: gather the pictures
         if: ${{ always() && runner.os == 'Linux' }}

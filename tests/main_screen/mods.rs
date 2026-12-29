@@ -2690,20 +2690,22 @@ fn windows_other_mods_line_stands_under_the_installed_mods_and_opens_the_folder(
     }
 
     // One mod: the singular line. In their place when none are installed: above "More mods".
-    opened.display(&with_other(1, windows_page(catalogue())));
-    opened.clear_focus();
-    opened.headless.resize(SIZES[0].0, SIZES[0].1);
-    opened.headless.point_at((1.0, 1.0));
-    opened.settle();
-    let line = opened.text("larp also loads 1 mod from another folder.");
-    let more = opened.text("More mods");
-    assert!(
-        line.edges.bottom <= more.edges.top,
-        "the line at {:?} is not in the place of the installed mods, above More mods at {:?}",
-        line.edges,
-        more.edges
-    );
-    check_picture(&opened, "win-other-mods-one", SIZES[0]);
+    for (width, height) in SIZES {
+        opened.display(&with_other(1, windows_page(catalogue())));
+        opened.clear_focus();
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let line = opened.text("larp also loads 1 mod from another folder.");
+        let more = opened.text("More mods");
+        assert!(
+            line.edges.bottom <= more.edges.top,
+            "the line at {:?} is not in the place of the installed mods, above More mods at {:?}",
+            line.edges,
+            more.edges
+        );
+        check_picture(&opened, "win-other-mods-one", (width, height));
+    }
 
     // No other folder, or none with `.dll` or `.asi` files: no line and no button.
     let without = windows_page(vec![listed()]);
