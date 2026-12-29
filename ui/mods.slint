@@ -78,6 +78,12 @@ export global ModsView {
     in property <bool> typing;
     in property <string> typing-note;
     in property <bool> typing-folder;
+    /// The line under the installed mods when larp loads mods of its own from another folder;
+    /// empty when it does not or that folder cannot be read.
+    in property <string> other-line;
+    /// The question over the page is the one before the first install of a listed mod on
+    /// Windows, and not the one before a mod of the person's own is added.
+    in property <bool> install-question;
     /// What the search box holds; it stays while the person visits another page.
     in-out property <string> search;
     /// The group whose chip was pressed, until the list moves or a search starts. The window
@@ -101,6 +107,8 @@ export global ModsView {
     callback typed(string);
     callback stop-typing();
     callback confirm(int);
+    callback answer-install(bool);
+    callback open-other-mods();
     callback install(string);
     callback update(string);
     callback switch-mod(string, bool);
@@ -1064,6 +1072,34 @@ export component ModsPage inherits Rectangle {
                     settled: root.settled;
                     placed: root.placed;
                 }
+
+                // The mods larp loads of its own from another folder: a quiet line under the
+                // installed mods, or in their place when there are none, with the open-folder
+                // button beside it.
+                if ModsView.other-line != "": Rectangle {
+                    height: 32 * Size.px;
+
+                    other := Line {
+                        x: 0;
+                        y: 0;
+                        width: parent.width - open.width - 8 * Size.px;
+                        height: parent.height;
+                        text: ModsView.other-line;
+                        wrap: no-wrap;
+                        vertical-alignment: center;
+                    }
+
+                    open := IconButton {
+                        x: parent.width - self.width;
+                        y: 0;
+                        glyph: Glyphs.open-folder;
+                        name: "Open the other mods folder";
+                        tip-room: max(0px, open.x - other.preferred-width - 14 * Size.px);
+                        activated => {
+                            ModsView.open-other-mods();
+                        }
+                    }
+                }
             }
 
             // The row that stays at the top edge of the box once the content is scrolled there.
@@ -1228,7 +1264,7 @@ export component ModsPage inherits Rectangle {
 }
 
 export component ModQuestions inherits Rectangle {
-    if Question.asking == Asking.import-mod: QuestionBox {
+    if Question.asking == Asking.import-mod && !ModsView.install-question: QuestionBox {
         glyph: Glyphs.shield-alert;
         title: ModsView.warning-title;
         text: ModsView.warning;
@@ -1244,6 +1280,23 @@ export component ModQuestions inherits Rectangle {
                 Question.discard-selection();
             }
             Question.asking = Asking.nothing;
+        }
+    }
+
+    // Before the first INSTALL of a listed mod on Windows, where the game runs without a sandbox.
+    if Question.asking == Asking.import-mod && ModsView.install-question: QuestionBox {
+        glyph: Glyphs.shield-alert;
+        // PLACEHOLDER(copy)
+        title: "Install mods on Windows?";
+        // PLACEHOLDER(copy)
+        text: "There is no sandbox on Windows. Mods can read and change all your files.";
+        safe-text: "CANCEL";
+        safe-name: "Cancel";
+        risky-text: "INSTALL";
+        risky-name: "Install";
+        answered(yes) => {
+            Question.asking = Asking.nothing;
+            ModsView.answer-install(yes);
         }
     }
 

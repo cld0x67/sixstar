@@ -94,7 +94,7 @@ fn assert_permanent(opened: &Opened, line: &str, what: &str, (width, height): (u
 }
 
 /// Saves stands in the rail where SixStar starts the game, and not on macOS, where it starts none.
-/// Mods stands there on Linux alone, the one system whose start loads them.
+/// Mods stands there on Linux and Windows; macOS has no Mods page.
 #[test]
 fn the_way_to_saves_stands_on_linux_and_windows_alone() {
     let opened = Opened::new(&on(Platform::Linux, screens::found()), SIZES[0]);
@@ -103,7 +103,10 @@ fn the_way_to_saves_stands_on_linux_and_windows_alone() {
             Platform::Linux,
             ["Play", "Builds", "Mods", "Saves", "Settings"].as_slice(),
         ),
-        (Platform::Windows, &["Play", "Builds", "Saves", "Settings"]),
+        (
+            Platform::Windows,
+            &["Play", "Builds", "Mods", "Saves", "Settings"],
+        ),
         (Platform::MacOs, &["Play", "Builds", "Settings"]),
     ] {
         opened.display(&on(platform, screens::found()));
@@ -166,6 +169,10 @@ fn other_places(platform: Platform) -> Vec<(String, Screen)> {
         page: Page::Saves,
         ..screens::found()
     };
+    let mods = Screen {
+        page: Page::Mods,
+        ..screens::found()
+    };
     let settings = [
         Section::Graphics,
         Section::Folders,
@@ -175,6 +182,7 @@ fn other_places(platform: Platform) -> Vec<(String, Screen)> {
     .map(|section| (format!("{section:?}"), screens::settings(section)));
     [("Builds".to_owned(), builds)]
         .into_iter()
+        .chain((platform == Platform::Windows).then(|| ("Mods".to_owned(), mods)))
         .chain((platform == Platform::Windows).then(|| ("Saves".to_owned(), saves)))
         .chain(settings)
         .chain([("Logs".to_owned(), screens::logs(SystemTime::now()))])
@@ -551,6 +559,30 @@ fn file_choosers_offer_their_kind_first_and_all_files_stays() {
         (Choice::SaveFolder, None),
     ] {
         assert_eq!(choice.file_filter(), expected, "{choice:?}");
+    }
+}
+
+/// MW-17: Windows' dialog for the ".dll or .asi file" tile offers both endings first, "All files"
+/// stays beside them, and a folder chooser offers no filter.
+#[test]
+fn the_mod_file_chooser_offers_dll_and_asi_first_on_windows() {
+    let one: Option<(&'static str, &'static [&'static str])> = Some(("Mods", &["dll", "asi"]));
+    assert_eq!(Choice::ModFile.file_filters(), one);
+    for (choice, expected) in [
+        (Choice::Slot(Which::Exe), Some(("Programs", &["exe"][..]))),
+        (Choice::ModFolder, None),
+        (Choice::SaveFolder, None),
+        (Choice::DataFolder, None),
+        (Choice::ExportSave, Some(("Settings", &["ini"][..]))),
+        (Choice::SaveArchive, Some(("Archives", &["zip"][..]))),
+        (
+            Choice::SaveSet {
+                name: "set.zip".to_owned(),
+            },
+            Some(("Archives", &["zip"][..])),
+        ),
+    ] {
+        assert_eq!(choice.file_filters(), expected, "{choice:?}");
     }
 }
 

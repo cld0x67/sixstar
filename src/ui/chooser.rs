@@ -9,12 +9,15 @@ use crate::ui::screen::{Choice, Which};
 
 /// What shows the window to choose in, and waits for the person's answer.
 pub type Chooser = fn(Choice, Option<&Path>) -> Result<Option<PathBuf>, PortalError>;
+/// What opens a folder in the system's file manager.
+pub type OpenFolder = fn(&Path) -> Result<(), PortalError>;
 
 /// The system's window to choose in. Named as Linux's desktop portal is, which plays its part
 /// there.
 #[derive(Debug, Clone)]
 pub struct Portal {
     choose: Chooser,
+    open: OpenFolder,
 }
 
 /// Why no window to choose in could be shown, or no file manager opened the folder.
@@ -32,13 +35,26 @@ impl Portal {
     /// The window of the system this program runs on.
     #[must_use]
     pub fn session() -> Self {
-        Self { choose: system }
+        Self {
+            choose: system,
+            open: open_folder,
+        }
     }
 
     /// One that shows nothing of the system's and answers with `choose` instead.
     #[must_use]
     pub fn with(choose: Chooser) -> Self {
-        Self { choose }
+        Self {
+            choose,
+            open: open_folder,
+        }
+    }
+
+    /// One that shows nothing of the system's for a choice and reports `open` for a folder
+    /// instead of opening it in the system's file manager.
+    #[must_use]
+    pub fn with_folder_opener(choose: Chooser, open: OpenFolder) -> Self {
+        Self { choose, open }
     }
 
     /// Shows the window to choose what `choice` names, starting in `start_in`, and waits until
@@ -62,23 +78,7 @@ impl Portal {
     ///
     /// A [`PortalError`] when no file manager answered.
     pub fn open_folder(&self, folder: &Path) -> Result<(), PortalError> {
-        #[cfg(windows)]
-        let opened = std::process::Command::new("explorer")
-            .arg(folder)
-            .spawn()
-            .map(drop);
-        #[cfg(target_os = "macos")]
-        let opened = std::process::Command::new("open")
-            .arg(folder)
-            .status()
-            .and_then(|status| {
-                if status.success() {
-                    Ok(())
-                } else {
-                    Err(std::io::Error::other(format!("open exited with {status}")))
-                }
-            });
-        opened.map_err(|error| PortalError::NotOpened(error.to_string()))
+        (self.open)(folder)
     }
 
     /// Opens `address` in the person's browser: Windows' shell `open`, which takes the address as
@@ -129,7 +129,6 @@ fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, Po
             None,
         ),
         Choice::ExtraFolder => ("Extra folders", true, false, None),
-        // Only Linux shows the page that asks for a mod.
         Choice::ModFile => ("Choose a mod file", false, false, None),
         Choice::ModFolder => ("Choose a mod folder", true, false, None),
         Choice::ExportSave => ("Export settings", false, true, None),
@@ -145,13 +144,13 @@ fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, Po
         Choice::SaveFolder => ("Import save set folder", true, false, None),
     };
     let mut dialog = rfd::FileDialog::new().set_title(title);
-    // Windows' dialog keeps the dropdown at its foot, where "All files" stays beside the kind the
+    // Windows' dialog keeps the dropdown at its foot, where "All files" stays beside the kinds the
     // choice is for. On macOS the open panel merges every filter into its allowed types and greys
     // the other files out with no way back, so it gets none.
     #[cfg(windows)]
-    if let Some((name, extension)) = choice.file_filter() {
+    if let Some((name, extensions)) = choice.file_filters() {
         dialog = dialog
-            .add_filter(name, &[extension])
+            .add_filter(name, extensions)
             .add_filter("All files", &["*"]);
     }
     if save {
@@ -177,4 +176,30 @@ fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, Po
             .unwrap_or_default();
         PortalError::Unopened(said)
     })
+}
+
+/// Opens `folder` in Windows' Explorer or macOS's Finder.
+#[cfg(windows)]
+fn open_folder(folder: &Path) -> Result<(), PortalError> {
+    std::process::Command::new("explorer")
+        .arg(folder)
+        .spawn()
+        .map(drop)
+        .map_err(|error| PortalError::NotOpened(error.to_string()))
+}
+
+/// Opens `folder` in macOS's Finder.
+#[cfg(target_os = "macos")]
+fn open_folder(folder: &Path) -> Result<(), PortalError> {
+    let opened = std::process::Command::new("open")
+        .arg(folder)
+        .status()
+        .and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                Err(std::io::Error::other(format!("open exited with {status}")))
+            }
+        });
+    opened.map_err(|error| PortalError::NotOpened(error.to_string()))
 }

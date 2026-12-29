@@ -24,7 +24,7 @@ mod changes;
 mod crash;
 mod history;
 pub(super) mod lists;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod mods;
 #[cfg(any(target_os = "linux", windows))]
 mod picture;
@@ -636,7 +636,7 @@ enum Message {
     StorageOpened(u64, bool),
     #[cfg(any(target_os = "linux", windows))]
     SteamAdded(u64, Box<crate::engine::steam::Report>),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     Mod(mods::Reply),
     #[cfg(any(target_os = "linux", windows))]
     ChangesChecked(u64, changes::Key, Option<Vec<launch::graphics::Change>>),
@@ -1008,7 +1008,7 @@ struct Worker {
     steam: steam::Work,
     #[cfg(any(target_os = "linux", windows))]
     storage: storage::Work,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     library: mods::Library,
     /// The form that stands in the preset card's place.
     graphics_form: Option<shown::GraphicsForm>,
@@ -1687,7 +1687,7 @@ impl Worker {
             steam: steam::Work::default(),
             #[cfg(any(target_os = "linux", windows))]
             storage: storage::Work::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             library: mods::Library::default(),
             graphics_form: None,
             graphics_notice: None,
@@ -1736,7 +1736,7 @@ impl Worker {
                 }
                 Message::PageShown => self.page_shown(),
                 Message::SelfUpdate(started) => self.self_update_started(*started),
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 Message::Mod(reply) => self.mod_reply(reply),
                 // Whatever the person installed, plugged in or fixed meanwhile.
                 Message::Front => self.front(),
@@ -1930,8 +1930,9 @@ impl Worker {
         {
             self.find_protons();
             self.extra_judged = None;
-            self.library.reload();
         }
+        #[cfg(any(target_os = "linux", windows))]
+        self.library.reload();
     }
 
     /// The window is gone while a search runs, as after a path was typed and the window closed:
@@ -2527,17 +2528,17 @@ impl Worker {
             Event::OpenBuilds => self.open(Page::Builds),
             Event::RequestBuild => self.request_build(),
             Event::OpenMods => {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 {
                     self.library.reload();
                     self.look_at_failure();
                 }
                 self.open(Page::Mods);
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             Event::Mod(action) => self.mod_action(action),
-            // Only Linux shows the page these come from.
-            #[cfg(not(target_os = "linux"))]
+            // The systems without the Mods page have no event that comes from it.
+            #[cfg(not(any(target_os = "linux", windows)))]
             Event::Mod(_) => {}
             Event::OpenSaves => {
                 #[cfg(any(target_os = "linux", windows))]
@@ -2812,7 +2813,7 @@ impl Worker {
         if matches!(page, Page::Settings(_) | Page::Logs) {
             self.settings_part = page;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if page != self.screen.page {
             self.discard_mod();
         }
@@ -3399,6 +3400,10 @@ impl Worker {
     /// What a job told, when it is the one under way.
     #[cfg(any(target_os = "linux", windows))]
     fn told(&mut self, number: u64, told: Told) {
+        if matches!(told, Told::Ended(..)) {
+            // A game may have written into larp's own mods folder meanwhile.
+            self.library.reload_other();
+        }
         let Some(job) = self.job.as_ref().filter(|job| job.number == number) else {
             return;
         };
@@ -3585,7 +3590,7 @@ impl Worker {
         self.forget_kept_play();
         self.cancel_launcher();
         self.give_up_window(|_| true);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         self.end_mod_work();
         self.finish_saves();
         self.finish_changes();
@@ -3945,7 +3950,7 @@ impl Worker {
             self.data_folder_problem = None;
             return;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             self.discard_mod();
             if self.changing_mod() {
@@ -4575,7 +4580,7 @@ impl Worker {
             return;
         };
         match (choice, answer) {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             (choice @ (Choice::ModFile | Choice::ModFolder), answer) => {
                 self.mod_chosen(choice, answer);
             }
@@ -4613,8 +4618,8 @@ impl Worker {
                     why: self.unopened_chooser(&error),
                 });
             }
-            // Only Linux shows the page of mods.
-            #[cfg(not(target_os = "linux"))]
+            // The systems without the Mods page choose no mod.
+            #[cfg(not(any(target_os = "linux", windows)))]
             (Choice::ModFile | Choice::ModFolder, Ok(Some(_)) | Err(_)) => {}
             // macOS starts no game yet, whose saves these four are for.
             #[cfg(not(any(target_os = "linux", windows)))]
@@ -5155,7 +5160,7 @@ impl Worker {
         }
         // An install or removal may replace or delete the folder a start would run from.
         let work = self.build_work_underway();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let work = work.or_else(|| self.mod_work());
         work.map(Stage::Blocked)
             .or_else(|| self.storage_stage())
@@ -5345,7 +5350,7 @@ impl Worker {
             self.screen.crash = self.crash_shown();
         }
         self.screen.request = self.request.clone();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             self.screen.mods = self.mods_shown();
             self.screen.faults.mods = self.mods_fault();
@@ -5558,6 +5563,10 @@ mod heap_tests;
 #[cfg(target_os = "linux")]
 #[path = "../../tests/unit/launcher/mods.rs"]
 mod mod_tests;
+
+#[cfg(all(test, windows))]
+#[path = "../../tests/unit/launcher/mods_windows.rs"]
+mod mod_windows_tests;
 
 #[cfg(test)]
 #[cfg(target_os = "linux")]

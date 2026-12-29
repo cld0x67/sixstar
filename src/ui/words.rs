@@ -1851,27 +1851,42 @@ pub(crate) fn is_saves_done(sentence: &str) -> bool {
 /// Where a mod comes from, on its badge: a mod SixStar's list names.
 pub(crate) const MOD_CURATED: &str = "Curated";
 /// One the person added.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) const MOD_LOCAL: &str = "Local";
 /// One the list named when it was installed, and names no longer.
 pub(crate) const MOD_DELISTED: &str = "Previously listed";
 /// The heading a listed mod stands under when the list names none.
 pub(crate) const MOD_OTHER: &str = "Other";
 
-/// The sentence for a mod path typed without the full path it needs.
+/// How larp says how many code files of its own it loads from another folder.
+// PLACEHOLDER(copy)
+pub(crate) fn other_mods(count: usize) -> String {
+    if count == 1 {
+        "larp also loads 1 mod from another folder.".to_owned()
+    } else {
+        format!("larp also loads {count} mods from another folder.")
+    }
+}
+
+/// The sentence for a mod path typed without the full path it needs, on Linux.
 #[cfg(target_os = "linux")]
 pub(crate) const MOD_FULL_PATH: &str = "The mod path needs a full path, starting with /.";
 
+/// The sentence for a mod path typed without the full path it needs, on Windows.
+#[cfg(windows)]
+pub(crate) const MOD_FULL_PATH: &str =
+    "The mod path needs a full path, starting with a drive such as C:\\.";
+
 /// The sentence for a typed mod file that is not there.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) const MOD_FILE_MISSING: &str = "File not found.";
 
 /// The sentence for a typed mod folder that is not there.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) const MOD_FOLDER_MISSING: &str = "Folder not found.";
 
 /// The sentence for a mod path of the other kind than the choice asked for.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn mod_wrong_kind(folder: bool) -> String {
     if folder {
         "Choose a folder with a .dll or .asi file inside, not a file.".to_owned()
@@ -1880,8 +1895,26 @@ pub(crate) fn mod_wrong_kind(folder: bool) -> String {
     }
 }
 
-/// Why a mod was refused, on the card of the mod that caused it.
+/// The store's folder as a sentence names it, from the data folder on.
 #[cfg(target_os = "linux")]
+const MOD_STORE: &str = "tools/.mods";
+
+/// The store's folder as a sentence names it, from the data folder on, with single backslashes.
+#[cfg(windows)]
+const MOD_STORE: &str = r"tools\.mods-windows";
+
+/// Follows a sentence about a mod file or a helper that is gone on Windows, which an antivirus
+/// scanner most often removed. Empty on Linux.
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+const ANTIVIRUS: &str = if cfg!(windows) {
+    " Your antivirus may have removed it."
+} else {
+    ""
+};
+
+/// Why a mod was refused, on the card of the mod that caused it.
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
     use crate::engine::mods::Error;
     match error {
@@ -1904,12 +1937,16 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
             "The mod package is incomplete or unsafe. Try another copy."
         }
         Error::Store => {
-            "Your list of mods is damaged. Delete the folder tools/.mods in your data folder to \
-             play without mods, then add them again."
+            return format!(
+                "Your list of mods is damaged. Delete the folder {MOD_STORE} in your data folder \
+                 to play without mods, then add them again."
+            );
         }
         Error::Newer => {
-            "Your mods were last changed by a newer SixStar. Update this one, or delete the folder \
-             tools/.mods in your data folder to play without mods."
+            return format!(
+                "Your mods were last changed by a newer SixStar. Update this one, or delete the \
+                 folder {MOD_STORE} in your data folder to play without mods."
+            );
         }
         Error::Stray(path) => {
             return format!(
@@ -1924,12 +1961,20 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
         }
         Error::Missing { name, file } => {
             return format!(
-                "{name} is missing its file {file}. Turn it off, or remove it and add it again."
+                "{name} is missing its file {file}. Turn it off, or remove it and add it again.{ANTIVIRUS}"
             );
         }
         Error::Helper { name } => {
             return format!(
-                "{name} was changed or removed. Remove a mod that needs it, then install that mod again."
+                "{name} was changed or removed. Remove a mod that needs it, then install that mod again.{ANTIVIRUS}"
+            );
+        }
+        #[cfg(windows)]
+        Error::InUse(path) => {
+            // PLACEHOLDER(copy)
+            return format!(
+                "Another program is using {}. Close it and try again.",
+                mod_place(path)
             );
         }
         Error::Linked(path) => {
@@ -2003,6 +2048,23 @@ fn mod_place(path: &Path) -> String {
         Path::new("tools").join(inside)
     };
     format!("{:?}", shown.to_string_lossy())
+}
+
+/// A file of the mods or of a prepared start as the person finds it from their data folder, on
+/// Windows, with single backslashes: `tools\.mods-windows\…` or `tools\.setup\…`, and any other
+/// path whole. Quoted, because a name somebody else chose can change the line.
+#[cfg(windows)]
+fn mod_place(path: &Path) -> String {
+    let own = |part: &std::path::Component<'_>| {
+        matches!(part.as_os_str().to_str(), Some(".mods-windows" | ".setup"))
+    };
+    let inside: std::path::PathBuf = path.components().skip_while(|part| !own(part)).collect();
+    let shown = if inside.as_os_str().is_empty() {
+        path.to_owned()
+    } else {
+        Path::new("tools").join(inside)
+    };
+    format!("\"{}\"", shown.to_string_lossy().replace('/', "\\"))
 }
 
 /// G7: the person cancelled the downloads, or stopped what the setup was doing.
@@ -4379,6 +4441,37 @@ mod tests {
         }
     }
 
+    /// MW-13 on Linux: a missing mod file or helper names no antivirus line in the window or in
+    /// the engine's own text, which `--play` prints.
+    #[test]
+    fn a_missing_mod_file_or_helper_names_no_antivirus_line_on_linux() {
+        let missing = crate::engine::mods::Error::Missing {
+            name: "Lamp".to_owned(),
+            file: "lamp.asi".to_owned(),
+        };
+        assert_eq!(
+            mod_error(&missing),
+            "Lamp is missing its file lamp.asi. Turn it off, or remove it and add it again."
+        );
+        assert!(!missing.to_string().contains("antivirus"));
+        let helper = crate::engine::mods::Error::Helper {
+            name: "Shared hook".to_owned(),
+        };
+        assert_eq!(
+            mod_error(&helper),
+            "Shared hook was changed or removed. Remove a mod that needs it, then install that \
+             mod again."
+        );
+        assert!(!helper.to_string().contains("antivirus"));
+    }
+
+    /// The line about the mods larp loads from another folder names one mod or more.
+    #[test]
+    fn the_other_mods_line_names_one_mod_or_more() {
+        assert_eq!(other_mods(1), "larp also loads 1 mod from another folder.");
+        assert_eq!(other_mods(2), "larp also loads 2 mods from another folder.");
+    }
+
     #[test]
     fn a_place_of_the_mods_is_shown_from_the_data_folder_and_cannot_change_the_line() {
         for (path, shown) in [
@@ -6029,6 +6122,96 @@ mod tests {
             }
             .to_string(),
             "the build Fast chosen to start is made for another system"
+        );
+    }
+}
+
+/// MW-13, MW-15 and the typed-path box, as Windows words them.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::engine::mods::Error;
+
+    #[test]
+    fn a_missing_mod_file_and_a_missing_helper_carry_the_antivirus_line_on_windows() {
+        let missing = Error::Missing {
+            name: "Lamp".to_owned(),
+            file: "lamp.asi".to_owned(),
+        };
+        assert_eq!(
+            mod_error(&missing),
+            "Lamp is missing its file lamp.asi. Turn it off, or remove it and add it again. Your \
+             antivirus may have removed it."
+        );
+        assert!(
+            missing
+                .to_string()
+                .ends_with("Your antivirus may have removed it.")
+        );
+        let helper = Error::Helper {
+            name: "Shared hook".to_owned(),
+        };
+        assert_eq!(
+            mod_error(&helper),
+            "Shared hook was changed or removed. Remove a mod that needs it, then install that \
+             mod again. Your antivirus may have removed it."
+        );
+        assert!(
+            helper
+                .to_string()
+                .ends_with("Your antivirus may have removed it.")
+        );
+    }
+
+    #[test]
+    fn the_store_is_named_tools_mods_windows_with_single_backslashes() {
+        for error in [Error::Store, Error::Newer] {
+            let sentence = mod_error(&error);
+            assert!(sentence.contains(r"tools\.mods-windows"), "{sentence}");
+            assert!(!sentence.contains("tools/.mods"), "{sentence}");
+            assert!(!sentence.contains(r"\\"), "{sentence}");
+            assert!(error.to_string().contains(r"tools\.mods-windows"));
+        }
+    }
+
+    #[test]
+    fn a_file_in_use_is_named_by_its_path() {
+        let inside = PathBuf::from(r"D:\data\tools\.mods-windows\pkg-one\installed.json");
+        assert_eq!(
+            mod_error(&Error::InUse(inside)),
+            r#"Another program is using "tools\.mods-windows\pkg-one\installed.json". Close it and try again."#
+        );
+        let outside = PathBuf::from(r"D:\game\mods\own.asi");
+        assert_eq!(
+            mod_error(&Error::InUse(outside)),
+            r#"Another program is using "D:\game\mods\own.asi". Close it and try again."#
+        );
+    }
+
+    #[test]
+    fn a_place_of_the_mods_is_shown_with_single_backslashes() {
+        for (path, shown) in [
+            (
+                r"D:\data\tools\.mods-windows\pkg-one\beam.asi",
+                r#""tools\.mods-windows\pkg-one\beam.asi""#,
+            ),
+            (
+                r"D:\data\tools\.setup\larp\v1\bin\mods",
+                r#""tools\.setup\larp\v1\bin\mods""#,
+            ),
+            (r"D:\hop\x", r#""D:\hop\x""#),
+        ] {
+            assert_eq!(mod_place(Path::new(path)), shown);
+        }
+    }
+
+    #[test]
+    fn a_typed_mod_path_asks_for_a_drive_path() {
+        assert_eq!(
+            MOD_FULL_PATH,
+            r"The mod path needs a full path, starting with a drive such as C:\."
         );
     }
 }

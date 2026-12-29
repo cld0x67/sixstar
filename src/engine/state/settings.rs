@@ -73,6 +73,10 @@ pub struct Settings {
     /// Whether the person turned off SixStar's lists over variables, larp's settings and Proton
     /// builds; off by default, and an older settings file loads it off.
     pub lists_off: bool,
+    /// Whether the person agreed to install mods listed by SixStar on Windows, where the game
+    /// runs without a sandbox. Off by default, so an older settings file asks again before the
+    /// first install.
+    pub mods_agreed: bool,
     /// The chosen picture profile.
     pub profile: Profile,
     /// The profile's single switches the person changed by hand.
@@ -170,6 +174,7 @@ impl Default for Settings {
             extra_folders: Vec::new(),
             sandbox_off: false,
             lists_off: false,
+            mods_agreed: false,
             profile: Profile::automatic(),
             profile_switches: BTreeMap::new(),
             decisions: BTreeMap::new(),
@@ -489,6 +494,7 @@ impl Settings {
             extra_folders,
             sandbox_off,
             lists_off,
+            mods_agreed,
             profile,
             profile_switches,
             decisions,
@@ -512,6 +518,7 @@ impl Settings {
         self.extra_folders.clone_from(extra_folders);
         self.sandbox_off = *sandbox_off;
         self.lists_off = *lists_off;
+        self.mods_agreed = *mods_agreed;
         self.profile.clone_from(profile);
         self.profile_switches.clone_from(profile_switches);
         self.decisions.clone_from(decisions);
@@ -604,6 +611,7 @@ impl Settings {
             ),
             sandbox_off: changed(self.sandbox_off, &read.sandbox_off, file.sandbox_off),
             lists_off: changed(self.lists_off, &read.lists_off, file.lists_off),
+            mods_agreed: changed(self.mods_agreed, &read.mods_agreed, file.mods_agreed),
             profile: changed(self.profile, &read.profile, file.profile),
             profile_switches: changed_entries(
                 self.profile_switches,
@@ -1410,6 +1418,34 @@ mod tests {
             }
             assert_eq!(Settings::load(&config).settings, Settings::default());
         }
+    }
+
+    /// The yes to installing listed mods on Windows lives in the settings file: an older file
+    /// without it reads as not asked yet, and a yes survives a save and a fresh read.
+    #[test]
+    fn the_mod_install_yes_survives_a_restart_and_an_older_file_has_not_asked_yet() {
+        let folder = tempfile::tempdir().expect("a folder for the test");
+        let config = folder.path().join("config");
+        fs::create_dir_all(&config).expect("make the config folder");
+        let older: serde_json::Value =
+            serde_json::to_value(Settings::default()).expect("the defaults");
+        let mut older = older.as_object().expect("the settings' keys").clone();
+        older.remove("mods_agreed");
+        fs::write(
+            config.join("settings.json"),
+            serde_json::Value::Object(older).to_string(),
+        )
+        .expect("write the older settings");
+        assert!(!Settings::load(&config).settings.mods_agreed);
+
+        let agreed = Settings {
+            mods_agreed: true,
+            ..Settings::default()
+        };
+        agreed.save(&config).expect("save the yes");
+        assert!(Settings::load(&config).settings.mods_agreed);
+        let on_top = agreed.on_top_of(&Settings::default(), Settings::default());
+        assert!(on_top.mods_agreed);
     }
 
     /// Every UTF-16 code unit round-trips through the bytes, a surrogate half and an astral pair

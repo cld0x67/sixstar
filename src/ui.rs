@@ -42,7 +42,7 @@ use crate::markup::{
 #[cfg(any(target_os = "macos", test))]
 use crate::markup::{Opening, Tips};
 #[cfg(not(target_os = "linux"))]
-pub use chooser::{Chooser, Portal, PortalError};
+pub use chooser::{Chooser, OpenFolder, Portal, PortalError};
 #[cfg(windows)]
 pub use launcher::RaiseShaderHeap;
 pub use launcher::{AskSite, InstallBuild, LookUp, OpenBrowser};
