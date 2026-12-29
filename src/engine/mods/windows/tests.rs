@@ -1580,3 +1580,311 @@ fn a_new_version_with_a_file_in_the_place_of_an_old_folder_starts() {
     want.insert("conf".to_owned(), b"x".to_vec());
     assert_eq!(stage.files(), want);
 }
+
+/// A data folder whose path is `data_len` characters long.
+fn long_root(base: &Path, data_len: usize) -> PathBuf {
+    // The data folder is `<root>\data`.
+    let mut root = base.to_owned();
+    let mut need = data_len - "\\data".len() - root.as_os_str().len();
+    while need > 0 {
+        let take = (need - 1).min(40);
+        root.push("d".repeat(take));
+        need -= take + 1;
+        if need == 1 {
+            break;
+        }
+    }
+    root
+}
+
+/// Sets Windows' long-path setting to `value` in the registry; false where that cannot be done.
+fn set_long_paths(value: u32) -> bool {
+    Command::new("reg")
+        .args(["add", r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem"])
+        .args(["/v", "LongPathsEnabled", "/t", "REG_DWORD", "/d"])
+        .arg(value.to_string())
+        .arg("/f")
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Windows' long-path setting as the registry holds it; `None` where it cannot be read.
+fn long_paths_enabled() -> Option<u32> {
+    let output = Command::new("reg")
+        .args(["query", r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem"])
+        .args(["/v", "LongPathsEnabled"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let word = text
+        .lines()
+        .find(|line| line.contains("LongPathsEnabled"))?
+        .split_whitespace()
+        .last()?;
+    u32::from_str_radix(word.trim_start_matches("0x"), 16).ok()
+}
+
+/// The two checksums in a waiting file's place take a long data folder past 260 units, which std's
+/// rename gets along with where Windows opens no longer path, as delivered. A runner with long
+/// paths on hides that, so the setting is turned off for a child process and put back after it.
+#[test]
+fn a_changed_setting_waits_below_a_longer_data_folder() {
+    let prior = long_paths_enabled();
+    if prior == Some(1) && !set_long_paths(0) {
+        return;
+    }
+    let child = Command::new(env::current_exe().unwrap())
+        .args([
+            "engine::mods::tests::long_paths_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .status();
+    if prior == Some(1) {
+        assert!(set_long_paths(1), "the long-path setting goes back");
+    }
+    assert!(
+        child.unwrap().success(),
+        "long paths off: the waiting setting still moves"
+    );
+}
+
+#[test]
+#[ignore = "started by the long path test with Windows' long paths off"]
+fn long_paths_child() {
+    let folder = TempDir::with_prefix("long-data-").unwrap();
+    let base = without_verbatim(folder.path().canonicalize().unwrap());
+    for len in [100, 130] {
+        let stage = Stage::with_folder(&long_root(&base, len), None);
+        stage.bundle("kit-1.0", &[("kit.asi", "1"), ("config.ini", "v1")]);
+        stage.start().unwrap();
+        write(&stage.mods().join("config.ini"), "set");
+        stage.turn("kit-1.0", false);
+        stage.bundle("kit-1.1", &[("kit.asi", "2"), ("config.ini", "v2")]);
+        stage
+            .start()
+            .unwrap_or_else(|error| panic!("{len} units: {error:?}"));
+        assert!(
+            all_bytes(&stage.kept()).iter().any(|bytes| bytes == b"set"),
+            "{len} units: the changed setting waits"
+        );
+        stage
+            .start()
+            .unwrap_or_else(|error| panic!("{len} units, again: {error:?}"));
+    }
+}
+
+/// A record another program holds for a moment is waited for, and one held past the wait is
+/// refused by its path: two mods never come to share one setting.
+/// Takes the two waits: the record is held for longer than the store waits once.
+#[test]
+fn a_record_held_for_a_moment_keeps_each_mods_setting() {
+    let stage = Stage::new();
+    stage.bundle("one", &[("one.asi", "1"), ("config.ini", "one default")]);
+    stage.start().unwrap();
+    write(&stage.mods().join("config.ini"), "one set");
+    let record = stage.record();
+    let held = hold(&record, 0);
+    let release = thread::spawn(move || {
+        thread::sleep(HALF);
+        drop(held);
+    });
+    stage.start().unwrap();
+    release.join().unwrap();
+    let good = fs::read(&record).unwrap();
+    let held = hold(&record, 0);
+    let refused = stage.start();
+    drop(held);
+    assert!(
+        matches!(&refused, Err(Error::InUse(at)) if *at == record),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read(&record).unwrap(), good);
+    stage.turn("one", false);
+    stage.bundle("two", &[("two.asi", "2"), ("config.ini", "two default")]);
+    stage.start().unwrap();
+    assert_eq!(
+        fs::read(stage.mods().join("config.ini")).unwrap(),
+        b"two default"
+    );
+    write(&stage.mods().join("config.ini"), "two set");
+    stage.turn("two", false);
+    stage.turn("one", true);
+    stage.start().unwrap();
+    assert_eq!(
+        fs::read(stage.mods().join("config.ini")).unwrap(),
+        b"one set"
+    );
+}
+
+/// A setting marked read-only is the person's: an update leaves it, and another mod's file waits
+/// for its own mod.
+#[test]
+fn a_setting_marked_read_only_is_kept_by_an_update_and_waits_for_another_mod() {
+    let stage = Stage::new();
+    stage.bundle("one", &[("one.asi", "1"), ("config.ini", "one default")]);
+    stage.start().unwrap();
+    let config = stage.mods().join("config.ini");
+    let mut rights = fs::metadata(&config).unwrap().permissions();
+    rights.set_readonly(true);
+    fs::set_permissions(&config, rights).unwrap();
+    write(&stage.package("one").join("config.ini"), "newer");
+    stage.start().unwrap();
+    assert_eq!(fs::read(&config).unwrap(), b"one default");
+    stage.turn("one", false);
+    stage.bundle("two", &[("two.asi", "2"), ("config.ini", "two default")]);
+    stage.start().unwrap();
+    assert_eq!(fs::read(&config).unwrap(), b"two default");
+}
+
+/// A listed mod whose waiting file has the name of a folder a later version needs: the changed
+/// setting is set aside and the start goes on.
+#[test]
+fn a_waiting_file_in_the_way_of_a_folder_sets_the_changed_file_aside() {
+    let stage = Stage::new();
+    let zip = |entries: &[(&str, &str)]| {
+        use std::io::Write as _;
+        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in entries {
+            archive
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(text.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap().into_inner()
+    };
+    let install = |id: &str, entries: &[(&str, &str)]| {
+        let archive = zip(entries);
+        let hash: [u8; 32] = digest::digest(&digest::SHA256, &archive)
+            .as_ref()
+            .try_into()
+            .unwrap();
+        let server = Server::of(&archive);
+        let entry = Mod {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            line: String::new(),
+            licence: "MIT".to_owned(),
+            credits: "Sample".to_owned(),
+            group: None,
+            maker: None,
+            tested: false,
+            needs: Vec::new(),
+            files: vec![ModFile {
+                file: list::File {
+                    addresses: vec![server.address("release")],
+                    kind: Kind::Zip,
+                    size: archive.len() as u64,
+                    sha256: hash,
+                },
+                installed: entries.iter().map(|(name, _)| (*name).to_owned()).collect(),
+                within: None,
+            }],
+        };
+        install_with(
+            &Conduct::through(server.door),
+            &stage.data,
+            &entry,
+            &[],
+            &Cancel::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+    };
+    install("alpha", &[("alpha.asi", "code"), ("m", "old")]);
+    stage.start().unwrap();
+    write(&stage.mods().join("m"), "changed v1");
+    stage.turn("alpha", false);
+    install("beta", &[("beta.asi", "code"), ("m", "beta")]);
+    stage.start().unwrap();
+    stage.turn("beta", false);
+    install("alpha", &[("alpha.asi", "code"), ("m/data.txt", "v2data")]);
+    stage.turn("alpha", true);
+    stage.start().unwrap();
+    write(&stage.mods().join("m/data.txt"), "changed v2");
+    stage.turn("alpha", false);
+    install("gamma", &[("gamma.asi", "code"), ("m/data.txt", "gamma")]);
+    stage.start().unwrap();
+    assert_eq!(fs::read(stage.mods().join("m/data.txt")).unwrap(), b"gamma");
+    assert!(
+        all_bytes(&stage.aside())
+            .iter()
+            .any(|bytes| bytes == b"changed v2"),
+        "the changed setting is set aside"
+    );
+    assert!(
+        all_bytes(&stage.kept())
+            .iter()
+            .any(|bytes| bytes == b"changed v1"),
+        "the first waiting setting stays"
+    );
+}
+
+/// An update goes through while another program holds a file of the replaced package: that
+/// package keeps its folder for good, its list gone.
+/// Takes the wait: the held file is held for longer than the store waits.
+#[test]
+fn an_update_goes_through_while_a_file_of_the_replaced_package_is_held() {
+    let stage = Stage::new();
+    let bytes = b"shared";
+    let hash: [u8; 32] = digest::digest(&digest::SHA256, bytes)
+        .as_ref()
+        .try_into()
+        .unwrap();
+    let server = Server::of(bytes);
+    let address = server.address("release");
+    let install = |files: &[&str]| {
+        let entry = Mod {
+            id: "alpha".to_owned(),
+            name: "Alpha".to_owned(),
+            line: String::new(),
+            licence: "MIT".to_owned(),
+            credits: "Sample".to_owned(),
+            group: None,
+            maker: None,
+            tested: false,
+            needs: Vec::new(),
+            files: files
+                .iter()
+                .map(|installed| ModFile {
+                    file: list::File {
+                        addresses: vec![address.clone()],
+                        kind: Kind::Plain,
+                        size: bytes.len() as u64,
+                        sha256: hash,
+                    },
+                    installed: vec![(*installed).to_owned()],
+                    within: None,
+                })
+                .collect(),
+        };
+        install_with(
+            &Conduct::through(server.door),
+            &stage.data,
+            &entry,
+            &[],
+            &Cancel::default(),
+            &mut |_| {},
+        )
+        .unwrap()
+    };
+    let first = install(&["alpha.asi", "alpha.ini"]);
+    let old = first.installed()[0].folder(&stage.data);
+    let held = hold(&old.join("alpha.ini"), 0);
+    let second = install(&["alpha.asi", "alpha.txt"]);
+    drop(held);
+    assert!(
+        second.installed()[0]
+            .folder(&stage.data)
+            .join("alpha.txt")
+            .is_file()
+    );
+    assert!(
+        old.join("alpha.asi").is_file(),
+        "the replaced package stays"
+    );
+    assert!(!old.with_extension("json").exists(), "its list went");
+    set_enabled(&stage.data, &second.installed()[0], false).unwrap();
+    assert!(old.join("alpha.asi").is_file(), "and stays after a change");
+}

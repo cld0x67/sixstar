@@ -374,7 +374,7 @@ pub(crate) enum ChoiceError {
     NotInstalled { id: String, name: Option<String> },
     /// The build's record cannot be read because another program keeps it open.
     #[cfg(windows)]
-    InUse { id: String, name: Option<String> },
+    InUse { path: PathBuf },
     /// A file the installed version's record names is missing or of another size, so the start
     /// needs a fresh install.
     Incomplete { name: String },
@@ -449,10 +449,7 @@ pub(crate) fn chosen(
             name: Some(build.name),
         }),
         #[cfg(windows)]
-        Err(UnreadableInstalled::InUse { .. }) => Err(ChoiceError::InUse {
-            id: id.to_owned(),
-            name: Some(build.name),
-        }),
+        Err(UnreadableInstalled::InUse { path }) => Err(ChoiceError::InUse { path }),
     }
 }
 
@@ -498,10 +495,7 @@ fn own_chosen(
             name: Some(label),
         }),
         #[cfg(windows)]
-        Err(UnreadableInstalled::InUse { .. }) => Err(ChoiceError::InUse {
-            id: id.to_owned(),
-            name: Some(label),
-        }),
+        Err(UnreadableInstalled::InUse { path }) => Err(ChoiceError::InUse { path }),
     }
 }
 

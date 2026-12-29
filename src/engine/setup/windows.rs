@@ -208,11 +208,8 @@ pub enum FilesError {
     )]
     BuildNotInstalled { id: String, name: Option<String> },
     /// The chosen build's record cannot be read because another program keeps it open.
-    #[error(
-        "a file of the build {} chosen to start is in use",
-        name.as_deref().unwrap_or(id.as_str())
-    )]
-    InUse { id: String, name: Option<String> },
+    #[error("{}", mods::in_use(path))]
+    InUse { path: PathBuf },
     /// `name` is the build's name: a file its version's record names is missing or of another
     /// size, so the start needs a fresh install.
     #[error("the build {name} has files missing or changed; install it again")]
@@ -249,7 +246,7 @@ pub enum SetupError {
     /// No connection to any host before the first byte of this call.
     #[error("offline, with {missing} bytes still to download: {source}")]
     Offline { missing: u64, source: FetchError },
-    #[error("cannot get {part} {version}: {source}")]
+    #[error("{}", fetch_sentence(*part, version, source))]
     Fetch {
         part: Part,
         version: String,
@@ -260,7 +257,7 @@ pub enum SetupError {
     #[error("the disk is full at {}", path.display())]
     DiskFull { path: PathBuf },
     /// Another program keeps a file open past the wait.
-    #[error("a file is in use: {}", path.display())]
+    #[error("{}", mods::in_use(path))]
     InUse { path: PathBuf },
     #[error("cannot use {}: {source}", path.display())]
     File { path: PathBuf, source: io::Error },
@@ -270,6 +267,14 @@ pub enum SetupError {
     /// A mod that is on brings a file whose path the game opens is longer than Windows opens.
     #[error(transparent)]
     TooLong(#[from] TooLong),
+}
+
+/// What a failed download of a setup says, naming a held file as the window names it.
+fn fetch_sentence(part: Part, version: &str, source: &FetchError) -> String {
+    match source {
+        FetchError::InUse { path } => mods::in_use(path),
+        _ => format!("cannot get {part} {version}: {source}"),
+    }
 }
 
 /// A mod whose file at the game is longer than Windows opens: 259 UTF-16 units.
@@ -375,7 +380,7 @@ impl Files {
             Err(builds::ChoiceError::NotForCard { name, cards }) => {
                 Err(FilesError::BuildNotForCard { name, cards })
             }
-            Err(builds::ChoiceError::InUse { id, name }) => Err(FilesError::InUse { id, name }),
+            Err(builds::ChoiceError::InUse { path }) => Err(FilesError::InUse { path }),
         }
     }
 
@@ -813,9 +818,10 @@ pub(crate) fn prepare_with(
                     missing: PathBuf::from("larp"),
                 })?,
             );
+            let start = folders.join(&name);
+            remove_copied_mods(data_folder, &start, &Path::new(BIN).join(LARP_EXE))?;
             if !any_on {
                 // SixStar's junction goes first, so the release's own `mods` can come back in.
-                let start = folders.join(&name);
                 remove_mods_junctions(&start).map_err(|source| on_disk(&start, source))?;
             }
             let larp = larp_folder(&folders, &name, &release, &sdl3, cancel)?;
@@ -906,6 +912,7 @@ fn prepare_build(
         .unwrap_or(0)
         .max(PREPARED_MARK.len());
     let ready = makers.join(builds::prepared_name(&makers, &build.version, longest));
+    remove_copied_mods(data_folder, &ready, executable)?;
     if !any_on {
         // SixStar's junction goes first, so the release's own `mods` can come back in.
         remove_mods_junctions(&ready).map_err(|source| on_disk(&ready, source))?;
@@ -1440,6 +1447,13 @@ fn settle_mods(
     if any_on {
         refuse_own_mods(release, &places, &own)?;
         refuse_added(release, executable)?;
+        for place in &own {
+            take_along(
+                &start.join(place),
+                &release.join(place),
+                &data_folder.join(GAME).join(GAME_MODS),
+            )?;
+        }
         refuse_start_mods(start, release, &places, &own, executable)?;
         mods::sync_game(tools, release, executable, true)?;
         // A file put into the release's own `mods` while the sync ran is refused too.
@@ -1452,6 +1466,62 @@ fn settle_mods(
         clear_junctions(start, &places, executable)?;
         mods::sync_game(tools, release, executable, false)?;
         restore_release_mods(start, release, &own)?;
+    }
+    Ok(())
+}
+
+/// Moves what the release's own mods wrote in their `mods` folder at `start` while no mod was on to
+/// `into`, where they load from now. A code file, a link and a file whose place is taken there stay,
+/// and refuse the start.
+fn take_along(start: &Path, release: &Path, into: &Path) -> Result<(), SetupError> {
+    // A file in the place of the folder below refuses the start by its path there.
+    if !matches_shape(start, Shape::Dir)
+        || fs::symlink_metadata(into).is_ok_and(|found| !found.is_dir())
+    {
+        return Ok(());
+    }
+    for entry in fs::read_dir(start).map_err(|source| on_disk(start, source))? {
+        let entry = entry.map_err(|source| on_disk(start, source))?;
+        let (from, name) = (entry.path(), entry.file_name());
+        let (beside, target) = (release.join(&name), into.join(&name));
+        if matches_shape(&from, Shape::Dir) {
+            take_along(&from, &beside, &target)?;
+            if !matches_shape(&beside, Shape::Dir) {
+                remove_empty(&from).map_err(|source| on_disk(&from, source))?;
+            }
+            continue;
+        }
+        let is_code = from.extension().is_some_and(|ending| {
+            ending.eq_ignore_ascii_case("dll") || ending.eq_ignore_ascii_case("asi")
+        });
+        let is_released = matches_shape(&beside, Shape::File)
+            && same_bytes(&from, &beside).map_err(|source| on_disk(&from, source))?;
+        let is_taken = metadata_if_there(&target).map_err(|source| on_disk(&target, source))?;
+        if is_code || is_released || is_taken.is_some() || !matches_shape(&from, Shape::File) {
+            continue;
+        }
+        fs::create_dir_all(into).map_err(|source| on_disk(into, source))?;
+        rename_in_use(&from, &target).map_err(|source| on_disk(&from, source))?;
+    }
+    Ok(())
+}
+
+/// Removes the folder that stands beside the program in the junction's place after the data folder
+/// was copied by a program that copies what a junction leads to. It holds what `game\mods-windows`
+/// does, byte for byte, and nothing else.
+fn remove_copied_mods(
+    data_folder: &Path,
+    start: &Path,
+    executable: &Path,
+) -> Result<(), SetupError> {
+    let copy = start.join(program_place(executable));
+    let game = data_folder.join(GAME).join(GAME_MODS);
+    if matches_shape(&copy, Shape::Dir)
+        && matches_shape(&game, Shape::Dir)
+        && same_as_release(&copy, &game).is_ok()
+        && same_as_release(&game, &copy).is_ok()
+    {
+        remove_release_mods(&copy, &game)?;
     }
     Ok(())
 }
@@ -1571,7 +1641,10 @@ fn own_mods(release: &Path, places: &[PathBuf]) -> Vec<PathBuf> {
         let named = packed
             .as_ref()
             .is_none_or(|files| files.iter().any(|file| starts_with_place(file, place)));
-        if named {
+        // One that holds nothing is in nobody's way.
+        let empty =
+            fs::read_dir(release.join(place)).is_ok_and(|mut entries| entries.next().is_none());
+        if named || empty {
             own.push(place.clone());
         }
     }

@@ -4152,3 +4152,287 @@ fn a_mod_path_over_259_units_is_refused_at_install_and_play() {
         "Play wrote before the refusal"
     );
 }
+
+/// A data folder copied by a tool that copies what a junction leads to leaves the mods' files as a
+/// real folder where the junction was: the next start takes it away and puts its own junction or
+/// nothing there; a person's own folder with other files stays, refused while a mod is on.
+#[test]
+fn a_copied_mods_folder_in_the_junctions_place_goes_and_a_persons_stays() {
+    let fixture = Fixture::new();
+    let files = fixture.files("v1", &COMPLETE);
+    let folder = TempDir::with_prefix("mods-copy-").expect("a folder");
+    let root = fs::canonicalize(folder.path()).expect("the folder exists");
+    let data = claim_in(&root, &fixture.data);
+    add_mod(
+        &root,
+        &data,
+        "Mod",
+        &[("m.asi", b"code"), ("m.ini", b"set")],
+    );
+    let game_mods = fixture.data.join("game/mods-windows");
+    let copy = |into: &Path| {
+        // What robocopy /E, xcopy /E or Copy-Item -Recurse leave: the junction's target copied.
+        fs::create_dir_all(into).expect("make the copy");
+        for entry in fs::read_dir(&game_mods).expect("the game's mods") {
+            let entry = entry.expect("an entry");
+            if fs::symlink_metadata(entry.path())
+                .expect("its kind")
+                .is_file()
+            {
+                fs::copy(entry.path(), into.join(entry.file_name())).expect("copy a file");
+            }
+        }
+    };
+    let start = fixture
+        .prepare(&files)
+        .0
+        .expect("the start with the mod on")
+        .larp;
+    let link = start.join("bin/mods");
+    for any_on in [true, false] {
+        junction::delete(&link).expect("take SixStar's junction away");
+        fs::remove_dir(&link).expect("its empty folder too");
+        copy(&link);
+        set_mod(&data, "Mod", any_on);
+        let ready = fixture.prepare(&files).0;
+        assert!(
+            ready.is_ok(),
+            "{any_on}: {:?}",
+            ready.map(|ready| ready.larp)
+        );
+        if any_on {
+            assert!(
+                fs::symlink_metadata(&link)
+                    .expect("the junction")
+                    .is_symlink()
+            );
+            assert_eq!(fs::read(link.join("m.asi")).expect("the mod"), b"code");
+        } else {
+            assert!(fs::symlink_metadata(&link).is_err(), "{any_on}");
+        }
+    }
+    set_mod(&data, "Mod", true);
+    fixture.prepare(&files).0.expect("the mod on again");
+    junction::delete(&link).expect("take SixStar's junction away");
+    fs::remove_dir(&link).expect("its empty folder too");
+    copy(&link);
+    fs::write(link.join("own.asi"), b"own").expect("the person's mod");
+    let before = entries_of(&link);
+    let refused = fixture.prepare(&files).0;
+    assert!(
+        matches!(&refused, Err(SetupError::Mods(crate::engine::mods::Error::OwnFolder(at))) if *at == link),
+        "{:?}",
+        refused.map(|ready| ready.larp)
+    );
+    assert_eq!(entries_of(&link), before);
+}
+
+/// An archive's empty `mods` folder is the release's own: a mod on starts, and with none on the
+/// release's empty folder is in the start folder.
+#[test]
+fn an_empty_mods_folder_of_the_release_stops_no_start() {
+    let folder = TempDir::with_prefix("mods-empty-").expect("a folder");
+    let root = fs::canonicalize(folder.path()).expect("the folder exists");
+    let data = root.join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let updates = updates_with(
+        &root.join("config"),
+        json!([build_json(
+            "fast",
+            "Fast",
+            FAST_REPO,
+            "bin/run.exe",
+            &["windows"],
+            &[]
+        )]),
+    );
+    let build = listed(&updates, "fast");
+    let mut entries = probe_archive("", "bin/run.exe");
+    entries.push(("bin/mods/".to_owned(), Vec::new()));
+    let installed = install_entries(&data, &build, "v1", 1, &entries);
+    let fixture = Fixture::new();
+    let files = build_files(&fixture, installed);
+    let claim = claim_in(&root, &data);
+    add_mod(&root, &claim, "Mod", &[("m.asi", b"code")]);
+    set_mod(&claim, "Mod", false);
+    let prepare = || {
+        prepare_with(
+            &Conduct::through(fixture.server.door),
+            &data,
+            &files,
+            &Cancel::default(),
+            &mut |_| {},
+        )
+    };
+    let start = prepare().expect("the start with none on").larp;
+    assert!(
+        start.join("bin/mods").is_dir(),
+        "the release's empty mods folder"
+    );
+    set_mod(&claim, "Mod", true);
+    let ready = prepare();
+    assert!(ready.is_ok(), "{:?}", ready.map(|ready| ready.larp));
+    assert!(
+        fs::symlink_metadata(start.join("bin/mods"))
+            .expect("the junction")
+            .is_symlink()
+    );
+    set_mod(&claim, "Mod", false);
+    prepare().expect("none on again");
+    let back = fs::symlink_metadata(start.join("bin/mods")).expect("the release's folder");
+    assert!(!back.is_symlink() && back.is_dir());
+}
+
+/// R5-a: what a build's own mod wrote beside itself while no mod was on moves into
+/// `game\mods-windows` when a mod is turned on; a code file there still refuses with its path, and
+/// so does a file whose place there is taken; a start cut between two moves loses nothing.
+#[test]
+fn a_builds_own_setting_moves_where_the_mods_load() {
+    let folder = TempDir::with_prefix("mods-take-").expect("a folder");
+    let root = fs::canonicalize(folder.path()).expect("the folder exists");
+    let data = root.join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let updates = updates_with(
+        &root.join("config"),
+        json!([build_json(
+            "fast",
+            "Fast",
+            FAST_REPO,
+            "bin/run.exe",
+            &["windows"],
+            &[]
+        )]),
+    );
+    let build = listed(&updates, "fast");
+    let mut entries = probe_archive("", "bin/run.exe");
+    entries.push(("bin/mods/side.asi".to_owned(), b"side".to_vec()));
+    entries.push(("bin/mods/side/a.txt".to_owned(), b"a".to_vec()));
+    let installed = install_entries(&data, &build, "v1", 1, &entries);
+    let fixture = Fixture::new();
+    let files = build_files(&fixture, installed);
+    let claim = claim_in(&root, &data);
+    add_mod(&root, &claim, "Mod", &[("m.asi", b"code")]);
+    set_mod(&claim, "Mod", false);
+    let prepare = || {
+        prepare_with(
+            &Conduct::through(fixture.server.door),
+            &data,
+            &files,
+            &Cancel::default(),
+            &mut |_| {},
+        )
+    };
+    let start = prepare().expect("the first start").larp;
+    let mods = start.join("bin/mods");
+    let game_mods = data.join("game/mods-windows");
+    fs::write(mods.join("side/settings.ini"), b"set").expect("its setting");
+    fs::write(mods.join("side/log.txt"), b"log").expect("its log");
+    // A start cut between two moves: one file already moved where the next one goes.
+    fs::create_dir_all(game_mods.join("side")).expect("the game's mods folder");
+    fs::rename(mods.join("side/log.txt"), game_mods.join("side/log.txt")).expect("the cut");
+    set_mod(&claim, "Mod", true);
+    prepare().expect("the start with the mod on");
+    assert!(
+        fs::symlink_metadata(&mods)
+            .expect("the junction")
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read(game_mods.join("side/settings.ini")).expect("its setting"),
+        b"set"
+    );
+    assert_eq!(
+        fs::read(game_mods.join("side/log.txt")).expect("its log"),
+        b"log"
+    );
+
+    // A code file the build's mod wrote still refuses by its path.
+    set_mod(&claim, "Mod", false);
+    prepare().expect("none on");
+    assert_eq!(
+        fs::read(game_mods.join("side/settings.ini")).expect("the waiting setting"),
+        b"set"
+    );
+    let own = mods.join("own.asi");
+    fs::write(&own, b"own").expect("a code file");
+    set_mod(&claim, "Mod", true);
+    let refused = prepare();
+    assert!(
+        matches!(&refused, Err(SetupError::Mods(crate::engine::mods::Error::Stray(at))) if *at == own),
+        "{:?}",
+        refused.map(|ready| ready.larp)
+    );
+    fs::remove_file(&own).expect("take the code file away");
+
+    // A file whose place in `game\mods-windows` is taken refuses by its path and overwrites nothing.
+    set_mod(&claim, "Mod", false);
+    prepare().expect("none on again");
+    let waiting = mods.join("side/settings.ini");
+    fs::write(&waiting, b"new").expect("its new setting");
+    set_mod(&claim, "Mod", true);
+    let refused = prepare();
+    assert!(
+        matches!(&refused, Err(SetupError::Mods(crate::engine::mods::Error::Stray(at))) if *at == waiting),
+        "{:?}",
+        refused.map(|ready| ready.larp)
+    );
+    assert_eq!(
+        fs::read(game_mods.join("side/settings.ini")).expect("the setting"),
+        b"set"
+    );
+    assert_eq!(fs::read(&waiting).expect("the waiting file"), b"new");
+    fs::remove_file(&waiting).expect("take it away");
+    prepare().expect("the start with the mod on again");
+    assert!(
+        fs::symlink_metadata(&mods)
+            .expect("the junction")
+            .is_symlink()
+    );
+}
+
+/// A build whose record another program holds names the record's path in the sentence `--play`
+/// prints, as the window says it.
+/// Takes the wait: the record is held for longer than the reads wait.
+#[test]
+fn a_held_build_record_is_named_by_its_path() {
+    let folder = TempDir::with_prefix("builds-in-use-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let updates = updates_with(
+        &folder.path().join("config"),
+        json!([build_json(
+            "fast",
+            "Fast",
+            FAST_REPO,
+            "run.exe",
+            &["windows"],
+            &[]
+        )]),
+    );
+    let build = listed(&updates, "fast");
+    install_entries(&data, &build, "v1", 1, &probe_archive("", "run.exe"));
+    let record = data
+        .join("tools")
+        .join(short_maker(&build))
+        .join(".installed.json");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&record)
+        .expect("hold the record open");
+    let mut chosen = Settings::default();
+    chosen.build = Some("fast".to_owned());
+    chosen
+        .warned_sources
+        .insert("fast".to_owned(), Source::of(&build));
+    let refused = Files::for_start_chosen(&updates, Some(&card(Maker::Nvidia)), &chosen, &data)
+        .expect_err("a held record refuses the start");
+    drop(held);
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "Another program is using \"{}\". Close it and try again.",
+            record.display()
+        )
+    );
+}

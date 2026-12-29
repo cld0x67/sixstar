@@ -56,14 +56,18 @@ impl Record {
             }
             Ok(_) => {}
         }
-        match Self::parse(path) {
+        // A held record is whole; reading it as damaged would lose whose each file is.
+        let file = match files::patient(path, || File::open(path)).map_err(Error::from) {
+            Err(error @ Error::InUse(_)) => return Err(error),
+            opened => opened.ok(),
+        };
+        match file.and_then(Self::parse) {
             Some(record) => Ok((record, true, false)),
             None => Ok((Self::default(), true, true)),
         }
     }
 
-    fn parse(path: &Path) -> Option<Self> {
-        let file = File::open(path).ok()?;
+    fn parse(file: File) -> Option<Self> {
         let mut bytes = Vec::new();
         file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
         if bytes.len() as u64 > LIMIT {
@@ -805,7 +809,10 @@ impl Sync<'_> {
             return Ok(());
         };
         let actual = self.hash_existing(path, &shown)?;
-        let owned = self.owned(&key, &actual);
+        // A person marks a file read-only to keep it, and Windows replaces none that is.
+        let is_kept = !want.code
+            && fs::symlink_metadata(path).is_ok_and(|found| found.permissions().readonly());
+        let owned = !is_kept && self.owned(&key, &actual);
         if want.code {
             if owned {
                 self.accept(&want, &actual)?;
@@ -930,16 +937,23 @@ impl Sync<'_> {
             return self.move_aside(path, &shown);
         }
         let owner = kept_folder(&kept, whose)?;
-        let target_parent = parent(&owner, key)?;
-        let name = Path::new(key).file_name().ok_or(Error::Path)?;
-        let target = target_parent.join(name);
-        match files::patient(path, || crate::windows::move_new(path, &target)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+        let target_parent = match parent(&owner, key) {
+            // A file that waits has the name of a folder on the way: the changed file is set aside.
+            Err(Error::GameFile { source, .. }) if source.kind() == ErrorKind::NotADirectory => {
                 return self.move_aside(path, &shown);
             }
-            Err(error) => return Err(game_error(&kept, error)),
+            other => other?,
+        };
+        let name = Path::new(key).file_name().ok_or(Error::Path)?;
+        let target = target_parent.join(name);
+        // The checksums in its path can take it past 260 units, which std's rename gets along with.
+        match fs::symlink_metadata(&target) {
+            Ok(_) => return self.move_aside(path, &shown),
+            Err(error) if files::is_gone(&error) => {}
+            Err(error) => return Err(game_error(&target, error)),
         }
+        files::patient(path, || fs::rename(path, &target))
+            .map_err(|error| game_error(&kept, error))?;
         step(Step::Written, &shown)
     }
 

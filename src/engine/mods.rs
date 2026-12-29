@@ -129,7 +129,7 @@ pub enum Error {
     Helper { name: String },
     /// Another program keeps a file open past the wait.
     #[cfg(windows)]
-    #[error("another program is using {}: close it and try again", .0.display())]
+    #[error("{}", in_use(.0))]
     InUse(PathBuf),
     #[error("{} is a link that cannot be followed", .0.display())]
     Linked(PathBuf),
@@ -211,6 +211,31 @@ impl From<io::Error> for Error {
             Err(error) => Self::File(error),
         }
     }
+}
+
+/// A file of the mods or of a prepared start as the person finds it from their data folder, on
+/// Windows, with single backslashes, quoted because a name somebody else chose can change the line.
+#[cfg(windows)]
+pub(crate) fn place(path: &Path) -> String {
+    let own = |part: &std::path::Component<'_>| {
+        matches!(part.as_os_str().to_str(), Some(".mods-windows" | ".setup"))
+    };
+    let inside: PathBuf = path.components().skip_while(|part| !own(part)).collect();
+    let shown = if inside.as_os_str().is_empty() {
+        path.to_owned()
+    } else {
+        Path::new("tools").join(inside)
+    };
+    format!("\"{}\"", shown.to_string_lossy().replace('/', "\\"))
+}
+
+/// Another program keeps a file open past the wait: the one sentence the window and `--play` say.
+#[cfg(windows)]
+pub(crate) fn in_use(path: &Path) -> String {
+    format!(
+        "Another program is using {}. Close it and try again.",
+        place(path)
+    )
 }
 
 /// The complete installation in one data folder, in installation order.

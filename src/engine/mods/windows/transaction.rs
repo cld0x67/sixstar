@@ -562,8 +562,8 @@ fn contents_of<'a>(store: &'a Store, slot: &str) -> Option<&'a Contents> {
 }
 
 /// The packages of listed mods that a new store replaces and a person changed by hand (a file's
-/// bytes differ from the record or it is gone): their lists go before the rename, so no cut and
-/// no later change deletes the folder.
+/// bytes differ from the record or it is gone), or another program holds open: their lists go
+/// before the rename, so no cut and no later change deletes the folder.
 fn edited_packages(old: &Store, new: &Store, root: &Path) -> Result<Vec<String>, Error> {
     let mut edited = Vec::new();
     for item in &old.installed {
@@ -572,8 +572,14 @@ fn edited_packages(old: &Store, new: &Store, root: &Path) -> Result<Vec<String>,
         if item.is_local() || kept {
             continue;
         }
-        let now = files::payload(&root.join(&item.slot), &item.contents, &Cancel::default())?;
-        if now != item.contents {
+        let now = match files::payload(&root.join(&item.slot), &item.contents, &Cancel::default()) {
+            Ok(now) => Some(now),
+            // A package another program holds cannot be compared: it keeps its folder for good,
+            // as one changed by hand does.
+            Err(Error::InUse(_)) => None,
+            Err(error) => return Err(error),
+        };
+        if now.is_none_or(|now| now != item.contents) {
             edited.push(item.slot.clone());
         }
     }

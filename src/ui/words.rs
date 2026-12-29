@@ -1772,7 +1772,7 @@ pub(crate) fn setup_error(error: &SetupError) -> String {
             version,
             source,
         } => fetch_error(*part, version, source),
-        SetupError::InUse { .. } => setup_in_use(),
+        SetupError::InUse { path } => crate::engine::mods::in_use(path),
         SetupError::Mods(error) => mod_error(error),
         SetupError::TooLong(error) => error.to_string(),
         SetupError::Incomplete { .. } | SetupError::DiskFull { .. } | SetupError::File { .. } => {
@@ -1782,7 +1782,7 @@ pub(crate) fn setup_error(error: &SetupError) -> String {
 }
 
 /// A file of the setup stayed open in another program past the wait.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 fn setup_in_use() -> String {
     "A file is still in use. Close what's using it, then try again.".to_owned()
 }
@@ -1970,12 +1970,7 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
             );
         }
         #[cfg(windows)]
-        Error::InUse(path) => {
-            return format!(
-                "Another program is using {}. Close it and try again.",
-                mod_place(path)
-            );
-        }
+        Error::InUse(path) => return crate::engine::mods::in_use(path),
         Error::Linked(path) => {
             return format!(
                 "{} is a link that can't be used. Use the real file or folder instead.",
@@ -2049,22 +2044,10 @@ fn mod_place(path: &Path) -> String {
     format!("{:?}", shown.to_string_lossy())
 }
 
-/// A file of the mods or of a prepared start as the person finds it from their data folder, on
-/// Windows, with single backslashes: `tools\.mods-windows\…` or `tools\.setup\…`, and any other
-/// path whole. Quoted, because a name somebody else chose can change the line.
+/// A file of the mods or of a prepared start on Windows, rendered once in `mods::place` for the
+/// window and `--play` alike.
 #[cfg(windows)]
-fn mod_place(path: &Path) -> String {
-    let own = |part: &std::path::Component<'_>| {
-        matches!(part.as_os_str().to_str(), Some(".mods-windows" | ".setup"))
-    };
-    let inside: std::path::PathBuf = path.components().skip_while(|part| !own(part)).collect();
-    let shown = if inside.as_os_str().is_empty() {
-        path.to_owned()
-    } else {
-        Path::new("tools").join(inside)
-    };
-    format!("\"{}\"", shown.to_string_lossy().replace('/', "\\"))
-}
+use crate::engine::mods::place as mod_place;
 
 /// G7: the person cancelled the downloads, or stopped what the setup was doing.
 pub(crate) const STOPPED: &str = "Stopped. Press Play to resume.";
@@ -2136,6 +2119,9 @@ fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
              keeps happening."
         ),
         FetchError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
+        #[cfg(windows)]
+        FetchError::InUse { path } => crate::engine::mods::in_use(path),
+        #[cfg(target_os = "linux")]
         FetchError::InUse { .. } => setup_in_use(),
         FetchError::NotHttps { .. } | FetchError::BadName { .. } | FetchError::NoAddress { .. } => {
             FAULT.to_owned()
@@ -2503,9 +2489,7 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
             format!("{name} isn't confirmed yet. Confirm it on Builds.")
         }
         #[cfg(windows)]
-        (setup::FilesError::InUse { id, name }, _) => {
-            build_in_use(name.as_deref().unwrap_or(id.as_str()))
-        }
+        (setup::FilesError::InUse { path }, _) => crate::engine::mods::in_use(path),
         (setup::FilesError::BuildNotInstalled { id, name: None }, _) => build_no_longer_offered(id),
         _ => FAULT.to_owned(),
     }
@@ -6187,6 +6171,33 @@ mod windows_tests {
             mod_error(&Error::InUse(outside)),
             r#"Another program is using "D:\game\mods\own.asi". Close it and try again."#
         );
+    }
+
+    #[test]
+    fn a_held_file_of_a_start_or_the_store_is_named_by_its_path_in_the_window_and_on_the_terminal()
+    {
+        let inside = PathBuf::from(r"D:\data\tools\.mods-windows\game-mods.json");
+        let said = r#"Another program is using "tools\.mods-windows\game-mods.json". Close it and try again."#;
+        let held = Error::InUse(inside.clone());
+        assert_eq!(held.to_string(), said);
+        assert_eq!(mod_error(&held), said);
+        let setup_held = SetupError::InUse {
+            path: inside.clone(),
+        };
+        assert_eq!(setup_error(&setup_held), said);
+        assert_eq!(setup_held.to_string(), said);
+        let fetched = SetupError::Fetch {
+            part: setup::Part::Larp,
+            version: "v1".to_owned(),
+            source: FetchError::InUse { path: inside },
+        };
+        assert_eq!(setup_error(&fetched), said);
+        assert_eq!(fetched.to_string(), said);
+        let outside = PathBuf::from(r"D:\data\tools\.setup\larp\v1\bin\mods\m.asi");
+        let shown = r#"Another program is using "tools\.setup\larp\v1\bin\mods\m.asi". Close it and try again."#;
+        let setup_outside = SetupError::InUse { path: outside };
+        assert_eq!(setup_error(&setup_outside), shown);
+        assert_eq!(setup_outside.to_string(), shown);
     }
 
     #[test]
