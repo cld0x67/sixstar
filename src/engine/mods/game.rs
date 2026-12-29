@@ -43,6 +43,7 @@ struct Record {
     format: u32,
     files: BTreeMap<String, Put>,
     /// Whose copy each file is.
+    #[serde(default)]
     whose: BTreeMap<String, Sha256>,
 }
 
@@ -79,6 +80,9 @@ enum Desired {
     Link(PathBuf),
 }
 
+/// The local mods' owner hashes before and after their code files named them.
+type Owners = Vec<(Sha256, Sha256)>;
+
 /// Whether SixStar left a record of what it put into `game/mods`.
 pub(crate) fn has_record(tools: &Tools) -> bool {
     fs::symlink_metadata(tools.store().join(RECORD)).is_ok()
@@ -96,11 +100,7 @@ pub(crate) fn sync(
     if let Ok(dir) = files::directory(&tools.store()) {
         let _ = unlinkat(&dir, RECORD_WRITING, AtFlags::empty());
     }
-    let desired = if any_on {
-        desired(tools, root, executable)?
-    } else {
-        BTreeMap::new()
-    };
+    let (desired, aliases) = desired(tools, root, executable, any_on)?;
     let game_path = tools.data().join(GAME);
     match fs::DirBuilder::new().create(&game_path) {
         Ok(()) => {}
@@ -123,6 +123,7 @@ pub(crate) fn sync(
         seen: HashSet::new(),
         desired,
     };
+    sync.migrate(&aliases)?;
     sync.run()?;
     tools.check()?;
     Ok(())
@@ -132,10 +133,21 @@ fn desired(
     tools: &Tools,
     root: &Path,
     executable: &Path,
-) -> Result<BTreeMap<String, Desired>, Error> {
+    any_on: bool,
+) -> Result<(BTreeMap<String, Desired>, Owners), Error> {
     let store = transaction::read(tools)?;
-    let active = super::active_path(tools);
+    // A local mod was known by its name before it was known by its code files.
+    let aliases: Owners = store
+        .installed
+        .iter()
+        .filter(|item| item.is_local())
+        .map(|item| (hash_name("local", item.name()), local_whose(item)))
+        .collect();
     let mut out = BTreeMap::new();
+    if !any_on {
+        return Ok((out, aliases));
+    }
+    let active = super::active_path(tools);
     for (name, target) in transaction::links(&store) {
         let path = active.join(name);
         let parent = path.parent().ok_or(Error::Path)?;
@@ -156,18 +168,42 @@ fn desired(
     for (name, source) in own_files(root, executable)? {
         insert(&mut out, name, source, hash_name("build", ""))?;
     }
-    Ok(out)
+    Ok((out, aliases))
 }
 
 /// The mod or helper a link of the loading view leads to, the same after an update.
 fn whose(store: &super::Store, target: &Path) -> Sha256 {
     let lies_in = |slot: &str| target.components().any(|part| part.as_os_str() == slot);
-    let owner = store.installed.iter().find(|item| lies_in(&item.slot));
-    match owner.map(|item| (item.id(), item.name())) {
-        Some((Some(id), _)) => hash_name("listed", id),
-        Some((None, name)) => hash_name("local", name),
+    match store.installed.iter().find(|item| lies_in(&item.slot)) {
+        Some(item) => match item.id() {
+            Some(id) => hash_name("listed", id),
+            None => local_whose(item),
+        },
         None => hash_name("helper", ""),
     }
+}
+
+/// A local mod's identity: the names of its top-level `.asi` files, folded and sorted, or of its
+/// `.dll` files when it has none, so a next version in another folder keeps its settings.
+fn local_whose(item: &super::Installed) -> Sha256 {
+    let top: Vec<&str> = item
+        .contents
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !name.contains('/'))
+        .collect();
+    let pick = |ending: &[u8]| -> Vec<String> {
+        let mut found: Vec<String> = top
+            .iter()
+            .filter(|name| ends_with(name.as_bytes(), ending))
+            .map(|name| folded(name))
+            .collect();
+        found.sort_unstable();
+        found
+    };
+    let asi = pick(b".asi");
+    let names = if asi.is_empty() { pick(b".dll") } else { asi };
+    hash_name("local", &names.join("\n"))
 }
 
 fn hash_name(kind: &str, name: &str) -> Sha256 {
@@ -255,13 +291,13 @@ fn walk_own(path: &Path, relative: &str, out: &mut BTreeMap<String, PathBuf>) ->
     Ok(())
 }
 
+fn ends_with(bytes: &[u8], ending: &[u8]) -> bool {
+    bytes.len() >= ending.len() && bytes[bytes.len() - ending.len()..].eq_ignore_ascii_case(ending)
+}
+
 fn is_code(name: &OsStr) -> bool {
     let bytes = name.as_bytes();
-    let ends_with = |suffix: &[u8]| {
-        bytes.len() >= suffix.len()
-            && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-    };
-    ends_with(b".dll") || ends_with(b".asi")
+    ends_with(bytes, b".dll") || ends_with(bytes, b".asi")
 }
 
 #[derive(Clone, Copy)]
@@ -338,6 +374,27 @@ fn open_plain(parent: &File, name: &OsStr) -> io::Result<File> {
     }
 }
 
+/// Renames to a name nothing has. A drive can lack the flag for that; the game lock keeps the other
+/// launchers out between the look and the rename.
+fn rename_new(from: &File, old: &OsStr, to: &File, new: &OsStr) -> Result<(), Errno> {
+    let rename = || renameat_with(from, old, to, new, RenameFlags::NOREPLACE);
+    #[cfg(test)]
+    let rename = || {
+        super::publish::fault::attempt(RenameFlags::NOREPLACE)?;
+        rename()
+    };
+    match rename() {
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
+            match statat(to, new, AtFlags::SYMLINK_NOFOLLOW) {
+                Err(Errno::NOENT) => renameat(from, old, to, new),
+                Err(error) => Err(error),
+                Ok(_) => Err(Errno::EXIST),
+            }
+        }
+        done => done,
+    }
+}
+
 fn unlink_temp(dir: &File) -> io::Result<()> {
     match unlinkat(dir, WRITING, AtFlags::empty()) {
         Ok(()) | Err(Errno::NOENT) => Ok(()),
@@ -362,6 +419,43 @@ struct Sync<'a> {
 impl Sync<'_> {
     fn err(&self, path: &Path, source: io::Error) -> Error {
         game_error(path, source)
+    }
+
+    /// Gives the waiting files and the record a local mod's old name back under its identity of
+    /// `.asi` or `.dll` names, so that a record written before keeps its files with their mod.
+    fn migrate(&mut self, aliases: &Owners) -> Result<(), Error> {
+        let kept = self.game_path.join(KEPT);
+        let mut renamed = false;
+        let mut changed = false;
+        for (old, new) in aliases {
+            if old == new {
+                continue;
+            }
+            let (from, to) = (kept.join(old.to_string()), kept.join(new.to_string()));
+            match fs::symlink_metadata(&from) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(self.err(&from, error)),
+                Ok(meta) if !meta.is_dir() => {}
+                Ok(_) if fs::symlink_metadata(&to).is_ok() => {}
+                Ok(_) => {
+                    fs::rename(&from, &to).map_err(|error| self.err(&from, error))?;
+                    renamed = true;
+                }
+            }
+            for owner in self.record.whose.values_mut() {
+                if *owner == *old {
+                    *owner = *new;
+                    changed = true;
+                }
+            }
+        }
+        if renamed {
+            files::directory(&kept)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|error| self.err(&kept, error))?;
+        }
+        self.dirty |= changed;
+        Ok(())
     }
 
     fn run(&mut self) -> Result<(), Error> {
@@ -428,7 +522,7 @@ impl Sync<'_> {
             match statat(&dir, part, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(_) => {}
                 Err(Errno::NOENT) => {
-                    let Some(other) = self.other_letters(&dir, part)? else {
+                    let Some(other) = self.other_letters(&dir, part, &key[..at])? else {
                         break;
                     };
                     // The record knows both spellings before the entry gets the new one.
@@ -452,7 +546,7 @@ impl Sync<'_> {
                     }
                     self.save()?;
                     step(Step::Marked, &shown)?;
-                    renameat_with(&dir, &other, &dir, part, RenameFlags::NOREPLACE)
+                    rename_new(&dir, OsStr::new(&other), &dir, OsStr::new(part))
                         .map_err(|e| self.err(&shown, e.into()))?;
                     dir.sync_all().map_err(|e| self.err(&shown, e))?;
                     step(Step::Written, &shown)?;
@@ -468,16 +562,57 @@ impl Sync<'_> {
         Ok(())
     }
 
-    fn other_letters(&self, dir: &File, part: &str) -> Result<Option<String>, Error> {
+    /// An entry whose name differs from `part` in case alone. One the record knows below `above`
+    /// stands before one the game made.
+    fn other_letters(&self, dir: &File, part: &str, above: &str) -> Result<Option<String>, Error> {
+        let mut found = None;
         for entry in Dir::read_from(dir).map_err(|e| self.err(&self.mods_path, e.into()))? {
             let entry = entry.map_err(|e| self.err(&self.mods_path, e.into()))?;
             if let Ok(name) = entry.file_name().to_str()
                 && folded(name) == folded(part)
             {
-                return Ok(Some(name.to_owned()));
+                let path = format!("{above}{name}");
+                let known = self.record.files.keys().any(|key| {
+                    key.strip_prefix(&path)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                });
+                if known {
+                    return Ok(Some(name.to_owned()));
+                }
+                found = Some(name.to_owned());
             }
         }
-        Ok(None)
+        Ok(found)
+    }
+
+    /// The path of a waiting file as it is spelled below `kept`: another mod or an older version
+    /// can have named it in other letters.
+    fn waiting(&self, kept: &Path, key: &str) -> Result<Option<String>, Error> {
+        let mut dir = match files::directory(kept) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            other => other.map_err(|e| self.err(kept, e))?,
+        };
+        let mut found = String::new();
+        let mut parts = key.split('/').peekable();
+        while let Some(part) = parts.next() {
+            let name = match statat(&dir, part, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(_) => part.to_owned(),
+                Err(Errno::NOENT) => match self.other_letters(&dir, part, &found)? {
+                    Some(name) => name,
+                    None => return Ok(None),
+                },
+                Err(error) => return Err(self.err(kept, error.into())),
+            };
+            found.push_str(&name);
+            if parts.peek().is_some() {
+                let Ok(next) = open_dir(&dir, OsStr::new(&name)) else {
+                    return Ok(None);
+                };
+                dir = next;
+                found.push('/');
+            }
+        }
+        Ok(Some(found))
     }
 
     fn visit(&mut self, dir: &File, rel: Option<&str>) -> Result<(), Error> {
@@ -525,10 +660,17 @@ impl Sync<'_> {
                     };
                     self.visit(&sub, key.as_deref())?;
                     // SixStar's own files have left it by now. A folder with anything else stays.
-                    if key.is_some_and(|key| self.desired.contains_key(&key))
-                        && unlinkat(dir, &name, AtFlags::REMOVEDIR).is_err()
-                    {
-                        return Err(Error::Stray(shown));
+                    if let Some(key) = key {
+                        let below = key
+                            .match_indices('/')
+                            .any(|(at, _)| self.desired.contains_key(&key[..at]));
+                        let wanted = self.desired.contains_key(&key);
+                        if (wanted || below)
+                            && unlinkat(dir, &name, AtFlags::REMOVEDIR).is_err()
+                            && wanted
+                        {
+                            return Err(Error::Stray(shown));
+                        }
                     }
                 }
                 FileType::Symlink => self.symlink(dir, &name, key)?,
@@ -717,8 +859,14 @@ impl Sync<'_> {
         let shown = self.mods_path.join(key);
         let kept = self.kept(whose);
         fs::create_dir_all(&kept).map_err(|e| self.err(&kept, e))?;
-        let parent = files::parent(&kept, key)?;
-        match renameat_with(dir, name, &parent, name, RenameFlags::NOREPLACE) {
+        let parent = match files::parent(&kept, key) {
+            // A file that waits has the name of a folder on the way.
+            Err(Error::File(error)) if error.kind() == io::ErrorKind::NotADirectory => {
+                return self.move_aside(dir, name, &shown);
+            }
+            other => other?,
+        };
+        match rename_new(dir, name, &parent, name) {
             Ok(()) => {}
             Err(Errno::EXIST) => return self.move_aside(dir, name, &shown),
             Err(error) => return Err(self.err(&kept, error.into())),
@@ -733,13 +881,15 @@ impl Sync<'_> {
     fn bring_back(&mut self, key: &str, whose: Sha256) -> Result<bool, Error> {
         let shown = self.mods_path.join(key);
         let kept = self.kept(whose);
-        match fs::symlink_metadata(kept.join(key)) {
-            Ok(meta) if meta.is_file() => {}
-            Ok(_) => return Ok(false),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(self.err(&kept, error)),
+        let Some(waits) = self.waiting(&kept, key)? else {
+            return Ok(false);
+        };
+        let meta = fs::symlink_metadata(kept.join(&waits)).map_err(|e| self.err(&kept, e))?;
+        if !meta.is_file() {
+            return Ok(false);
         }
-        let from = files::parent(&kept, key)?;
+        let from = files::parent(&kept, &waits)?;
+        let old = Path::new(&waits).file_name().ok_or(Error::Path)?;
         let to = files::parent(&self.mods_path, key)?;
         let leaf = Path::new(key).file_name().ok_or(Error::Path)?;
         // An unchanged copy of another mod can still lie here.
@@ -747,11 +897,23 @@ impl Sync<'_> {
             Ok(()) | Err(Errno::NOENT) => {}
             Err(error) => return Err(self.err(&shown, error.into())),
         }
+        step(Step::Prepared, &shown)?;
         self.set(key, &Put::Copy(Vec::new()));
         self.save()?;
-        renameat(&from, leaf, &to, leaf).map_err(|e| self.err(&shown, e.into()))?;
+        step(Step::Marked, &shown)?;
+        renameat(&from, old, &to, leaf).map_err(|e| self.err(&shown, e.into()))?;
         to.sync_all().map_err(|e| self.err(&shown, e))?;
         from.sync_all().map_err(|e| self.err(&kept, e))?;
+        // The folder it left in `mods-kept` is of no use to it now.
+        if let Some(parent) = Path::new(&waits).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let mut left = kept.join(parent);
+            while left != kept && fs::remove_dir(&left).is_ok() {
+                let Some(parent) = left.parent() else { break };
+                left = parent.to_owned();
+            }
+        }
         step(Step::Written, &shown)?;
         Ok(true)
     }

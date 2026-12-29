@@ -372,6 +372,21 @@ enum Owner {
     Person,
 }
 
+/// Whether a link leads to the `game/mods` of the data folder `release` lies in, or to one that is
+/// gone: with `tools` on another drive only the data folder was moved.
+fn is_game_mods(target: &Path, release: &Path) -> bool {
+    if !target.is_absolute() || !target.ends_with(Path::new("game").join("mods")) {
+        return false;
+    }
+    let gone =
+        || fs::symlink_metadata(target).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+    target.ancestors().nth(2).is_some_and(|data| {
+        let tools = data.join("tools");
+        release.starts_with(&tools)
+            || fs::canonicalize(tools).is_ok_and(|place| release.starts_with(place))
+    }) || gone()
+}
+
 /// A file among the links is refused by its name: the game would load it with them.
 fn owner(
     view: &Path,
@@ -386,7 +401,11 @@ fn owner(
     if meta.is_symlink() {
         let target = fs::read_link(view).map_err(|source| on_disk(view, source))?;
         return Ok(
-            if target == release || Some(target.as_path()) == current || target == game_mods {
+            if target == release
+                || Some(target.as_path()) == current
+                || target == game_mods
+                || is_game_mods(&target, release)
+            {
                 Owner::Launcher
             } else {
                 Owner::Person
@@ -838,16 +857,6 @@ impl Prepared {
                 })
             })
         };
-        // The `game/mods` of the data folder this release lies in, also from before a move.
-        let is_game_mods = |target: &Path| {
-            target.is_absolute()
-                && target.ends_with(Path::new("game").join("mods"))
-                && target.ancestors().nth(2).is_some_and(|data| {
-                    let tools = data.join("tools");
-                    release.starts_with(&tools)
-                        || fs::canonicalize(tools).is_ok_and(|place| release.starts_with(place))
-                })
-        };
         let is_own = |link: &Path| {
             let (Ok(target), Ok(inside)) = (fs::read_link(link), link.strip_prefix(ready)) else {
                 return false;
@@ -855,7 +864,7 @@ impl Prepared {
             target == release.join(inside)
                 || in_other(&target, inside)
                 || inside == parent.join(SDL3)
-                || inside == own_mods && is_game_mods(&target)
+                || inside == own_mods && is_game_mods(&target, release)
                 || inside
                     .strip_prefix(&own_mods)
                     .is_ok_and(|name| target.ends_with(Path::new(mods::VIEW).join(name)))

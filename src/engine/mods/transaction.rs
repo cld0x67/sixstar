@@ -656,8 +656,9 @@ impl Transaction {
         }
         directory(&self.root)?.sync_all()?;
         self.publish(packages, cancel)?;
-        for (slot, contents) in displaced {
-            self.discard(&slot, &contents)?;
+        for (slot, contents, keeps_edits) in displaced {
+            // The new files are in place: a folder that cannot go is a leftover, no failure.
+            if let Err(_leftover) = self.discard(&slot, &contents, keeps_edits) {}
         }
         Ok(self.store)
     }
@@ -824,11 +825,15 @@ impl Transaction {
 
     /// Deletes a package that no record names any more, when it holds only the files its record
     /// did. Anything else in it keeps the whole folder.
-    fn discard(&self, slot: &str, contents: &Contents) -> Result<(), Error> {
+    fn discard(&self, slot: &str, contents: &Contents, keeps_edits: bool) -> Result<(), Error> {
         let package = self.root.join(slot);
         let Ok(original) = directory(&package) else {
             return Ok(());
         };
+        if keeps_edits && files::payload(&package, contents, None, &Cancel::default())? != *contents
+        {
+            return Ok(());
+        }
         if files::refuse_unrecorded(&package, contents).is_err() {
             return Ok(());
         }
@@ -929,8 +934,9 @@ impl Transaction {
     }
 }
 
-/// The packages an old store names that a new one does not, with the files of their records.
-fn displaced(old: &Store, new: &Store) -> Vec<(String, Contents)> {
+/// The packages an old store names that a new one does not, with the files of their records, and
+/// whether a person's edits in one keep it: a mod's does, a helper's not.
+fn displaced(old: &Store, new: &Store) -> Vec<(String, Contents, bool)> {
     let kept: HashSet<&str> = new
         .installed
         .iter()
@@ -939,14 +945,14 @@ fn displaced(old: &Store, new: &Store) -> Vec<(String, Contents)> {
         .collect();
     old.installed
         .iter()
-        .map(|item| (&item.slot, &item.contents))
+        .map(|item| (&item.slot, &item.contents, true))
         .chain(
             old.helpers
                 .iter()
-                .map(|helper| (&helper.slot, &helper.contents)),
+                .map(|helper| (&helper.slot, &helper.contents, false)),
         )
-        .filter(|(slot, _)| !kept.contains(slot.as_str()))
-        .map(|(slot, contents)| (slot.clone(), contents.clone()))
+        .filter(|(slot, ..)| !kept.contains(slot.as_str()))
+        .map(|(slot, contents, keeps_edits)| (slot.clone(), contents.clone(), keeps_edits))
         .collect()
 }
 

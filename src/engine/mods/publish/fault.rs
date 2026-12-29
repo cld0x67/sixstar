@@ -116,7 +116,7 @@ pub(super) fn before(path: &Path) {
     }
 }
 
-pub(super) fn attempt(flag: RenameFlags) -> Result<(), Errno> {
+pub(in crate::engine::mods) fn attempt(flag: RenameFlags) -> Result<(), Errno> {
     if let Some((flags, error)) = DENIED.get() {
         ATTEMPTS.with_borrow_mut(|calls| calls.push(flag));
         if flags.contains(flag) {

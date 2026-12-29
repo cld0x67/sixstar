@@ -1,4 +1,5 @@
 use std::env;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::Arc;
@@ -2245,4 +2246,140 @@ fn a_kill_while_the_replaced_packages_are_deleted_loads_the_new_pair() {
         mods::remove(&data, &store.installed()[0]).unwrap();
         assert_eq!(view_files(&data), [], "{point}");
     }
+}
+
+/// Answers each path with the path itself.
+fn echo() -> Server {
+    Server::start(|_, request, stream| server::send_whole(stream, request.path.as_bytes()))
+}
+
+/// A listed mod whose files are `(path on the server, installed name)`.
+fn listed(server: &Server, id: &str, files: &[(&str, &str)]) -> Mod {
+    let files = files
+        .iter()
+        .map(|(path, name)| file_at(address(server.door, path), path.as_bytes(), &[name]))
+        .collect();
+    mod_entry(id, id, &[], files)
+}
+
+fn named(data: &DataFolder, id: &str) -> mods::Installed {
+    Store::read(data.path())
+        .unwrap()
+        .listed(id)
+        .unwrap()
+        .clone()
+}
+
+fn game_file(data: &DataFolder, name: &str) -> String {
+    let path = data.path().join("game/mods").join(name);
+    fs::read_to_string(path).unwrap_or_else(|error| format!("<{:?}>", error.kind()))
+}
+
+/// A listed mod updated while it is off finds a changed file in whatever letters it waits.
+#[test]
+fn a_listed_update_while_off_finds_its_changed_file() {
+    let mut seen = Vec::new();
+    for (old, new) in [("config.ini", "config.ini"), ("Config.ini", "config.ini")] {
+        for (changed, waits) in [(true, false), (false, false), (true, true), (false, true)] {
+            let root = Scratch::new(&format!("listed-spell-{old}-{changed}-{waits}"));
+            let data = data(&root);
+            let server = echo();
+            let one = listed(&server, "one", &[("/a1", "one.asi"), ("/c1", old)]);
+            let next = listed(&server, "one", &[("/a2", "one.asi"), ("/c2", new)]);
+            let two = listed(&server, "two", &[("/b1", "two.asi"), ("/d1", old)]);
+            install(&data, &server, &one).unwrap();
+            prepared(&data, &root).unwrap();
+            if changed {
+                fs::write(data.path().join("game/mods").join(old), "set").unwrap();
+            }
+            mods::set_enabled(&data, &named(&data, "one"), false).unwrap();
+            if waits {
+                install(&data, &server, &two).unwrap();
+            }
+            prepared(&data, &root).unwrap();
+            let before = named(&data, "one").folder(&data);
+            install(&data, &server, &next).unwrap();
+            assert!(!before.exists());
+            assert_eq!(package_names(&data).len(), 1 + usize::from(waits));
+            prepared(&data, &root).unwrap();
+            if waits {
+                assert_eq!(game_file(&data, old), "/d1");
+                mods::set_enabled(&data, &named(&data, "two"), false).unwrap();
+            }
+            mods::set_enabled(&data, &named(&data, "one"), true).unwrap();
+            prepared(&data, &root).unwrap();
+            let right = if changed { "set" } else { "/c2" };
+            seen.push((old, changed, waits, game_file(&data, new), right));
+        }
+    }
+    assert!(seen.iter().all(|row| row.3 == row.4), "{seen:?}");
+}
+
+/// An update leaves a listed mod's package that the person edited on disk.
+#[test]
+fn an_update_keeps_a_listed_package_edited_by_hand() {
+    let root = Scratch::new("update-hand-edited");
+    let data = data(&root);
+    let server = echo();
+    let one = listed(&server, "one", &[("/a1", "one.asi"), ("/c1", "config.ini")]);
+    let next = listed(&server, "one", &[("/a2", "one.asi"), ("/c2", "config.ini")]);
+    install(&data, &server, &one).unwrap();
+    let old = named(&data, "one").folder(&data);
+    fs::write(old.join("config.ini"), "mine").unwrap();
+    assert!(matches!(
+        prepared(&data, &root),
+        Err(SetupError::Mods(Error::Edited(name))) if name == "one"
+    ));
+    install(&data, &server, &next)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+        .unwrap();
+    prepared(&data, &root).unwrap();
+    assert_eq!(fs::read_to_string(old.join("config.ini")).unwrap(), "mine");
+}
+
+/// An update finishes when the replaced package cannot be deleted.
+#[test]
+fn an_update_that_cannot_delete_the_replaced_package_still_finishes() {
+    let root = Scratch::new("update-shut-package");
+    let data = data(&root);
+    let server = echo();
+    let one = listed(&server, "one", &[("/a1", "one.asi"), ("/c1", "config.ini")]);
+    let next = listed(&server, "one", &[("/a2", "one.asi"), ("/c2", "config.ini")]);
+    install(&data, &server, &one).unwrap();
+    let old = named(&data, "one").folder(&data);
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o555)).unwrap();
+    let shut = fs::write(old.join("probe"), b"").is_err();
+    let updated = install(&data, &server, &next)
+        .map(|_| ())
+        .map_err(|error| error.to_string());
+    let waits = Store::read(data.path()).unwrap().waits(&next, &[]);
+    let played = prepared(&data, &root);
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(shut, "this account ignores permissions");
+    assert!(!waits);
+    assert!(played.is_ok(), "{played:?}");
+    assert_eq!(updated, Ok(()));
+}
+
+/// A record written before it named whose file each copy is still brings the mod's files forward.
+#[test]
+fn a_record_without_owners_is_read() {
+    let root = Scratch::new("record-no-owners");
+    let data = data(&root);
+    let folder = root.join("kit");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("kit.asi"), b"1").unwrap();
+    fs::write(folder.join("note.txt"), b"v1").unwrap();
+    let store = import_local(&data, &folder);
+    prepared(&data, &root).unwrap();
+    let record = data.path().join("tools/.mods/game-mods.json");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    value.as_object_mut().unwrap().remove("whose");
+    fs::write(&record, value.to_string()).unwrap();
+    let package = store.installed()[0].folder(&data);
+    fs::write(package.join("note.txt"), b"v2").unwrap();
+    prepared(&data, &root).unwrap();
+    assert_eq!(game_file(&data, "note.txt"), "v2");
 }
