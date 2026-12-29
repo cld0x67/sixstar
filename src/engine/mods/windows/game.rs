@@ -220,6 +220,35 @@ pub(crate) fn sync(
     Ok(())
 }
 
+/// Refuses what [`sync`] would refuse of the files the game is to load, and writes nothing.
+pub(crate) fn check(tools: &Tools, root: &Path, executable: &Path) -> Result<(), Error> {
+    desired(tools, root, executable, &transaction::read(tools)?).map(drop)
+}
+
+/// Moves `path` to the set-aside folder of `game`, beside what is there already.
+pub(crate) fn set_aside(game: &Path, path: &Path) -> Result<(), Error> {
+    folder(game)?;
+    let aside = game.join(SET_ASIDE);
+    folder(&aside)?;
+    let name = path.file_name().ok_or(Error::Path)?;
+    let mut taken = HashSet::new();
+    for entry in fs::read_dir(&aside).map_err(|error| game_error(&aside, error))? {
+        let entry = entry.map_err(|error| game_error(&aside, error))?;
+        if let Some(name) = entry.file_name().to_str() {
+            taken.insert(folded(name));
+        }
+    }
+    let base = name.to_string_lossy();
+    let mut dest = name.to_os_string();
+    let mut number = 2_u32;
+    while taken.contains(&folded(&dest.to_string_lossy())) {
+        dest = OsString::from(format!("{base} ({number})"));
+        number += 1;
+    }
+    let target = aside.join(&dest);
+    files::patient(path, || fs::rename(path, &target)).map_err(|error| game_error(&aside, error))
+}
+
 fn desired(
     tools: &Tools,
     root: &Path,
@@ -1189,26 +1218,7 @@ impl Sync<'_> {
     }
 
     fn move_aside(&mut self, path: &Path, shown: &Path) -> Result<(), Error> {
-        let aside = self.game_path.join(SET_ASIDE);
-        folder(&aside)?;
-        let name = path.file_name().ok_or(Error::Path)?;
-        let mut taken = HashSet::new();
-        for entry in fs::read_dir(&aside).map_err(|error| game_error(&aside, error))? {
-            let entry = entry.map_err(|error| game_error(&aside, error))?;
-            if let Some(name) = entry.file_name().to_str() {
-                taken.insert(folded(name));
-            }
-        }
-        let base = name.to_string_lossy();
-        let mut dest = name.to_os_string();
-        let mut number = 2_u32;
-        while taken.contains(&folded(&dest.to_string_lossy())) {
-            dest = OsString::from(format!("{base} ({number})"));
-            number += 1;
-        }
-        let target = aside.join(&dest);
-        files::patient(path, || fs::rename(path, &target))
-            .map_err(|error| game_error(&aside, error))?;
+        set_aside(&self.game_path, path)?;
         step(Step::Written, shown)
     }
 

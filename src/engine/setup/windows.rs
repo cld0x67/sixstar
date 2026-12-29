@@ -82,6 +82,8 @@ const SDL3: &str = "SDL3.dll";
 const GAME_MODS: &str = "mods-windows";
 /// The folder the game loads mods from beside its program, and at the top of a release.
 const MODS: &str = "mods";
+/// Below `tools\.setup`: a copied `mods` folder on its way out.
+const COPIED_MODS: &str = ".copied-mods";
 /// The most UTF-16 units the path the game opens for a mod, `<start folder>\...\mods\<file>`,
 /// may have.
 const LONGEST_GAME_PATH: usize = 259;
@@ -1447,14 +1449,22 @@ fn settle_mods(
     if any_on {
         refuse_own_mods(release, &places, &own)?;
         refuse_added(release, executable)?;
+        // Everything that can refuse the start does before the first file moves.
+        refuse_start_mods(start, release, &places, &own, executable)?;
+        mods::check_game(tools, release, executable)?;
         for place in &own {
             take_along(
                 &start.join(place),
                 &release.join(place),
                 &data_folder.join(GAME).join(GAME_MODS),
+                &data_folder.join(GAME),
             )?;
         }
-        refuse_start_mods(start, release, &places, &own, executable)?;
+        for place in &own {
+            if matches_shape(&start.join(place), Shape::Dir) {
+                same_as_release(&start.join(place), &release.join(place))?;
+            }
+        }
         mods::sync_game(tools, release, executable, true)?;
         // A file put into the release's own `mods` while the sync ran is refused too.
         refuse_added(release, executable)?;
@@ -1471,9 +1481,9 @@ fn settle_mods(
 }
 
 /// Moves what the release's own mods wrote in their `mods` folder at `start` while no mod was on to
-/// `into`, where they load from now. A code file, a link and a file whose place is taken there stay,
-/// and refuse the start.
-fn take_along(start: &Path, release: &Path, into: &Path) -> Result<(), SetupError> {
+/// `into`, where they load from now, and a file whose place is taken there to the set-aside folder
+/// of `game`. A code file and a link stay.
+fn take_along(start: &Path, release: &Path, into: &Path, game: &Path) -> Result<(), SetupError> {
     // A file in the place of the folder below refuses the start by its path there.
     if !matches_shape(start, Shape::Dir)
         || fs::symlink_metadata(into).is_ok_and(|found| !found.is_dir())
@@ -1485,23 +1495,50 @@ fn take_along(start: &Path, release: &Path, into: &Path) -> Result<(), SetupErro
         let (from, name) = (entry.path(), entry.file_name());
         let (beside, target) = (release.join(&name), into.join(&name));
         if matches_shape(&from, Shape::Dir) {
-            take_along(&from, &beside, &target)?;
+            take_along(&from, &beside, &target, game)?;
             if !matches_shape(&beside, Shape::Dir) {
                 remove_empty(&from).map_err(|source| on_disk(&from, source))?;
             }
             continue;
         }
-        let is_code = from.extension().is_some_and(|ending| {
-            ending.eq_ignore_ascii_case("dll") || ending.eq_ignore_ascii_case("asi")
-        });
+        let is_code = is_code(&from);
         let is_released = matches_shape(&beside, Shape::File)
             && same_bytes(&from, &beside).map_err(|source| on_disk(&from, source))?;
         let is_taken = metadata_if_there(&target).map_err(|source| on_disk(&target, source))?;
-        if is_code || is_released || is_taken.is_some() || !matches_shape(&from, Shape::File) {
+        if is_code || is_released || !matches_shape(&from, Shape::File) {
+            continue;
+        }
+        if is_taken.is_some() {
+            mods::set_aside(game, &from)?;
             continue;
         }
         fs::create_dir_all(into).map_err(|source| on_disk(into, source))?;
         rename_in_use(&from, &target).map_err(|source| on_disk(&from, source))?;
+    }
+    Ok(())
+}
+
+fn is_code(path: &Path) -> bool {
+    path.extension().is_some_and(|ending| {
+        ending.eq_ignore_ascii_case("dll") || ending.eq_ignore_ascii_case("asi")
+    })
+}
+
+/// Refuses by its path what [`take_along`] moves nowhere: a code file that is not the release's
+/// own, and a link.
+fn refuse_code(start: &Path, release: &Path) -> Result<(), SetupError> {
+    for entry in fs::read_dir(start).map_err(|source| on_disk(start, source))? {
+        let entry = entry.map_err(|source| on_disk(start, source))?;
+        let (path, beside) = (entry.path(), release.join(entry.file_name()));
+        if matches_shape(&path, Shape::Dir) {
+            refuse_code(&path, &beside)?;
+        } else if !matches_shape(&path, Shape::File)
+            || is_code(&path)
+                && !(matches_shape(&beside, Shape::File)
+                    && same_bytes(&path, &beside).map_err(|source| on_disk(&path, source))?)
+        {
+            return Err(mods::Error::Stray(path).into());
+        }
     }
     Ok(())
 }
@@ -1516,12 +1553,16 @@ fn remove_copied_mods(
 ) -> Result<(), SetupError> {
     let copy = start.join(program_place(executable));
     let game = data_folder.join(GAME).join(GAME_MODS);
+    // One rename takes the copy away whole: a cut or a held file leaves no part the game loads.
+    let gone = data_folder.join(SETUP).join(COPIED_MODS);
+    remove(&gone)?;
     if matches_shape(&copy, Shape::Dir)
         && matches_shape(&game, Shape::Dir)
         && same_as_release(&copy, &game).is_ok()
         && same_as_release(&game, &copy).is_ok()
     {
-        remove_release_mods(&copy, &game)?;
+        rename_in_use(&copy, &gone).map_err(|source| on_disk(&copy, source))?;
+        remove(&gone)?;
     }
     Ok(())
 }
@@ -1705,7 +1746,7 @@ fn refuse_start_mods(
             return Err(mods::Error::OwnFolder(path).into());
         }
         if own.contains(place) {
-            same_as_release(&path, &release.join(place))?;
+            refuse_code(&path, &release.join(place))?;
             continue;
         }
         // An empty folder at the junction's place is what a cut start left: it is removed.

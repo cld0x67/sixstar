@@ -34,6 +34,8 @@ mod tests;
 #[cfg(target_os = "linux")]
 pub(crate) use game::has_record as game_record_present;
 pub(crate) use game::sync as sync_game;
+#[cfg(windows)]
+pub(crate) use game::{check as check_game, set_aside};
 
 use std::collections::HashSet;
 use std::io;
