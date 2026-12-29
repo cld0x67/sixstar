@@ -661,7 +661,7 @@ pub(crate) fn inspect_kind(
     component(name)?;
     // A refusal names the path as a person writes it.
     #[cfg(windows)]
-    let path = &path.to_owned();
+    let path = &super::state::without_verbatim(path.to_owned());
     let origin = files::origin(path)?;
     if let Some(folder) = folder
         && origin.metadata()?.is_dir() != folder
@@ -694,7 +694,7 @@ impl Selection {
     pub fn import(self, data: &DataFolder, cancel: &Cancel) -> Result<Store, Error> {
         let tools = Tools::judged(data)?;
         // Both in the file system's own spelling, whatever way the person chose.
-        let [picked, store] = [&self.path, &tools.store()].map(|path| path.clone());
+        let [picked, store] = [&self.path, &tools.store()].map(|path| resolve(path));
         if picked.starts_with(&store) || store.starts_with(&picked) {
             return Err(Error::Path);
         }
