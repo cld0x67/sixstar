@@ -600,3 +600,70 @@ fn a_changed_installed_directory_never_authorizes_rollback_or_cleanup() {
         );
     }
 }
+
+#[test]
+fn a_file_changed_during_the_copy_before_a_start_is_changed_and_the_next_press_starts() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    const OTHER: &[u8] = b"another program's";
+    let write: fn(&Path) -> io::Result<()> = |live| fs::write(live, OTHER);
+    let replace: fn(&Path) -> io::Result<()> = |live| {
+        let aside = live.with_extension("aside");
+        fs::write(&aside, OTHER)?;
+        fs::rename(&aside, live)
+    };
+    let delete: fn(&Path) -> io::Result<()> = |live| fs::remove_file(live);
+    let copy = "save-store/00000000/writing/files/saves/slot";
+    let live = "game/data/00000000/saves/slot";
+    let other = Some(OTHER);
+    for (name, private, during_step, at, change, left) in [
+        ("written, open", false, Step::Create, copy, write, other),
+        ("replaced, open", false, Step::Create, copy, replace, other),
+        ("written, copied", false, Step::Read, copy, write, other),
+        ("replaced, copied", false, Step::Read, copy, replace, other),
+        ("deleted, uncopied", false, Step::Read, live, delete, None),
+        ("a build's own", true, Step::Read, copy, write, other),
+    ] {
+        // Windows lets nobody write the file or take its place while the copy has it open.
+        if cfg!(windows) && during_step == Step::Create {
+            continue;
+        }
+        let drive = Drive::new();
+        let mut store = drive.store();
+        store.set.private = private;
+        let build = Build::official("v1");
+        let at = store.data.path().join(at);
+        let slot = store.title().join("saves/slot");
+        fs::create_dir_all(slot.parent().unwrap()).unwrap();
+        fs::write(&slot, b"wanted").unwrap();
+        let theirs = slot.clone();
+        let fired = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&fired);
+        let result = during(
+            move |step, path| {
+                if step == during_step && path == at && !seen.replace(true) {
+                    change(&theirs).unwrap();
+                }
+                Ok(())
+            },
+            || store.before(&build, false),
+        );
+        assert!(fired.get(), "{name}: the start never came there");
+        assert!(matches!(result, Err(Error::Changed)), "{name}: {result:?}");
+        assert_eq!(fs::read(&slot).ok().as_deref(), left, "{name}");
+        store.before(&build, false).unwrap();
+    }
+}
+
+#[test]
+fn a_backup_changed_on_disk_is_still_integrity() {
+    let drive = Drive::new();
+    let store = drive.store();
+    let chosen = store
+        .backup(&Build::official("v1"), Kind::Manual)
+        .unwrap()
+        .unwrap();
+    fs::write(chosen.contents().join("saves/slot"), b"damaged").unwrap();
+    assert!(matches!(chosen.verify(&store.disk), Err(Error::Integrity)));
+}

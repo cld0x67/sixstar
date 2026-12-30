@@ -25,6 +25,8 @@ pub(super) const BACKED_UP: &str = words::SAVES_BACKED_UP;
 pub(super) const BUSY: &str = "A game or save operation is still running.";
 pub(super) const CHECKING: &str = "Checking your saves.";
 const CHANGED: &str = "The saves changed. Choose the backup again.";
+// PLACEHOLDER(copy)
+const CHANGING: &str = "Another program is changing your saves. Wait a moment.";
 const MISSING: &str =
     "Separate saves are missing. Open Saves to restore a backup or use shared saves.";
 const NOT_SAVED: &str = "Couldn't save this choice. Try again.";
@@ -82,6 +84,14 @@ pub(super) fn problem(error: &Error) -> &'static str {
     }
 }
 
+/// As [`problem`], where nobody chose a backup.
+pub(super) fn problem_in_use(error: &Error) -> &'static str {
+    match error {
+        Error::Changed => CHANGING,
+        error => problem(error),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Context {
     data: PathBuf,
@@ -100,18 +110,21 @@ pub(super) struct Work {
     request: u64,
     /// Requests before this one were dropped by a change of title, build, folder or claim.
     reset: u64,
-    title: Option<u32>,
+    pub(super) title: Option<u32>,
     pub(super) reading: bool,
     pub(super) writing: bool,
     refresh: bool,
-    blocked: Option<String>,
+    /// The last look met another program changing the saves: the next tick looks again.
+    retry: bool,
+    pub(super) blocked: Option<String>,
     pub(super) notice: Option<String>,
-    /// What the last act did, while no look at the disk has worked since: the next one that fails
-    /// says so before its own reason.
+    /// What the last act did, or why a restore failed, while no look at the disk has worked since:
+    /// the next one that fails says so before its own reason.
     unlooked: Option<String>,
     backups: Vec<Backup>,
     pending: Vec<(u64, DataFolder, Option<thread::JoinHandle<()>>)>,
-    game: Option<(Context, u32)>,
+    /// What the game under way was started with, and its title unless its saves did not open.
+    game: Option<(Context, Option<u32>)>,
     /// The last inventory, as the cards and the actions' receipts read it.
     named: Vec<NamedSet>,
     own: Vec<OwnSet>,
@@ -172,6 +185,7 @@ pub(super) struct Answer {
     target: Option<SetTarget>,
     card_key: Option<String>,
     set_op: bool,
+    restore: bool,
 }
 
 struct Job {
@@ -251,6 +265,7 @@ impl Job {
             target: self.target,
             card_key: self.card_key,
             set_op,
+            restore: matches!(self.action, SaveAction::Restore(_)),
         }
     }
 
@@ -497,7 +512,7 @@ impl Worker {
         let (context, title) = self.saves.game.as_ref()?;
         Some(Played {
             data: context.data.clone(),
-            title: *title,
+            title: (*title)?,
         })
     }
 
@@ -753,6 +768,14 @@ impl Worker {
         self.saves.blocked.clone().map(Stage::Blocked)
     }
 
+    /// Looks at the saves again after another program changed them during the last look.
+    pub(super) fn retry_changed_saves(&mut self) {
+        if self.saves.retry {
+            self.refresh_saves();
+            self.show_saves();
+        }
+    }
+
     pub(super) fn save_action(&mut self, request: u64, action: SaveAction) {
         if self.screen.page != Page::Saves {
             return;
@@ -951,6 +974,7 @@ impl Worker {
             card_key: extra.card_key,
         };
         self.saves.refresh = false;
+        self.saves.retry = false;
         self.saves.reading = read;
         self.saves.writing = !read;
         self.saves.request = self.saves.request.wrapping_add(1);
@@ -982,8 +1006,8 @@ impl Worker {
         self.saves.blocked = Some(reason.clone());
         self.screen.saves.state = SaveState::Failed;
         self.screen.saves.notice = Some(match self.saves.unlooked.take() {
-            Some(done) => format!("{done} {reason}"),
-            None => reason,
+            Some(done) if done != reason => format!("{done} {reason}"),
+            _ => reason,
         });
     }
 
@@ -1014,6 +1038,7 @@ impl Worker {
             target,
             card_key,
             set_op,
+            restore,
         } = answer;
         let current = number == self.saves.request && self.saves.context == self.save_context();
         // A restore can have changed the files although it failed, and a later look can finish it.
@@ -1094,15 +1119,26 @@ impl Worker {
                     _ => None,
                 };
                 let reason = match error_ref {
-                    Some(error) => problem(error).to_owned(),
+                    Some(error) if restore => problem(error).to_owned(),
+                    Some(error) => problem_in_use(error).to_owned(),
                     None => sets::refusal(&error, None, None, self.parts.home.as_deref()),
                 };
                 let interrupted = error_ref.and_then(Error::interrupted);
                 let recovery = matches!(error_ref, Some(Error::Recovery));
                 let busy = matches!(error_ref, Some(Error::Busy));
                 if writing && interrupted != Some(Interrupted::Cleanup) && !recovery {
+                    if restore {
+                        self.saves.unlooked = Some(reason.clone());
+                    }
                     self.saves.notice = Some(reason);
                     self.refresh_saves();
+                } else if matches!(error_ref, Some(Error::Changed)) {
+                    // The sentence of the act before it stays, however often the look is made again.
+                    self.saves.retry = true;
+                    self.saves.blocked = None;
+                    self.saves.notice.clone_from(&self.saves.unlooked);
+                    self.screen.saves.state = SaveState::Failed;
+                    self.screen.saves.notice = self.saves.notice.clone().or(Some(reason));
                 } else {
                     self.saves_failed(reason);
                     // Nothing tells the window when that lock is free, and Play asks for it anew.
@@ -1235,8 +1271,8 @@ impl Worker {
         true
     }
 
-    pub(super) fn starting_game(&mut self, title: u32) -> bool {
-        if self.saves.title.is_some_and(|shown| shown != title) {
+    pub(super) fn starting_game(&mut self, title: Option<u32>) -> bool {
+        if title.is_some() && self.saves.title.is_some() && title != self.saves.title {
             self.reset_saves(self.save_context());
             return false;
         }
@@ -1249,13 +1285,13 @@ impl Worker {
         let Some((game, title)) = self.saves.game.take() else {
             return GameEnd::Dropped;
         };
-        let same_title = find::title_id(&game.folder).ok() == Some(title);
+        let same_title = find::title_id(&game.folder).ok() == title;
         let job_ok = self
             .job
             .as_ref()
             .is_some_and(|job| job.data.path() == game.data && job.data.save_turn().is_ok());
         if same_title && job_ok && self.save_context().as_ref() == Some(&game) {
-            self.saves.title = Some(title);
+            self.saves.title = title;
             self.saves.notice = notice;
             return GameEnd::Bound;
         }
@@ -1278,12 +1314,12 @@ impl Worker {
             .job
             .as_ref()
             .is_some_and(|job| job.data.path() == game.data && job.data.save_turn().is_ok());
-        if !bound || find::title_id(&game.folder).ok() != Some(title) {
+        if !bound || title.is_some() && find::title_id(&game.folder).ok() != title {
             self.reset_saves(self.save_context());
             return false;
         }
         if self.save_context().as_ref() == Some(&game) {
-            self.saves.title = Some(title);
+            self.saves.title = title;
             self.saves.notice = None;
         } else {
             self.reset_saves(self.save_context());

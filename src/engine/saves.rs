@@ -11,6 +11,7 @@ mod tree;
 mod xbox;
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -431,6 +432,19 @@ impl Set {
 
     fn path(&self, data: &Path) -> PathBuf {
         self.root(data).join(format!("{:08X}", self.title))
+    }
+
+    /// Whether [`Self::path`] gives `path` for some title and build, which is where a game plays.
+    /// Backups, named sets and unfinished work lie elsewhere in the store.
+    fn is_played(data: &Path, path: &Path) -> bool {
+        let parts = path
+            .strip_prefix(data)
+            .ok()
+            .and_then(|below| below.iter().map(OsStr::to_str).collect::<Option<Vec<_>>>());
+        matches!(
+            parts.as_deref(),
+            Some(["game", "data", _] | ["save-store", _, "sets", _, _])
+        )
     }
 
     /// Every build plays the shared set, and a private one belongs to its build alone.

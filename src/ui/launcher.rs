@@ -62,7 +62,7 @@ use crate::engine::builds as engine_builds;
 use crate::engine::fetch;
 use crate::engine::find::{
     self, Cancel, ExeAnswer, ExePlace, FolderAnswer, FolderOutcome, FolderPlace, GameFolderHow,
-    ProblemKind, Stop,
+    Gone, Look, ProblemKind, Stop,
 };
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::hardware::{self, Card, Computer, Needs, Problem, Report, Sandbox};
@@ -81,6 +81,8 @@ use crate::engine::preset;
 use crate::engine::request::Site;
 #[cfg(target_os = "linux")]
 use crate::engine::sandbox;
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::saves::Saves;
 #[cfg(target_os = "linux")]
 use crate::engine::setup::Host;
 #[cfg(any(target_os = "linux", windows))]
@@ -150,6 +152,9 @@ const LETTING_GO: Duration = Duration::from_secs(5);
 /// again, until they open.
 #[cfg(any(target_os = "linux", windows))]
 const REFUSED_POLL: Duration = Duration::from_secs(1);
+/// How often the window looks whether the game's folder and exe are still there.
+#[cfg(any(target_os = "linux", windows))]
+const LOOK_EVERY: Duration = Duration::from_secs(2);
 
 /// Asks the system check; blocks for as long as the drivers take.
 #[cfg(any(target_os = "linux", windows))]
@@ -238,6 +243,7 @@ pub struct Parts {
     pub folder_from_exe: fn(&Path, &Cancel) -> Result<ExeAnswer, Stop>,
     #[cfg(any(target_os = "linux", windows))]
     pub check: Arc<Check>,
+    pub look: Arc<Look>,
     #[cfg(target_os = "linux")]
     pub trial: Arc<Trial>,
     pub log: Arc<Log>,
@@ -314,6 +320,7 @@ impl Parts {
                 // The start names what fails; the check cannot say more than that nobody tried.
                 Err(_) => Sandbox::Untried,
             }),
+            look: Arc::new(Gone::look),
             log,
             #[cfg(any(target_os = "linux", windows))]
             prepare: setup::prepare,
@@ -628,6 +635,8 @@ enum Message {
     ),
     #[cfg(any(target_os = "linux", windows))]
     Saves(u64, Box<saves::Answer>),
+    #[cfg(any(target_os = "linux", windows))]
+    Looked(Looked),
     #[cfg(any(target_os = "linux", windows))]
     StorageProgress(u64, crate::engine::storage::Progress),
     #[cfg(any(target_os = "linux", windows))]
@@ -978,6 +987,12 @@ struct Worker {
     /// When the data folder was last looked at for a game from outside the window.
     #[cfg(any(target_os = "linux", windows))]
     looked_outside: Instant,
+    /// The last answer of a look at the game's folder and exe.
+    #[cfg(any(target_os = "linux", windows))]
+    looked: Option<Looked>,
+    /// Whether a look at them still waits for its answer.
+    #[cfg(any(target_os = "linux", windows))]
+    looking: bool,
     /// When the window last got a screen, whose "2 minutes ago" is counted from then.
     #[cfg(any(target_os = "linux", windows))]
     shown_at: Instant,
@@ -1039,6 +1054,16 @@ struct Worker {
     /// nothing is left to wait for, unless the person did something that would stop that start.
     #[cfg(any(target_os = "linux", windows))]
     play_kept: Option<PlayChoice>,
+}
+
+/// What a look at the game's folder and exe found, which counts for these two paths alone.
+#[cfg(any(target_os = "linux", windows))]
+struct Looked {
+    folder: PathBuf,
+    exe: PathBuf,
+    gone: Option<Gone>,
+    /// When to look at them again.
+    due: Instant,
 }
 
 /// How the last game ended or why the last Play failed, as it stands beside Play.
@@ -1619,6 +1644,10 @@ impl Worker {
             #[cfg(any(target_os = "linux", windows))]
             shown_at: Instant::now(),
             #[cfg(any(target_os = "linux", windows))]
+            looked: None,
+            #[cfg(any(target_os = "linux", windows))]
+            looking: false,
+            #[cfg(any(target_os = "linux", windows))]
             job: None,
             #[cfg(any(target_os = "linux", windows))]
             jobs: 0,
@@ -1770,6 +1799,12 @@ impl Worker {
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Saves(number, answer) => self.saves_answered(number, *answer),
                 #[cfg(any(target_os = "linux", windows))]
+                Message::Looked(looked) => {
+                    if !self.take_look(looked) {
+                        continue;
+                    }
+                }
+                #[cfg(any(target_os = "linux", windows))]
                 Message::StorageProgress(number, progress) => {
                     self.storage_progress(number, &progress);
                 }
@@ -1877,7 +1912,8 @@ impl Worker {
     /// The next message; `None` once nobody can send one. While a game started outside the window
     /// holds the folders, or Relaunch is on show, who holds the data folder is looked at by the
     /// clock, however many messages come in between; and a window refused because another launcher
-    /// holds the settings or the data folder asks again by its clock until they open.
+    /// holds the settings or the data folder asks again by its clock until they open. The look at
+    /// the game's folder and exe has a tick of its own.
     #[cfg(any(target_os = "linux", windows))]
     fn next(&mut self, receiver: &mpsc::Receiver<Message>) -> Option<Message> {
         loop {
@@ -1886,6 +1922,14 @@ impl Worker {
                 self.minute_passed();
                 continue;
             }
+            let look_left = self.look_left();
+            if look_left.is_some_and(|left| left.is_zero()) {
+                self.looking = true;
+                self.start_look();
+                self.retry_changed_saves();
+                continue;
+            }
+            let soonest = minute_left.into_iter().chain(look_left).min();
             let watched = self.external_game.is_some() || self.watching_relaunch();
             let watch_left =
                 watched.then(|| EXTERNAL_POLL.saturating_sub(self.looked_outside.elapsed()));
@@ -1900,10 +1944,10 @@ impl Worker {
                 }
                 (Some(watch), None) => (watch, false),
                 (None, Some(refused)) => (refused, true),
-                (None, None) if minute_left.is_none() => return receiver.recv().ok(),
+                (None, None) if soonest.is_none() => return receiver.recv().ok(),
                 (None, None) => (Duration::MAX, false),
             };
-            let wait = minute_left.map_or(left, |minute| minute.min(left));
+            let wait = soonest.map_or(left, |soonest| soonest.min(left));
             if !wait.is_zero() {
                 match receiver.recv_timeout(wait) {
                     Ok(message) => return Some(message),
@@ -2158,6 +2202,10 @@ impl Worker {
     fn front(&mut self) {
         #[cfg(any(target_os = "linux", windows))]
         self.refresh_saves();
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(looked) = &mut self.looked {
+            looked.due = Instant::now();
+        }
         if self.state.is_none() {
             self.open_state();
         }
@@ -2171,6 +2219,89 @@ impl Worker {
         } else {
             self.look_at_failure();
         }
+    }
+
+    /// The game's two paths as the slots hold them.
+    #[cfg(any(target_os = "linux", windows))]
+    fn game_paths(&self) -> Option<(&Path, &Path)> {
+        Some((self.screen.folder.path()?, self.screen.exe.path()?))
+    }
+
+    /// The last look's answer, while it is for the paths the slots hold now.
+    #[cfg(any(target_os = "linux", windows))]
+    fn looked(&self) -> Option<&Looked> {
+        let paths = self.game_paths()?;
+        self.looked
+            .as_ref()
+            .filter(|looked| (looked.folder.as_path(), looked.exe.as_path()) == paths)
+    }
+
+    /// How long until the next look at the game's folder and exe: none for paths without an answer.
+    /// `None` while one waits, a game runs here or outside, or a slot holds no path.
+    #[cfg(any(target_os = "linux", windows))]
+    fn look_left(&self) -> Option<Duration> {
+        let game_runs =
+            self.external_game.is_some() || self.job.as_ref().is_some_and(|job| job.kind.is_game());
+        if self.looking || game_runs {
+            return None;
+        }
+        self.game_paths()?;
+        Some(self.looked().map_or(Duration::ZERO, |looked| {
+            looked.due.saturating_duration_since(Instant::now())
+        }))
+    }
+
+    /// Looks at the game's folder and exe on a thread of its own, which a drive that does not
+    /// answer holds up alone.
+    #[cfg(any(target_os = "linux", windows))]
+    fn start_look(&self) {
+        let Some((folder, exe)) = self.game_paths() else {
+            return;
+        };
+        let (folder, exe) = (folder.to_owned(), exe.to_owned());
+        let look = Arc::clone(&self.parts.look);
+        let sender = self.sender.clone();
+        self.spawn("look", move || {
+            let gone = look(&folder, &exe);
+            let due = Instant::now() + LOOK_EVERY;
+            let looked = Looked {
+                folder,
+                exe,
+                gone,
+                due,
+            };
+            deliver(&sender, Message::Looked(looked));
+        });
+    }
+
+    /// Takes a look's answer, unless other paths were picked meanwhile, and says whether it changed
+    /// the line beside Play.
+    #[cfg(any(target_os = "linux", windows))]
+    fn take_look(&mut self, looked: Looked) -> bool {
+        self.looking = false;
+        if self.game_paths() != Some((&looked.folder, &looked.exe)) {
+            return false;
+        }
+        let before = self.gone_stage();
+        self.looked = Some(looked);
+        let now = self.gone_stage();
+        let refused = now.is_none()
+            && (before.is_some() || self.saves.title.is_none() && !self.saves.reading);
+        if refused {
+            // The saves were refused while the game was gone.
+            self.refresh_saves();
+        }
+        let failed = self.failed_on().is_some();
+        self.look_at_failure();
+        before != now || refused || failed != self.failed_on().is_some()
+    }
+
+    /// Why Play is off while the game's folder or exe is gone.
+    #[cfg(any(target_os = "linux", windows))]
+    fn gone_stage(&self) -> Option<Stage> {
+        let gone = self.looked()?.gone.as_ref()?;
+        let sentence = words::game_gone(gone, self.parts.home.as_deref());
+        Some(Stage::Blocked(sentence))
     }
 
     /// How long until a refused window asks again for the folders another launcher holds; `None`
@@ -3022,17 +3153,9 @@ impl Worker {
         let saves = match kind {
             Kind::Game => {
                 self.after = None;
-                let saves = match crate::engine::saves::Saves::open(data.clone(), &settings) {
-                    Ok(saves) => saves,
-                    Err(error) => {
-                        updates.game_ended();
-                        self.log("the saves", &error);
-                        self.refused(kind, saves::problem(&error).to_owned(), Cause::Saves);
-                        self.refresh_saves();
-                        return;
-                    }
-                };
-                if !self.starting_game(saves.id()) {
+                // The start itself tells why they do not open, once it knows that the game is there.
+                let saves = Saves::open(data.clone(), &settings);
+                if !self.starting_game(saves.as_ref().ok().map(Saves::id)) {
                     updates.game_ended();
                     return;
                 }
@@ -5220,6 +5343,7 @@ impl Worker {
         let work = work.or_else(|| self.mod_work());
         work.map(Stage::Blocked)
             .or_else(|| self.storage_stage())
+            .or_else(|| self.gone_stage())
             .or_else(|| self.save_stage())
     }
 
@@ -5668,6 +5792,7 @@ mod tests {
             portal: Portal::at("unix:path=/nonexistent/sixstar-test-bus".to_owned()),
             exe_from_folder: find::exe_from_folder,
             folder_from_exe: find::folder_from_exe,
+            look: Arc::new(|_, _| None),
             check: Arc::new(|_: &Needs| unreachable!("no check in this test")),
             trial: Arc::new(|| Sandbox::Works),
             log: Arc::new(|_: &str| {}),
@@ -7656,6 +7781,51 @@ mod tests {
     }
 
     #[test]
+    fn a_gone_game_folder_stands_after_earlier_refusals_and_before_the_saves() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let (mut worker, _receiver, _folders) = save_worker(&root);
+        let game = root.join("game");
+        assert!(worker.take_look(Looked {
+            exe: game.join("game.exe"),
+            gone: Some(Gone::Folder(game.clone())),
+            folder: game,
+            due: Instant::now(),
+        }));
+        worker.report = Some(supplied_report(supplied_card()));
+        let problem = Problem::MissingProgram {
+            program: "pipewire",
+            package: Some("pipewire"),
+        };
+        worker
+            .report
+            .as_mut()
+            .unwrap()
+            .problems
+            .push(problem.clone());
+        assert_eq!(
+            worker.stage_before_play(),
+            Some(Stage::Blocked(words::problem(&problem)))
+        );
+        worker.report.as_mut().unwrap().problems.clear();
+        let refused = "The data folder needs a full path, starting with /. Change it in Settings.";
+        worker.state_problem = Some(Unopened::DataFolder(refused.to_owned()));
+        assert_eq!(
+            worker.stage_before_play(),
+            Some(Stage::Blocked(refused.to_owned()))
+        );
+        worker.state_problem = None;
+        worker.saves.blocked =
+            Some("Couldn't access the save files. Check the folder permissions.".into());
+        let gone = "The game folder isn't there: ~/game. Connect its drive or choose it again.";
+        assert_eq!(
+            worker.stage_before_play(),
+            Some(Stage::Blocked(gone.to_owned()))
+        );
+        worker.quit();
+    }
+
+    #[test]
     fn a_read_that_met_the_taken_lock_leaves_play_to_ask_again() {
         use crate::ui::SaveState;
 
@@ -7882,7 +8052,7 @@ mod tests {
         let root = fs::canonicalize(folder.path()).unwrap();
         let (mut worker, _receiver, _folders) = save_worker(&root);
         let data = worker.state.as_mut().unwrap().judge().unwrap();
-        assert!(worker.starting_game(0));
+        assert!(worker.starting_game(Some(0)));
         worker.job = Some(Underway {
             number: 1,
             kind: Kind::Game,
@@ -7912,7 +8082,7 @@ mod tests {
         let root = fs::canonicalize(folder.path()).unwrap();
         let (mut worker, _receiver, _folders) = save_worker(&root);
         let data = worker.state.as_mut().unwrap().judge().unwrap();
-        assert!(worker.starting_game(0));
+        assert!(worker.starting_game(Some(0)));
         worker.job = Some(Underway {
             number: 1,
             kind: Kind::Game,
@@ -7988,6 +8158,7 @@ mod tests {
             portal: Portal::at("unix:path=/nonexistent/sixstar-test-bus".to_owned()),
             exe_from_folder: find::exe_from_folder,
             folder_from_exe: find::folder_from_exe,
+            look: Arc::new(|_, _| None),
             check: Arc::new(|_: &Needs| Report {
                 cards: Vec::new(),
                 card: None,

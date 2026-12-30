@@ -23,7 +23,7 @@ use crate::engine::builds::StartError as BuildsStartError;
 use crate::engine::fetch::FetchError;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::find::join::JoinError;
-use crate::engine::find::{Character, Stop};
+use crate::engine::find::{Character, Gone, Stop};
 #[cfg(target_os = "linux")]
 use crate::engine::hardware;
 #[cfg(any(target_os = "linux", windows))]
@@ -812,6 +812,19 @@ fn shown_path(path: &Path, home: Option<&Path>) -> String {
         None => path.to_string_lossy().into_owned(),
     };
     shown.replace(char::is_control, "\u{fffd}")
+}
+
+/// The line beside Play while the game's folder or exe is not there.
+pub(crate) fn game_gone(gone: &Gone, home: Option<&Path>) -> String {
+    let (what, path) = match gone {
+        Gone::Folder(path) => ("folder", path),
+        Gone::Exe(path) => ("exe", path),
+    };
+    // PLACEHOLDER(copy): the folder's sentence and the exe's
+    format!(
+        "The game {what} isn't there: {}. Connect its drive or choose it again.",
+        shown_path(path, home)
+    )
 }
 
 /// The saved path Play keeps using when a typed path is refused in its place, by its last name,

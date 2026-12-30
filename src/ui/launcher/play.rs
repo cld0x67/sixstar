@@ -14,8 +14,8 @@ use std::thread;
 #[cfg(target_os = "linux")]
 use crate::engine::audio::{self, Reach};
 use crate::engine::fetch::{self, Cancel};
-use crate::engine::find::Stop;
 use crate::engine::find::join::{self, Originals};
+use crate::engine::find::{Gone, Stop};
 #[cfg(target_os = "linux")]
 use crate::engine::hardware::Problem;
 use crate::engine::hardware::Report;
@@ -30,6 +30,7 @@ use crate::engine::mods;
 use crate::engine::preset::{self, Launch};
 #[cfg(target_os = "linux")]
 use crate::engine::sandbox::{self, WindowConnection};
+use crate::engine::saves::{Error as SavesError, Saves};
 use crate::engine::setup::{self, Files};
 #[cfg(target_os = "linux")]
 use crate::engine::setup::{Host, Kept, SetupError};
@@ -43,6 +44,11 @@ use crate::ui::words::{self, Known};
 use super::{Cause, Log, Message, Prepare, StartGame, deliver};
 #[cfg(target_os = "linux")]
 use super::{ResetWindowsFolder, Winecfg};
+
+/// A start refused because another program is changing the saves.
+// PLACEHOLDER(copy)
+const CHANGING_START: &str =
+    "Another program is changing your saves. Wait a moment, then press Play again.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -229,7 +235,8 @@ pub(super) struct Job {
     pub(super) number: u64,
     pub(super) kind: Kind,
     pub(super) data: DataFolder,
-    pub(super) saves: Option<crate::engine::saves::Saves>,
+    /// The saves Play starts with, or why they do not open.
+    pub(super) saves: Option<Result<Saves, SavesError>>,
     pub(super) files: Files,
     #[cfg(target_os = "linux")]
     pub(super) host: Host,
@@ -359,8 +366,7 @@ impl Job {
     /// Gets the start ready, starts the game as `--play` does and watches it until it ends.
     #[cfg(target_os = "linux")]
     fn play(&self) -> Result<Told, Refusal> {
-        let saves = self.saves.as_ref().expect("Play holds the chosen saves");
-        saves.check().map_err(|error| self.save_error(&error))?;
+        let saves = self.game_saves()?;
         let mut ready = self.prepare()?;
         ready.saves = saves.root();
         let (Some(game_folder), Some(exe)) = (&self.settings.game_folder, &self.settings.game_exe)
@@ -411,7 +417,7 @@ impl Job {
         let build = crate::engine::saves::Build::chosen(&self.files, &self.updates);
         let session = saves
             .before(&build, self.settings.automatic_backups)
-            .map_err(|error| self.save_error(&error))?;
+            .map_err(|error| self.start_error(&error))?;
         if self.cancel.is_cancelled() {
             return Err(words::setup_error(&SetupError::Cancelled, &self.known()).into());
         }
@@ -468,8 +474,7 @@ impl Job {
     /// Gets larp ready, starts the game as `--play` does on Windows and watches it until it ends.
     #[cfg(windows)]
     fn play(&self) -> Result<Told, Refusal> {
-        let saves = self.saves.as_ref().expect("Play holds the chosen saves");
-        saves.check().map_err(|error| self.save_error(&error))?;
+        let saves = self.game_saves()?;
         let mut ready = self.prepare()?;
         ready.saves = saves.root();
         let (Some(game_folder), Some(exe)) = (&self.settings.game_folder, &self.settings.game_exe)
@@ -498,7 +503,7 @@ impl Job {
         let build = crate::engine::saves::Build::chosen(&self.files, &self.updates);
         let session = saves
             .before(&build, self.settings.automatic_backups)
-            .map_err(|error| self.save_error(&error))?;
+            .map_err(|error| self.start_error(&error))?;
         if self.cancel.is_cancelled() {
             return Err(words::setup_error(&setup::SetupError::Cancelled).into());
         }
@@ -574,17 +579,43 @@ impl Job {
         Told::Ended(outcome, backup)
     }
 
-    fn save_error(&self, error: &crate::engine::saves::Error) -> Refusal {
+    /// The saves of this start, once its game is there and they are in order.
+    fn game_saves(&self) -> Result<&Saves, Refusal> {
+        if let Some(gone) = Gone::of(&self.settings) {
+            let sentence = words::game_gone(&gone, self.known().home);
+            let sentence = self.failed("the game", &gone, sentence);
+            let (Gone::Folder(path) | Gone::Exe(path)) = gone;
+            return Err(Refusal {
+                sentence,
+                cause: Cause::Absent(path),
+            });
+        }
+        let saves = self.saves.as_ref().expect("Play holds the chosen saves");
+        let saves = saves.as_ref().map_err(|error| self.start_error(error))?;
+        saves.check().map_err(|error| self.start_error(&error))?;
+        Ok(saves)
+    }
+
+    /// As [`Self::save_error`], before the game runs.
+    fn start_error(&self, error: &SavesError) -> Refusal {
+        let mut refusal = self.save_error(error);
+        if matches!(error, SavesError::Changed) {
+            CHANGING_START.clone_into(&mut refusal.sentence);
+        }
+        refusal
+    }
+
+    fn save_error(&self, error: &SavesError) -> Refusal {
         let full = matches!(
             error,
-            crate::engine::saves::Error::File(source)
+            SavesError::File(source)
                 if matches!(
                     source.kind(),
                     std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
                 )
         );
         let backup = (!full).then(|| error.backup_folder()).flatten();
-        let (message, cause) = if matches!(error, crate::engine::saves::Error::Busy) {
+        let (message, cause) = if matches!(error, SavesError::Busy) {
             (words::ALREADY_RUNNING.to_owned(), Cause::Running)
         } else if let Some(folder) = backup {
             (
@@ -592,7 +623,7 @@ impl Job {
                 Cause::Saves,
             )
         } else {
-            (super::saves::problem(error).to_owned(), Cause::Saves)
+            (super::saves::problem_in_use(error).to_owned(), Cause::Saves)
         };
         Refusal {
             sentence: self.failed("the saves", error, message),

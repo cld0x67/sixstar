@@ -22,6 +22,8 @@ const DELETE: u32 = 0x0001_0000;
 const FILE_READ_ATTRIBUTES: u32 = 0x0080;
 /// Another program has the entry open in a way this open does not share.
 const SHARING_VIOLATION: i32 = 32;
+/// Another program holds a byte range of the entry locked.
+const LOCK_VIOLATION: i32 = 33;
 /// Windows also refuses a folder's rename or removal with `ERROR_ACCESS_DENIED` while a file below
 /// it is open, and a real denial of rights comes as the same code.
 const ACCESS_DENIED: i32 = 5;
@@ -44,12 +46,14 @@ pub(crate) fn is_sharing_violation(error: &io::Error) -> bool {
 }
 
 /// Whether `error` on `path` comes from another program holding a file open: a sharing violation,
-/// or an access refusal on an entry whose own delete right this user still has. Windows refuses a
+/// a locked range, or an access refusal when this user may still delete it. Windows refuses a
 /// folder's rename or removal with `ERROR_ACCESS_DENIED` while a file below it is open, and a real
 /// denial of rights comes as the same code; a refused open for delete is the denial, and one that
 /// opens or meets a sharing violation is a held file.
 pub(crate) fn is_in_use(path: &Path, error: &io::Error) -> bool {
-    is_sharing_violation(error) || (error.raw_os_error() == Some(ACCESS_DENIED) && can_delete(path))
+    is_sharing_violation(error)
+        || error.raw_os_error() == Some(LOCK_VIOLATION)
+        || (error.raw_os_error() == Some(ACCESS_DENIED) && can_delete(path))
 }
 
 /// Whether this user may still open `path` for deletion, as far as that open answers: an entry
@@ -75,7 +79,8 @@ fn can_delete(path: &Path) -> bool {
 
 /// Does `step` on `path`, again for up to [`PATIENCE`] while another program has it in use. Any
 /// other answer, a missing entry included, comes back at once.
-pub(crate) fn while_in_use<T>(path: &Path, step: impl Fn() -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn while_in_use<T>(path: &Path, step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut step = step;
     let held = |result: &io::Result<T>| result.as_ref().is_err_and(|error| is_in_use(path, error));
     let mut result = step();
     let refused = Instant::now();
@@ -241,8 +246,10 @@ impl Folder {
         };
         let path = self.path.join(name);
         match access {
-            Access::Read | Access::New | Access::NewShared => options.open(path),
-            Access::Lock | Access::Probe => while_in_use(&path, || options.open(&path)),
+            Access::New | Access::NewShared => options.open(path),
+            Access::Read | Access::Lock | Access::Probe => {
+                while_in_use(&path, || options.open(&path))
+            }
         }
     }
 

@@ -376,6 +376,7 @@ impl Window {
             portal: Portal::at("unix:path=/nonexistent".into()),
             exe_from_folder: sixstar::engine::find::exe_from_folder,
             folder_from_exe: sixstar::engine::find::folder_from_exe,
+            look: Arc::new(|_, _| None),
             check: Arc::new(move |_| {
                 let mut facts = report(Vec::new());
                 facts.card = Some(card("Test card", Maker::Amd, 16384));

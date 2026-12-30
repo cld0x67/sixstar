@@ -1047,7 +1047,7 @@ impl Saves {
         })?;
         let copied = Tree::copy(&self.disk, &source.path, &new.files)?;
         if copied != source.tree {
-            return Err(Error::Integrity.into());
+            return Err(self.disk.mismatch(&source.path).into());
         }
         let published = self
             .publish_named(

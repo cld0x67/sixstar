@@ -341,6 +341,8 @@ pub(crate) struct Setup {
     pub(crate) open_browser: Option<Arc<OpenBrowser>>,
     /// The launcher's folders, or why it has none; the test's home otherwise.
     pub(crate) folders: Option<Result<Folders, FolderError>>,
+    /// The launcher's own look at the game's folder and exe, or a test's.
+    pub(crate) look: Arc<find::Look>,
 }
 
 impl Default for Setup {
@@ -401,6 +403,7 @@ impl Default for Setup {
             ask_site: None,
             open_browser: None,
             folders: None,
+            look: Arc::new(find::Gone::look),
         }
     }
 }
@@ -450,6 +453,7 @@ impl Run {
             portal: setup.portal,
             exe_from_folder: setup.exe_from_folder,
             folder_from_exe: setup.folder_from_exe,
+            look: setup.look,
             #[cfg(any(target_os = "linux", windows))]
             check: if let Some(own) = setup.check {
                 own
