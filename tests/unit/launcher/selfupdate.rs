@@ -208,6 +208,7 @@ fn parts_at(
         portal: portal(),
         exe_from_folder: find::exe_from_folder,
         folder_from_exe: find::folder_from_exe,
+        look: Arc::new(|_, _| None),
         check: Arc::new(|_: &Needs| Report {
             cards: Vec::new(),
             card: Some(card()),

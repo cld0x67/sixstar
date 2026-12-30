@@ -43,6 +43,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::state::Settings;
 use config::Config;
 pub use config::{CONFIG_FILE, CONFIG_LIMIT, ConfigProblem, title_id};
 
@@ -50,6 +51,46 @@ pub use config::{CONFIG_FILE, CONFIG_LIMIT, ConfigProblem, title_id};
 pub const ENTRY_LIMIT: usize = 20_000;
 
 const MZ: [u8; 2] = *b"MZ";
+
+// PLACEHOLDER(copy): the folder's sentence and the exe's
+/// Which of the two paths a game starts from is not there.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Gone {
+    #[error("the game folder isn't there: {}. Connect its drive or choose it again.", .0.display())]
+    Folder(PathBuf),
+    #[error("the game exe isn't there: {}. Connect its drive or choose it again.", .0.display())]
+    Exe(PathBuf),
+}
+
+/// Looks for the game's folder and its exe.
+pub type Look = dyn Fn(&Path, &Path) -> Option<Gone> + Send + Sync;
+
+impl Gone {
+    /// The folder where both are gone.
+    pub fn look(folder: &Path, exe: &Path) -> Option<Self> {
+        // std tells Windows' unknown drive (15) and unreached network place (53, 67) as `NotFound`
+        // too, but not a drive that is not ready (21).
+        let is_gone = |path: &Path| {
+            fs::metadata(path).is_err_and(|error| {
+                error.kind() == io::ErrorKind::NotFound
+                    || cfg!(windows) && error.raw_os_error() == Some(21)
+            })
+        };
+        if is_gone(folder) {
+            Some(Self::Folder(folder.to_owned()))
+        } else {
+            is_gone(exe).then(|| Self::Exe(exe.to_owned()))
+        }
+    }
+
+    /// [`Self::look`] at the game that `settings` name.
+    pub fn of(settings: &Settings) -> Option<Self> {
+        Self::look(
+            settings.game_folder.as_deref()?,
+            settings.game_exe.as_deref()?,
+        )
+    }
+}
 
 /// A handle that stops a running search and counts the folders it has opened.
 #[derive(Debug, Clone, Default)]

@@ -484,7 +484,7 @@ impl Saves {
         };
         disk.ensure(tree::parent(&leaf)?)?;
         if Tree::copy(disk, source, &leaf)? != *expected {
-            return Err(Error::Integrity);
+            return Err(disk.mismatch(source));
         }
         let named = match &origin {
             Origin::Named { number, digest, .. } => Some(NamedMove {

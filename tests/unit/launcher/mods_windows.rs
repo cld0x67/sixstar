@@ -170,6 +170,7 @@ fn open_worker(root: &Path, lists: Lists, portal: Portal) -> (Worker, mpsc::Rece
         portal,
         exe_from_folder: find::exe_from_folder,
         folder_from_exe: find::folder_from_exe,
+        look: Arc::new(|_, _| None),
         check: Arc::new(|_: &Needs| test_report()),
         log: Arc::new(|_: &str| {}),
         prepare: |_, _, _, _| Err(SetupError::Cancelled),
