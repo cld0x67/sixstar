@@ -39,6 +39,8 @@ use sixstar::engine::builds;
 use sixstar::engine::fetch::Cancel;
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::fetch::Step;
+#[cfg(any(target_os = "linux", windows))]
+use sixstar::engine::find::Gone;
 #[cfg(target_os = "linux")]
 use sixstar::engine::find::join::{self, Originals};
 #[cfg(target_os = "linux")]
@@ -66,11 +68,11 @@ use sixstar::engine::setup::{self, Files};
 #[cfg(target_os = "linux")]
 use sixstar::engine::setup::{Host, Ready};
 #[cfg(any(target_os = "linux", windows))]
-use sixstar::engine::state::Settings;
-#[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::state::history;
+#[cfg(any(target_os = "linux", windows))]
+use sixstar::engine::state::{DataFolder, Settings, StartError};
 #[cfg(target_os = "linux")]
-use sixstar::engine::state::{DataFolder, Folders, Profile, RunLog, StartError, State};
+use sixstar::engine::state::{Folders, Profile, RunLog, State};
 #[cfg(target_os = "linux")]
 use sixstar::engine::update::Event as UpdateEvent;
 #[cfg(any(target_os = "linux", windows))]
@@ -80,6 +82,8 @@ use sixstar::engine::watch::{self, Status, Verdict};
 
 /// The exit code of a start that did not happen.
 const REFUSED: u8 = 2;
+#[cfg(any(target_os = "linux", windows))]
+const CHOOSE: &str = "choose the game's folder and exe in SixStar's window first";
 
 /// What the bench changes of the person's settings for its own start, in memory alone.
 #[cfg(target_os = "linux")]
@@ -406,22 +410,14 @@ fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Pl
         && fall_back_to_older(state.data_folder(), &mut files, &mut missing, || {
             builds::start_files_before(&updates, card.as_ref(), &settings, state.data_folder())
         });
-    if missing > 0 {
-        return Err(not_set_up(missing));
-    }
     // Everything below writes into the data folder only through this judgement of it. A bench
     // run leaves the settings file as it was and refuses a chosen folder normal play has not used.
-    let data = if bench.is_some() {
+    let judged = if bench.is_some() {
         state.judge_keeping_settings()
     } else {
         state.judge()
-    }
-    .map_err(|error| match error {
-        StartError::GameNotChosen => {
-            "choose the game's folder and exe in SixStar's window first".to_owned()
-        }
-        error => error.to_string(),
-    })?;
+    };
+    let data = startable(judged, &settings, missing)?;
     let saves = sixstar::engine::saves::Saves::open(data.clone(), &settings)
         .map_err(|error| error.to_string())?;
     saves.check().map_err(|error| error.to_string())?;
@@ -647,6 +643,26 @@ fn not_set_up(missing: u64) -> String {
     )
 }
 
+/// The `judged` data folder of a start that has its game and no `missing` bytes, or what it lacks:
+/// a game that is gone comes before what is still to download.
+#[cfg(any(target_os = "linux", windows))]
+fn startable(
+    judged: Result<DataFolder, StartError>,
+    settings: &Settings,
+    missing: u64,
+) -> Result<DataFolder, String> {
+    let data = judged.map_err(|error| match error {
+        StartError::GameNotChosen if missing > 0 => not_set_up(missing),
+        StartError::GameNotChosen => CHOOSE.to_owned(),
+        error => error.to_string(),
+    })?;
+    match Gone::of(settings) {
+        Some(gone) => Err(gone.to_string()),
+        None if missing > 0 => Err(not_set_up(missing)),
+        None => Ok(data),
+    }
+}
+
 /// A public key and the signature of `text` by a key of the test's own, made with `minisign` or
 /// its test emulation.
 #[cfg(all(test, any(target_os = "linux", windows)))]
@@ -685,7 +701,7 @@ fn signed_list(text: &str) -> (String, String) {
 #[cfg(target_os = "linux")]
 fn joined(settings: &Settings, data_folder: &Path) -> Result<join::Joined, String> {
     let (Some(game_folder), Some(exe)) = (&settings.game_folder, &settings.game_exe) else {
-        return Err("choose the game's folder and exe in SixStar's window first".to_owned());
+        return Err(CHOOSE.to_owned());
     };
     let exe_name = exe
         .file_name()
@@ -3258,5 +3274,60 @@ mod tests {
             bench_log.contains("\"--stream-budget\" \"2400\""),
             "{bench_log}"
         );
+    }
+
+    /// G-6: `--play` and `print-start` name a gone game folder or exe before "not set up" and
+    /// before the saves, set up or not, and start nothing.
+    #[test]
+    fn commands_name_a_gone_game_folder_or_exe_before_saying_not_set_up() {
+        for set_up in [true, false] {
+            for gone in ["folder", "exe"] {
+                let fixture = Fixture::new();
+                if set_up {
+                    fixture.set_up("exit 0");
+                }
+                fixture.write_settings(&sandbox_off_settings(&fixture));
+                let folder = fixture.path("disk/Game Folder");
+                let exe = folder.join("game.exe");
+                let (path, what, aside) = if gone == "folder" {
+                    (
+                        folder,
+                        "the game folder isn't there",
+                        fixture.path("disk/Gone Folder"),
+                    )
+                } else {
+                    (exe, "the game exe isn't there", folder.join("gone.exe"))
+                };
+                fs::rename(&path, &aside).expect("rename the game path away");
+                let expected = format!(
+                    "{what}: {}. Connect its drive or choose it again.",
+                    path.display()
+                );
+                for play in [false, true] {
+                    let folders = fixture.folders();
+                    let chosen = choose(
+                        &folders,
+                        None,
+                        Some(fixture.path("home")),
+                        Lists::open,
+                        try_sandbox,
+                        |_| found_report(Some((3840, 2160)), true),
+                        Updates::start_with_hosts,
+                    )
+                    .unwrap_or_else(|error| panic!("{set_up} {gone} {play}: {error}"));
+                    let refused = finish_plan(play, None, chosen);
+                    assert_eq!(
+                        refused.err().as_deref(),
+                        Some(expected.as_str()),
+                        "{set_up} {gone} {play}"
+                    );
+                    let logs = fixture.data().join("logs");
+                    assert!(
+                        fs::read_dir(&logs).map_or(true, |mut entries| entries.next().is_none()),
+                        "{set_up} {gone} {play}: a start began"
+                    );
+                }
+            }
+        }
     }
 }

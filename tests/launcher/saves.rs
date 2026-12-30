@@ -1,6 +1,8 @@
 use std::fs;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use sixstar::engine::find::{Gone, Look};
 use sixstar::engine::hardware::Maker;
 use sixstar::engine::saves::{Kind, Saves};
 use sixstar::engine::state::{Profile, State};
@@ -145,6 +147,473 @@ fn with_progress(home: &Home) -> std::path::PathBuf {
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("slot"), b"old").unwrap();
     folder
+}
+
+/// Makes a save-store with one backup of the saves `with_progress` wrote.
+fn with_backup(home: &Home) {
+    let mut state = State::open(home.folders()).unwrap();
+    let store = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+    store
+        .backup(&sixstar::engine::saves::Build::official("v1"), Kind::Manual)
+        .unwrap();
+}
+
+fn shown(home: &Home, path: &std::path::Path) -> String {
+    format!("~/{}", path.strip_prefix(&home.root).unwrap().display())
+}
+
+fn gone_folder(home: &Home, folder: &std::path::Path) -> String {
+    format!(
+        "The game folder isn't there: {}. Connect its drive or choose it again.",
+        shown(home, folder)
+    )
+}
+
+fn gone_exe(home: &Home, exe: &std::path::Path) -> String {
+    format!(
+        "The game exe isn't there: {}. Connect its drive or choose it again.",
+        shown(home, exe)
+    )
+}
+
+/// G-1: a played home names the folder when it is gone and is ready again with its saves' list
+/// once the folder returns while the window stands idle. The window looks every two seconds, which
+/// this and the tests below wait for.
+#[test]
+fn a_played_home_names_a_gone_game_folder_and_is_ready_when_it_returns() {
+    let home = Home::new("gone-folder-played");
+    keep(&home, &picked(&home));
+    with_progress(&home);
+    with_backup(&home);
+    let folder = home.settings().game_folder.unwrap();
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    assert_eq!(ready(&mut run).stage, Stage::Ready);
+    drop(run);
+    let aside = home.root.join("aside");
+    fs::rename(&folder, &aside).unwrap();
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    let expected = gone_folder(&home, &folder);
+    run.until("the folder's line", |screen| {
+        screen.stage == Stage::Blocked(expected.clone())
+    });
+    fs::rename(&aside, &folder).unwrap();
+    let start = Instant::now();
+    let back = run.until("ready with the saves' list", |screen| {
+        screen.stage == Stage::Ready
+            && screen.saves.state == SaveState::Ready
+            && !screen.saves.rows.is_empty()
+    });
+    assert!(
+        start.elapsed() <= Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(back.saves.rows.len(), 1);
+}
+
+/// G-2: with only the exe gone the line names the exe.
+#[test]
+fn a_played_home_names_a_gone_exe() {
+    let home = Home::new("gone-exe-played");
+    keep(&home, &picked(&home));
+    with_progress(&home);
+    with_backup(&home);
+    let settings = home.settings();
+    let folder = settings.game_folder.unwrap();
+    let exe = settings.game_exe.unwrap();
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    assert_eq!(ready(&mut run).stage, Stage::Ready);
+    drop(run);
+    let aside = folder.join("game.aside");
+    fs::rename(&exe, &aside).unwrap();
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    let expected = gone_exe(&home, &exe);
+    run.until("the exe's line", |screen| {
+        screen.stage == Stage::Blocked(expected.clone())
+    });
+    fs::rename(&aside, &exe).unwrap();
+    let start = Instant::now();
+    let back = run.until("ready with the exe back", |screen| {
+        screen.stage == Stage::Ready && screen.saves.state == SaveState::Ready
+    });
+    assert!(
+        start.elapsed() <= Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(back.saves.rows.len(), 1);
+}
+
+/// G-3: the folder renamed while the window is open and ready says so within 5 seconds, and the
+/// settings keep both paths.
+#[test]
+fn a_folder_renamed_while_the_window_is_ready_says_so_without_changing_the_paths() {
+    let home = Home::new("gone-folder-open");
+    keep(&home, &picked(&home));
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    let before = home.settings();
+    let folder = before.game_folder.clone().unwrap();
+    let aside = home.root.join("aside");
+    let expected = gone_folder(&home, &folder);
+    let start = Instant::now();
+    fs::rename(&folder, &aside).unwrap();
+    run.until("the folder's line", |screen| {
+        screen.stage == Stage::Blocked(expected.clone())
+    });
+    assert!(
+        start.elapsed() <= Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    let after = home.settings();
+    assert_eq!(after.game_folder, before.game_folder);
+    assert_eq!(after.game_exe, before.game_exe);
+    fs::rename(&aside, &folder).unwrap();
+}
+
+#[derive(Default)]
+struct LookGate {
+    calls: usize,
+    first_go: bool,
+    rest_go: bool,
+}
+
+struct Gate {
+    state: std::sync::Mutex<LookGate>,
+    cv: std::sync::Condvar,
+}
+
+impl Gate {
+    fn wait_until(&self, what: &str, wanted: impl Fn(&LookGate) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut state = self.state.lock().unwrap();
+        while !wanted(&state) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "{what}: {} calls", state.calls);
+            let (guard, _) = self.cv.wait_timeout(state, left).unwrap();
+            state = guard;
+        }
+    }
+}
+
+/// G-4: a look that never answers holds neither pages nor closing, no second look starts while it
+/// waits, and another folder picked meanwhile shows no line about the first one.
+#[test]
+fn a_look_that_waits_holds_nothing_and_a_new_folder_hides_the_old_answers() {
+    let home = Home::new("look-that-waits");
+    let settings = picked(&home);
+    keep(&home, &settings);
+    let first = settings.game_folder.unwrap();
+    let gate = Arc::new(Gate {
+        state: std::sync::Mutex::new(LookGate::default()),
+        cv: std::sync::Condvar::new(),
+    });
+    let look: Arc<Look> = {
+        let gate = Arc::clone(&gate);
+        Arc::new(move |folder, exe| {
+            let mut state = gate.state.lock().unwrap();
+            state.calls += 1;
+            let call = state.calls;
+            gate.cv.notify_all();
+            if call == 1 {
+                while !state.first_go {
+                    state = gate.cv.wait(state).unwrap();
+                }
+                return Some(Gone::Folder(folder.to_owned()));
+            }
+            if call == 2 {
+                return Some(Gone::Exe(exe.to_owned()));
+            }
+            while !state.rest_go {
+                state = gate.cv.wait(state).unwrap();
+            }
+            None
+        })
+    };
+    let mut setup = parts();
+    setup.look = look;
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    gate.wait_until("the first look", |state| state.calls >= 1);
+    run.handle(Event::OpenSaves);
+    run.until("the Saves page", |screen| screen.page == Page::Saves);
+    run.handle(Event::Back);
+    run.until("the Main page", |screen| screen.page == Page::Main);
+    let calm = Instant::now() + Duration::from_millis(2400);
+    {
+        let mut state = gate.state.lock().unwrap();
+        while state.calls == 1 && Instant::now() < calm {
+            let left = calm.saturating_duration_since(Instant::now());
+            let (guard, _) = gate.cv.wait_timeout(state, left).unwrap();
+            state = guard;
+        }
+    }
+    assert_eq!(
+        gate.state.lock().unwrap().calls,
+        1,
+        "a second look started while the first waited"
+    );
+    let other = home.root.join("second-game");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("MicrosoftGame.Config"), crate::CONFIG).unwrap();
+    let other_exe = other.join("game.exe");
+    fs::write(&other_exe, crate::EXE).unwrap();
+    run.handle(Event::Typed(Which::Folder, other.clone()));
+    run.until("the second folder", |screen| {
+        screen.folder.path() == Some(other.as_path())
+            && screen.exe.path() == Some(other_exe.as_path())
+    });
+    {
+        let mut state = gate.state.lock().unwrap();
+        state.first_go = true;
+        gate.cv.notify_all();
+    }
+    gate.wait_until("the look for the second folder", |state| state.calls >= 2);
+    let expected = gone_exe(&home, &other_exe);
+    run.until("the second folder's line", |screen| {
+        let first_shown = shown(&home, &first);
+        assert!(
+            !matches!(&screen.stage, Stage::Blocked(why) if why.contains(&first_shown)),
+            "a line about the first folder: {:?}",
+            screen.stage
+        );
+        screen.stage == Stage::Blocked(expected.clone())
+    });
+    run.launcher.came_to_front();
+    gate.wait_until("the look on focus", |state| state.calls >= 3);
+    let (closed, elapsed) = std::sync::mpsc::channel();
+    let closer = std::thread::spawn(move || {
+        let start = Instant::now();
+        drop(run);
+        let _ = closed.send(start.elapsed());
+    });
+    let took = elapsed
+        .recv_timeout(Duration::from_secs(5))
+        .expect("closing waited for the look");
+    closer.join().unwrap();
+    assert!(
+        took <= Duration::from_secs(5),
+        "closing waited for the look: {took:?}"
+    );
+    let mut state = gate.state.lock().unwrap();
+    state.rest_go = true;
+    gate.cv.notify_all();
+}
+
+/// Large sparse files in the live saves, which another program can change while they are read.
+fn big_saves(home: &Home, count: usize) -> Vec<std::path::PathBuf> {
+    let folder = home.folders().data.join("game/data/00000000/saves");
+    (0..count)
+        .map(|index| {
+            let path = folder.join(format!("big-{index}"));
+            fs::File::create(&path).unwrap().set_len(4 << 20).unwrap();
+            path
+        })
+        .collect()
+}
+
+/// Changes the sizes of `files` in place until `stop` is set, and leaves them at 4 MiB after.
+fn churning(
+    files: Vec<std::path::PathBuf>,
+) -> (
+    Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let thread = std::thread::spawn(move || {
+        let handles: Vec<_> = files
+            .iter()
+            .map(|path| fs::OpenOptions::new().write(true).open(path).unwrap())
+            .collect();
+        let mut flip = false;
+        while !flag.load(Ordering::Relaxed) {
+            flip = !flip;
+            let size = if flip { 4 << 20 } else { (4 << 20) + 4096 };
+            for handle in &handles {
+                handle.set_len(size).unwrap();
+            }
+        }
+        for handle in &handles {
+            handle.set_len(4 << 20).unwrap();
+        }
+    });
+    (stop, thread)
+}
+
+/// G-8: a look nobody asked for that meets another program changing the saves keeps Play usable
+/// and is made again without a press, and the Saves page shows its list once changing ends.
+#[test]
+fn a_look_changed_by_another_program_leaves_play_usable_and_is_made_again() {
+    use std::sync::atomic::Ordering;
+
+    let home = Home::new("look-saves-changing");
+    keep(&home, &picked(&home));
+    with_progress(&home);
+    with_backup(&home);
+    let files = big_saves(&home, 10);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    run.until("the saves page", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    let (stop, writer) = churning(files);
+    run.launcher.came_to_front();
+    let failed = run.until("the look failed while changing", |screen| {
+        screen.saves.state == SaveState::Failed
+            && screen.saves.notice.as_deref()
+                == Some("Another program is changing your saves. Wait a moment.")
+    });
+    assert_eq!(failed.stage, Stage::Ready);
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    let start = Instant::now();
+    let ready = run.until("the list after the changing", |screen| {
+        screen.page == Page::Saves
+            && screen.saves.state == SaveState::Ready
+            && !screen.saves.rows.is_empty()
+    });
+    assert!(
+        start.elapsed() <= Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(ready.saves.rows.len(), 1);
+}
+
+/// G-8: a restore that fails while another program changes the saves keeps its sentence through
+/// the looks that follow.
+#[test]
+fn a_restore_that_fails_while_the_saves_change_keeps_its_sentence() {
+    use std::sync::atomic::Ordering;
+
+    let home = Home::new("restore-saves-changing");
+    keep(&home, &picked(&home));
+    with_progress(&home);
+    with_backup(&home);
+    let files = big_saves(&home, 10);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let page = run.until("the saves page", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    let backup = page.saves.rows[0].id.clone();
+    let (stop, writer) = churning(files);
+    run.handle(Event::Saves(
+        page.saves.request,
+        SaveAction::Restore(backup),
+    ));
+    let failed = run.until("the restore failed", |screen| {
+        screen.saves.state == SaveState::Failed
+            && screen.saves.notice.as_deref() == Some("The saves changed. Choose the backup again.")
+    });
+    assert_eq!(
+        failed.saves.notice.as_deref(),
+        Some("The saves changed. Choose the backup again.")
+    );
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    let start = Instant::now();
+    let ready = run.until("the list after the changing", |screen| {
+        screen.page == Page::Saves
+            && screen.saves.state == SaveState::Ready
+            && !screen.saves.rows.is_empty()
+    });
+    assert!(
+        start.elapsed() <= Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        ready.saves.notice.as_deref(),
+        Some("The saves changed. Choose the backup again.")
+    );
+}
+
+/// A press before the window's first look has answered still names a gone folder, from the
+/// start's own look on its thread, and starts nothing.
+#[test]
+fn a_press_before_the_first_look_answer_names_a_gone_folder() {
+    let home = Home::new("press-before-look");
+    let settings = picked(&home);
+    keep(&home, &settings);
+    let folder = settings.game_folder.unwrap();
+    say(&home, "stand-in.sh", "touch started");
+    let gate = Arc::new(Gate {
+        state: std::sync::Mutex::new(LookGate::default()),
+        cv: std::sync::Condvar::new(),
+    });
+    let look: Arc<Look> = {
+        let gate = Arc::clone(&gate);
+        Arc::new(move |_, _| {
+            let mut state = gate.state.lock().unwrap();
+            state.calls += 1;
+            gate.cv.notify_all();
+            while !state.rest_go {
+                state = gate.cv.wait(state).unwrap();
+            }
+            None
+        })
+    };
+    let mut setup = parts();
+    setup.look = look;
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    gate.wait_until("the first look", |state| state.calls >= 1);
+    let aside = home.root.join("aside");
+    fs::rename(&folder, &aside).unwrap();
+    run.handle(Event::Play);
+    let expected = gone_folder(&home, &folder);
+    let shown = run.until("the start's own look", |screen| {
+        matches!(&screen.stage, Stage::Failed(why) | Stage::Blocked(why) if why == &expected)
+    });
+    assert_eq!(shown.stage, Stage::Failed(expected));
+    assert!(!home.folders().data.join("game/started").exists());
+    {
+        let mut state = gate.state.lock().unwrap();
+        state.rest_go = true;
+        gate.cv.notify_all();
+    }
+    fs::rename(&aside, &folder).unwrap();
+}
+
+/// G-10: a game folder without the right to read it is not gone. It takes the two seconds until the
+/// second look.
+#[test]
+fn an_unreadable_game_folder_keeps_todays_sentence() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::new("game-folder-no-read");
+    keep(&home, &picked(&home));
+    with_progress(&home);
+    with_backup(&home);
+    let folder = home.settings().game_folder.unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+    let (told, looks) = std::sync::mpsc::channel();
+    let mut setup = parts();
+    setup.look = Arc::new(move |folder, exe| {
+        let gone = Gone::look(folder, exe);
+        drop(told.send(gone.clone()));
+        gone
+    });
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    // The second look starts once the first one's answer is taken.
+    for _ in 0..2 {
+        let gone = looks.recv_timeout(Duration::from_secs(15)).expect("a look");
+        assert_eq!(gone, None);
+        run.launcher.came_to_front();
+    }
+    run.handle(Event::OpenSaves);
+    run.until("the Saves page", |screen| screen.page == Page::Saves);
+    run.handle(Event::Back);
+    let shown = run.until("why Play is off", |screen| {
+        screen.page == Page::Main && matches!(screen.stage, Stage::Blocked(_))
+    });
+    let sentence = "The game's config can't be read to find the saves.".to_owned();
+    assert_eq!(shown.stage, Stage::Blocked(sentence));
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// A person whose save is there is not told to save in the game first.
@@ -386,6 +855,73 @@ fn a_failed_version_copy_stops_play_and_a_damaged_backup_does_not() {
     let name = damaged.strip_prefix(&backups).unwrap();
     let aside = backups.with_file_name("set-aside").join(name);
     assert_eq!(fs::read(aside).unwrap(), b"broken");
+}
+
+/// G-7: another program changing the saves while the copy before a start reads them refuses the
+/// start with its own sentence, leaves the other program's saves in place, and lets Play start
+/// the game next time.
+#[cfg(unix)]
+#[test]
+fn a_save_changed_during_the_copy_before_a_start_is_named_and_the_next_press_starts() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let big = 4_usize << 20;
+    for replaced in [false, true] {
+        let home = Home::new("saves-changing-start");
+        keep(&home, &picked(&home));
+        let data = home.folders().data;
+        let slot = data.join("game/data/00000000/saves/slot");
+        fs::create_dir_all(slot.parent().unwrap()).unwrap();
+        fs::write(&slot, vec![0_u8; big]).unwrap();
+        say(
+            &home,
+            "stand-in.sh",
+            "touch started; echo '[larp exited with code 0]'",
+        );
+        let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+        ready(&mut run);
+        let copy = data.join("save-store/00000000/writing/files/saves/slot");
+        let written = Arc::new(AtomicBool::new(false));
+        let wrote = Arc::clone(&written);
+        let live = slot.clone();
+        let writer = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !copy.exists() {
+                if Instant::now() >= deadline {
+                    return;
+                }
+                std::hint::spin_loop();
+            }
+            let bytes = vec![7_u8; big + 100];
+            if replaced {
+                let aside = live.with_extension("aside");
+                fs::write(&aside, &bytes).unwrap();
+                fs::rename(&aside, &live).unwrap();
+            } else {
+                fs::write(&live, &bytes).unwrap();
+            }
+            wrote.store(true, Ordering::Relaxed);
+        });
+        run.handle(Event::Play);
+        let failed = run.until("the start refused", |s| matches!(s.stage, Stage::Failed(_)));
+        writer.join().unwrap();
+        assert!(
+            written.load(Ordering::Relaxed),
+            "{replaced}: the writer missed"
+        );
+        assert_eq!(
+            failed.stage,
+            Stage::Failed(
+                "Another program is changing your saves. Wait a moment, then press Play again."
+                    .to_owned()
+            )
+        );
+        assert_eq!(fs::read(&slot).unwrap(), vec![7_u8; big + 100]);
+        run.handle(Event::Play);
+        let started = run.until("the game runs", |s| s.stage == Stage::Closed);
+        assert_eq!(started.stage, Stage::Closed);
+        assert!(data.join("game/started").is_file());
+    }
 }
 
 #[test]

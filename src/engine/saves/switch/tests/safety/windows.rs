@@ -257,6 +257,42 @@ fn a_windows_sharing_violation_leaves_the_retired_backup_for_the_next_look() {
     }
 }
 
+/// A program holds a save without sharing it, or locks its bytes: the start waits for the person's
+/// next press. A backup held the same way is refused with what Windows said.
+#[test]
+fn a_windows_held_save_is_changing_and_a_held_backup_is_not() {
+    let lock: fn(&Path) -> io::Result<fs::File> = |path| {
+        let file = fs::File::open(path)?;
+        file.lock()?;
+        Ok(file)
+    };
+    for (take, code) in [(hold as fn(&Path) -> io::Result<fs::File>, 32), (lock, 33)] {
+        let drive = Drive::new();
+        let store = drive.store();
+        let build = Build::official("v1");
+        let chosen = store.backup(&build, Kind::Manual).unwrap().unwrap();
+
+        let held = take(&drive.slot).unwrap();
+        let refused = store.before(&build, false);
+        assert!(
+            matches!(refused, Err(Error::Changed)),
+            "{code}: {refused:?}"
+        );
+        drop(held);
+        drop(store.before(&build, false).unwrap());
+
+        let held = take(&chosen.contents().join("saves/slot")).unwrap();
+        let refused = store.restore(&chosen);
+        assert!(
+            matches!(&refused, Err(Error::File(error)) if error.raw_os_error() == Some(code)),
+            "{code}: {refused:?}"
+        );
+        drop(held);
+        store.restore(&chosen).unwrap();
+        assert_eq!(fs::read(&drive.slot).unwrap(), b"wanted");
+    }
+}
+
 /// The other process lets go after half a second, shorter than the wait's patience.
 #[test]
 fn a_windows_held_file_in_the_writing_folder_delays_a_backup_until_it_is_free() {

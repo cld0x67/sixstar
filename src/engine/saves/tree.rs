@@ -33,7 +33,7 @@ pub(crate) use windows::{is_in_use, is_sharing_violation, while_in_use};
 
 #[cfg(test)]
 use super::switch::tests::safety::{Step, at};
-use super::{Error, Result};
+use super::{Error, Result, Set};
 use crate::engine::fetch::Sha256;
 use crate::engine::state::DataFolder;
 
@@ -84,8 +84,11 @@ impl Entry {
             let links = file.metadata()?.nlink();
             #[cfg(windows)]
             let links = winapi_util::file::information(file)?.number_of_links();
-            if links != 1 {
-                return Err(io::ErrorKind::InvalidData.into());
+            match links {
+                1 => {}
+                // Deleted or replaced since it was opened.
+                0 => return Err(io::ErrorKind::NotFound.into()),
+                _ => return Err(io::ErrorKind::InvalidData.into()),
             }
         }
         Ok(entry)
@@ -795,6 +798,29 @@ impl Disk {
         stamp_of(&mut self.read_file(path, entry)?, entry, None)
     }
 
+    /// `error` as a read of the tree at `root` failed with it. In saves that a game plays, files that
+    /// went, no longer match or are held come from another program that is changing them.
+    fn judged(&self, root: &Path, error: Error) -> Error {
+        let changing = match &error {
+            // Windows answers 32 for a file that is not shared, and 33 for a locked part of one.
+            Error::File(error) => {
+                error.kind() == io::ErrorKind::NotFound
+                    || cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
+            }
+            error => matches!(error, Error::Integrity),
+        };
+        if changing && Set::is_played(&self.path, root) {
+            Error::Changed
+        } else {
+            error
+        }
+    }
+
+    /// Why the tree at `root` is refused when it is not the one it has to be.
+    pub(super) fn mismatch(&self, root: &Path) -> Error {
+        self.judged(root, Error::Integrity)
+    }
+
     /// Whether `path` is a folder or a file, and its size; a link or special entry is unsafe.
     pub(super) fn stat(&self, path: &Path) -> Result<Option<(bool, u64)>> {
         Ok(self
@@ -925,7 +951,7 @@ impl Tree {
 
     pub(super) fn verify(&self, disk: &Disk, path: &Path) -> Result<()> {
         if Self::read(disk, path)? != *self {
-            return Err(Error::Integrity);
+            return Err(disk.mismatch(path));
         }
         Ok(())
     }
@@ -978,8 +1004,10 @@ impl Tree {
     }
 
     fn walk(disk: &Disk, root: &Path, copy: Option<&Path>) -> Result<Self> {
-        if !disk.directory(root)? {
-            return Err(Error::Integrity);
+        // What the copy's own files refuse is told as it is.
+        let judged = |error| disk.judged(root, error);
+        if !disk.directory(root).map_err(judged)? {
+            return Err(disk.mismatch(root));
         }
         let (most, deepest) = if copy.is_some() {
             (MAX_ENTRIES, MAX_DEPTH)
@@ -989,7 +1017,7 @@ impl Tree {
         let mut entries = BTreeMap::new();
         let mut todo = vec![root.to_owned()];
         while let Some(folder) = todo.pop() {
-            for source in disk.children(&folder)? {
+            for source in disk.children(&folder).map_err(judged)? {
                 let relative = source.strip_prefix(root).map_err(|_| Error::Unsafe)?;
                 if entries.len() >= most
                     || relative.components().count() > deepest
@@ -997,7 +1025,7 @@ impl Tree {
                 {
                     return Err(Error::Unsafe);
                 }
-                let entry = disk.entry(&source)?.ok_or(Error::Changed)?;
+                let entry = disk.entry(&source).map_err(judged)?.ok_or(Error::Changed)?;
                 let target = copy.map(|path| path.join(relative));
                 let stamp = if entry.directory {
                     if let Some(path) = target {
@@ -1006,12 +1034,12 @@ impl Tree {
                     todo.push(source.clone());
                     None
                 } else {
-                    let mut file = disk.read_file(&source, entry)?;
+                    let mut file = disk.read_file(&source, entry).map_err(judged)?;
                     let mut output = target
                         .as_deref()
                         .map(|path| disk.new_file(path))
                         .transpose()?;
-                    let stamp = stamp_of(&mut file, entry, output.as_mut())?;
+                    let stamp = stamp_of(&mut file, entry, output.as_mut()).map_err(judged)?;
                     if let Some(out) = output {
                         out.sync_all()?;
                     }

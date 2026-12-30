@@ -13,15 +13,13 @@ use sixstar::engine::hardware::{self, Computer, Needs, Report, Sandbox};
 use sixstar::engine::launch::{self, Holder, Inputs, Start};
 use sixstar::engine::list::{CardMaker, Lists};
 use sixstar::engine::setup::{self, Files, Ready};
-use sixstar::engine::state::{DataFolder, Folders, RunLog, Settings, StartError, State, history};
+use sixstar::engine::state::{DataFolder, Folders, RunLog, Settings, State, history};
 use sixstar::engine::update::{Event as UpdateEvent, Updates};
 
 use super::{
-    bytes_to_download, ending, exit_code, fall_back_to_older, not_set_up, preset, say,
-    take_back_for_start, watch_to_end,
+    CHOOSE, bytes_to_download, ending, exit_code, fall_back_to_older, not_set_up, preset, say,
+    startable, take_back_for_start, watch_to_end,
 };
-
-const CHOOSE: &str = "choose the game's folder and exe in SixStar's window first";
 
 /// A start made from the settings, with the claim on the folders that a launcher holds while its
 /// game runs.
@@ -216,14 +214,8 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
                 state.data_folder(),
             )
         });
-    if missing > 0 {
-        return Err(not_set_up(missing));
-    }
     // Everything below writes into the data folder only through this judgement of it.
-    let data = state.judge().map_err(|error| match error {
-        StartError::GameNotChosen => CHOOSE.to_owned(),
-        error => error.to_string(),
-    })?;
+    let data = startable(state.judge(), &settings, missing)?;
     let saves = sixstar::engine::saves::Saves::open(data.clone(), &settings)
         .map_err(|error| error.to_string())?;
     saves.check().map_err(|error| error.to_string())?;

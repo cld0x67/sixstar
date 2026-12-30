@@ -279,6 +279,7 @@ fn parts(
         portal: Portal::at("unix:path=/nonexistent/sixstar-test-bus".to_owned()),
         exe_from_folder: find::exe_from_folder,
         folder_from_exe: find::folder_from_exe,
+        look: Arc::new(|_, _| None),
         check: Arc::new(move |_: &Needs| Report {
             cards: Vec::new(),
             card: maker.map(card),
@@ -1265,6 +1266,66 @@ fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
     assert!(store.is_private());
     assert_eq!(store.inspect().unwrap().stored, ["fast"]);
     assert_eq!(fs::read(&own).expect("the stored save"), b"a save");
+}
+
+/// G-5: a game folder gone while a build is being installed leaves the install's sentence
+/// beside Play, not the folder's line.
+#[test]
+fn a_gone_game_folder_does_not_hide_a_build_being_installed() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let waiting: Arc<InstallBuild> = Arc::new(
+        |_: &DataFolder,
+         _: &Build,
+         _: &Release,
+         cancel: &fetch::Cancel,
+         _: &mut dyn FnMut(Fetched)| {
+            while !cancel.is_cancelled() {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(InstallError::Cancelled)
+        },
+    );
+    let mut parts = parts(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(
+            &fixture.folders.config,
+            &[fast(), entry("wide", "Wide", &[], &[])],
+        ),
+        finding(&v1.release, &Arc::default()),
+        waiting,
+    );
+    parts.look = Arc::new(find::Gone::look);
+    let game = fixture.root.path().join("game");
+    fs::rename(&game, fixture.root.path().join("game-aside")).expect("rename the game away");
+    let expected = "The game folder isn't there: ~/game. Connect its drive or choose it again.";
+    let mut run = Run::start(parts);
+    run.until("the folder's line and the cards", |screen| {
+        screen.stage == Stage::Blocked(expected.to_owned()) && !screen.builds.cards.is_empty()
+    });
+    let fast = run.consent("fast");
+    run.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        fast,
+        true,
+    ));
+    let underway = run.until("the install under way", |screen| {
+        screen.stage == Stage::Blocked("A build is being installed or removed.".to_owned())
+    });
+    assert_eq!(
+        underway.stage,
+        Stage::Blocked("A build is being installed or removed.".to_owned())
+    );
+    run.handle(Event::CancelBuild);
+    run.until("the install ended", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .and_then(|card| card.work)
+            .is_none()
+    });
 }
 
 /// A cancelled install leaves the build as it was; while it runs Play waits and

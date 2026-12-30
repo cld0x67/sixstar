@@ -241,8 +241,10 @@ impl Folder {
         };
         let path = self.path.join(name);
         match access {
-            Access::Read | Access::New | Access::NewShared => options.open(path),
-            Access::Lock | Access::Probe => while_in_use(&path, || options.open(&path)),
+            Access::New | Access::NewShared => options.open(path),
+            Access::Read | Access::Lock | Access::Probe => {
+                while_in_use(&path, || options.open(&path))
+            }
         }
     }
 

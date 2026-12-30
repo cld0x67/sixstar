@@ -93,6 +93,7 @@ impl Bench {
             portal: Portal::with(|_, _| Ok(None)),
             exe_from_folder: find::exe_from_folder,
             folder_from_exe: find::folder_from_exe,
+            look: Arc::new(|_, _| None),
             check: Arc::new(|_: &Needs| panic!("the worker asked the check by itself")),
             log: {
                 let log = Arc::clone(&log);
