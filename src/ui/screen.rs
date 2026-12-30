@@ -862,6 +862,8 @@ pub struct WindowSettings {
     pub start_maximized: bool,
     /// The interface size or the start is another than the recommended one.
     pub changed: bool,
+    /// The size the settings kept for the window, at 100 % interface size; `None` while none.
+    pub kept_size: Option<[u16; 2]>,
 }
 
 impl Default for WindowSettings {
@@ -871,6 +873,7 @@ impl Default for WindowSettings {
             interface_size: RECOMMENDED_INTERFACE_SIZE,
             start_maximized: false,
             changed: false,
+            kept_size: None,
         }
     }
 }

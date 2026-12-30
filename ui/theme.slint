@@ -102,6 +102,9 @@ export global Size {
     in-out property <length> shown-height: 0px;
     in-out property <length> asked-width: 0px;
     in-out property <length> asked-height: 0px;
+    /// The person gave the window a size since it opened; a size the window asked for or the
+    /// display held it to is not the person's.
+    in-out property <bool> resized: false;
     /// The interface size the shown size belongs to, the display it was held to, and a deferred size.
     in-out property <float> sized-at: 1;
     in-out property <bool> deferred-resize;

@@ -13,6 +13,7 @@ use slint::{
     PhysicalPosition, PhysicalSize, SharedString, Timer, VecModel,
 };
 
+use crate::engine::state::{WINDOW_SIZE_MAX, WINDOW_SIZE_MIN};
 use crate::engine::watch;
 use crate::markup::{
     AccessView, AppWindow, Asking, BoxLeaving, Cut, DropTarget, Elevation, MainView, MatchView,
@@ -273,6 +274,13 @@ impl AppWindow {
         view.set_stars_ready(stars == [FULL_STAR; 6]);
         view.set_stars_name("Readiness".into());
         view.set_stars_value(stars_value(stars));
+        let size = self.global::<Size<'_>>();
+        if let Some([width, height]) = screen.more.window.kept_size
+            && size.get_base_width() <= 0.0
+        {
+            size.set_base_width(f32::from(width));
+            size.set_base_height(f32::from(height));
+        }
         self.show_interface_size(screen.more.window.interface_size);
         pages::display(self, screen);
         let replace = self.global::<ReplaceView<'_>>();
@@ -483,6 +491,30 @@ impl AppWindow {
         });
     }
 
+    /// The size the person gave the window at interface size 1, rounded; `None` while the
+    /// person did not resize it.
+    pub fn window_size(&self) -> Option<[u16; 2]> {
+        let size = self.global::<Size<'_>>();
+        if !size.get_resized() {
+            return None;
+        }
+        let (least, most) = (f32::from(WINDOW_SIZE_MIN), f32::from(WINDOW_SIZE_MAX));
+        let whole = |length: f32| length.round().clamp(least, most) as u16;
+        Some([whole(size.get_base_width()), whole(size.get_base_height())])
+    }
+
+    /// Asks a window made anew on show for the size it had, and its next look to size it again.
+    pub fn restore_size(&self) {
+        let size = self.global::<Size<'_>>();
+        let (width, height) = (size.get_shown_width(), size.get_shown_height());
+        if self.window().has_winit_window() || width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        size.set_shown_width(0.0);
+        size.set_shown_height(0.0);
+        self.window().set_size(LogicalSize::new(width, height));
+    }
+
     /// Draws the interface at the size of [`INTERFACE_SIZES`] the person keeps, or at the largest
     /// one the display has room for, keeping each size's window unless the person resized between.
     fn show_interface_size(&self, kept: usize) {
@@ -496,11 +528,8 @@ impl AppWindow {
                 size.get_sized_display_width(),
                 size.get_sized_display_height(),
             );
-            // Windows opens a new window where its own cascade puts it, which can end behind
-            // the taskbar: the first display known holds the window to it as another does.
-            (cfg!(windows) && (w <= 0.0 || h <= 0.0))
-                || (w > 0.0
-                    && ((at.size.width - w).abs() > 0.5 || (at.size.height - h).abs() > 0.5))
+            // A window no display has held yet is held to this one, on every system and at 100 %.
+            w <= 0.0 || h <= 0.0 || !same(at.size, LogicalSize::new(w, h))
         });
         let window = self.window();
         let scale = window.scale_factor();
@@ -531,10 +560,12 @@ impl AppWindow {
         let changed = (factor - previous).abs() > f32::EPSILON;
         let deferred = size.get_deferred_resize();
         let unbounded = size.get_unbounded();
+        // A kept size in the base sizes the window on its first look, which has no size yet.
+        let opening = size.get_shown_width() <= 0.0 && size.get_base_width() > 0.0;
         // A drag can send many moves on one display. The choices are always a
         // prefix of INTERFACE_SIZES, but an initial resize may still be pending.
         let early = !unbounded && !deferred && !moved && same_rows && !changed;
-        let acts = changed || deferred || moved || unbounded;
+        let acts = changed || deferred || moved || unbounded || opening;
 
         // A maximized or full-screen window keeps its size, and lays the page out anew in it; its
         // size is never the person's own.
@@ -567,12 +598,17 @@ impl AppWindow {
             shown: LogicalSize::new(size.get_shown_width(), size.get_shown_height()),
             asked: LogicalSize::new(size.get_asked_width(), size.get_asked_height()),
         };
-        known.took(now, size.get_sized_at());
+        let fresh = absent(known.shown);
+        if opening {
+            known.shown = now;
+        } else if known.took(now, size.get_sized_at(), unbounded) == Whose::Person && !fresh {
+            size.set_resized(true);
+        }
         remember(&size, known);
         if !acts {
             return;
         }
-        let wanted = if changed || deferred {
+        let wanted = if opening || changed || deferred || moved {
             LogicalSize::new(
                 (known.base.width * factor).round(),
                 (known.base.height * factor).round(),
@@ -699,13 +735,15 @@ enum Whose {
 
 impl Known {
     /// Takes the window's content size `now` at interface size `sized_at`. A size SixStar asked
-    /// for, or a smaller one the display held it to, is SixStar's; every other size of a window
-    /// that is neither maximized nor in full screen is the person's, and sets the base size.
-    fn took(&mut self, now: LogicalSize, sized_at: f32) -> Whose {
+    /// for, a smaller one the display held it to, or one within what it gave the window while
+    /// `unbounded`, is SixStar's; any other size is the person's, and sets the base size.
+    fn took(&mut self, now: LogicalSize, sized_at: f32, unbounded: bool) -> Whose {
         if !absent(self.shown) && same(now, self.shown) {
             return Whose::Ours;
         }
-        if !absent(self.asked) && within(now, self.asked) {
+        if !absent(self.asked) && within(now, self.asked)
+            || unbounded && !absent(self.shown) && within(now, self.shown)
+        {
             self.shown = now;
             self.asked = LogicalSize::default();
             return Whose::Ours;
@@ -1497,16 +1535,16 @@ mod tests {
         known.asked_for(size(1500.0, 1020.0), size(1000.0, 680.0));
         assert_eq!(known.asked, size(1500.0, 1020.0));
         // The old size seen before the desktop's answer is not a person's resize.
-        assert_eq!(known.took(size(1000.0, 680.0), 1.5), Whose::Ours);
+        assert_eq!(known.took(size(1000.0, 680.0), 1.5, false), Whose::Ours);
         assert_eq!(known.asked, size(1500.0, 1020.0));
         // Maximized, the window is 1920 by 941, which show_interface_size does not read.
         // Unmaximized it comes back held to the display: 1500 by 941 content.
-        assert_eq!(known.took(size(1500.0, 941.0), 1.5), Whose::Ours);
+        assert_eq!(known.took(size(1500.0, 941.0), 1.5, false), Whose::Ours);
         assert_eq!(known.base, size(1000.0, 680.0));
         assert_eq!(known.shown, size(1500.0, 941.0));
         assert_eq!(known.asked, LogicalSize::default());
         // Choosing 100% from there: the 1500 by 941 window is still SixStar's size.
-        assert_eq!(known.took(size(1500.0, 941.0), 1.5), Whose::Ours);
+        assert_eq!(known.took(size(1500.0, 941.0), 1.5, false), Whose::Ours);
         let sized = bounded(
             known.base,
             Some(display(1920.0, 1080.0)),
@@ -1526,7 +1564,7 @@ mod tests {
             asked: LogicalSize::default(),
         };
         known.asked_for(size(1500.0, 1020.0), size(1000.0, 680.0));
-        assert_eq!(known.took(size(1200.0, 941.0), 1.5), Whose::Ours);
+        assert_eq!(known.took(size(1200.0, 941.0), 1.5, false), Whose::Ours);
         assert_eq!(known.base, size(1000.0, 680.0));
         assert_eq!(known.shown, size(1200.0, 941.0));
     }
@@ -1544,10 +1582,10 @@ mod tests {
         assert_eq!(known.shown, size(1500.0, 1020.0));
         assert_eq!(known.asked, LogicalSize::default());
         // The person drags the window to 1200 by 900 while at 150%.
-        assert_eq!(known.took(size(1200.0, 900.0), 1.5), Whose::Person);
+        assert_eq!(known.took(size(1200.0, 900.0), 1.5, false), Whose::Person);
         assert_eq!(known.base, size(800.0, 600.0));
         // Choosing 100%: the window still has the person's 1200 by 900.
-        assert_eq!(known.took(size(1200.0, 900.0), 1.5), Whose::Ours);
+        assert_eq!(known.took(size(1200.0, 900.0), 1.5, false), Whose::Ours);
         let sized = bounded(
             known.base,
             Some(display(1920.0, 1080.0)),

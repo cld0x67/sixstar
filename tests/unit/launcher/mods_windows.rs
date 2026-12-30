@@ -375,6 +375,35 @@ fn an_older_settings_file_without_the_yes_asks_before_the_first_install() {
     worker.quit();
 }
 
+/// Another program holds the settings file at the start, so that it can be neither read nor moved
+/// aside: the size of the closed window alone does not write the defaults over it.
+#[test]
+fn the_closed_windows_size_leaves_a_settings_file_that_was_held() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let config = root.join("config");
+    let list = list_of(&config, &[], &[]);
+    let (mut worker, _rx) =
+        open_worker(&root, list, Portal::with_folder_opener(no_choice, no_open));
+    // Lets go of the settings, to open them anew while another program holds the file.
+    worker.state = None;
+    let file = config.join("settings.json");
+    let before = fs::read(&file).unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file)
+        .unwrap();
+    worker.open_state();
+    drop(held);
+    assert!(worker.recovered.is_some());
+    worker.keep_window_size([1040, 720]);
+    assert_eq!(fs::read(&file).unwrap(), before);
+    worker.quit();
+}
+
 /// MW-13: a recorded mod file deleted from its package and a helper's file deleted from its
 /// package each carry the antivirus line on Windows, in the window and in the engine's own text
 /// that `--play` prints.

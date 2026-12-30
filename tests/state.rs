@@ -269,6 +269,7 @@ fn all_changed(root: &Path) -> Settings {
     settings.daily_update_check = false;
     settings.interface_size = 125;
     settings.start_maximized = true;
+    settings.window_size = Some([1300, 900]);
     settings
         .sources
         .add_address(SourcePart::Larp, "https://larp-one.example/file.zip")
@@ -354,6 +355,7 @@ fn written_by_another(root: &Path) -> Settings {
             "earlier_data_folders",
             serde_json::json!([stored_path("/earlier")]),
         ),
+        ("window_size", serde_json::json!([1040, 720])),
         ("future", serde_json::json!("kept")),
     ] {
         written[name] = value;
@@ -383,6 +385,7 @@ fn a_window_that_waited_puts_only_its_own_changes_on_top_of_the_file() {
         "retired_private_saves",
         "used_data_folder",
         "earlier_data_folders",
+        "window_size",
         "future",
     ] {
         assert!(fields.remove(name).is_some(), "{name}");
@@ -623,6 +626,105 @@ fn a_confirmed_source_comes_back_and_a_newer_launchers_source_confirms_nothing()
                 .expect("parse the saved file");
         assert_eq!(saved["warned_sources"]["fast"], written);
     }
+}
+
+/// A window size that is not two whole numbers from 100 to 20000 is dropped alone: every other
+/// setting is read, the file is not moved aside, and a later save keeps the rest; a valid size,
+/// at either end too, and a file without the key read as before.
+#[test]
+fn a_window_size_of_any_other_shape_is_dropped_and_the_rest_stays() {
+    let root = scratch("window-size");
+    let folders = folders(&root);
+    fs::create_dir_all(&folders.config).expect("create the config folder");
+    let path = folders.config.join("settings.json");
+    let bad = [
+        serde_json::json!(0),
+        serde_json::json!(-5),
+        serde_json::json!("big"),
+        serde_json::json!([1300]),
+        serde_json::json!([1300, 900, 700]),
+        serde_json::json!([0, 900]),
+        serde_json::json!([-1, 900]),
+        serde_json::json!(["1300", 900]),
+        serde_json::json!([1300, 100_000]),
+        serde_json::json!([99, 900]),
+        serde_json::json!([1300, 20_001]),
+        serde_json::json!([1300.5, 900]),
+        serde_json::json!(null),
+    ];
+    for value in bad {
+        let file = serde_json::json!({
+            "version": 1,
+            "sound": false,
+            "network": true,
+            "interface_size": 125,
+            "start_maximized": true,
+            "window_size": value,
+            "future": "kept",
+        });
+        fs::write(&path, file.to_string()).expect("write the settings");
+        let mut state = open_retrying(&folders).expect("open the settings");
+        assert!(
+            state.recovered().is_none(),
+            "{value}: {:?}",
+            state.recovered()
+        );
+        assert_eq!(state.settings().window_size, None, "{value}");
+        assert!(!state.settings().sound, "{value}");
+        assert!(state.settings().network, "{value}");
+        assert_eq!(state.settings().interface_size, 125, "{value}");
+        assert!(state.settings().start_maximized, "{value}");
+        assert!(path.exists(), "{value}: the file moved aside");
+        assert!(
+            !folders.config.join("settings.json.unreadable").exists(),
+            "{value}"
+        );
+        state.settings_mut().daily_update_check = false;
+        state.save().expect("save the settings");
+        drop(state);
+        let kept: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("read the saved settings"))
+                .expect("parse the saved settings");
+        assert_eq!(kept["sound"], false, "{value}");
+        assert_eq!(kept["network"], true, "{value}");
+        assert_eq!(kept["interface_size"], 125, "{value}");
+        assert_eq!(kept["start_maximized"], true, "{value}");
+        assert_eq!(kept["daily_update_check"], false, "{value}");
+        assert_eq!(kept["future"], "kept", "{value}");
+        assert!(kept.get("window_size").is_none(), "{value}: {kept}");
+    }
+    let good: [(serde_json::Value, [u16; 2]); 3] = [
+        (serde_json::json!([100, 100]), [100, 100]),
+        (serde_json::json!([1300, 900]), [1300, 900]),
+        (serde_json::json!([20_000, 20_000]), [20_000, 20_000]),
+    ];
+    for (value, expected) in good {
+        let file = serde_json::json!({
+            "version": 1,
+            "sound": false,
+            "window_size": value,
+        });
+        fs::write(&path, file.to_string()).expect("write the settings");
+        let state = open_retrying(&folders).expect("open the settings");
+        assert!(state.recovered().is_none(), "{value}");
+        assert_eq!(state.settings().window_size, Some(expected), "{value}");
+        assert!(!state.settings().sound, "{value}");
+        drop(state);
+        let loaded = Settings::load(&folders.config);
+        loaded
+            .settings
+            .save(&folders.config)
+            .expect("save the settings");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("read the saved settings"))
+                .expect("parse the saved settings");
+        assert_eq!(saved["window_size"], value, "{value}");
+    }
+    fs::write(&path, r#"{"version": 1, "sound": false}"#).expect("write an older file");
+    let loaded = Settings::load(&folders.config);
+    assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+    assert!(!loaded.settings.sound);
+    assert_eq!(loaded.settings.window_size, None);
 }
 
 /// The try yes is kept by id and source beside the warning's; an older file has none, a damaged

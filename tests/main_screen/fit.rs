@@ -21,9 +21,23 @@ fn on_display(opened: &Opened, (width, height): (f32, f32)) {
     opened.window.set_display_height(height);
 }
 
+/// The Launcher tab of Settings at `index`, with `size` kept for the window.
+fn keeping_size(index: usize, size: [u16; 2]) -> Screen {
+    let mut screen = keeping(index);
+    screen.more.window.kept_size = Some(size);
+    screen
+}
+
 /// The window's own size on the desktop.
 fn window_size(opened: &Opened) -> (u32, u32) {
     let size = opened.window.window().size();
+    (size.width, size.height)
+}
+
+/// The window's own size in its logical pixels, at its current screen scale.
+fn logical_window_size(opened: &Opened) -> (f32, f32) {
+    let window = opened.window.window();
+    let size = window.size().to_logical(window.scale_factor());
     (size.width, size.height)
 }
 
@@ -125,4 +139,192 @@ fn a_window_moved_to_another_display_stays_on_it() {
     assert_eq!(window_size(&opened), (1000, 680));
     let (x, y) = window_position(&opened);
     assert!(x >= 1920.0 && x + 1000.0 <= 1920.0 + 1440.0 && y >= 0.0 && y + 680.0 <= 900.0);
+}
+
+/// A resize by hand at 100 % interface size keeps the size the person gave the window.
+#[test]
+fn a_resized_window_gives_the_size_the_person_gave_it() {
+    let opened = Opened::new(&keeping(2), (1000, 680));
+    opened.display(&keeping(2));
+    opened.headless.resize(1300, 900);
+    opened.display(&keeping(2));
+    assert_eq!(window_size(&opened), (1300, 900));
+    assert_eq!(opened.window.window_size(), Some([1300, 900]));
+}
+
+/// A resize to 1300 by 900 at 125 % interface size keeps the 1040 by 720 size at 100 %, which
+/// a start at 100 % opens at.
+#[test]
+fn a_resize_at_125_percent_keeps_the_1040_by_720_size_at_100_percent() {
+    let opened = Opened::new(&keeping(4), (1250, 850));
+    opened.display(&keeping(4));
+    opened.headless.resize(1300, 900);
+    opened.display(&keeping(4));
+    assert_eq!(window_size(&opened), (1300, 900));
+    assert_eq!(opened.window.window_size(), Some([1040, 720]));
+}
+
+/// The same on a screen of 150 % scale: 1300 by 900 logical pixels are 1950 by 1350 screen
+/// pixels, and still keep 1040 by 720.
+#[test]
+fn a_resize_at_125_percent_keeps_the_same_size_on_a_scale_of_150_percent() {
+    let opened = Opened::new(&keeping(4), (1250, 850));
+    opened.display(&keeping(4));
+    opened.headless.set_scale(1.5);
+    opened.headless.resize(1950, 1350);
+    opened.display(&keeping(4));
+    assert_eq!(logical_window_size(&opened), (1300.0, 900.0));
+    assert_eq!(opened.window.window_size(), Some([1040, 720]));
+}
+
+/// A start at 100 % opens at the kept 1040 by 720 rather than the window's first 1000 by 680.
+#[test]
+fn a_kept_size_opens_the_window_at_it() {
+    let screen = keeping_size(2, [1040, 720]);
+    let opened = Opened::new(&screen, (1000, 680));
+    opened.display(&screen);
+    assert_eq!(window_size(&opened), (1040, 720));
+    assert_eq!(opened.window.window_size(), None);
+}
+
+/// A kept size too large for the screen it opens on is held to the screen and is not the
+/// person's; back on a large screen the window takes the person's size again.
+#[test]
+fn a_kept_size_fits_a_small_screen_and_returns_on_a_large_one() {
+    let screen = keeping_size(2, [1300, 900]);
+    let opened = Opened::new(&screen, (1000, 680));
+    on_display(&opened, (900.0, 600.0));
+    opened.display(&screen);
+    assert_eq!(window_size(&opened), (900, 600));
+    assert_eq!(opened.window.window_size(), None);
+    on_display(&opened, (1920.0, 1080.0));
+    opened.display(&screen);
+    assert_eq!(window_size(&opened), (1300, 900));
+    assert_eq!(opened.window.window_size(), None);
+}
+
+/// At 100 % interface size a kept size taller than the display is held to the display, and the
+/// person's size stays kept.
+#[test]
+fn a_kept_size_at_100_percent_is_held_to_a_short_display() {
+    let screen = keeping_size(2, [1300, 900]);
+    let opened = Opened::new(&screen, (1000, 680));
+    on_display(&opened, (1366.0, 768.0));
+    opened.display(&screen);
+    assert_eq!(window_size(&opened), (1300, 768));
+    assert_eq!(opened.window.window_size(), None);
+}
+
+/// Maximized or full screen, the window keeps the size from before it.
+#[test]
+fn a_maximized_or_full_screen_window_keeps_the_size_from_before() {
+    let opened = Opened::new(&keeping(2), (1000, 680));
+    opened.display(&keeping(2));
+    opened.headless.resize(1300, 900);
+    opened.display(&keeping(2));
+    let window = opened.window.window();
+    for (maximized, fullscreen) in [(true, false), (false, true)] {
+        window.set_maximized(maximized);
+        window.set_fullscreen(fullscreen);
+        opened.display(&keeping(2));
+        assert_eq!(opened.window.window_size(), Some([1300, 900]));
+    }
+}
+
+/// A start at 100 % with "Start maximized" off opens at the kept size, not maximized.
+#[test]
+fn a_kept_size_opens_not_maximized_with_start_maximized_off() {
+    let screen = keeping_size(2, [1300, 900]);
+    let opened = Opened::new(&screen, (1000, 680));
+    opened.display(&screen);
+    assert_eq!(window_size(&opened), (1300, 900));
+    assert!(!opened.window.window().is_maximized());
+}
+
+/// The interface size changed without a resize by hand keeps nothing new: the window opens at
+/// its first size.
+#[test]
+fn an_interface_size_change_without_a_resize_keeps_no_size() {
+    let opened = Opened::new(&keeping(2), (1000, 680));
+    opened.display(&keeping(2));
+    assert_eq!(window_size(&opened), (1000, 680));
+    opened.display(&keeping(5));
+    assert_eq!(window_size(&opened), (1500, 1020));
+    assert_eq!(opened.window.window_size(), None);
+}
+
+/// The interface size changed without a resize by hand keeps a size kept before unchanged.
+#[test]
+fn a_kept_size_stays_kept_while_the_interface_size_changes() {
+    let screen = keeping_size(2, [1300, 900]);
+    let opened = Opened::new(&screen, (1000, 680));
+    opened.display(&screen);
+    assert_eq!(window_size(&opened), (1300, 900));
+    opened.display(&keeping_size(5, [1300, 900]));
+    assert_eq!(window_size(&opened), (1950, 1350));
+    assert_eq!(opened.window.window_size(), None);
+}
+
+/// A kept 3000 by 2000 opens at it on a display that holds the window to 1920 by 1080 while
+/// nobody knows the display yet: the held size is not the person's, and the kept size returns on
+/// a large screen.
+#[test]
+fn a_display_holding_a_window_smaller_before_it_is_known_is_not_the_persons() {
+    let screen = keeping_size(2, [3000, 2000]);
+    let opened = Opened::new(&screen, (1000, 680));
+    // The kept size is asked for and stands at once, before the window's display is known.
+    opened.display(&screen);
+    assert_eq!(window_size(&opened), (3000, 2000));
+    // The desktop holds the window to 1920 by 1080 before it tells the window its display.
+    opened.headless.resize(1920, 1080);
+    opened.display(&screen);
+    assert_eq!(opened.window.window_size(), None);
+    on_display(&opened, (1920.0, 1080.0));
+    opened.display(&screen);
+    assert_eq!(window_size(&opened), (1920, 1080));
+    assert_eq!(opened.window.window_size(), None);
+    on_display(&opened, (3840.0, 2160.0));
+    opened.display(&screen);
+    assert_eq!(window_size(&opened), (3000, 2000));
+    assert_eq!(opened.window.window_size(), None);
+}
+
+/// A kept 3000 by 2000 held to a 1920 by 1080 display that is already known is not the person's
+/// either, and a smaller size the person drags afterwards is.
+#[test]
+fn a_display_holding_a_window_smaller_after_it_is_known_is_not_the_persons() {
+    let screen = keeping_size(2, [3000, 2000]);
+    let opened = Opened::new(&screen, (1000, 680));
+    // The kept size is asked for and stands at once, before the window's display is known.
+    opened.display(&screen);
+    assert_eq!(window_size(&opened), (3000, 2000));
+    // The desktop knows the 1920 by 1080 display and holds the window to it.
+    on_display(&opened, (1920.0, 1080.0));
+    opened.headless.resize(1920, 1080);
+    opened.display(&screen);
+    assert_eq!(window_size(&opened), (1920, 1080));
+    assert_eq!(opened.window.window_size(), None);
+    // A smaller size the person drags afterwards is the person's.
+    opened.headless.resize(1800, 1000);
+    opened.display(&screen);
+    assert_eq!(window_size(&opened), (1800, 1000));
+    assert_eq!(opened.window.window_size(), Some([1800, 1000]));
+}
+
+/// A relaunch that failed brings the window back at the size it had, not at the 1000 by 680 a
+/// new window takes from the markup, and that size stays kept.
+#[test]
+fn a_window_shown_again_after_a_failed_relaunch_keeps_its_size() {
+    let opened = Opened::new(&keeping(2), (1000, 680));
+    on_display(&opened, (1920.0, 1080.0));
+    opened.display(&keeping(2));
+    opened.headless.resize(1400, 1000);
+    opened.display(&keeping(2));
+    assert_eq!(opened.window.window_size(), Some([1400, 1000]));
+    // The window goes and comes back as a new window at the preferred 1000 by 680.
+    opened.headless.resize(1000, 680);
+    opened.window.restore_size();
+    opened.display(&keeping(2));
+    assert_eq!(window_size(&opened), (1400, 1000));
+    assert_eq!(opened.window.window_size(), Some([1400, 1000]));
 }

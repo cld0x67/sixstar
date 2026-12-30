@@ -503,6 +503,13 @@ impl Launcher {
         self.end()
     }
 
+    /// The window closed at the size the person gave it; `None` when they did not resize it.
+    pub(super) fn window_closed(&self, size: Option<[u16; 2]>) {
+        if let Some(size) = size {
+            self.send(Message::WindowClosed(size));
+        }
+    }
+
     fn end(&mut self) -> Option<Relaunch> {
         self.send(Message::Quit);
         self.worker.take()?.join().ok().flatten()
@@ -529,6 +536,7 @@ fn deliver(sender: &mpsc::Sender<Message>, message: Message) {
 
 enum Message {
     Quit,
+    WindowClosed([u16; 2]),
     Event(Event),
     Front,
     /// A question opened over the page, or the window is about to go.
@@ -1734,6 +1742,7 @@ impl Worker {
                     self.finish_saves_on_close(receiver);
                     return self.own.leave();
                 }
+                Message::WindowClosed(size) => self.keep_window_size(size),
                 Message::Event(event) => {
                     if self.takes(&event) {
                         self.event(event);
@@ -3620,6 +3629,23 @@ impl Worker {
         self.finish_replacement();
     }
 
+    /// Keeps the size the window closed at with the settings; a window without the claim writes
+    /// nothing.
+    fn keep_window_size(&mut self, size: [u16; 2]) {
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        // The file nobody could read still lies in its place: a size alone does not replace it.
+        let is_unread = self.recovered.is_some()
+            && state
+                .recovered()
+                .is_some_and(|recovered| recovered.kept_as.is_none());
+        if !is_unread && state.settings().window_size != Some(size) {
+            state.settings_mut().window_size = Some(size);
+            self.save();
+        }
+    }
+
     /// A change in Settings, made with the control at `spot`: kept like the others.
     fn changed(&mut self, spot: Spot) {
         self.touched = true;
@@ -4164,6 +4190,7 @@ impl Worker {
                 interface_size: shown::interface_size_near(settings.interface_size),
                 start_maximized: settings.start_maximized,
                 changed: !recommended(Part::InterfaceSize) || !recommended(Part::StartMaximized),
+                kept_size: settings.window_size,
             },
             unsaved: self.unsaved_spot,
         }
@@ -6777,6 +6804,55 @@ mod tests {
         apply_save_answer(&mut worker, &receiver);
         assert_eq!(worker.screen.saves.state, crate::ui::SaveState::Ready);
         (worker, receiver, folders)
+    }
+
+    /// A size the window reports as it closes is written with the settings; another save in
+    /// between keeps it, a close without a size keeps what was kept, and a window without the
+    /// claim writes nothing.
+    #[test]
+    fn the_closed_windows_size_is_kept_with_the_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let (folders, mut settings) = home_folders(&root);
+        settings.window_size = Some([1300, 900]);
+        settings.daily_update_check = false;
+        settings.save(&folders.config).unwrap();
+        let updates = open_updates(&folders, &settings, |_| {}).unwrap();
+        let (sender, _receiver) = mpsc::channel();
+        let mut worker = Worker::new(
+            parts_on(&root, folders.clone(), updates),
+            Box::new(|_| {}),
+            sender,
+        );
+        worker.open_state();
+        assert!(worker.state.is_some());
+        assert_eq!(worker.more_shown().window.kept_size, Some([1300, 900]));
+        worker.more.daily_update_check = true;
+        worker.changed(Spot::DailyCheck);
+        let kept = Settings::load(&folders.config).settings;
+        assert_eq!(kept.window_size, Some([1300, 900]));
+        assert!(kept.daily_update_check);
+
+        worker.keep_window_size([1040, 720]);
+        let kept = Settings::load(&folders.config).settings;
+        assert_eq!(kept.window_size, Some([1040, 720]));
+        assert!(kept.daily_update_check);
+
+        let updates = open_updates(&folders, &kept, |_| {}).unwrap();
+        let (sender, _receiver) = mpsc::channel();
+        let mut parts = parts_on(&root, folders.clone(), updates);
+        parts.folders = Err(FolderError::NoHome {
+            folder: "config",
+            variable: "XDG_CONFIG_HOME",
+        });
+        let mut refused = Worker::new(parts, Box::new(|_| {}), sender);
+        refused.open_state();
+        assert!(refused.state.is_none());
+        refused.keep_window_size([900, 600]);
+        let kept = Settings::load(&folders.config).settings;
+        assert_eq!(kept.window_size, Some([1040, 720]));
+        worker.quit();
+        refused.quit();
     }
 
     /// A game that ended without a crash.

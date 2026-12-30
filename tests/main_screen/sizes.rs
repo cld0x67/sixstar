@@ -846,10 +846,10 @@ fn interface_size_offers_only_the_sizes_the_display_has_room_for() {
 #[test]
 fn interface_size_keeps_the_window_on_its_display() {
     let opened = Opened::new(&keeping(2), (1000, 680));
-    // A window that took no size from its interface stays as it is, also on a smaller display.
+    // A window opened at 100% is held to its display once, on every system.
     on_display(&opened, (800.0, 600.0));
     opened.display(&keeping(2));
-    assert_eq!(window_size(&opened), (1000, 680));
+    assert_eq!(window_size(&opened), (800, 600));
 
     // 1250 by 850 is as much larger as the interface; the display is 768 high.
     on_display(&opened, (1366.0, 768.0));

@@ -542,6 +542,7 @@ fn interface_size_and_start_maximized_are_kept_and_come_back_at_the_next_start()
                 interface_size: 4,
                 start_maximized: true,
                 changed: true,
+                kept_size: None,
             }
         );
         assert!(!shown.maximize, "the switch maximized the window at once");
@@ -562,6 +563,7 @@ fn interface_size_and_start_maximized_are_kept_and_come_back_at_the_next_start()
                 interface_size: 4,
                 start_maximized: true,
                 changed: true,
+                kept_size: None,
             }
         )
     );
@@ -581,6 +583,7 @@ fn interface_size_and_start_maximized_are_kept_and_come_back_at_the_next_start()
             interface_size: 2,
             start_maximized: true,
             changed: true,
+            kept_size: None,
         }
     );
     run.handle(Event::InterfaceSize(4));

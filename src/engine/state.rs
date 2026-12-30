@@ -27,7 +27,7 @@ pub use log::{LogError, PastRun, RunLog, log_tail, past_runs};
 pub(crate) use settings::path_bytes;
 pub use settings::{
     ExtraFolder, Loaded, NamedKind, OwnPreset, Profile, Proton, Recovered, SaveError, Section,
-    Settings, Unreadable,
+    Settings, Unreadable, WINDOW_SIZE_MAX, WINDOW_SIZE_MIN,
 };
 pub use sources::{SourceError, SourcePart, Sources};
 

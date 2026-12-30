@@ -35,6 +35,7 @@ use slint::winit_030::winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, 
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, PlatformError, Timer};
 
+use crate::engine::state::Settings;
 pub use crate::markup::AppWindow;
 use crate::markup::{
     Asking, DropTarget, MainView, PageView, Panel, Question, SavesView, SettingsView,
@@ -97,7 +98,11 @@ pub fn run(parts: impl Fn() -> Parts) -> Result<(), Error> {
             None
         }
     };
-    let window = open()?;
+    let kept = match &first.folders {
+        Ok(folders) => Settings::load(&folders.config).settings.window_size,
+        Err(_) => None,
+    };
+    let window = open(kept)?;
     let behind = Behind::default();
     connect(&window, &behind);
     let (token, show) = screens(&window);
@@ -109,9 +114,11 @@ pub fn run(parts: impl Fn() -> Parts) -> Result<(), Error> {
     behind.begin(launcher, token);
     loop {
         window.run().map_err(Error::Window)?;
-        let Some(Err(stayed)) = behind.end().map(launcher::Relaunch::start) else {
+        let size = window.window_size();
+        let Some(Err(stayed)) = behind.end(size).map(launcher::Relaunch::start) else {
             return Ok(());
         };
+        window.restore_size();
         let (token, show) = screens(&window);
         let launcher = Launcher::start_after(parts(), stayed, show).map_err(Error::Launcher)?;
         behind.begin(launcher, token);
@@ -137,9 +144,11 @@ impl Behind {
         }));
     }
 
-    /// Ends the launcher as every close does.
-    fn end(&self) -> Option<launcher::Relaunch> {
-        self.0.take()?.launcher.close()
+    /// Ends the launcher as every close does, with the size the window closed at.
+    fn end(&self, size: Option<[u16; 2]>) -> Option<launcher::Relaunch> {
+        let connected = self.0.take()?;
+        connected.launcher.window_closed(size);
+        connected.launcher.close()
     }
 
     fn tell(&self, tell: impl FnOnce(&Launcher)) {
@@ -475,7 +484,7 @@ fn watch_display(
     });
 }
 
-fn open() -> Result<AppWindow, Error> {
+fn open(kept: Option<[u16; 2]>) -> Result<AppWindow, Error> {
     let window = AppWindow::new().map_err(|error| {
         if desktop_session_is_set() {
             Error::Window(error)
@@ -484,7 +493,9 @@ fn open() -> Result<AppWindow, Error> {
         }
     })?;
     slint::set_xdg_app_id(APP_ID).map_err(Error::Window)?;
-    window.display(&Screen::default());
+    let mut screen = Screen::default();
+    screen.more.window.kept_size = kept;
+    window.display(&screen);
     Ok(window)
 }
 

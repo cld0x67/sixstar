@@ -33,6 +33,10 @@ const KEPT_SUFFIX: &str = ".unreadable";
 const VERSION: u32 = 1;
 /// The interface as designed, in percent.
 const INTERFACE_SIZE: u16 = 100;
+/// The smallest window size, in logical pixels at interface size 1, the settings keep.
+pub const WINDOW_SIZE_MIN: u16 = 100;
+/// The largest window size the settings keep, in logical pixels at interface size 1.
+pub const WINDOW_SIZE_MAX: u16 = 20_000;
 /// The entry of [`Settings::decisions`] that counts for every option; no option has this name.
 const EVERY_OPTION: &str = "*";
 
@@ -105,6 +109,14 @@ pub struct Settings {
     pub interface_size: u16,
     /// Whether the window opens maximized.
     pub start_maximized: bool,
+    /// The size the person gave the window, at 100 % interface size, in logical pixels; `None`
+    /// while no size was kept.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_window_size"
+    )]
+    pub window_size: Option<[u16; 2]>,
     /// The build Play starts, by its id in the signed list; `None` is larp's official release.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build: Option<String>,
@@ -187,6 +199,7 @@ impl Default for Settings {
             daily_update_check: true,
             interface_size: INTERFACE_SIZE,
             start_maximized: false,
+            window_size: None,
             build: None,
             warned_builds: BTreeSet::new(),
             warned_sources: BTreeMap::new(),
@@ -487,6 +500,7 @@ impl Settings {
             automatic_backups: _,
             // The settings file's own.
             version: _,
+            window_size: _,
             used_data_folder: _,
             earlier_data_folders: _,
             unknown: _,
@@ -674,6 +688,7 @@ impl Settings {
                 &read.automatic_backups,
                 file.automatic_backups,
             ),
+            window_size: file.window_size,
             used_data_folder: file.used_data_folder,
             earlier_data_folders: file.earlier_data_folders,
             unknown: file.unknown,
@@ -766,6 +781,25 @@ fn confirmed_sources<'de, D: Deserializer<'de>>(
                 .map(|source| (id, source))
         })
         .collect())
+}
+
+/// A window size from the settings: two whole numbers from [`WINDOW_SIZE_MIN`] to
+/// [`WINDOW_SIZE_MAX`], anything else dropped alone and the rest of the file read.
+fn read_window_size<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<[u16; 2]>, D::Error> {
+    let Value::Array(values) = Value::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let [width, height] = values.as_slice() else {
+        return Ok(None);
+    };
+    let whole = |value: &Value| {
+        u16::try_from(value.as_u64()?)
+            .ok()
+            .filter(|number| (WINDOW_SIZE_MIN..=WINDOW_SIZE_MAX).contains(number))
+    };
+    Ok(whole(width).zip(whole(height)).map(|(w, h)| [w, h]))
 }
 
 /// What was counted here since the file was `read`, on top of what the `file` counts by now: a count
