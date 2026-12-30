@@ -8,7 +8,8 @@
 //! own source), and `LARP_KEEP_GRAPHICS_PIPELINES` is for 64 GB of RAM and more (larp's docs) where
 //! the presets are made for 16 GB: none of them is here.
 //!
-//! The 145 F10 options larp v1.3.1 offers before the start are the table's F10 rows. Those with a
+//! The 145 F10 options larp offers before the start (v1.3.1, with v1.4.0's sharpening default and
+//! shadow switches at the next start) are the table's F10 rows. Those with a
 //! checked launch name keep it and its route; the others are saved in larp's own files and never
 //! become a variable or an argument of the start. An F10 option's `default` leaves larp its own
 //! value; a `default` another row takes is an ordinary value of that row.
@@ -1384,7 +1385,7 @@ pub static ALLOWED: &[Allowed] = &[
             label: "Upscaler sharpening",
             heading: Heading::UpscalingUpscaler,
             choices: SHARPENING,
-            default: DefaultValue::Choice("off"),
+            default: DefaultValue::Choice("0.2"),
             next_start: false,
             saved: Destination::Picture,
             numbers: Numbers::Values(SHARPENING_VALUES),
@@ -1857,7 +1858,7 @@ pub static ALLOWED: &[Allowed] = &[
         Heading::Shadows,
         &["off", "on"],
         DefaultValue::Dynamic,
-        false,
+        true,
         Destination::Untested,
     ),
     option(
@@ -1875,7 +1876,7 @@ pub static ALLOWED: &[Allowed] = &[
         Heading::Shadows,
         &["off", "on"],
         DefaultValue::Dynamic,
-        false,
+        true,
         Destination::Untested,
     ),
     option(
@@ -1884,7 +1885,7 @@ pub static ALLOWED: &[Allowed] = &[
         Heading::Shadows,
         &["off", "on"],
         DefaultValue::Dynamic,
-        false,
+        true,
         Destination::Untested,
     ),
     option(
@@ -2889,7 +2890,7 @@ pub(crate) fn escaped(text: &str) -> String {
 /// ([`crate::engine::host_environment::layout_owned`]): Proton's paths and its data folder. A typed
 /// variable of one of these names is left out; SixStar's value stands. No row of the table stands
 /// here: what the table allows is the person's to set with the lists on and off alike.
-const SIXSTAR_OWN: [&str; 35] = [
+const SIXSTAR_OWN: [&str; 36] = [
     // umu's and Proton's paths, and the switches SixStar sets for them.
     "GAMEID",
     "PROTONPATH",
@@ -2913,6 +2914,7 @@ const SIXSTAR_OWN: [&str; 35] = [
     "DXVK_FILTER_DEVICE_UUID",
     "LARP_TRAINER",
     "LARP_D3D12_DRED",
+    "LARP_SAFE_MODE",
     // The data folder.
     "LARP_DATA_DIR",
     "LARP_CACHE_DIR",

@@ -159,6 +159,7 @@ fn expected(fixture: &Fixture, exe: &Path, more: &[(&str, &str)]) -> Start {
         ("LARP_DATA_DIR", text(&fixture.ready.saves)),
         ("LARP_DLSS_PATH", text(&bin.join("dlss"))),
         ("LARP_FSR_PATH", text(&bin.join("fsr"))),
+        ("LARP_SAFE_MODE", "0".to_owned()),
         ("LARP_SHADER_REPLACE", text(&bin.join("shader-replace"))),
         ("LARP_TRAINER", "1".to_owned()),
     ]
@@ -422,6 +423,7 @@ fn on_windows_a_typed_name_is_compared_without_letter_case() {
     for (name, value) in [
         ("larp_data_dir", "Z:\\evil"),
         ("wineprefix", "Z:\\prefix"),
+        ("larp_safe_mode", "1"),
         ("--card-budget", "4096"),
         ("card_budget", "8192"),
     ] {
@@ -448,7 +450,20 @@ fn on_windows_a_typed_name_is_compared_without_letter_case() {
             .contains_key(&OsString::from("larp_data_dir")),
         "a case variant was given beside LARP_DATA_DIR"
     );
-    for name in ["larp_data_dir", "wineprefix"] {
+    assert_eq!(
+        start
+            .variables
+            .get(&OsString::from("LARP_SAFE_MODE"))
+            .and_then(|value| value.to_str()),
+        Some("0")
+    );
+    assert!(
+        !start
+            .variables
+            .contains_key(&OsString::from("larp_safe_mode")),
+        "a case variant was given beside LARP_SAFE_MODE"
+    );
+    for name in ["larp_data_dir", "larp_safe_mode", "wineprefix"] {
         assert!(
             start
                 .let_through
@@ -604,6 +619,7 @@ fn print_start_shows_the_windows_start() {
          \x20 LARP_DATA_DIR={saves}\n\
          \x20 LARP_DLSS_PATH={larp}\\bin\\dlss\n\
          \x20 LARP_FSR_PATH={larp}\\bin\\fsr\n\
+         \x20 LARP_SAFE_MODE=0\n\
          \x20 LARP_SHADER_REPLACE={larp}\\bin\\shader-replace\n\
          \x20 LARP_TRAINER=1\n\
          log: {log}\n\
@@ -676,6 +692,7 @@ fn paths_reach_larp_exactly_and_the_launchers_own_larp_variables_do_not() {
         format!("variable LARP_DATA_DIR={}", text(&fixture.ready.saves)),
         format!("variable LARP_DLSS_PATH={larp}\\bin\\dlss"),
         format!("variable LARP_FSR_PATH={larp}\\bin\\fsr"),
+        "variable LARP_SAFE_MODE=0".to_owned(),
         format!("variable LARP_SHADER_REPLACE={larp}\\bin\\shader-replace"),
         "variable LARP_TRAINER=1".to_owned(),
     ];
@@ -1073,6 +1090,7 @@ fn a_build_starts_from_its_named_program_with_the_folders_beside_it() {
         // A build gets none of the official package's variables, the Intel package's included.
         assert_eq!(var("LARP_D3D12_DRED"), None, "{folder}");
         assert_eq!(var("LARP_TRAINER"), Some("1".to_owned()), "{folder}");
+        assert_eq!(var("LARP_SAFE_MODE"), Some("0".to_owned()), "{folder}");
 
         let game = launch::start(&start).expect("the probe starts");
         let outcome = end_of(game, Duration::from_secs(30));

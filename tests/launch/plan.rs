@@ -78,6 +78,7 @@ fn common(fixture: &Fixture) -> BTreeMap<String, String> {
             "LARP_SHADER_REPLACE",
             windows("data/tools/.setup/larp/1/bin/shader-replace"),
         ),
+        ("LARP_SAFE_MODE", "0".to_owned()),
         ("LARP_DSTORAGE_WORKERS", "16".to_owned()),
         ("LARP_DSTORAGE_STAGING_MB", "128".to_owned()),
         ("LARP_DSTORAGE_CACHE_GB", "64".to_owned()),
@@ -156,6 +157,37 @@ const BATCH_WITHOUT_ARGUMENTS: &str = "@echo off\r\n\
 set LARP_RC=%ERRORLEVEL%\r\n\
 echo [larp exited with code %LARP_RC%] >> \"%SIXSTAR_LOG%\"\r\n\
 exit /b %LARP_RC%\r\n";
+
+/// Every start turns larp's recovery prompt off, and a typed variable of that name never
+/// replaces it.
+#[test]
+fn every_start_sets_larp_safe_mode_and_a_typed_one_does_not_replace_it() {
+    let fixture = Fixture::new();
+    let start = fixture.plan(&sound_off(), None, &[]).expect("a start");
+    assert_eq!(
+        variables(&start).get("LARP_SAFE_MODE").map(String::as_str),
+        Some("0")
+    );
+    let mut settings = sound_off();
+    settings.lists_off = true;
+    for name in ["LARP_SAFE_MODE", "larp_safe_mode"] {
+        settings
+            .extra_variables
+            .insert(name.to_owned(), "1".to_owned());
+    }
+    let start = fixture.plan(&settings, None, &[]).expect("a start");
+    let vars = variables(&start);
+    assert_eq!(vars.get("LARP_SAFE_MODE").map(String::as_str), Some("0"));
+    assert!(!vars.contains_key("larp_safe_mode"));
+    for name in ["LARP_SAFE_MODE", "larp_safe_mode"] {
+        assert!(
+            start.let_through.taken.iter().any(|taken| taken == name),
+            "{name}: {:?}",
+            start.let_through.taken
+        );
+    }
+    assert!(Overrides::of(&settings).taken_by_sixstar(std::ffi::OsStr::new("larp_safe_mode")));
+}
 
 #[test]
 fn amd_card_gets_larps_amd_settings_and_its_pin() {

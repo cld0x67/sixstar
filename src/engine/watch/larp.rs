@@ -63,7 +63,7 @@ impl Known {
 
 /// Lines that larp, the game or Wine end a run with, by what they mean. The first that a line
 /// holds counts.
-const FATAL: [(&str, Option<Known>); 9] = [
+const FATAL: [(&str, Option<Known>); 11] = [
     (
         "host device: unsupported GPU: it reports no DirectX ray tracing",
         Some(Known::NoRayTracing),
@@ -71,6 +71,14 @@ const FATAL: [(&str, Option<Known>); 9] = [
     ("host device: unsupported GPU", Some(Known::UnsupportedCard)),
     (
         "host device: no D3D12 device; command lists will not run",
+        Some(Known::NoDevice),
+    ),
+    (
+        "host device: no usable D3D12 device (",
+        Some(Known::NoDevice),
+    ),
+    (
+        "host device: the D3D12 device was made, but ",
         Some(Known::NoDevice),
     ),
     (
@@ -91,6 +99,8 @@ const HUNG: &str = "887a0006";
 
 const QUEUED: &str = "pipelines: those of the title's creations in earlier runs are queued";
 const ALL_MADE: &str = "pipelines: every queued one is made, the title gets its input";
+/// larp v1.4.0, when the title got its input before the last pipeline was made.
+const WARMUP_DONE: &str = "pipelines: every queued one is made, startup warmup complete";
 /// Another maker's build: the title's render phases are built, and the hold until every queued
 /// pipeline is made ends, giving the title its input.
 const PHASES_BUILT: &str = "pipelines: the title's render phases are built, it was held until every queued pipeline was made";
@@ -129,7 +139,10 @@ impl Said {
             if let Some(queued) = field(line, "queued") {
                 self.batch(queued, Some(queued));
             }
-        } else if line.contains(ALL_MADE) || line.contains(PHASES_BUILT) {
+        } else if line.contains(ALL_MADE)
+            || line.contains(WARMUP_DONE)
+            || line.contains(PHASES_BUILT)
+        {
             self.played = true;
             self.batch(0, None);
         } else if line.contains(PROGRESS) {

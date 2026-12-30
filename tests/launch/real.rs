@@ -370,6 +370,7 @@ fn real_paths_and_settings_reach_larp_exactly() {
         "variable LARP_DSTORAGE_CACHE_GB=64".to_owned(),
         "variable LARP_DSTORAGE_STAGING_MB=128".to_owned(),
         "variable LARP_DSTORAGE_WORKERS=8".to_owned(),
+        "variable LARP_SAFE_MODE=0".to_owned(),
     ];
     assert_eq!(probe_said, expected, "{said}");
     assert!(

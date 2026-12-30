@@ -1043,8 +1043,17 @@ fn graphics_rows_come_from_the_list_the_card_and_the_persons_changes() {
         rows.iter()
             .filter(|row| row.kind == sixstar::ui::GraphicsKind::Option && row.next_start)
             .count(),
-        17
+        20
     );
+    let sharpening = option("Upscaler sharpening").expect("upscaler sharpening");
+    assert_eq!(sharpening.value, "0.2");
+    for label in [
+        "Tinted see-through shadows",
+        "Long shadows",
+        "Particle shadows",
+    ] {
+        assert!(option(label).expect(label).next_start, "{label}");
+    }
     let resolution = option("Resolution").expect("resolution");
     assert_eq!(resolution.value, "3840x2160");
     assert_eq!(resolution.source, Some(Source::Measured));

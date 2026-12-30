@@ -7,7 +7,8 @@ use sixstar::engine::watch::{
 };
 
 use crate::larp::{
-    all_made, being_made, error, exited, maker_progress, presenting, queued, render_phases_built,
+    all_made, being_made, error, exited, input_during_warmup, maker_progress, presenting, queued,
+    render_phases_built, warmup_done,
 };
 use crate::{append, log};
 
@@ -324,6 +325,41 @@ fn after_the_hold_only_a_batch_larp_shows_is_a_wait() {
     assert_eq!(after(being_made(4)), Some(Shaders { left: 4, all: None }));
     assert_eq!(after(being_made(0)), None);
     assert_eq!(after(being_made(4)), None);
+}
+
+/// larp v1.4.0 ends the wait with either made line; its `the title gets its input during warmup`
+/// line alone says nothing is done.
+#[test]
+fn a_warmup_line_alone_keeps_the_shader_wait_and_either_made_line_ends_it() {
+    let (_folder, first_log) = log();
+    let now = Instant::now();
+    let mut watch = Watch::new(first_log.clone(), now);
+    append(&first_log, being_made(5).raw);
+    append(&first_log, input_during_warmup(5).raw);
+    assert_eq!(
+        watch.poll(now, Duration::ZERO),
+        Status {
+            shaders: Some(Shaders { left: 5, all: None }),
+            ..Status::default()
+        }
+    );
+    append(&first_log, being_made(4).raw);
+    assert_eq!(
+        watch.poll(now, Duration::ZERO).shaders,
+        Some(Shaders { left: 4, all: None })
+    );
+    for made in [all_made as fn(u64) -> crate::larp::Line, warmup_done] {
+        let (_folder, log) = log();
+        let now = Instant::now();
+        let mut watch = Watch::new(log.clone(), now);
+        append(&log, being_made(4).raw);
+        assert_eq!(
+            watch.poll(now, Duration::ZERO).shaders,
+            Some(Shaders { left: 4, all: None })
+        );
+        append(&log, made(4).raw);
+        assert_eq!(watch.poll(now, Duration::ZERO).shaders, None);
+    }
 }
 
 /// Another maker's build reports its pipeline work every 10 s, in two holds before the title

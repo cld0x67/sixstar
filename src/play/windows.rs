@@ -429,6 +429,14 @@ mod tests {
                 &start.arguments[..3],
                 [OsStr::new("run"), exe.as_os_str(), OsStr::new("--execute")]
             );
+            assert_eq!(
+                start
+                    .variables
+                    .get(OsStr::new("LARP_SAFE_MODE"))
+                    .map(std::ffi::OsString::as_os_str),
+                Some(OsStr::new("0")),
+                "{play}"
+            );
             // A plan reads the saves under the game's lock, and lets it go.
             assert!(!launch::is_running(&start.data_folder).unwrap());
         }

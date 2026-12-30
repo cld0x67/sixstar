@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 
 use sixstar::engine::watch::{Crash, Ended, Ending, Known, LAST_LINES, Verdict, Watch};
 
-use crate::larp::{Line, all_made, being_made, error, exited, info, presenting, stall};
+use crate::larp::{
+    Line, all_made, being_made, device_setup_failed, error, exited, info, no_usable_device,
+    presenting, stall,
+};
 use crate::{append, log};
 
 const BY_ITSELF: Ended = Ended::ByItself { code: Some(0) };
@@ -168,6 +171,40 @@ fn a_fatal_line_carries_its_meaning_before_the_code_s() {
             lines[2].plain
         );
     }
+}
+
+#[test]
+fn a_code_78_run_with_either_host_device_line_names_no_device() {
+    let old = error(
+        "larp_gpu::host",
+        "host device: no D3D12 device; command lists will not run",
+    );
+    for found in [no_usable_device(), device_setup_failed(), old] {
+        let plain = found.plain.clone();
+        let lines = [presenting(), found, exited(78)];
+        let expected = Verdict::Crashed(Crash {
+            code: Some(78),
+            line: Some(plain.clone()),
+            known: Some(Known::NoDevice),
+        });
+        assert_eq!(ending(&lines, BY_ITSELF).verdict, expected, "{plain}");
+    }
+    // A 78 with larp's ray-tracing line, or with no line at all, keeps its meaning.
+    let ray_tracing = error(
+        "larp_gpu::host",
+        "host device: unsupported GPU: it reports no DirectX ray tracing (DXR tier 0.0), and larp \
+         needs DXR (tier 1.1 for full lighting)",
+    );
+    let lines = [presenting(), ray_tracing, exited(78)];
+    assert_eq!(
+        ending(&lines, BY_ITSELF).verdict,
+        crash(Some(78), Some(&lines[1]), Some(Known::NoRayTracing))
+    );
+    let lines = [presenting(), exited(78)];
+    assert_eq!(
+        ending(&lines, BY_ITSELF).verdict,
+        crash(Some(78), None, Some(Known::NoRayTracing))
+    );
 }
 
 #[test]

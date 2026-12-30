@@ -192,9 +192,12 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
         .filter(|row| row.next_start)
         .map(|row| row.label.as_str())
         .collect();
-    assert_eq!(next_start.len(), 17);
+    assert_eq!(next_start.len(), 20);
     assert!(next_start.contains(&"Console"));
     assert!(next_start.contains(&"HDR10 output"));
+    assert!(next_start.contains(&"Tinted see-through shadows"));
+    assert!(next_start.contains(&"Long shadows"));
+    assert!(next_start.contains(&"Particle shadows"));
     assert!(!next_start.contains(&"Window mode"));
     assert!(
         options
@@ -338,6 +341,14 @@ fn with_no_preset_and_no_change_rows_show_larps_default_as_default() {
     assert_eq!(
         stretch.description,
         "Fills the window, whatever shape the picture has. larp's default."
+    );
+    let sharpening = option(rows, "Upscaler sharpening");
+    assert_eq!(sharpening.source, Some(Source::Default));
+    assert_eq!(sharpening.value, "0.2");
+    assert!(!sharpening.next_start);
+    assert_eq!(
+        sharpening.description,
+        "Sharpens the enlarged picture. larp's default."
     );
     let console = option(rows, "Console");
     assert_eq!(console.source, Some(Source::Default));

@@ -759,6 +759,7 @@ fn the_variables_list_names_what_sixstar_takes_and_refuses_what_it_cannot_store(
         "WINEPREFIX",
         "LARP_DATA_DIR",
         "LARP_CACHE_DIR",
+        "LARP_SAFE_MODE",
         "PROTONPATH",
         "PRESSURE_VESSEL_FILESYSTEMS_RW",
         "PULSE_SERVER",
@@ -1045,7 +1046,13 @@ fn a_variable_name_is_compared_without_letter_case() {
         .setting("larp_frame_rate", "120", None)
         .expect("the row in any letter case");
     assert_eq!(row.name(), "LARP_FRAME_RATE");
-    for name in ["larp_data_dir", "Larp_Data_Dir", "WinePrefix", "home"] {
+    for name in [
+        "larp_data_dir",
+        "Larp_Data_Dir",
+        "larp_safe_mode",
+        "WinePrefix",
+        "home",
+    ] {
         assert_eq!(
             overrides.variable(OsStr::new(name)),
             Variable::Taken,

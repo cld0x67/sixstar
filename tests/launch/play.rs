@@ -1110,6 +1110,7 @@ fn play_without_sandbox_gets_sixstars_variables_and_the_desktops_not_the_launche
     let runtime = fixture.path("run");
     for (name, value) in [
         ("WAYLANDDRV_RAWINPUT", "1".to_owned()),
+        ("LARP_SAFE_MODE", "0".to_owned()),
         ("GAMEID", "umu-default".to_owned()),
         (
             "WINEPREFIX",

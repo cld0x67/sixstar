@@ -1,4 +1,5 @@
-//! The approved F10 table from `larp-f10-settings.md` (larp v1.3.1), independent of the code.
+//! The approved F10 table from `larp-f10-settings.md` (larp v1.3.1), independent of the code,
+//! with larp v1.4.0's `upscaler_sharpening` default and shadow switches at the next start.
 
 use sixstar::engine::list::{ALLOWED, Control, DefaultValue, Destination, Fault, Place, Setting};
 
@@ -58,7 +59,7 @@ nvapi_cvv|nvapi_cvv|Memory|Memory budgets|off,on|switch|=off|yes|picture
 upscaler|LARP_UPSCALER|Upscaling|Upscaler|off,dlss,fsr|picker|dynamic|no|picture
 upscaler_mode|LARP_UPSCALER_SCALE|Upscaling|Upscaler|native,ultra quality,quality,balanced,performance,ultra performance|picker|=performance|no|picture
 scaling_mode|scaling_mode|Upscaling|Upscaler|1/1,1/2,2/3,3/4,4/5,5/6,7/8,9/10,11/12,14/15,29/30|picker|dynamic|no|picture
-upscaler_sharpening|LARP_SHARPENING|Upscaling|Upscaler|off,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1|picker|=off|no|picture
+upscaler_sharpening|LARP_SHARPENING|Upscaling|Upscaler|off,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1|picker|=0.2|no|picture
 taa|taa|Upscaling|Detail|0,1,2|slider|dynamic|no|picture
 texture_detail|LARP_TEXTURE_DETAIL|Upscaling|Detail|full,1 level down,2 levels down|picker|=full|no|picture
 frame_generation|LARP_FRAME_GENERATION|Frames|Frame generation|off,2x,3x,4x,5x,6x|picker|=off|no|picture
@@ -107,10 +108,10 @@ rt_local_shadows|rt_local_shadows|Shadows||low,medium,high,ultra|picker|dynamic|
 rt_lod_light_shadows|rt_lod_light_shadows|Shadows||off,on|switch|dynamic|no|untested
 rt_dynamic_shadows|rt_dynamic_shadows|Shadows||off,on|switch|dynamic|no|untested
 shadow_alpha_shadow_quality|shadow_alpha_shadow_quality|Shadows||low,medium,high,ultra|picker|dynamic|no|untested
-shadow_alpha_tinted_shadows|shadow_alpha_tinted_shadows|Shadows||off,on|switch|dynamic|no|untested
+shadow_alpha_tinted_shadows|shadow_alpha_tinted_shadows|Shadows||off,on|switch|dynamic|yes|untested
 shadow_grass_shadows|shadow_grass_shadows|Shadows||low,medium,high,ultra|picker|dynamic|no|untested
-shadow_long_shadows|shadow_long_shadows|Shadows||off,on|switch|dynamic|no|untested
-shadow_particle_shadows|shadow_particle_shadows|Shadows||off,on|switch|dynamic|no|untested
+shadow_long_shadows|shadow_long_shadows|Shadows||off,on|switch|dynamic|yes|untested
+shadow_particle_shadows|shadow_particle_shadows|Shadows||off,on|switch|dynamic|yes|untested
 shadow_soft_shadows|shadow_soft_shadows|Shadows||low,medium,high,ultra|picker|dynamic|no|untested
 world_height_shadow_quality|world_height_shadow_quality|Shadows||0,1,2,3|slider|dynamic|no|untested
 texture_quality|texture_quality|Textures||low,medium,high,ultra|picker|dynamic|no|untested
@@ -290,6 +291,9 @@ fn the_f10_table_is_the_one_the_research_checked() {
             "fg_backend",
             "mfg_unlocker",
             "rt_local_shadows",
+            "shadow_alpha_tinted_shadows",
+            "shadow_long_shadows",
+            "shadow_particle_shadows",
         ]
     );
 

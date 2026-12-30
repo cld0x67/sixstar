@@ -213,6 +213,9 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         "LARP_CONTROLS_INI",
         windows(&title_folder.join("controls.ini"))?,
     );
+    // A previous run ended by Stop leaves larp's safe-mode marker; an explicit off skips its
+    // recovery prompt.
+    variables.set("LARP_SAFE_MODE", "0");
     let shader_replace = larp_bin.join(SHADER_REPLACE);
     if shader_replace.is_dir() {
         variables.set("LARP_SHADER_REPLACE", windows(&shader_replace)?);

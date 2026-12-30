@@ -204,6 +204,9 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         }
     }
     set("LARP_TRAINER", OsStr::new("1"));
+    // A previous run ended by Stop leaves larp's safe-mode marker; an explicit off skips its
+    // recovery prompt.
+    set("LARP_SAFE_MODE", OsStr::new("0"));
     // The Intel Arc package's own launcher asks the driver for its crash reports.
     if ready.official && ready.maker == Some(CardMaker::Intel) {
         set("LARP_D3D12_DRED", OsStr::new("1"));

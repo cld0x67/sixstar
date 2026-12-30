@@ -74,6 +74,45 @@ pub(crate) fn all_made(made: u64) -> Line {
     )
 }
 
+/// `crates/larp-gpu/src/pipeline/make.rs` in v1.4.0: the queue is empty and the warmup is done.
+pub(crate) fn warmup_done(made: u64) -> Line {
+    line(
+        "INFO",
+        "larp_gpu::pipeline::make",
+        "pipelines: every queued one is made, startup warmup complete",
+        &[("made", made.to_string())],
+    )
+}
+
+/// `crates/larp-gpu/src/pipeline/make.rs` in v1.4.0: the title gets its input while the shaders
+/// are still being made.
+pub(crate) fn input_during_warmup(waiting: u64) -> Line {
+    line(
+        "INFO",
+        "larp_gpu::pipeline::make",
+        "pipelines: the title gets its input during warmup",
+        &[("waiting", waiting.to_string())],
+    )
+}
+
+/// `crates/larp-gpu/src/host.rs` in v1.4.0: no usable D3D12 device was made.
+pub(crate) fn no_usable_device() -> Line {
+    error(
+        "larp_gpu::host",
+        "host device: no usable D3D12 device (the host device has no D3D12 enhanced barriers), so \
+         larp stops here instead of starting the title with nothing to draw with",
+    )
+}
+
+/// `crates/larp-gpu/src/host.rs` in v1.4.0: a setup step after the D3D12 device was made failed.
+pub(crate) fn device_setup_failed() -> Line {
+    error(
+        "larp_gpu::host",
+        "host device: the D3D12 device was made, but creating the copy fence failed (Not enough \
+         memory resources, HRESULT 0x8007000e), so larp stops here",
+    )
+}
+
 /// `crates/larp-gpu/src/host.rs`: the first picture is on its way to the window.
 pub(crate) fn presenting() -> Line {
     line(
