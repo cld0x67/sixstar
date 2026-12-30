@@ -17,7 +17,7 @@ use std::marker::PhantomData;
 use std::mem::{size_of, size_of_val};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -101,6 +101,9 @@ const LONGEST_WAIT: u32 = u32::MAX - 1;
 /// Windows counts a file's times in ticks of 100 ns from the start of 1601.
 const TICKS_PER_SECOND: u64 = 10_000_000;
 const FROM_1601_TO_1970: Duration = Duration::from_hours(134_774 * 24);
+/// The length, its NUL included, from which std puts `\\?\` before its own paths: while
+/// Windows' long paths are off it takes no path of 260 units, and refuses a new folder's at 248.
+const LONG_PATH: usize = 248;
 
 /// A job that ends every process in it when its last handle closes: when the launcher ends, even by
 /// a kill, so do they. Its port tells of each process that joins it and of the moment it is empty.
@@ -1127,8 +1130,8 @@ pub(crate) fn change_time(file: BorrowedHandle<'_>) -> io::Result<Option<SystemT
 ///
 /// `AlreadyExists` when something has that name, which stays, and whatever else Windows refuses.
 pub(crate) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
-    let from = wide(from.as_os_str())?;
-    let to = wide(to.as_os_str())?;
+    let from = wide_path(from)?;
+    let to = wide_path(to)?;
     // SAFETY: both names are NUL-terminated and live for the call. Without a flag Windows neither
     // replaces a file nor copies one to another drive.
     let moved = unsafe {
@@ -1143,6 +1146,30 @@ pub(crate) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
         Some(code) => win32_error(code),
         None => error.into(),
     })
+}
+
+/// `path` made absolute and given a NUL, behind `\\?\` (or `\\?\UNC\`) when it reaches
+/// `LONG_PATH` units, as std's own calls get: without it Windows refuses paths past 260 units
+/// while its long paths are off.
+fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
+    let path = std::path::absolute(path)?;
+    let mut units = wide(path.as_os_str())?;
+    if units.len() < LONG_PATH {
+        return Ok(units);
+    }
+    let Some(Component::Prefix(start)) = path.components().next() else {
+        return Ok(units);
+    };
+    let (prefix, replaced) = match start.kind() {
+        Prefix::Disk(_) => (r"\\?\", 0),
+        Prefix::UNC(..) => (r"\\?\UNC\", 2),
+        Prefix::Verbatim(_)
+        | Prefix::VerbatimUNC(..)
+        | Prefix::VerbatimDisk(_)
+        | Prefix::DeviceNS(_) => return Ok(units),
+    };
+    drop(units.splice(..replaced, prefix.encode_utf16()));
+    Ok(units)
 }
 
 /// How a program run with administrator rights ended.
@@ -1626,6 +1653,62 @@ pub fn attach_parent_console() {
             // SAFETY: `handle` is a live handle returned by CreateFileW, and SetStdHandle only
             // records it as this process's standard handle for that kind.
             drop(unsafe { SetStdHandle(which, handle) });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::Path;
+
+    use super::wide_path;
+
+    /// The path `wide_path` returns, without its NUL.
+    fn text(path: &str) -> String {
+        let units = wide_path(Path::new(path)).expect("a path without a NUL");
+        assert_eq!(units.last(), Some(&0), "{path}");
+        OsString::from_wide(&units[..units.len() - 1])
+            .into_string()
+            .expect("a path of text")
+    }
+
+    #[test]
+    fn a_long_path_takes_the_verbatim_prefix_std_gives_its_own() {
+        // 246 characters, 247 units with its NUL: below the length at which std prefixes.
+        let below = format!(r"C:\{}", "d".repeat(243));
+        assert_eq!(below.len(), 246);
+        assert_eq!(text(&below), below);
+
+        // 247 characters, 248 units with its NUL: the first length std prefixes, because a new
+        // folder's path is refused from 248 already.
+        let edge = format!(r"C:\{}", "d".repeat(244));
+        assert_eq!(edge.len(), 247);
+        assert_eq!(text(&edge), format!(r"\\?\{edge}"));
+
+        let d = "d".repeat(80);
+        let long_drive = format!(r"C:\{d}\{d}\{d}\{d}");
+        let drive = format!(r"\\?\C:\{d}\{d}\{d}\{d}");
+        let long_unc = format!(r"\\server\share\{d}\{d}\{d}\{d}");
+        let unc = format!(r"\\?\UNC\server\share\{d}\{d}\{d}\{d}");
+        let slashes = format!(r"C:/one/two/{d}/{d}/{d}/{d}");
+        let long_slashes = format!(r"\\?\C:\one\two\{d}\{d}\{d}\{d}");
+        let dots = format!(r"C:\{d}\{d}\..\{d}\{d}\{d}");
+        let verbatim = format!(r"\\?\C:\{d}\{d}\{d}\{d}");
+        let verbatim_unc = format!(r"\\?\UNC\server\share\{d}\{d}\{d}\{d}");
+        for (path, want) in [
+            (long_drive.as_str(), drive.as_str()),
+            (long_unc.as_str(), unc.as_str()),
+            (slashes.as_str(), long_slashes.as_str()),
+            (dots.as_str(), drive.as_str()),
+            (verbatim.as_str(), verbatim.as_str()),
+            (verbatim_unc.as_str(), verbatim_unc.as_str()),
+            (r"\\server\share\one", r"\\server\share\one"),
+            (r"C:/one/two", r"C:\one\two"),
+            (r"C:\one\..\two", r"C:\two"),
+        ] {
+            assert_eq!(text(path), want, "{path}");
         }
     }
 }

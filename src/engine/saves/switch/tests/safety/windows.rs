@@ -1,19 +1,34 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::thread;
 use std::time::{Duration, Instant};
 
+use tempfile::TempDir;
+
 use super::super::chosen_game;
-use super::{Build, Drive, Kind, Step, during};
+use super::{Build, Drive, Error, Folders, Interrupted, Kind, Step, during, open};
+use crate::engine::find::CONFIG_FILE;
 use crate::engine::launch;
-use crate::engine::state::{DataFolderError, StartError};
+use crate::engine::state::long_paths::{child_without_long_paths, long_root};
+use crate::engine::state::{DataFolderError, StartError, without_verbatim};
 
 fn open_writer(path: &Path) -> io::Result<fs::File> {
     fs::OpenOptions::new()
         .write(true)
+        .custom_flags(0x0200_0000 | 0x0020_0000)
+        .open(path)
+}
+
+/// Opens `path` with no sharing, so Windows refuses to move the folder that holds it, as a scanner
+/// does with a file just written.
+fn hold(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .share_mode(0)
         .custom_flags(0x0200_0000 | 0x0020_0000)
         .open(path)
 }
@@ -240,4 +255,202 @@ fn a_windows_sharing_violation_leaves_the_retired_backup_for_the_next_look() {
         store.check().unwrap();
         assert!(!trash.exists(), "the next look clears retired");
     }
+}
+
+/// The other process lets go after half a second, shorter than the wait's patience.
+#[test]
+fn a_windows_held_file_in_the_writing_folder_delays_a_backup_until_it_is_free() {
+    let drive = Drive::new();
+    let store = drive.store();
+    let writing = store.base().join("writing");
+    let holder = Rc::new(RefCell::new(None));
+    let holding = Rc::clone(&holder);
+    let start = Instant::now();
+    let backup = during(
+        move |step, path| {
+            if step == Step::BeforeRename
+                && path
+                    .parent()
+                    .is_some_and(|parent| parent.ends_with("backups"))
+            {
+                let file = hold(&writing.join("files/saves/slot"))?;
+                *holding.borrow_mut() = Some(thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(500));
+                    drop(file);
+                }));
+            }
+            Ok(())
+        },
+        || store.backup(&Build::official("v1"), Kind::Manual),
+    );
+    if let Some(thread) = holder.borrow_mut().take() {
+        thread.join().unwrap();
+    }
+    let backup = backup.unwrap().unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(500));
+    assert_eq!(
+        fs::read(backup.contents().join("saves/slot")).unwrap(),
+        b"wanted"
+    );
+    assert_eq!(store.backups().unwrap(), [backup]);
+}
+
+#[test]
+fn a_windows_folder_that_appears_during_a_backup_rename_is_left_alone() {
+    let drive = Drive::new();
+    let store = drive.store();
+    let writing = store.base().join("writing");
+    let source = writing.clone();
+    let target = Rc::new(RefCell::new(None));
+    let placed = Rc::clone(&target);
+    let holder = Rc::new(RefCell::new(None));
+    let holding = Rc::clone(&holder);
+    let reached = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&reached);
+    let failure = during(
+        move |step, path| {
+            if step == Step::BeforeRename
+                && path
+                    .parent()
+                    .is_some_and(|parent| parent.ends_with("backups"))
+            {
+                *placed.borrow_mut() = Some(path.to_owned());
+                *holding.borrow_mut() = Some(hold(&source.join("files/saves/slot"))?);
+            } else if step == Step::InUse && path == source.as_path() {
+                let at = placed.borrow();
+                let at = at.as_deref().expect("the backup rename was seen");
+                fs::create_dir_all(at)?;
+                fs::write(at.join("taken"), b"taken")?;
+                drop(holding.borrow_mut().take());
+                seen.set(true);
+            }
+            Ok(())
+        },
+        || store.backup(&Build::official("v1"), Kind::Manual),
+    )
+    .unwrap_err();
+    assert!(reached.get());
+    let Error::File(error) = failure else {
+        panic!("the backup rename's refusal is lost: {failure:?}");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    let taken = target.borrow();
+    let taken = taken.as_deref().expect("the backup rename was seen");
+    assert_eq!(fs::read(taken.join("taken")).unwrap(), b"taken");
+    let names = fs::read_dir(taken)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["taken"]);
+    assert_eq!(
+        fs::read(writing.join("files/saves/slot")).unwrap(),
+        b"wanted"
+    );
+}
+
+#[test]
+fn a_windows_journal_file_that_appears_during_a_restore_rename_is_left_alone() {
+    let drive = Drive::new();
+    let store = drive.store();
+    let build = Build::official("v1");
+    let chosen = store.backup(&build, Kind::Manual).unwrap().unwrap();
+    fs::write(&drive.slot, b"current").unwrap();
+    let verified = Rc::new(RefCell::new(None::<PathBuf>));
+    let record = Rc::new(RefCell::new(None::<PathBuf>));
+    let from = Rc::clone(&record);
+    let journal = Rc::new(RefCell::new(None::<PathBuf>));
+    let to = Rc::clone(&journal);
+    let holder = Rc::new(RefCell::new(None::<fs::File>));
+    let holding = Rc::clone(&holder);
+    let reached = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&reached);
+    let failure = during(
+        move |step, path| {
+            let name = path.file_name().and_then(|name| name.to_str());
+            if step == Step::BeforeRename && name.is_some_and(|name| name.starts_with("verified-"))
+            {
+                *verified.borrow_mut() = Some(path.to_owned());
+            } else if step == Step::BeforeRename
+                && name.is_some_and(|name| name.starts_with("restored-"))
+            {
+                let source = verified
+                    .borrow()
+                    .as_deref()
+                    .expect("the verified folder was renamed first")
+                    .join("switch.json");
+                *holding.borrow_mut() = Some(hold(&source)?);
+                *from.borrow_mut() = Some(source);
+                *to.borrow_mut() = Some(path.to_owned());
+            } else if step == Step::InUse && from.borrow().as_deref() == Some(path) {
+                let at = to.borrow();
+                let at = at.as_deref().expect("the journal rename was seen");
+                fs::write(at, b"taken")?;
+                drop(holding.borrow_mut().take());
+                seen.set(true);
+            }
+            Ok(())
+        },
+        || store.restore(&chosen),
+    )
+    .unwrap_err();
+    assert!(reached.get());
+    assert_eq!(failure.interrupted(), Some(Interrupted::Cleanup));
+    let Some(Error::File(inner)) = failure.blocked_by() else {
+        panic!("the journal rename's refusal is lost: {failure:?}");
+    };
+    assert_eq!(inner.kind(), io::ErrorKind::AlreadyExists);
+    let taken = journal.borrow();
+    let taken = taken.as_deref().expect("the journal rename was seen");
+    assert_eq!(fs::read(taken).unwrap(), b"taken");
+    assert!(record.borrow().as_deref().is_some_and(Path::is_file));
+}
+
+/// A drive whose data folder is `data_len` characters long, holding a game config and a save.
+fn long_drive(data_len: usize) -> Drive {
+    let folder = TempDir::with_prefix("long-saves-").unwrap();
+    let base = without_verbatim(folder.path().canonicalize().unwrap());
+    let root = long_root(&base, data_len);
+    let game = root.join("game");
+    fs::create_dir_all(&game).unwrap();
+    fs::write(game.join(CONFIG_FILE), b"<Game/>").unwrap();
+    fs::write(game.join("start.exe"), b"MZ").unwrap();
+    let folders = Folders {
+        config: root.join("config"),
+        data: root.join("data"),
+    };
+    let store = open(&folders);
+    let slot = store.title().join("saves/slot");
+    fs::create_dir_all(slot.parent().unwrap()).unwrap();
+    fs::write(&slot, b"wanted").unwrap();
+    Drive {
+        folders,
+        slot,
+        _root: folder,
+    }
+}
+
+/// A backup and the restore of it take folders past 260 units on a data folder of 130
+/// characters, while Windows opens no longer path, as delivered. A runner with long paths on
+/// hides that, so the setting is turned off for a child process and put back after it.
+#[test]
+fn a_windows_backup_and_restore_below_a_longer_data_folder() {
+    let child = "engine::saves::switch::tests::safety::windows::long_paths_backup_child";
+    if let Some(passed) = child_without_long_paths(child) {
+        assert!(
+            passed,
+            "long paths off: the backup and its restore still move"
+        );
+    }
+}
+
+#[test]
+#[ignore = "started by the long path backup test with Windows' long paths off"]
+fn long_paths_backup_child() {
+    let drive = long_drive(130);
+    let store = drive.store();
+    let build = Build::official("v1");
+    let chosen = store.backup(&build, Kind::Manual).unwrap().unwrap();
+    fs::write(&drive.slot, b"current").unwrap();
+    store.restore(&chosen).unwrap();
+    assert_eq!(fs::read(&drive.slot).unwrap(), b"wanted");
 }

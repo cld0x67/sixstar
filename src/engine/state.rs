@@ -706,3 +706,86 @@ mod tests {
         assert_eq!(without_verbatim(volume.clone()), volume);
     }
 }
+
+/// What the tests of Windows' long paths share: a data folder of a chosen length, and a child
+/// process run with Windows' long paths turned off.
+#[cfg(all(test, windows))]
+pub(crate) mod long_paths {
+    use std::env;
+    use std::fs::OpenOptions;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    /// A root under `base` whose data folder, `<root>\data`, has `data_len` characters.
+    pub(crate) fn long_root(base: &Path, data_len: usize) -> PathBuf {
+        // The data folder is `<root>\data`, and every name pushed adds its separator too.
+        let mut root = base.to_owned();
+        let mut need = data_len
+            .checked_sub("\\data".len() + root.as_os_str().len())
+            .expect("the data folder is long enough to hold the base path");
+        while need > 0 {
+            // A name takes its separator and at least one letter, so take one letter less when
+            // one character would be left after it.
+            let mut take = (need - 1).min(40);
+            if need - take - 1 == 1 {
+                take -= 1;
+            }
+            root.push("d".repeat(take));
+            need -= take + 1;
+        }
+        root
+    }
+
+    /// Sets Windows' long-path setting to `value` in the registry; false where that cannot be done.
+    fn set_long_paths(value: u32) -> bool {
+        Command::new("reg")
+            .args(["add", r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem"])
+            .args(["/v", "LongPathsEnabled", "/t", "REG_DWORD", "/d"])
+            .arg(value.to_string())
+            .arg("/f")
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    /// Windows' long-path setting as the registry holds it; `None` where it cannot be read.
+    fn long_paths_enabled() -> Option<u32> {
+        let output = Command::new("reg")
+            .args(["query", r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem"])
+            .args(["/v", "LongPathsEnabled"])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let word = text
+            .lines()
+            .find(|line| line.contains("LongPathsEnabled"))?
+            .split_whitespace()
+            .last()?;
+        u32::from_str_radix(word.trim_start_matches("0x"), 16).ok()
+    }
+
+    /// Runs the test `child`, named by its path in the test binary, in a child process with
+    /// Windows' long paths turned off and puts the setting back afterwards: `Some` whether it
+    /// passed, `None` where the setting could not be turned off. Tests take turns through a lock
+    /// file, as the setting is the computer's.
+    pub(crate) fn child_without_long_paths(child: &str) -> Option<bool> {
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(env::temp_dir().join("sixstar-long-paths.lock"))
+            .expect("the long-path lock file");
+        lock.lock().expect("the long-path lock");
+        let prior = long_paths_enabled();
+        if prior == Some(1) && !set_long_paths(0) {
+            return None;
+        }
+        let status = Command::new(env::current_exe().expect("this test binary"))
+            .args([child, "--exact", "--ignored", "--nocapture"])
+            .status();
+        if prior == Some(1) {
+            assert!(set_long_paths(1), "the long-path setting goes back");
+        }
+        Some(status.expect("the child test runs").success())
+    }
+}

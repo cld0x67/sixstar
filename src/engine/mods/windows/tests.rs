@@ -18,6 +18,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::engine::fetch::Conduct;
 use crate::engine::list::{self, Kind, Mod, ModFile};
+use crate::engine::state::long_paths::{child_without_long_paths, long_root};
 use crate::engine::state::{Folders, State, without_verbatim};
 use crate::engine::test_server::Server;
 
@@ -1581,73 +1582,15 @@ fn a_new_version_with_a_file_in_the_place_of_an_old_folder_starts() {
     assert_eq!(stage.files(), want);
 }
 
-/// A data folder whose path is `data_len` characters long.
-fn long_root(base: &Path, data_len: usize) -> PathBuf {
-    // The data folder is `<root>\data`.
-    let mut root = base.to_owned();
-    let mut need = data_len - "\\data".len() - root.as_os_str().len();
-    while need > 0 {
-        let take = (need - 1).min(40);
-        root.push("d".repeat(take));
-        need -= take + 1;
-        if need == 1 {
-            break;
-        }
-    }
-    root
-}
-
-/// Sets Windows' long-path setting to `value` in the registry; false where that cannot be done.
-fn set_long_paths(value: u32) -> bool {
-    Command::new("reg")
-        .args(["add", r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem"])
-        .args(["/v", "LongPathsEnabled", "/t", "REG_DWORD", "/d"])
-        .arg(value.to_string())
-        .arg("/f")
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-/// Windows' long-path setting as the registry holds it; `None` where it cannot be read.
-fn long_paths_enabled() -> Option<u32> {
-    let output = Command::new("reg")
-        .args(["query", r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem"])
-        .args(["/v", "LongPathsEnabled"])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    let word = text
-        .lines()
-        .find(|line| line.contains("LongPathsEnabled"))?
-        .split_whitespace()
-        .last()?;
-    u32::from_str_radix(word.trim_start_matches("0x"), 16).ok()
-}
-
 /// The two checksums in a waiting file's place take a long data folder past 260 units, which std's
 /// rename gets along with where Windows opens no longer path, as delivered. A runner with long
 /// paths on hides that, so the setting is turned off for a child process and put back after it.
 #[test]
 fn a_changed_setting_waits_below_a_longer_data_folder() {
-    let prior = long_paths_enabled();
-    if prior == Some(1) && !set_long_paths(0) {
-        return;
+    let child = "engine::mods::tests::long_paths_child";
+    if let Some(passed) = child_without_long_paths(child) {
+        assert!(passed, "long paths off: the waiting setting still moves");
     }
-    let child = Command::new(env::current_exe().unwrap())
-        .args([
-            "engine::mods::tests::long_paths_child",
-            "--exact",
-            "--ignored",
-            "--nocapture",
-        ])
-        .status();
-    if prior == Some(1) {
-        assert!(set_long_paths(1), "the long-path setting goes back");
-    }
-    assert!(
-        child.unwrap().success(),
-        "long paths off: the waiting setting still moves"
-    );
 }
 
 #[test]

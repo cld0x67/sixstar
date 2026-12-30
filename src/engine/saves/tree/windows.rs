@@ -263,11 +263,13 @@ impl Folder {
             // A virus scanner opens a file just made, and Windows moves none that it holds.
             return while_in_use(&target, || fs::rename(&source, &target));
         }
-        match parent.entry(to) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(source, target),
+        while_in_use(&source, || match parent.probe(to) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                crate::windows::move_new(&source, &target)
+            }
             Err(error) => Err(error),
             Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
-        }
+        })
     }
 
     /// Gives the file `name` the free name `to` in this folder, in one move that refuses a name
