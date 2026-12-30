@@ -19,6 +19,7 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::hardware;
+use sixstar::engine::state::{self, Folders};
 use sixstar::ui;
 
 #[derive(Parser)]
@@ -62,6 +63,7 @@ fn main() -> ExitCode {
     match cli.command {
         #[cfg(any(target_os = "linux", windows))]
         None if cli.play => play::play(),
+        None if already_open() => ExitCode::SUCCESS,
         None => match run_window() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -82,6 +84,16 @@ fn main() -> ExitCode {
         #[cfg(any(target_os = "linux", windows))]
         Some(Command::Ask) => print(&hardware::answer()),
     }
+}
+
+/// Asks the window holding the claim on the settings folder to come to the front: `true` when it
+/// answered `yes`, so this start ends before anything of a window is made.
+fn already_open() -> bool {
+    let open = Folders::from_environment().is_ok_and(|folders| state::ask(&folders.config));
+    if open {
+        drop(writeln!(io::stderr(), "{}", ui::ALREADY_OPEN));
+    }
+    open
 }
 
 /// Whether this start prints to the console that started it: the window, started without an

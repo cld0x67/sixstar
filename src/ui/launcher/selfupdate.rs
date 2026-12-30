@@ -7,12 +7,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::thread;
 
 use crate::engine::fetch::Cancel;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::launch::Holder;
-use crate::engine::state::State;
+use crate::engine::state::{Answering, State};
 use crate::engine::update::{
     self, Installation, LauncherOffer, Offer, PackageManager, ReplaceError, ReplaceProgress,
     Replaced, Running, SwapGate, Updates,
@@ -54,6 +55,8 @@ pub(super) struct Replacement {
 /// What the launcher knows of its own file and of what replaced it.
 #[derive(Default)]
 pub(super) struct Work {
+    /// The window's answering end, which a Relaunch says is closing.
+    pub(super) answering: Option<Answering>,
     own: Own,
     /// The running file the start asks `window_started` about.
     starting: Option<Running>,
@@ -782,6 +785,10 @@ impl Worker {
             return;
         }
         self.own.leaving = Some(leaving);
+        // From here on nothing keeps the window open: a second start is told `no` at once.
+        if let Some(answering) = &self.own.answering {
+            answering.closing.store(true, Ordering::SeqCst);
+        }
         self.screen.close = true;
     }
 

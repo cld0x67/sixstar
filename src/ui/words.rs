@@ -65,6 +65,9 @@ use crate::ui::view::printable;
 
 /// For whatever has no sentence of its own: the launcher's own fault.
 pub(crate) const FAULT: &str = "Internal error. Send the report from Logs.";
+/// The terminal's line of a start whose window is already open.
+// PLACEHOLDER(copy)
+pub const ALREADY_OPEN: &str = "SixStar is already open.";
 pub(crate) const NOT_SAVED: &str = "Couldn't save changes.";
 /// Beside the data folder when the folder the person chose could not be written to the settings,
 /// which leave the data folder as it was.

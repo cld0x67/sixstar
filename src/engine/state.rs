@@ -23,6 +23,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 pub use folders::{FolderError, Folders};
+pub use instance::{Answering, ask};
 pub use log::{LogError, PastRun, RunLog, log_tail, past_runs};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use settings::fault as settings_fault;
@@ -173,20 +174,22 @@ impl State {
     /// without writing the settings file: the store keeps its record until settings that no
     /// longer hold the choice were saved.
     pub fn open(folders: Folders) -> Result<Self, StartError> {
-        Self::open_holding(folders, None)
+        Self::open_holding(folders, None, None)
     }
 
     /// Like [`State::open`], with a data claim this launcher already holds for the chosen folder,
-    /// as its running job does: the folder counts as this launcher's, not another launcher's.
-    pub(crate) fn open_holding(
+    /// as its running job does: the folder counts as this launcher's, not another launcher's. And
+    /// with a window's answering end, which answers second starts while the settings are held.
+    pub fn open_holding(
         folders: Folders,
         held: Option<&DataFolder>,
+        answering: Option<&Answering>,
     ) -> Result<Self, StartError> {
         let Folders {
             config,
             data: default_data,
         } = folders;
-        let config_claim = instance::ConfigClaim::acquire(&config)?;
+        let config_claim = instance::ConfigClaim::acquire(&config, answering)?;
         settings::close_to_others(&config).map_err(|source| StartError::ConfigFolder {
             path: config.clone(),
             source,

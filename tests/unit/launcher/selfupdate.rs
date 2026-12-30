@@ -33,7 +33,7 @@ use crate::engine::list::Lists;
 use crate::engine::setup::SetupError;
 #[cfg(target_os = "linux")]
 use crate::engine::setup::{Files, Host as SetupHost, Ready};
-use crate::engine::state::{DataFolder, Folders, Settings, State, resolve};
+use crate::engine::state::{Answering, DataFolder, Folders, Settings, State, resolve};
 use crate::engine::update::tests::{Host, Key};
 use crate::engine::update::{
     Event as UpdateEvent, Installation, LauncherOffer, Running, SwapGate, Updates,
@@ -374,16 +374,13 @@ impl Fixture {
     ) -> Run {
         let mut parts = self.parts(list, door);
         change(&mut parts);
-        Run::of(|show| match running {
-            Some(running) => Launcher::start_with_running(parts, running, show),
-            None => Launcher::start(parts, show),
-        })
+        Run::of(|show| Launcher::start_with_running(parts, running, None, show))
     }
 
     /// The same window after a Relaunch that did not start the new file.
     fn go_on(&self, list: &str, stayed: Stayed) -> Run {
         let parts = self.parts(list, self.door());
-        Run::of(|show| Launcher::start_after(parts, stayed, show))
+        Run::of(|show| Launcher::start_after(parts, stayed, None, show))
     }
 
     fn parts(&self, list: &str, door: SocketAddr) -> Parts {
@@ -1910,8 +1907,8 @@ fn fills_the_window_on_a_small_disk() {
         Some(events),
         log,
     );
-    let running = Running::at(&launcher).expect("the running file");
-    let mut run = Run::of(|show| Launcher::start_with_running(parts, running, show));
+    let running = Some(Running::at(&launcher).expect("the running file"));
+    let mut run = Run::of(|show| Launcher::start_with_running(parts, running, None, show));
     let gets_big = |screen: &Screen| {
         let offer = notice(screen).and_then(offered);
         offer.is_some_and(|offer| offer.size == 3 << 20)
@@ -2339,5 +2336,39 @@ fn the_loser_of_two_updates_is_told_the_new_version_is_here_and_relaunches_it() 
     assert_eq!(
         fs::read(&fixture.launcher).expect("the foreign file"),
         foreign
+    );
+}
+
+/// A relaunch sets the closing flag as soon as the launcher decides on it: from then on a second
+/// start is told `no`.
+#[test]
+fn a_relaunch_sets_the_closing_flag() {
+    let fixture = Fixture::new();
+    let new_bytes = launching_script(&fixture.report);
+    let list = fixture.offer("0.2.0", &new_bytes);
+    let running = Some(Running::at(&fixture.launcher).expect("the running file"));
+    let closing = Arc::new(AtomicBool::new(false));
+    let answering = Answering {
+        closing: Arc::clone(&closing),
+        front: Arc::new(|_| Some(true)),
+    };
+    let parts = fixture.parts(&list, fixture.door());
+    let mut run =
+        Run::of(|show| Launcher::start_with_running(parts, running, Some(answering), show));
+    run.until("the offer", |screen| {
+        notice(screen).and_then(offered).is_some()
+    });
+    run.get();
+    run.until("the updated notice", |screen| {
+        notice(screen).is_some_and(|notice| notice.action == LauncherAction::Relaunch)
+    });
+    assert!(
+        !closing.load(Ordering::SeqCst),
+        "the window answered before Relaunch"
+    );
+    run.relaunch();
+    assert!(
+        closing.load(Ordering::SeqCst),
+        "a relaunch left the closing flag clear"
     );
 }

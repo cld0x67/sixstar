@@ -24,8 +24,11 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Weak};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak, mpsc};
 use std::time::Duration;
+
+use crate::engine::state::Answering;
 
 #[cfg(target_os = "macos")]
 use slint::winit_030::winit::event::ElementState;
@@ -71,6 +74,7 @@ pub use screen::{
     StoragePart, UntestedCard, UpdateSettings, Variable, VariableRow, Which, WindowSettings,
 };
 pub use screen::{AddBuild, BuildQuestion, FileChoice, FileRow, OwnCard};
+pub use words::ALREADY_OPEN;
 
 const APP_ID: &str = "io.github.uwuclxdy.sixstar";
 
@@ -106,11 +110,9 @@ pub fn run(parts: impl Fn() -> Parts) -> Result<(), Error> {
     let behind = Behind::default();
     connect(&window, &behind);
     let (token, show) = screens(&window);
-    let launcher = match running {
-        Some(running) => Launcher::start_with_running(first, running, show),
-        None => Launcher::start(first, show),
-    }
-    .map_err(Error::Launcher)?;
+    let answering = Some(answering(&window));
+    let launcher = Launcher::start_with_running(first, running, answering.clone(), show)
+        .map_err(Error::Launcher)?;
     behind.begin(launcher, token);
     loop {
         window.run().map_err(Error::Window)?;
@@ -119,9 +121,31 @@ pub fn run(parts: impl Fn() -> Parts) -> Result<(), Error> {
             return Ok(());
         };
         window.restore_size();
+        view::closing().store(false, Ordering::SeqCst);
         let (token, show) = screens(&window);
-        let launcher = Launcher::start_after(parts(), stayed, show).map_err(Error::Launcher)?;
+        let launcher = Launcher::start_after(parts(), stayed, answering.clone(), show)
+            .map_err(Error::Launcher)?;
         behind.begin(launcher, token);
+    }
+}
+
+/// The answering end of `window`, asked for on the window's thread: a question reaches that thread,
+/// which has a second to bring the window to the front and answer `yes`, or `no` when it is
+/// closing by then.
+pub fn answering(window: &AppWindow) -> Answering {
+    let window = window.as_weak();
+    Answering {
+        closing: view::closing(),
+        front: Arc::new(move |token| {
+            let (sender, answer) = mpsc::channel();
+            let token = token.map(str::to_owned);
+            let raise = move |window: AppWindow| {
+                let closing = view::closing().load(Ordering::SeqCst);
+                let _ = sender.send(!closing && window.bring_to_front(token.as_deref()));
+            };
+            window.upgrade_in_event_loop(raise).ok()?;
+            answer.recv_timeout(Duration::from_secs(1)).ok()
+        }),
     }
 }
 

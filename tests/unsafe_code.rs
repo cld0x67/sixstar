@@ -1,10 +1,10 @@
-//! `unsafe` lives in `src/windows.rs` alone: the crate's lint is lowered there and nowhere else,
-//! and `src/lib.rs` keeps `engine` and `ui` under `forbid`.
+//! `unsafe` lives in `src/wayland.rs` and `src/windows.rs` alone: the crate's lint is lowered there
+//! and nowhere else, and `src/lib.rs` keeps `engine` and `ui` under `forbid`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const ONE_MODULE: &str = "src/windows.rs";
+const MODULES: [&str; 2] = ["src/wayland.rs", "src/windows.rs"];
 const LOWERING: [&str; 3] = ["allow", "expect", "warn"];
 const KEEPING: [&str; 2] = ["deny", "forbid"];
 
@@ -160,7 +160,7 @@ fn source(path: &str) -> String {
 }
 
 #[test]
-fn engine_and_ui_forbid_unsafe_code_and_the_windows_module_is_declared_for_windows() {
+fn engine_and_ui_forbid_unsafe_code_and_each_unsafe_module_is_declared_for_its_system() {
     let lib: Vec<String> = code(&source("src/lib.rs"))
         .split_whitespace()
         .map(str::to_owned)
@@ -169,6 +169,8 @@ fn engine_and_ui_forbid_unsafe_code_and_the_windows_module_is_declared_for_windo
     for declared in [
         "#[forbid(unsafe_code)] pub mod engine;",
         "#[forbid(unsafe_code)] pub mod ui;",
+        // What a string holds goes from the code, the system's name too.
+        "#[cfg(target_os = \"\")] mod wayland;",
         "#[cfg(windows)] mod windows;",
     ] {
         assert!(
@@ -179,14 +181,14 @@ fn engine_and_ui_forbid_unsafe_code_and_the_windows_module_is_declared_for_windo
 }
 
 #[test]
-fn no_file_but_the_windows_module_holds_unsafe_or_lowers_its_lint() {
+fn no_file_but_the_two_modules_holds_unsafe_or_lowers_its_lint() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
     let mut found = Vec::new();
     for file in &files {
         let relative = file.strip_prefix(root).expect("below the crate");
-        if relative == Path::new(ONE_MODULE) {
+        if MODULES.iter().any(|module| relative == Path::new(module)) {
             continue;
         }
         let text = fs::read_to_string(file).expect("read a source file");
@@ -197,14 +199,16 @@ fn no_file_but_the_windows_module_holds_unsafe_or_lowers_its_lint() {
         );
     }
     assert_eq!(found, Vec::<String>::new());
-    let windows: Vec<String> = code(&source(ONE_MODULE))
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
-    assert!(
-        windows.join(" ").contains("#![expect( unsafe_code,"),
-        "{ONE_MODULE} does not lower the lint for itself"
-    );
+    for module in MODULES {
+        let text: Vec<String> = code(&source(module))
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        assert!(
+            text.join(" ").contains("#![expect( unsafe_code,"),
+            "{module} does not lower the lint for itself"
+        );
+    }
 }
 
 /// The scan on texts whose answer is known, near misses included.

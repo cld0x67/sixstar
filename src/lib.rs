@@ -2,7 +2,11 @@
 pub mod engine;
 #[forbid(unsafe_code)]
 pub mod ui;
-/// The Windows calls `engine` needs: the one module that may hold `unsafe`, behind a safe interface.
+/// Brings the window to the front on Wayland through winit's own display and surface. Beside
+/// `windows` the one module that may hold `unsafe`, each behind a safe interface.
+#[cfg(target_os = "linux")]
+mod wayland;
+/// The Windows calls `engine` needs.
 #[cfg(windows)]
 mod windows;
 /// Gives a program built without a console the console that started it, when it has one.

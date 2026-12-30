@@ -429,11 +429,21 @@ impl Run {
         Self::start_with(home, check, Setup::default())
     }
 
+    pub(crate) fn start_with(home: &Home, check: &FakeCheck, setup: Setup) -> Self {
+        Self::start_with_answering(home, check, setup, None)
+    }
+
+    /// Like [`Run::start_with`], with a window's answering end that a second start reaches.
     #[cfg_attr(
         not(any(target_os = "linux", windows)),
         expect(unused_variables, reason = "macOS has no system check to hand in")
     )]
-    pub(crate) fn start_with(home: &Home, check: &FakeCheck, setup: Setup) -> Self {
+    pub(crate) fn start_with_answering(
+        home: &Home,
+        check: &FakeCheck,
+        setup: Setup,
+        answering: Option<sixstar::engine::state::Answering>,
+    ) -> Self {
         let (sender, screens) = mpsc::channel();
         let log = Arc::new(Mutex::new(Vec::new()));
         let config = home.folders().config;
@@ -517,7 +527,7 @@ impl Run {
         };
         let shown_on = Arc::new(AtomicI32::new(0));
         let shown = Arc::clone(&shown_on);
-        let launcher = Launcher::start(parts, move |screen| {
+        let launcher = Launcher::start_with_running(parts, None, answering, move |screen| {
             #[cfg(target_os = "linux")]
             shown.store(current_tid(), Ordering::Release);
             #[cfg(not(target_os = "linux"))]

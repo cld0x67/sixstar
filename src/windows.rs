@@ -1657,6 +1657,24 @@ pub fn attach_parent_console() {
     }
 }
 
+/// Runs the answering end of the claim on `config_folder`: a named pipe of this user's, named from
+/// the session and the canonical path (`engine::state::resolve`), each connection answered by
+/// `engine::state::instance::answer`. Nothing answers today: a second start opens a window.
+pub(crate) fn serve_front(_: &Path, _: &crate::engine::state::Answering) -> Option<Answerer> {
+    None
+}
+
+/// The connection to the pipe of the window holding the claim on `config_folder`, whose answer is
+/// waited for no longer than `wait`; `None` when nobody listens.
+pub(crate) fn ask_front(_: &Path, _: std::time::Duration) -> Option<io::Empty> {
+    None
+}
+
+/// What stops the pipe's answering end: on drop the serving threads end and are joined, and the
+/// pipe name is released before the claim's lock file goes.
+#[derive(Debug)]
+pub(crate) struct Answerer;
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;

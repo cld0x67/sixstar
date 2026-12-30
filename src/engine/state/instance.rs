@@ -10,7 +10,7 @@
 #[cfg(not(target_os = "linux"))]
 use std::fs::OpenOptions;
 use std::fs::{self, File, TryLockError};
-use std::io;
+use std::io::{self, Read, Write};
 use std::iter;
 #[cfg(target_os = "linux")]
 use std::os::linux::net::SocketAddrExt;
@@ -19,16 +19,21 @@ use std::os::unix::ffi::OsStrExt;
 #[cfg(all(unix, not(target_os = "linux")))]
 use std::os::unix::fs::OpenOptionsExt;
 #[cfg(target_os = "linux")]
-use std::os::unix::net::{SocketAddr, UnixListener};
+use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::Path;
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[cfg(target_os = "linux")]
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use super::{DataFolderError, StartError};
 #[cfg(windows)]
 use crate::engine::saves::while_in_use;
+#[cfg(windows)]
+use crate::windows::{Answerer, ask_front, serve_front};
 
 const LOCK_FILE: &str = "instance.lock";
 #[cfg(target_os = "linux")]
@@ -38,27 +43,60 @@ const CLAIM_PREFIX: &str = "sixstar/";
 const CLOSING_WAIT: Duration = Duration::from_secs(2);
 /// The wait between two tries at the config folder's claim.
 const CLOSING_STEP: Duration = Duration::from_millis(25);
+/// The second a second start asks in all, and the silence that ends a connection.
+const SECOND: Duration = Duration::from_secs(1);
+
+/// A window's answering end for its claim: the flag that says the window is closing, and the call
+/// that brings it to the front on its own thread (`Some(true)` yes, `Some(false)` closing by then,
+/// `None` a thread that did not answer or is gone).
+#[expect(missing_debug_implementations, reason = "the front call has no Debug")]
+#[derive(Clone)]
+pub struct Answering {
+    pub closing: Arc<AtomicBool>,
+    pub front: Arc<Front>,
+}
+type Front = dyn Fn(Option<&str>) -> Option<bool> + Send + Sync;
 
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 pub(super) struct ConfigClaim {
-    _listener: UnixListener,
+    listener: Arc<UnixListener>,
+    /// The thread answering a second start; it is shut down and joined before the listener goes,
+    /// since closing a listening socket alone does not wake `accept`.
+    answerer: Option<thread::JoinHandle<Option<()>>>,
 }
 
 #[cfg(not(target_os = "linux"))]
 #[derive(Debug)]
 pub(super) struct ConfigClaim {
+    /// Dropped before the lock file, which lets go of the claim, so the pipe name goes first.
+    #[cfg(windows)]
+    _answerer: Option<Answerer>,
     _file: File,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ConfigClaim {
+    fn drop(&mut self) {
+        if let Some(answerer) = self.answerer.take() {
+            let _ = rustix::net::shutdown(&self.listener, rustix::net::Shutdown::Both);
+            drop(answerer.join());
+        }
+    }
 }
 
 impl ConfigClaim {
     /// Takes the claim on the config folder, waiting a short, bounded time for a launcher that is
     /// closing to let go of it. A launcher that is still running keeps it past that wait, and the
-    /// second start is then told the config folder is in use.
-    pub(super) fn acquire(config_folder: &Path) -> Result<Self, StartError> {
+    /// second start is then told the config folder is in use. With `answering`, the claim answers
+    /// second starts for as long as it is held.
+    pub(super) fn acquire(
+        config_folder: &Path,
+        answering: Option<&Answering>,
+    ) -> Result<Self, StartError> {
         let deadline = Instant::now() + CLOSING_WAIT;
         loop {
-            match Self::try_acquire(config_folder) {
+            match Self::try_acquire(config_folder, answering) {
                 Err(StartError::ConfigInUse { .. }) if Instant::now() < deadline => {
                     thread::sleep(CLOSING_STEP);
                 }
@@ -67,23 +105,21 @@ impl ConfigClaim {
         }
     }
 
-    fn try_acquire(config_folder: &Path) -> Result<Self, StartError> {
+    fn try_acquire(config_folder: &Path, window: Option<&Answering>) -> Result<Self, StartError> {
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let _ = window;
         #[cfg(target_os = "linux")]
         {
-            let name = format!(
-                "{CLAIM_PREFIX}{:016x}",
-                fingerprint(&named_path(config_folder))
-            );
-            let address = SocketAddr::from_abstract_name(name.as_bytes()).map_err(|source| {
-                StartError::ConfigFolder {
-                    path: config_folder.to_owned(),
-                    source,
+            let address = claim_address(config_folder)?;
+            match UnixListener::bind_addr(&address).map(Arc::new) {
+                Ok(listener) => {
+                    let answerer = window.cloned().and_then(|window| {
+                        let listener = Arc::clone(&listener);
+                        let named = thread::Builder::new().name("front".into());
+                        named.spawn(move || serve_front(&listener, &window)).ok()
+                    });
+                    Ok(Self { listener, answerer })
                 }
-            })?;
-            match UnixListener::bind_addr(&address) {
-                Ok(listener) => Ok(Self {
-                    _listener: listener,
-                }),
                 Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
                     Err(StartError::ConfigInUse {
                         path: config_folder.to_owned(),
@@ -122,7 +158,11 @@ impl ConfigClaim {
                     source,
                 })?;
             match file.try_lock() {
-                Ok(()) => Ok(Self { _file: file }),
+                Ok(()) => Ok(Self {
+                    #[cfg(windows)]
+                    _answerer: window.and_then(|window| serve_front(config_folder, window)),
+                    _file: file,
+                }),
                 Err(TryLockError::WouldBlock) => Err(StartError::ConfigInUse {
                     path: config_folder.to_owned(),
                 }),
@@ -135,18 +175,18 @@ impl ConfigClaim {
     }
 }
 
-/// The folder's canonical path, so that two spellings of it share one name; the folder itself may
-/// not exist yet, then its parent is resolved and the name kept.
+/// The abstract socket that is the claim on `config_folder`: its canonical path, so that two
+/// spellings of it share one name, under the FNV-1a fingerprint that does not spell the path out.
 #[cfg(target_os = "linux")]
-fn named_path(config_folder: &Path) -> PathBuf {
-    if let Ok(resolved) = fs::canonicalize(config_folder) {
-        return resolved;
-    }
-    match (config_folder.parent(), config_folder.file_name()) {
-        (Some(parent), Some(name)) => fs::canonicalize(parent)
-            .map_or_else(|_| config_folder.to_owned(), |parent| parent.join(name)),
-        _ => config_folder.to_owned(),
-    }
+fn claim_address(config_folder: &Path) -> Result<SocketAddr, StartError> {
+    let name = format!(
+        "{CLAIM_PREFIX}{:016x}",
+        fingerprint(&super::resolve(config_folder))
+    );
+    SocketAddr::from_abstract_name(name.as_bytes()).map_err(|source| StartError::ConfigFolder {
+        path: config_folder.to_owned(),
+        source,
+    })
 }
 
 /// FNV-1a over the folder's bytes: the abstract name must not spell the person's path out.
@@ -158,6 +198,119 @@ fn fingerprint(path: &Path) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+/// Asks the window holding the claim on `config_folder` to come to the front, with this program's
+/// activation token where it is a valid one, for one second in all: after a `no` it asks again
+/// until that second is over, because a relaunched version may be about to answer; when nobody
+/// listens it returns at once.
+pub fn ask(config_folder: &Path) -> bool {
+    let question = std::env::var("XDG_ACTIVATION_TOKEN")
+        .ok()
+        .filter(|token| token.len() <= 400 && is_token(token))
+        .map_or_else(|| "front\n".to_owned(), |token| format!("front {token}\n"));
+    let deadline = Instant::now() + SECOND;
+    let mut heard = false;
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        if let Some(mut talk) = ask_front(config_folder, left) {
+            heard = true;
+            if talk.write_all(question.as_bytes()).is_ok()
+                && read_line(&mut talk).as_deref() == Some("yes")
+            {
+                return true;
+            }
+        } else if !heard {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    false
+}
+
+/// Reads the question from `talk` and writes the answer: `no` at once while the window is
+/// closing, else what the window's own thread answers; a window that did not answer gets none.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "only the Linux socket is answered")
+)]
+fn answer(mut talk: impl Read + Write, answering: &Answering) -> Option<()> {
+    let line = read_line(&mut talk)?;
+    let token = match line.split_once(' ') {
+        None if line == "front" => None,
+        Some(("front", token)) if is_token(token) => Some(token),
+        _ => return None,
+    };
+    let yes = !answering.closing.load(Ordering::SeqCst) && (answering.front)(token)?;
+    talk.write_all(if yes { b"yes\n" } else { b"no\n" }).ok()
+}
+
+fn is_token(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+/// One line of at most 512 bytes with its line break, returned without it. Both ends write a line
+/// in one piece, so one read holds it whole or it is none.
+fn read_line(talk: &mut impl Read) -> Option<String> {
+    let mut bytes = [0; 512];
+    let read = talk.read(&mut bytes).ok()?;
+    let line = bytes.get(..read)?.strip_suffix(b"\n")?;
+    Some(std::str::from_utf8(line).ok()?.to_owned())
+}
+
+/// The connection to the window holding the claim on `config_folder`, whose answer is waited for
+/// no longer than `wait`; `None` where nobody of this user listens.
+#[cfg(target_os = "linux")]
+fn ask_front(config_folder: &Path, wait: Duration) -> Option<UnixStream> {
+    let stream = UnixStream::connect_addr(&claim_address(config_folder).ok()?).ok()?;
+    stream.set_read_timeout(Some(wait)).ok()?;
+    same_user(&stream).then_some(stream)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn ask_front(_: &Path, _: Duration) -> Option<io::Empty> {
+    None
+}
+
+/// Whether the other end of `stream` belongs to this user, as `SO_PEERCRED` says.
+#[cfg(target_os = "linux")]
+fn same_user(stream: &UnixStream) -> bool {
+    rustix::net::sockopt::socket_peercred(stream)
+        .is_ok_and(|credential| credential.uid == rustix::process::getuid())
+}
+
+/// Answers second starts on `listener` until it is shut down. A connection has a place only until
+/// it speaks, its second is over, or sixteen newer ones came: one that asks is answered before
+/// another is let in, so silent ones never keep it out. `None` when it ended.
+#[cfg(target_os = "linux")]
+fn serve_front(listener: &UnixListener, answering: &Answering) -> Option<()> {
+    let mut silent = std::collections::VecDeque::<(UnixStream, Instant)>::new();
+    loop {
+        let mut watched: Vec<PollFd<'_>> = silent
+            .iter()
+            .map(|(stream, _)| PollFd::new(stream, PollFlags::IN))
+            .chain([PollFd::new(listener, PollFlags::IN)])
+            .collect();
+        let left = silent
+            .front()
+            .map(|(_, until)| until.saturating_duration_since(Instant::now()))
+            .and_then(|left| Timespec::try_from(left).ok());
+        rustix::io::retry_on_intr(|| poll(&mut watched, left.as_ref())).ok()?;
+        let ready = watched.iter().position(|end| !end.revents().is_empty());
+        if let Some((stream, _)) = ready.and_then(|at| silent.remove(at)) {
+            answer(stream, answering);
+            continue;
+        }
+        // The listener is watched last, behind every connection.
+        if ready.is_some() {
+            let (stream, _) = listener.accept().ok()?;
+            if same_user(&stream) {
+                silent.push_back((stream, Instant::now() + SECOND));
+            }
+        }
+        if ready.is_none() || silent.len() > 16 {
+            silent.pop_front();
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -380,6 +533,8 @@ fn data_folder_error(folder: &Path, source: io::Error) -> StartError {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    #[cfg(target_os = "linux")]
+    use std::sync::atomic::AtomicUsize;
 
     /// A folder of the tests' own: under the build's temporary folder when cargo names one, else
     /// the system's, neither of which is a person's path.
@@ -512,5 +667,193 @@ mod tests {
         left.sort();
         assert_eq!(left, [".link-check-0.link", ".link-check-1"]);
         fs::remove_dir_all(&folder).expect("remove the probe folder");
+    }
+
+    /// A claim on `folder` whose window is on `front`, and the flag that says it is closing.
+    #[cfg(target_os = "linux")]
+    fn answering(
+        folder: &Path,
+        front: impl Fn(Option<&str>) -> Option<bool> + Send + Sync + 'static,
+    ) -> (ConfigClaim, Arc<AtomicBool>) {
+        let closing = Arc::new(AtomicBool::new(false));
+        let answering = Answering {
+            closing: Arc::clone(&closing),
+            front: Arc::new(front),
+        };
+        let claim = ConfigClaim::acquire(folder, Some(&answering)).expect("take the claim");
+        (claim, closing)
+    }
+
+    /// A connection to the claim's socket. The five seconds only keep a broken test short.
+    #[cfg(target_os = "linux")]
+    fn connect(folder: &Path) -> UnixStream {
+        let address = claim_address(folder).expect("the address");
+        let stream = UnixStream::connect_addr(&address).expect("connect");
+        let short = Some(Duration::from_secs(5));
+        stream.set_read_timeout(short).expect("a read timeout");
+        stream.set_write_timeout(short).expect("a write timeout");
+        stream
+    }
+
+    /// A connection that says nothing: whether it still has its place is asked without waiting.
+    #[cfg(target_os = "linux")]
+    fn silent(folder: &Path) -> UnixStream {
+        let stream = connect(folder);
+        stream.set_nonblocking(true).expect("reads do not wait");
+        stream
+    }
+
+    #[cfg(target_os = "linux")]
+    fn has_its_place(mut silent: &UnixStream) -> bool {
+        let read = silent.read(&mut [0]);
+        read.is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+    }
+
+    /// What the other end answered on `stream`; `None` when it closed it without a word.
+    #[cfg(target_os = "linux")]
+    fn heard_on(mut stream: UnixStream) -> Option<String> {
+        let mut answer = String::new();
+        drop(stream.read_to_string(&mut answer));
+        (!answer.is_empty()).then_some(answer)
+    }
+
+    /// One raw question on the claim's socket and its answer.
+    #[cfg(target_os = "linux")]
+    fn converse(folder: &Path, bytes: &[u8]) -> Option<String> {
+        let mut stream = connect(folder);
+        drop(stream.write_all(bytes));
+        heard_on(stream)
+    }
+
+    /// `front` reaches the window's own thread with its token, and is answered `yes`; once the
+    /// window is closing, the answering thread alone answers `no` and the window is not asked.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_claim_answers_front_with_yes_and_no_by_its_flag() {
+        let folder = test_folder("sixstar-answer");
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls = Arc::clone(&heard);
+        let (claim, closing) = answering(&folder, move |token| {
+            calls
+                .lock()
+                .expect("the calls")
+                .push(token.map(str::to_owned));
+            Some(true)
+        });
+        assert_eq!(converse(&folder, b"front\n").as_deref(), Some("yes\n"));
+        assert_eq!(converse(&folder, b"front tok\n").as_deref(), Some("yes\n"));
+        assert_eq!(
+            *heard.lock().expect("the calls"),
+            [None, Some("tok".to_owned())]
+        );
+
+        closing.store(true, Ordering::SeqCst);
+        assert_eq!(converse(&folder, b"front\n").as_deref(), Some("no\n"));
+        assert_eq!(heard.lock().expect("the calls").len(), 2);
+        drop(claim);
+
+        let folder = test_folder("sixstar-answers-no");
+        let (claim, _) = answering(&folder, |_| Some(false));
+        assert_eq!(converse(&folder, b"front\n").as_deref(), Some("no\n"));
+        drop(claim);
+        let folder = test_folder("sixstar-no-answer");
+        let (claim, _) = answering(&folder, |_| None);
+        assert_eq!(converse(&folder, b"front\n"), None);
+        drop(claim);
+    }
+
+    /// Anything but `front [token]` of at most 512 bytes, and a connection that says nothing for
+    /// a second, gets no answer and the window is not asked. The test takes a second because the
+    /// protocol's silence is one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_malformed_long_or_silent_question_gets_no_answer() {
+        let folder = test_folder("sixstar-questions");
+        let heard = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&heard);
+        let (claim, _) = answering(&folder, move |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Some(true)
+        });
+        let too_long = format!("front {}\n", "t".repeat(506));
+        assert_eq!(too_long.len(), 513);
+        let bad: [&[u8]; 7] = [
+            b"fron\n",
+            b"frontx\n",
+            b"front \n",
+            b"front a b\n",
+            b"front a\tb\n",
+            b"front\r\n",
+            too_long.as_bytes(),
+        ];
+        for question in bad {
+            assert_eq!(converse(&folder, question), None, "{question:?}");
+        }
+        assert_eq!(heard.load(Ordering::SeqCst), 0);
+        let longest = format!("front {}\n", "t".repeat(505));
+        assert_eq!(longest.len(), 512);
+        assert_eq!(
+            converse(&folder, longest.as_bytes()).as_deref(),
+            Some("yes\n")
+        );
+        assert_eq!(heard.load(Ordering::SeqCst), 1);
+
+        let started = Instant::now();
+        let silent = silent(&folder);
+        assert_eq!(converse(&folder, b"front\n").as_deref(), Some("yes\n"));
+        assert!(
+            has_its_place(&silent),
+            "a silent connection held up another"
+        );
+        silent.set_nonblocking(false).expect("reads wait");
+        assert_eq!(heard_on(silent), None);
+        assert!(started.elapsed() >= SECOND, "it had less than its second");
+        assert!(started.elapsed() < Duration::from_secs(5), "it stayed");
+        assert_eq!(heard.load(Ordering::SeqCst), 2);
+        drop(claim);
+    }
+
+    /// A hundred connections of 1 MB, closed at once and silent keep no second start from its
+    /// answer: not one that comes last, and not one that asked among the silent ones while the
+    /// window's thread was busy. The newest silent ones keep the sixteen places.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_hundred_bad_connections_leave_the_window_answering() {
+        let folder = test_folder("sixstar-flood");
+        let busy = Arc::new(AtomicBool::new(false));
+        let waits = Arc::clone(&busy);
+        let (claim, _) = answering(&folder, move |_| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while waits.load(Ordering::SeqCst) && Instant::now() < end {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Some(true)
+        });
+        thread::scope(|scope| {
+            for _ in 0..33 {
+                scope.spawn(|| drop(connect(&folder).write_all(&vec![b'x'; 1 << 20])));
+                scope.spawn(|| drop(connect(&folder)));
+            }
+        });
+
+        busy.store(true, Ordering::SeqCst);
+        let question = || {
+            let mut stream = connect(&folder);
+            stream.write_all(b"front\n").expect("ask");
+            stream
+        };
+        let first = question();
+        let mut flood: Vec<UnixStream> = (0..17).map(|_| silent(&folder)).collect();
+        let among = question();
+        flood.extend((0..17).map(|_| silent(&folder)));
+        busy.store(false, Ordering::SeqCst);
+        assert!(ask(&folder), "the second start was not answered");
+        // The second start took the sixteenth place and left it with its answer.
+        let kept: Vec<bool> = flood.iter().map(has_its_place).collect();
+        let newest: Vec<bool> = (0..34).map(|at| at >= 19).collect();
+        assert_eq!(kept, newest);
+        assert_eq!(heard_on(first).as_deref(), Some("yes\n"));
+        assert_eq!(heard_on(among).as_deref(), Some("yes\n"));
+        drop(claim);
     }
 }

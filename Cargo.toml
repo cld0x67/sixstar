@@ -69,7 +69,7 @@ pulseaudio = "0.3.2"
 rubato = { version = "5.1", default-features = false }
 tempfile = "3.27"
 vulkano = { version = "0.35.2", default-features = false }
-wayland-client = "0.31.15"
+wayland-client = { version = "0.31.15", features = ["system"] }
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 # Asks the desktop for its file chooser and to stay awake while the game runs. Slint brings version 5 beside it.
 zbus = { version = "6.9", default-features = false, features = ["default-rt", "service"] }

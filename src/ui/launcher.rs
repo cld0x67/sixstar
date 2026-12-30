@@ -90,8 +90,8 @@ use crate::engine::setup::{self, Files, Ready, SetupError};
 #[cfg(target_os = "linux")]
 use crate::engine::state::Proton;
 use crate::engine::state::{
-    self, DataFolder, DataFolderError, ExtraFolder, FolderError, Folders, Loaded, Profile,
-    Section as Part, Settings, StartError, State,
+    self, Answering, DataFolder, DataFolderError, ExtraFolder, FolderError, Folders, Loaded,
+    Profile, Section as Part, Settings, StartError, State,
 };
 use crate::engine::update::{self, Updates};
 use crate::engine::watch::Person;
@@ -424,14 +424,18 @@ impl Launcher {
         Self::start_parts(parts, selfupdate::Work::default(), show)
     }
 
-    /// Starts like [`Launcher::start`], with the running file the window was started as: the
-    /// window cleans what a stopped replacement left and offers to replace it.
+    /// Starts like [`Launcher::start`], with the window's answering end, and with the running file
+    /// the window was started as, where one could be told: the window cleans what a stopped
+    /// replacement left and offers to replace it.
     pub fn start_with_running(
         parts: Parts,
-        running: update::Running,
+        running: Option<update::Running>,
+        answering: Option<Answering>,
         show: impl Fn(Screen) + Send + 'static,
     ) -> io::Result<Self> {
-        Self::start_parts(parts, selfupdate::Work::of(running), show)
+        let mut own = running.map_or_else(selfupdate::Work::default, selfupdate::Work::of);
+        own.answering = answering;
+        Self::start_parts(parts, own, show)
     }
 
     /// Starts like [`Launcher::start`], in the window whose Relaunch did not start the new file:
@@ -439,9 +443,12 @@ impl Launcher {
     pub(super) fn start_after(
         parts: Parts,
         stayed: Stayed,
+        answering: Option<Answering>,
         show: impl Fn(Screen) + Send + 'static,
     ) -> io::Result<Self> {
-        Self::start_parts(parts, selfupdate::Work::after(stayed), show)
+        let mut own = selfupdate::Work::after(stayed);
+        own.answering = answering;
+        Self::start_parts(parts, own, show)
     }
 
     fn start_parts(
@@ -2137,7 +2144,8 @@ impl Worker {
         // A choice that was not saved stays said until the next one.
         self.data_folder_problem
             .take_if(|why| why != words::DATA_FOLDER_NOT_SAVED);
-        match State::open_holding(folders.clone(), self.held_data(&chosen)) {
+        let answering = self.own.answering.as_ref();
+        match State::open_holding(folders.clone(), self.held_data(&chosen), answering) {
             Ok(state) => {
                 #[cfg(any(target_os = "linux", windows))]
                 {
@@ -2158,6 +2166,18 @@ impl Worker {
                 self.recovered = recovered;
             }
             Err(error) => {
+                // A window that finds the claim held asks the holder too: at a `yes` it ends as a
+                // second start does, closing itself.
+                #[cfg(any(target_os = "linux", windows))]
+                if answering.is_some()
+                    && matches!(error, StartError::ConfigInUse { .. })
+                    && state::ask(&folders.config)
+                {
+                    (self.parts.log)(words::ALREADY_OPEN);
+                    self.refused_at = None;
+                    self.screen.close = true;
+                    return;
+                }
                 // A refused window asks again each second: the log gets each refusal once.
                 let refusal = error.to_string();
                 if self.state_problem.is_none() || self.refusal_logged != refusal {
@@ -4194,7 +4214,8 @@ impl Worker {
             return;
         };
         let path = chosen.as_deref().unwrap_or(&folders.data);
-        match State::open_holding(folders.clone(), self.held_data(path)) {
+        let answering = self.own.answering.as_ref();
+        match State::open_holding(folders.clone(), self.held_data(path), answering) {
             Ok(state) => {
                 // With the choice, which the file names by now. State::judge records the folder as
                 // used and claims it once both game paths are set.

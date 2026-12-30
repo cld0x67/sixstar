@@ -4,6 +4,8 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use slint::private_unstable_api::re_exports::{ChangeTracker, WindowInner};
@@ -48,6 +50,12 @@ const TIPS_ROUND: Duration = Duration::from_millis(100);
 std::thread_local! {
     /// A round of the tips is due for this window's thread.
     static TIPS_ROUND_DUE: Cell<bool> = const { Cell::new(false) };
+    static CLOSING: Arc<AtomicBool> = Arc::default();
+}
+
+/// Whether the window of this thread is closing: from then on a second start is told `no`.
+pub(super) fn closing() -> Arc<AtomicBool> {
+    CLOSING.with(Arc::clone)
 }
 
 impl AppWindow {
@@ -296,6 +304,7 @@ impl AppWindow {
         // The game the person closed the window over has ended: the window goes as asked. One the
         // platform cannot hide stays open, and its close button then closes it at once.
         if screen.close {
+            closing().store(true, Ordering::SeqCst);
             self.leave_for_close();
             let _shown = self.hide();
         }
@@ -338,7 +347,25 @@ impl AppWindow {
         // The launcher hears of the close once the window is gone, behind what it is told.
         self.invoke_question_opened();
         self.leave_for_close();
+        closing().store(true, Ordering::SeqCst);
         true
+    }
+
+    /// Brings the window to the front on its own thread, out of minimized first, with `token`
+    /// where the desktop hands focus by one; `false` while it has no winit window yet.
+    pub(super) fn bring_to_front(&self, token: Option<&str>) -> bool {
+        #[cfg(not(target_os = "linux"))]
+        let _ = token;
+        self.window()
+            .with_winit_window(|shown| {
+                shown.set_minimized(false);
+                #[cfg(target_os = "linux")]
+                if crate::wayland::bring_to_front(shown, token) {
+                    return;
+                }
+                shown.focus_window();
+            })
+            .is_some()
     }
 
     /// What the window does before it goes, closed by hand or by Relaunch: an open box leaves
@@ -434,7 +461,11 @@ impl AppWindow {
         });
         view.on_play(always(Event::Play));
         view.on_stop(always(Event::Stop));
-        view.on_stop_and_close(always(Event::StopAndClose));
+        let stop_and_close = always(Event::StopAndClose);
+        view.on_stop_and_close(move || {
+            closing().store(true, Ordering::SeqCst);
+            stop_and_close();
+        });
         // Closing while the game runs asks first; the game runs on until the person says stop.
         self.window().on_close_requested({
             let window = self.as_weak();
