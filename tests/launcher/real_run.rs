@@ -448,8 +448,11 @@ fn the_share_is_lower_once_the_kept_download_is_gone() {
     cancel_and_stop(&mut run, "stopped again");
 
     run.handle(Event::ShowSection(Section::Storage));
-    run.until("Storage", |screen| {
+    // CLEAR is off until the sizes are counted.
+    run.until("Storage counted", |screen| {
         screen.page == Page::Settings(Section::Storage)
+            && !screen.storage.counting
+            && screen.storage.blocked.is_none()
     });
     run.handle(Event::ClearStorage(StorageClear::DownloadedUpdates));
     run.until("the downloads cleared", |screen| {
@@ -542,8 +545,11 @@ fn the_first_start_line_counts_a_kept_download_after_a_cancel_a_restart_and_a_cl
     );
 
     run.handle(Event::ShowSection(Section::Storage));
-    run.until("Storage", |screen| {
+    // CLEAR is off until the sizes are counted.
+    run.until("Storage counted", |screen| {
         screen.page == Page::Settings(Section::Storage)
+            && !screen.storage.counting
+            && screen.storage.blocked.is_none()
     });
     run.handle(Event::ClearStorage(StorageClear::DownloadedUpdates));
     let cleared = run.until("the cleared downloads counted", |screen| {
