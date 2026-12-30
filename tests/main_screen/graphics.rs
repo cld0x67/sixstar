@@ -1,4 +1,4 @@
-//! The Graphics page: the preset card, the 144 rows in larp's order, their controls, and the
+//! The Graphics page: the preset card, the 156 rows in larp's order, their controls, and the
 //! keyboard and wheel that move through them.
 
 use std::collections::BTreeMap;
@@ -150,7 +150,7 @@ fn three_changes() -> Screen {
     ])
 }
 
-/// W7-b: the view for a fixture list holds all 144 options in larp's F10 order, under larp's
+/// W7-b: the view for a fixture list holds all 156 options in larp's F10 order, under larp's
 /// headings, with each row's control, source tip, next-start mark and changed value.
 #[test]
 fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
@@ -160,7 +160,7 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
         .iter()
         .filter(|row| row.kind == GraphicsKind::Option)
         .collect();
-    assert_eq!(options.len(), 144);
+    assert_eq!(options.len(), 156);
     assert!(
         options.iter().all(|row| row.name != "profile"),
         "the profile comes with the key bindings"
@@ -192,7 +192,7 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
         .filter(|row| row.next_start)
         .map(|row| row.label.as_str())
         .collect();
-    assert_eq!(next_start.len(), 20);
+    assert_eq!(next_start.len(), 25);
     assert!(next_start.contains(&"Console"));
     assert!(next_start.contains(&"HDR10 output"));
     assert!(next_start.contains(&"Tinted see-through shadows"));
@@ -317,7 +317,7 @@ fn with_no_preset_and_no_change_rows_show_larps_default_as_default() {
         rows.iter()
             .filter(|row| row.kind == GraphicsKind::Option)
             .count(),
-        144
+        156
     );
     assert!(
         rows.iter().all(|row| !row.undo),
@@ -620,7 +620,7 @@ fn a_slider_moves_through_larps_stops_by_key_and_pointer() {
     opened.headless.click((edges.left + 2.0, edges.centre().1));
     assert_eq!(
         opened.events(),
-        [Event::SetGraphics("LARP_FRAME_RATE".into(), "30".into())]
+        [Event::SetGraphics("LARP_FRAME_RATE".into(), "15".into())]
     );
 }
 
@@ -1790,12 +1790,12 @@ fn a_sliders_stops_and_handle_stand_by_their_numbers() {
     let rate = option(rows, "Frame-rate cap");
     assert_eq!(rate.value, "60");
     assert_eq!(rate.source, Some(Source::Sixstar));
-    assert_eq!(rate.stops, ["30", "40", "60"]);
-    assert_eq!(rate.stop_positions, [0, 333, 1000]);
+    assert_eq!(rate.stops, ["15", "20", "25", "30", "40", "60"]);
+    assert_eq!(rate.stop_positions, [0, 111, 222, 333, 556, 1000]);
     assert_eq!(rate.handle_position, 1000, "SixStar's own 60 stands on 60");
     assert_eq!(rate.pick_table.len(), 101);
-    assert_eq!(rate.pick_table[16], "30");
-    assert_eq!(rate.pick_table[17], "40");
+    assert_eq!(rate.pick_table[16], "20");
+    assert_eq!(rate.pick_table[17], "25");
     assert_eq!(rate.pick_table[50], "40");
     assert_eq!(rate.pick_table[95], "60");
     // A default that is one of larp's own stops stands on it.
@@ -1814,11 +1814,11 @@ fn a_sliders_stops_and_handle_stand_by_their_numbers() {
     let between = without_preset(&[("LARP_FRAME_RATE", "50")]);
     let rate = option(&between.rows, "Frame-rate cap");
     assert_eq!(rate.value, "50");
-    assert_eq!(rate.stops, ["30", "40", "60"]);
-    assert_eq!(rate.stop_positions, [0, 333, 1000]);
-    assert_eq!(rate.handle_position, 667);
-    assert_eq!(rate.pick_table[10], "30");
-    assert_eq!(rate.pick_table[20], "40");
+    assert_eq!(rate.stops, ["15", "20", "25", "30", "40", "60"]);
+    assert_eq!(rate.stop_positions, [0, 111, 222, 333, 556, 1000]);
+    assert_eq!(rate.handle_position, 778);
+    assert_eq!(rate.pick_table[10], "20");
+    assert_eq!(rate.pick_table[20], "25");
     assert_eq!(rate.pick_table[60], "40");
     assert_eq!(rate.pick_table[80], "60");
 
@@ -1826,11 +1826,11 @@ fn a_sliders_stops_and_handle_stand_by_their_numbers() {
     // stands beyond 60, not on it.
     let beyond = without_preset(&[("LARP_FRAME_RATE", "75")]);
     let rate = option(&beyond.rows, "Frame-rate cap");
-    assert_eq!(rate.stops, ["30", "40", "60"]);
-    assert_eq!(rate.stop_positions, [0, 222, 667]);
+    assert_eq!(rate.stops, ["15", "20", "25", "30", "40", "60"]);
+    assert_eq!(rate.stop_positions, [0, 83, 167, 250, 417, 750]);
     assert_eq!(rate.handle_position, 1000);
-    assert_eq!(rate.pick_table[10], "30");
-    assert_eq!(rate.pick_table[20], "40");
+    assert_eq!(rate.pick_table[10], "20");
+    assert_eq!(rate.pick_table[20], "25");
     assert_eq!(rate.pick_table[60], "60");
 }
 
@@ -1861,14 +1861,14 @@ fn a_sliders_keys_wrap_between_default_and_its_stops() {
     opened.headless.press(Key::RightArrow);
     assert_eq!(
         opened.events(),
-        [Event::SetGraphics("LARP_FRAME_RATE".into(), "30".into())],
+        [Event::SetGraphics("LARP_FRAME_RATE".into(), "15".into())],
         "one step right from Default is the first stop"
     );
     let edges = opened.control("Frame-rate cap").edges;
     opened.headless.click((edges.left + 2.0, edges.centre().1));
     assert_eq!(
         opened.events(),
-        [Event::SetGraphics("LARP_FRAME_RATE".into(), "30".into())],
+        [Event::SetGraphics("LARP_FRAME_RATE".into(), "15".into())],
         "a click at the track's left end picks the first stop"
     );
 
@@ -1880,12 +1880,12 @@ fn a_sliders_keys_wrap_between_default_and_its_stops() {
         .iter_mut()
         .find(|row| row.name == "LARP_FRAME_RATE")
         .expect("the frame-rate row");
-    row.value = "30".into();
+    row.value = "15".into();
     row.chosen = row
         .choices
         .iter()
-        .position(|choice| choice == "30")
-        .expect("30");
+        .position(|choice| choice == "15")
+        .expect("15");
     row.handle_position = 0;
     opened.display(&screen);
     opened.clear_focus();
@@ -1936,7 +1936,7 @@ fn a_slider_uses_its_room_and_shows_where_its_value_stands() {
         value.edges.right,
         control.right
     );
-    // The handle stands between the stops of 40 and 60, two thirds along the track.
+    // The handle stands between the stops of 40 and 60, 35 of the 45 steps along the track.
     let handle = shapes
         .iter()
         .copied()
@@ -1948,8 +1948,8 @@ fn a_slider_uses_its_room_and_shows_where_its_value_stands() {
     let run = (track.right - track.left) - (handle.right - handle.left);
     let place = (handle.left - track.left) / run;
     assert!(
-        (place - (20.0_f32 / 30.0)).abs() <= 0.03,
-        "the handle stands at {place}, not two thirds along the track"
+        (place - (35.0_f32 / 45.0)).abs() <= 0.03,
+        "the handle stands at {place}, not 35/45 of the track"
     );
     // Taking hold of the handle and letting go keeps a value that is none of larp's stops.
     let (x, y) = handle.centre();

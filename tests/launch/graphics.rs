@@ -639,6 +639,90 @@ fn larp_numbers_name_choices_whose_text_is_no_number() {
     assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
 }
 
+/// The v1.4.0 rows and choices go into larp's own files under larp's keys with larp's choice
+/// text, and larp's own numbers for them read back as the same choices.
+#[test]
+fn a_changed_new_row_reaches_larps_file_and_reads_back_as_larp_reads_it() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let title = fixture.path("data/game/data/00000000");
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let settings = quiet_settings();
+    let preset = [
+        Setting::new("LARP_RESOLUTION", "2880x1800").expect("on the table"),
+        Setting::new("LARP_FRAME_RATE", "15").expect("on the table"),
+        Setting::new("heat_haze", "0").expect("on the table"),
+        Setting::new("game_language", "de-DE").expect("on the table"),
+        Setting::new("weather_rain_sky", "on").expect("on the table"),
+        Setting::new("native_kbm", "1").expect("on the table"),
+        Setting::new("first_person_on_foot", "off").expect("on the table"),
+        Setting::new("first_person_vehicle", "off").expect("on the table"),
+        Setting::new("controls", "direct").expect("on the table"),
+        Setting::new("prompts", "nintendo").expect("on the table"),
+        Setting::new("perf_overlay", "full").expect("on the table"),
+        Setting::new("upscaler_stabilise", "strong").expect("on the table"),
+        Setting::new("ray_reconstruction", "on").expect("on the table"),
+        Setting::new("antilag2", "on").expect("on the table"),
+        Setting::new("draw_scale", "80%").expect("on the table"),
+        Setting::new("shadow_sharpness", "50%").expect("on the table"),
+        Setting::new("lamp_contact_shadows", "auto").expect("on the table"),
+    ];
+    let start = plan_from(&fixture, &saves, &preset);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let settings_file = title.join("settings.ini");
+    let settings_text = fs::read_to_string(&settings_file).expect("settings.ini");
+    for line in [
+        "resolution = 2880x1800",
+        "frame_rate = 15",
+        "weather_rain_sky = on",
+        "first_person_on_foot = off",
+        "first_person_vehicle = off",
+        "upscaler_stabilise = strong",
+        "ray_reconstruction = on",
+        "antilag2 = on",
+        "draw_scale = 80%",
+        "shadow_sharpness = 50%",
+    ] {
+        assert!(
+            settings_text.lines().any(|own| own == line),
+            "{line:?} is not in {settings_text}"
+        );
+    }
+    let menu_text = fs::read_to_string(title.join("menu_style.ini")).expect("menu_style.ini");
+    for line in [
+        "heat_haze = 0",
+        "game_language = de-DE",
+        "native_kbm = 1",
+        "controls = direct",
+        "prompts = nintendo",
+        "perf_overlay = full",
+        "lamp_contact_shadows = auto",
+    ] {
+        assert!(
+            menu_text.lines().any(|own| own == line),
+            "{line:?} is not in {menu_text}"
+        );
+    }
+    let target = Target::new(&data, &saves, 0, &settings, &preset);
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+
+    // larp's own numbers for its choices (its `Choice::value`): the file it reads them from is no
+    // change and no different choice.
+    let numbered = settings_text
+        .replace("resolution = 2880x1800", "resolution = 188745480")
+        .replace("upscaler_stabilise = strong", "upscaler_stabilise = 4")
+        .replace("draw_scale = 80%", "draw_scale = 0.8")
+        .replace("shadow_sharpness = 50%", "shadow_sharpness = 50");
+    assert_ne!(
+        numbered, settings_text,
+        "a number of larp's was not written"
+    );
+    fs::write(&settings_file, numbered).expect("write larp's numbers");
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+}
+
 /// R1 F6: each key of `controls.ini` reads its truth words as larp's source reads them, so a kept
 /// value does not flip larp's effective value.
 #[test]

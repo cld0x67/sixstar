@@ -1038,12 +1038,12 @@ fn graphics_rows_come_from_the_list_the_card_and_the_persons_changes() {
         .iter()
         .filter(|row| row.kind == sixstar::ui::GraphicsKind::Option)
         .count();
-    assert_eq!(options, 144);
+    assert_eq!(options, 156);
     assert_eq!(
         rows.iter()
             .filter(|row| row.kind == sixstar::ui::GraphicsKind::Option && row.next_start)
             .count(),
-        20
+        25
     );
     let sharpening = option("Upscaler sharpening").expect("upscaler sharpening");
     assert_eq!(sharpening.value, "0.2");
@@ -1242,7 +1242,7 @@ fn unusable_changes_show_p4_and_keep_the_preset_value() {
         rows.iter()
             .filter(|row| row.kind == sixstar::ui::GraphicsKind::Option)
             .count(),
-        145
+        157
     );
 }
 

@@ -40,7 +40,7 @@ fn rows_cover_the_table_in_order_with_controls_and_choices() {
         &BTreeMap::new(),
         &[],
     );
-    assert_eq!(page.rows.len(), 145);
+    assert_eq!(page.rows.len(), 157);
     let keys: Vec<&str> = page.rows.iter().map(|row| row.option.key).collect();
     let table: Vec<&str> = ALLOWED
         .iter()
@@ -52,7 +52,7 @@ fn rows_cover_the_table_in_order_with_controls_and_choices() {
 
     let rate = row(&page, "frame_rate");
     assert_eq!(rate.control, Control::Slider);
-    assert_eq!(stops(rate), ["30", "40", "60", "default"]);
+    assert_eq!(stops(rate), ["15", "20", "25", "30", "40", "60", "default"]);
     assert_eq!(
         rate.value,
         RowValue::Preset(PresetValue {
@@ -202,7 +202,10 @@ fn a_personal_change_wins_with_the_presets_value_beside_it() {
             }),
         }
     );
-    assert_eq!(stops(rate), ["30", "40", "60", "75", "default"]);
+    assert_eq!(
+        stops(rate),
+        ["15", "20", "25", "30", "40", "60", "75", "default"]
+    );
 
     let budget = row(&page, "stream_budget");
     assert_eq!(
@@ -501,7 +504,10 @@ fn sixstars_own_defaults_stand_under_the_preset_and_the_persons_change() {
             value: "auto".to_owned(),
         }
     );
-    assert_eq!(stops(prompts), ["auto", "xbox", "playstation", "keys"]);
+    assert_eq!(
+        stops(prompts),
+        ["auto", "xbox", "playstation", "nintendo", "keys"]
+    );
     assert_eq!(row(&page, "vignette").value, RowValue::Default);
 
     // The person's change wins over SixStar's own default, without a preset value beside it.

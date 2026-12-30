@@ -1,15 +1,16 @@
 //! The approved F10 table from `larp-f10-settings.md` (larp v1.3.1), independent of the code,
-//! with larp v1.4.0's `upscaler_sharpening` default and shadow switches at the next start.
+//! with larp v1.4.0's new rows, choices, `upscaler_sharpening` default and shadow switches at the
+//! next start.
 
 use sixstar::engine::list::{ALLOWED, Control, DefaultValue, Destination, Fault, Place, Setting};
 
-/// The 145 offered options as `key|name|group|section|choices|control|default|next_start|saved`,
+/// The 159 offered options as `key|name|group|section|choices|control|default|next_start|saved`,
 /// in larp's F10 group order, derived from the research table.
 const FIXTURE: &str = "\
 console|--console|Display|Output|series-x,series-s|picker|=series-x|yes|menu_style
 display_mode|LARP_DISPLAY_MODE|Display|Output|windowed,borderless|picker|=windowed|no|menu_style
-resolution|LARP_RESOLUTION|Display|Output|3840x2160,5120x1440,3440x1440,3840x1200,2560x1440,1920x1080,1664x936,1280x720|picker|dynamic|yes|picture
-frame_rate|LARP_FRAME_RATE|Display|Output|30,40,60|slider|dynamic|no|picture
+resolution|LARP_RESOLUTION|Display|Output|3840x2160,5120x1440,3440x1440,3840x1200,2880x1800,2560x1600,1920x1200,1280x800,2560x1440,1920x1080,1664x936,1280x720|picker|dynamic|yes|picture
+frame_rate|LARP_FRAME_RATE|Display|Output|15,20,25,30,40,60|slider|dynamic|no|picture
 sync_interval|sync_interval|Display|Output|1,2,3,4|slider|dynamic|no|picture
 stretch|stretch|Display|Output|0,1|switch|=0|yes|menu_style
 gamma|gamma|Display|Picture|0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30|slider|dynamic|no|picture
@@ -20,12 +21,15 @@ hdr_peak_nits|LARP_HDR_MAX_NITS|Display|HDR|400,600,800,1000,1500,2000,4000|slid
 vignette|vignette|Display|Screen effects|off,on|switch|=on|no|picture
 film_grain|film_grain|Display|Screen effects|off,on|switch|=on|no|picture
 lens_flares|lens_flares|Display|Screen effects|off,on|switch|=on|no|picture
+heat_haze|heat_haze|Display|Screen effects|1,0|switch|=1|yes|menu_style
 fov_third_on_foot|fov_third_on_foot|Display|Field of view|80,85,90,95,100,105,110,115,120|slider|dynamic|no|picture
 fov_third_vehicle|fov_third_vehicle|Display|Field of view|80,85,90,95,100,105,110,115,120|slider|dynamic|no|picture
 fov_first_on_foot|fov_first_on_foot|Display|Field of view|80,85,90,95,100,105,110,115,120|slider|dynamic|no|picture
 fov_first_vehicle|fov_first_vehicle|Display|Field of view|80,85,90,95,100,105,110,115,120|slider|dynamic|no|picture
 language|language|Display|Language|en,de,fr,pl,tr,zh-CN,zh-TW,es,pt-BR,ru,it|picker|own:auto|no|picture
+game_language|game_language|Display|Language|auto,en-US,de-DE,fr-FR,it-IT,es-ES,es-MX,pt-BR,pl-PL,ru-RU,ko-KR,zh-CN,zh-TW|picker|=auto|yes|menu_style
 weather_fix|weather_fix|Display|Weather|off,on|switch|=off|yes|picture
+weather_rain_sky|weather_rain_sky|Display|Weather|off,on|switch|=off|yes|picture
 style|style|Display|Menu|classic,new|picker|=classic|no|menu_style
 see|see|Display|Menu|0,10,20,30,40,50,60,70,80|slider|=20|no|menu_style
 text|text|Display|Menu|small,medium,large,xlarge|picker|=small|no|menu_style
@@ -34,11 +38,14 @@ hud_scale|hud_scale|Display|Other|50%,75%,100%,125%,150%|slider|=100%|no|picture
 sensitivity|sensitivity|Controls|Mouse|0.25,0.5,0.75,1,1.25,1.5,2,3|slider|=1|no|controls
 invert_y|invert_y|Controls|Mouse|0,1|switch|=0|no|controls
 wheel_invert|wheel_invert|Controls|Mouse|0,1|switch|=0|no|controls
+native_kbm|native_kbm|Controls|Mouse|0,1|switch|=0|yes|menu_style
 first_person|first_person|Controls|Camera|off,on|switch|=off|no|picture
+first_person_on_foot|first_person_on_foot|Controls|Camera|off,on|switch|=on|no|picture
+first_person_vehicle|first_person_vehicle|Controls|Camera|off,on|switch|=on|no|picture
 vehicle_auto_center|vehicle_auto_center|Controls|Camera|on,auto,off|picker|=on|no|controls
 keyboard_driving|keyboard_driving|Controls|Vehicle|on,off|switch|dynamic|no|controls
-controls|controls|Controls|Controller|auto,mnk,pad|picker|=auto|yes|menu_style
-prompts|prompts|Controls|Controller|auto,xbox,playstation,keys|picker|=auto|yes|menu_style
+controls|controls|Controls|Controller|auto,direct,mnk,pad|picker|=auto|yes|menu_style
+prompts|prompts|Controls|Controller|auto,xbox,playstation,nintendo,keys|picker|=auto|yes|menu_style
 ds_triggers|ds_triggers|Controls|Controller|auto,1,0|picker|=auto|yes|menu_style
 ds_trigger_strength|ds_trigger_strength|Controls|Controller|strong,medium,weak,off|picker|=strong|no|menu_style
 ds_lightbar|ds_lightbar|Controls|Controller|dynamic,off,blue,red,amber,magenta,white|picker|=dynamic|no|menu_style
@@ -47,7 +54,7 @@ haptics_gain|haptics_gain|Controls|Controller|0,4,6,8,10,12,14|slider|=8|no|menu
 profile|profile|Controls||classic,modern,custom|picker|=classic|no|controls
 enabled|enabled|Controls||on,off|switch|=on|no|controls
 advisor|advisor|HUD and stats|On-screen indicators|1,0|switch|=1|yes|menu_style
-perf_overlay|perf_overlay|HUD and stats|Performance panels|0,mini,1|picker|=0|yes|menu_style
+perf_overlay|perf_overlay|HUD and stats|Performance panels|0,mini,1,full|picker|=0|yes|menu_style
 panel_corner|panel_corner|HUD and stats|Performance panels|top-left,top-right,bottom-left,bottom-right|picker|=top-left|no|menu_style
 panel_scale|panel_scale|HUD and stats|Performance panels|50,60,70,80,90,100,110,120,130,140,150|slider|=100|no|menu_style
 panel_opacity|panel_opacity|HUD and stats|Performance panels|0,25,50,75,100|slider|=50|no|menu_style
@@ -59,14 +66,20 @@ nvapi_cvv|nvapi_cvv|Memory|Memory budgets|off,on|switch|=off|yes|picture
 upscaler|LARP_UPSCALER|Upscaling|Upscaler|off,dlss,fsr|picker|dynamic|no|picture
 upscaler_mode|LARP_UPSCALER_SCALE|Upscaling|Upscaler|native,ultra quality,quality,balanced,performance,ultra performance|picker|=performance|no|picture
 scaling_mode|scaling_mode|Upscaling|Upscaler|1/1,1/2,2/3,3/4,4/5,5/6,7/8,9/10,11/12,14/15,29/30|picker|dynamic|no|picture
+upscaler_stabilise|upscaler_stabilise|Upscaling|Upscaler|off,notch,temporal,on,strong|picker|=on|no|picture
 upscaler_sharpening|LARP_SHARPENING|Upscaling|Upscaler|off,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1|picker|=0.2|no|picture
+ray_reconstruction|ray_reconstruction|Upscaling|Upscaler|off,on|switch|=off|no|picture
 taa|taa|Upscaling|Detail|0,1,2|slider|dynamic|no|picture
 texture_detail|LARP_TEXTURE_DETAIL|Upscaling|Detail|full,1 level down,2 levels down|picker|=full|no|picture
+draw_scale|draw_scale|Upscaling|Detail|20%,30%,40%,50%,60%,70%,80%,90%,100%,110%,120%,130%,140%,150%|slider|=100%|no|picture
+shadow_sharpness|shadow_sharpness|Upscaling|Detail|off,10%,20%,30%,40%,50%,60%,70%,80%,90%,100%|picker|=off|no|picture
+lamp_contact_shadows|lamp_contact_shadows|Upscaling|Detail|1,auto,0|picker|=1|yes|menu_style
 frame_generation|LARP_FRAME_GENERATION|Frames|Frame generation|off,2x,3x,4x,5x,6x|picker|=off|no|picture
 frame_generator|LARP_FRAME_GENERATOR|Frames|Frame generation|dlss,fsr,mvfg|picker|dynamic|no|picture
 fg_backend|fg_backend|Frames|Frame generation|ngx,streamline|picker|=ngx|yes|menu_style
 mfg_unlocker|mfg_unlocker|Frames|Compatibility mods|0,1|switch|=0|yes|menu_style
 reflex|LARP_REFLEX|Frames|Latency|off,on,boost|picker|=on|no|picture
+antilag2|antilag2|Frames|Latency|off,on|switch|=off|no|picture
 motion_blur|motion_blur|Frames|Motion blur|off,on|switch|dynamic|no|picture
 motion_blur_limit|motion_blur_limit|Frames|Motion blur|4,8,12,16,24,32|slider|dynamic|no|picture
 motion_blur_scale|motion_blur_scale|Frames|Motion blur|0.25,0.5,0.75,1,1.5,2|slider|dynamic|no|picture
@@ -227,7 +240,7 @@ fn default_matches(want: &str, got: DefaultValue) -> bool {
 #[test]
 fn the_f10_table_is_the_one_the_research_checked() {
     let wants = wants();
-    assert_eq!(wants.len(), 145);
+    assert_eq!(wants.len(), 157);
     assert_eq!(
         wants.iter().filter(|want| want.group == "Quality").count(),
         30
@@ -242,7 +255,7 @@ fn the_f10_table_is_the_one_the_research_checked() {
     );
     assert_eq!(
         wants.iter().filter(|want| want.saved == "picture").count(),
-        33
+        41
     );
     assert_eq!(
         wants.iter().filter(|want| want.saved == "untested").count(),
@@ -253,7 +266,7 @@ fn the_f10_table_is_the_one_the_research_checked() {
             .iter()
             .filter(|want| want.saved == "menu_style")
             .count(),
-        24
+        28
     );
     assert_eq!(
         wants.iter().filter(|want| want.saved == "controls").count(),
@@ -279,7 +292,11 @@ fn the_f10_table_is_the_one_the_research_checked() {
             "stretch",
             "hdr",
             "hdr_peak_nits",
+            "heat_haze",
+            "game_language",
             "weather_fix",
+            "weather_rain_sky",
+            "native_kbm",
             "controls",
             "prompts",
             "ds_triggers",
@@ -288,6 +305,7 @@ fn the_f10_table_is_the_one_the_research_checked() {
             "stream_budget",
             "card_budget",
             "nvapi_cvv",
+            "lamp_contact_shadows",
             "fg_backend",
             "mfg_unlocker",
             "rt_local_shadows",
@@ -301,7 +319,7 @@ fn the_f10_table_is_the_one_the_research_checked() {
         .iter()
         .filter_map(|allowed| allowed.f10.as_ref().map(|f10| (allowed, f10)))
         .collect();
-    assert_eq!(table.len(), 145);
+    assert_eq!(table.len(), 157);
     for (want, (allowed, got)) in wants.iter().zip(&table) {
         assert_eq!(got.key, want.key, "{}", want.key);
         assert_eq!(allowed.name, want.name, "{}", want.key);
@@ -413,7 +431,7 @@ fn launch_names_keep_their_route_and_new_options_are_file_only() {
             .iter()
             .filter(|allowed| allowed.place == Place::File)
             .count(),
-        129
+        141
     );
     for name in [
         "LARP_DLSS_PATH",

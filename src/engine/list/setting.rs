@@ -8,11 +8,10 @@
 //! own source), and `LARP_KEEP_GRAPHICS_PIPELINES` is for 64 GB of RAM and more (larp's docs) where
 //! the presets are made for 16 GB: none of them is here.
 //!
-//! The 145 F10 options larp offers before the start (v1.3.1, with v1.4.0's sharpening default and
-//! shadow switches at the next start) are the table's F10 rows. Those with a
-//! checked launch name keep it and its route; the others are saved in larp's own files and never
-//! become a variable or an argument of the start. An F10 option's `default` leaves larp its own
-//! value; a `default` another row takes is an ordinary value of that row.
+//! The 157 F10 options of the table (larp v1.4.0, with v1.3.1's `first_person` row) are its F10
+//! rows. Those with a checked launch name keep it and its route; the others are saved in larp's
+//! own files and never become a variable or an argument of the start. An F10 option's `default`
+//! leaves larp its own value; a `default` another row takes is an ordinary value of that row.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -747,6 +746,10 @@ const RESOLUTIONS: &[&str] = &[
     "5120x1440",
     "3440x1440",
     "3840x1200",
+    "2880x1800",
+    "2560x1600",
+    "1920x1200",
+    "1280x800",
     "2560x1440",
     "1920x1080",
     "1664x936",
@@ -769,7 +772,7 @@ const SHARPENING: &[&str] = &[
 const TEXTURE_DETAILS: &[&str] = &["full", "1 level down", "2 levels down"];
 const FRAME_GENERATIONS: &[&str] = &["off", "2x", "3x", "4x", "5x", "6x"];
 const FRAME_GENERATORS: &[&str] = &["dlss", "fsr", "mvfg"];
-const FRAME_RATES: &[&str] = &["30", "40", "60"];
+const FRAME_RATES: &[&str] = &["15", "20", "25", "30", "40", "60"];
 const REFLEXES: &[&str] = &["off", "on", "boost"];
 const DISPLAY_MODES: &[&str] = &["windowed", "borderless"];
 const HDRS: &[&str] = &["off", "on"];
@@ -781,6 +784,10 @@ const RESOLUTION_VALUES: &[f64] = &[
     335_545_760.0,
     225_445_280.0,
     251_659_440.0,
+    188_745_480.0,
+    167_773_760.0,
+    125_830_320.0,
+    83_886_880.0,
     167_773_600.0,
     125_830_200.0,
     109_052_840.0,
@@ -790,6 +797,10 @@ const RESOLUTION_VALUES: &[f64] = &[
 const UPSCALER_MODE_VALUES: &[f64] = &[1.0, 0.77, 2.0 / 3.0, 0.58, 0.5, 1.0 / 3.0];
 /// larp's own number for each `upscaler_sharpening` choice: `off` is 0.
 const SHARPENING_VALUES: &[f64] = &[0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
+/// larp's own number for each `shadow_sharpness` choice: the percent as it stands, `off` is 0.
+const SHADOW_SHARPNESS_VALUES: &[f64] = &[
+    0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0,
+];
 
 pub static ALLOWED: &[Allowed] = &[
     Allowed {
@@ -984,6 +995,16 @@ pub static ALLOWED: &[Allowed] = &[
         Destination::Picture,
     ),
     option(
+        "heat_haze",
+        // PLACEHOLDER(copy)
+        "Heat haze",
+        Heading::DisplayScreenEffects,
+        &["1", "0"],
+        DefaultValue::Choice("1"),
+        true,
+        Destination::MenuStyle,
+    ),
+    option(
         "fov_third_on_foot",
         "FOV: third person, on foot",
         Heading::DisplayFieldOfView,
@@ -1032,8 +1053,31 @@ pub static ALLOWED: &[Allowed] = &[
         0.0,
     ),
     option(
+        "game_language",
+        // PLACEHOLDER(copy)
+        "Game language",
+        Heading::DisplayLanguage,
+        &[
+            "auto", "en-US", "de-DE", "fr-FR", "it-IT", "es-ES", "es-MX", "pt-BR", "pl-PL",
+            "ru-RU", "ko-KR", "zh-CN", "zh-TW",
+        ],
+        DefaultValue::Choice("auto"),
+        true,
+        Destination::MenuStyle,
+    ),
+    option(
         "weather_fix",
         "Weather fix",
+        Heading::DisplayWeather,
+        &["off", "on"],
+        DefaultValue::Choice("off"),
+        true,
+        Destination::Picture,
+    ),
+    option(
+        "weather_rain_sky",
+        // PLACEHOLDER(copy)
+        "Rain clouds",
         Heading::DisplayWeather,
         &["off", "on"],
         DefaultValue::Choice("off"),
@@ -1114,11 +1158,41 @@ pub static ALLOWED: &[Allowed] = &[
         Destination::Controls,
     ),
     option(
+        "native_kbm",
+        // PLACEHOLDER(copy)
+        "Native keyboard and mouse",
+        Heading::ControlsMouse,
+        &["0", "1"],
+        DefaultValue::Choice("0"),
+        true,
+        Destination::MenuStyle,
+    ),
+    option(
         "first_person",
         "First-person view",
         Heading::ControlsCamera,
         &["off", "on"],
         DefaultValue::Choice("off"),
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "first_person_on_foot",
+        // PLACEHOLDER(copy)
+        "First person on foot",
+        Heading::ControlsCamera,
+        &["off", "on"],
+        DefaultValue::Choice("on"),
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "first_person_vehicle",
+        // PLACEHOLDER(copy)
+        "First person in vehicles",
+        Heading::ControlsCamera,
+        &["off", "on"],
+        DefaultValue::Choice("on"),
         false,
         Destination::Picture,
     ),
@@ -1144,7 +1218,7 @@ pub static ALLOWED: &[Allowed] = &[
         "controls",
         "Input mode",
         Heading::ControlsController,
-        &["auto", "mnk", "pad"],
+        &["auto", "direct", "mnk", "pad"],
         DefaultValue::Choice("auto"),
         true,
         Destination::MenuStyle,
@@ -1153,7 +1227,7 @@ pub static ALLOWED: &[Allowed] = &[
         "prompts",
         "Button icons",
         Heading::ControlsController,
-        &["auto", "xbox", "playstation", "keys"],
+        &["auto", "xbox", "playstation", "nintendo", "keys"],
         DefaultValue::Choice("auto"),
         true,
         Destination::MenuStyle,
@@ -1234,7 +1308,7 @@ pub static ALLOWED: &[Allowed] = &[
         "perf_overlay",
         "Performance panel at start (F9)",
         Heading::HudPanels,
-        &["0", "mini", "1"],
+        &["0", "mini", "1", "full"],
         DefaultValue::Choice("0"),
         true,
         Destination::MenuStyle,
@@ -1243,6 +1317,7 @@ pub static ALLOWED: &[Allowed] = &[
         "panel_corner",
         "Panel corner",
         Heading::HudPanels,
+        // `below-status-bars` is missing: its name widens the column of every row.
         &["top-left", "top-right", "bottom-left", "bottom-right"],
         DefaultValue::Choice("top-left"),
         false,
@@ -1375,6 +1450,17 @@ pub static ALLOWED: &[Allowed] = &[
         Destination::Picture,
         0.0,
     ),
+    series_option(
+        "upscaler_stabilise",
+        // PLACEHOLDER(copy)
+        "DLSS stabilizer",
+        Heading::UpscalingUpscaler,
+        &["off", "notch", "temporal", "on", "strong"],
+        DefaultValue::Choice("on"),
+        false,
+        Destination::Picture,
+        0.0,
+    ),
     Allowed {
         name: "LARP_SHARPENING",
         place: Place::Variable,
@@ -1391,6 +1477,16 @@ pub static ALLOWED: &[Allowed] = &[
             numbers: Numbers::Values(SHARPENING_VALUES),
         }),
     },
+    option(
+        "ray_reconstruction",
+        // PLACEHOLDER(copy)
+        "Ray Reconstruction",
+        Heading::UpscalingUpscaler,
+        &["off", "on"],
+        DefaultValue::Choice("off"),
+        false,
+        Destination::Picture,
+    ),
     option(
         "taa",
         "Temporal anti-aliasing",
@@ -1416,6 +1512,42 @@ pub static ALLOWED: &[Allowed] = &[
             numbers: Numbers::Series { first: 0.0 },
         }),
     },
+    option(
+        "draw_scale",
+        // PLACEHOLDER(copy)
+        "Draw distance",
+        Heading::UpscalingDetail,
+        &[
+            "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%", "110%", "120%", "130%",
+            "140%", "150%",
+        ],
+        DefaultValue::Choice("100%"),
+        false,
+        Destination::Picture,
+    ),
+    option_with_numbers(
+        "shadow_sharpness",
+        // PLACEHOLDER(copy)
+        "Shadow sharpness",
+        Heading::UpscalingDetail,
+        &[
+            "off", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%",
+        ],
+        DefaultValue::Choice("off"),
+        false,
+        Destination::Picture,
+        Numbers::Values(SHADOW_SHARPNESS_VALUES),
+    ),
+    option(
+        "lamp_contact_shadows",
+        // PLACEHOLDER(copy)
+        "Contact shadows of lamps",
+        Heading::UpscalingDetail,
+        &["1", "auto", "0"],
+        DefaultValue::Choice("1"),
+        true,
+        Destination::MenuStyle,
+    ),
     Allowed {
         name: "LARP_FRAME_GENERATION",
         place: Place::Variable,
@@ -1483,6 +1615,16 @@ pub static ALLOWED: &[Allowed] = &[
             numbers: Numbers::Series { first: 0.0 },
         }),
     },
+    option(
+        "antilag2",
+        // PLACEHOLDER(copy)
+        "AMD Anti-Lag 2",
+        Heading::FramesLatency,
+        &["off", "on"],
+        DefaultValue::Choice("off"),
+        false,
+        Destination::Picture,
+    ),
     option(
         "motion_blur",
         "Motion blur",

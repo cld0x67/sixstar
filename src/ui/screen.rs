@@ -1326,7 +1326,7 @@ pub struct GraphicsRow {
 
 impl GraphicsSettings {
     /// The Graphics page's lines for the options `graphics` lists, for the HDR switch's value and
-    /// the person's changes. `profile` comes with the key bindings and has no row here: 144
+    /// the person's changes. `profile` comes with the key bindings and has no row here: 156
     /// options.
     #[must_use]
     pub fn from_engine(

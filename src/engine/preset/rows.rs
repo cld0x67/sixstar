@@ -66,7 +66,7 @@ pub enum RowValue {
 }
 
 /// The Graphics page's rows for the preset that counts, a computer, the person's changes and the
-/// values SixStar gives larp itself ([`crate::engine::launch::graphics::own_defaults`]): all 145
+/// values SixStar gives larp itself ([`crate::engine::launch::graphics::own_defaults`]): all 157
 /// options in larp's F10 group order. A change the table cannot use comes back in the launch's
 /// `unusable` list and leaves a preset's value in its row; an own preset's setting the table
 /// cannot use comes back there too and leaves the row as if the preset set none. The lists

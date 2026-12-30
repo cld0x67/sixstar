@@ -15,16 +15,26 @@ pub(crate) fn option(key: &str) -> &'static str {
         "vignette" => "Dark corners and edges of the picture.",
         "film_grain" => "Noise over the picture.",
         "lens_flares" => "Flares that the sun and bright lights leave.",
+        // PLACEHOLDER(copy)
+        "heat_haze" => "Shimmering air over hot ground.",
         "fov_third_on_foot" | "fov_third_vehicle" | "fov_first_on_foot" | "fov_first_vehicle" => {
             "How wide the view is, in degrees."
         }
         "language" => "The language of larp's own menu and panels.",
+        // PLACEHOLDER(copy)
+        "game_language" => "The language of the game itself.",
         "weather_fix" => "Experimental: unsticks frozen weather.",
+        // PLACEHOLDER(copy)
+        "weather_rain_sky" => "Experimental: clouds in the sky when it rains.",
         "style" => "The look of larp's own menu.",
         "hud_placement" => "Experimental: where the radar stands on an ultrawide screen.",
         "hud_scale" => "Experimental: how large the radar is.",
         // Controls.
         "first_person" => "The view from the character's eyes. F7 switches it too.",
+        // PLACEHOLDER(copy)
+        "first_person_on_foot" | "first_person_vehicle" => "Lets F7 switch to it.",
+        // PLACEHOLDER(copy)
+        "native_kbm" => "The game's own handling instead of larp's.",
         "prompts" => "Which buttons the game's hints show.",
         // HUD and stats.
         "perf_overlay" => "Frames and times over the game. F9 switches it too.",
@@ -33,14 +43,26 @@ pub(crate) fn option(key: &str) -> &'static str {
         // Upscaling.
         "upscaler" => "Draws a smaller picture and enlarges it: more frames.",
         "upscaler_mode" => "How small the picture is before it is enlarged.",
+        // PLACEHOLDER(copy)
+        "upscaler_stabilise" => "Calms flicker in reflections and shadows.",
         "upscaler_sharpening" => "Sharpens the enlarged picture.",
+        // PLACEHOLDER(copy)
+        "ray_reconstruction" => "Cleaner ray-traced light. RTX cards with DLSS only.",
         "scaling_mode" => "The game's own render size, unused while an upscaler runs.",
         "texture_detail" => "Coarser textures take less video memory.",
+        // PLACEHOLDER(copy)
+        "draw_scale" => "How far away objects and grass stay visible.",
+        // PLACEHOLDER(copy)
+        "shadow_sharpness" => "Sharper sun shadows close to you.",
+        // PLACEHOLDER(copy)
+        "lamp_contact_shadows" => "Small shadows where things touch.",
         "taa" => "Smooths edges. Leave it at its default with an upscaler.",
         // Frames.
         "frame_generation" => "Adds pictures between frames. Needs an upscaler.",
         "frame_generator" => "Which method adds the extra frames.",
         "reflex" => "Shorter delay from button to picture. NVIDIA cards only.",
+        // PLACEHOLDER(copy)
+        "antilag2" => "Shorter delay from button to picture. AMD cards only.",
         "motion_blur_limit" => "How long the blur may get.",
         "motion_blur_scale" => "How strong the blur is.",
         // Quality.
