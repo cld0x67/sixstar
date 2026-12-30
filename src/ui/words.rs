@@ -2007,7 +2007,6 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
         }
         Error::Cancelled | Error::Download(FetchError::Cancelled) => "Cancelled.",
         Error::Space(path) => {
-            // PLACEHOLDER(copy)
             return format!(
                 "The disk is full at {}. Free up space, then press Play again.",
                 mod_place(path)

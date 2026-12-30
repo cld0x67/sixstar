@@ -996,7 +996,6 @@ pub static ALLOWED: &[Allowed] = &[
     ),
     option(
         "heat_haze",
-        // PLACEHOLDER(copy)
         "Heat haze",
         Heading::DisplayScreenEffects,
         &["1", "0"],
@@ -1054,7 +1053,6 @@ pub static ALLOWED: &[Allowed] = &[
     ),
     option(
         "game_language",
-        // PLACEHOLDER(copy)
         "Game language",
         Heading::DisplayLanguage,
         &[
@@ -1076,7 +1074,6 @@ pub static ALLOWED: &[Allowed] = &[
     ),
     option(
         "weather_rain_sky",
-        // PLACEHOLDER(copy)
         "Rain clouds",
         Heading::DisplayWeather,
         &["off", "on"],
@@ -1159,7 +1156,6 @@ pub static ALLOWED: &[Allowed] = &[
     ),
     option(
         "native_kbm",
-        // PLACEHOLDER(copy)
         "Native keyboard and mouse",
         Heading::ControlsMouse,
         &["0", "1"],
@@ -1178,7 +1174,6 @@ pub static ALLOWED: &[Allowed] = &[
     ),
     option(
         "first_person_on_foot",
-        // PLACEHOLDER(copy)
         "First person on foot",
         Heading::ControlsCamera,
         &["off", "on"],
@@ -1188,7 +1183,6 @@ pub static ALLOWED: &[Allowed] = &[
     ),
     option(
         "first_person_vehicle",
-        // PLACEHOLDER(copy)
         "First person in vehicles",
         Heading::ControlsCamera,
         &["off", "on"],
@@ -1452,7 +1446,6 @@ pub static ALLOWED: &[Allowed] = &[
     ),
     series_option(
         "upscaler_stabilise",
-        // PLACEHOLDER(copy)
         "DLSS stabilizer",
         Heading::UpscalingUpscaler,
         &["off", "notch", "temporal", "on", "strong"],
@@ -1479,7 +1472,6 @@ pub static ALLOWED: &[Allowed] = &[
     },
     option(
         "ray_reconstruction",
-        // PLACEHOLDER(copy)
         "Ray Reconstruction",
         Heading::UpscalingUpscaler,
         &["off", "on"],
@@ -1514,7 +1506,6 @@ pub static ALLOWED: &[Allowed] = &[
     },
     option(
         "draw_scale",
-        // PLACEHOLDER(copy)
         "Draw distance",
         Heading::UpscalingDetail,
         &[
@@ -1527,7 +1518,6 @@ pub static ALLOWED: &[Allowed] = &[
     ),
     option_with_numbers(
         "shadow_sharpness",
-        // PLACEHOLDER(copy)
         "Shadow sharpness",
         Heading::UpscalingDetail,
         &[
@@ -1540,7 +1530,6 @@ pub static ALLOWED: &[Allowed] = &[
     ),
     option(
         "lamp_contact_shadows",
-        // PLACEHOLDER(copy)
         "Contact shadows of lamps",
         Heading::UpscalingDetail,
         &["1", "auto", "0"],
@@ -1617,7 +1606,6 @@ pub static ALLOWED: &[Allowed] = &[
     },
     option(
         "antilag2",
-        // PLACEHOLDER(copy)
         "AMD Anti-Lag 2",
         Heading::FramesLatency,
         &["off", "on"],
