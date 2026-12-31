@@ -1,0 +1,14 @@
+# red: play::windows::tests::build_commands_name_the_prepared_program_and_the_build_for_the_window
+diff --git a/src/play/windows.rs b/src/play/windows.rs
+index ee5680f..7b99d17 100644
+--- a/src/play/windows.rs
++++ b/src/play/windows.rs
+@@ -221,7 +221,7 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
+         .map_err(|error| error.to_string())?;
+     saves.check().map_err(|error| error.to_string())?;
+     if play {
+-        mods::switch_off_blocked(&data, &updates).map_err(|error| error.to_string())?;
++        let _ = mods::switch_off_blocked;
+     }
+     let mut ready = ready_without_downloads(&data, &files)?;
+     ready.saves = saves.root();

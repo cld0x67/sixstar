@@ -1,0 +1,14 @@
+# red: ui::launcher::mod_windows_tests::a_mod_the_list_blocks_goes_off_and_stays_off
+diff --git a/src/ui/launcher/mods.rs b/src/ui/launcher/mods.rs
+index 36eca63..1c78bf8 100644
+--- a/src/ui/launcher/mods.rs
++++ b/src/ui/launcher/mods.rs
+@@ -422,7 +422,7 @@ impl Worker {
+             self.library
+                 .load(self.state.as_ref().map(State::data_folder));
+         }
+-        self.switch_off_blocked();
++        let _ = Self::switch_off_blocked;
+         let (cards, offered) = match self.updates.as_ref() {
+             None => (self.library.cards(0, &[], &[]), Vec::new()),
+             Some(updates) => updates.with_lists(|lists| {
