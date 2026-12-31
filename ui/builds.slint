@@ -245,6 +245,8 @@ export global BuildsView {
     in property <string> add-question-text;
     in property <int> reveal;
     in property <int> reveal-card;
+    /// The last count of questions about a broken version that this window asked.
+    in-out property <int> broken-seen;
     /// A sheet that shows an own build has every row as high as its two-line rows.
     in property <bool> sheet-own;
     /// The one-line name of the chosen build while no card stands for it; empty otherwise.
@@ -320,7 +322,8 @@ export component PlayedBuild inherits Control {
     private property <string> under: self.missing ? ""
         : self.own ? (self.card.version == "" ? self.card.line
             : self.card.version + " · " + self.card.line)
-        : self.card.can-choose ? self.card.version : self.card.state;
+        : self.card.can-choose || (self.card.version != "" && !self.card.official)
+            ? self.card.version : self.card.state;
     private property <bool> name-cut: name-measure.preferred-width > words.width + 0.5px;
     private property <length> line-room: words.width
         - (self.card.version == "" ? 0px : version-measure.preferred-width);
@@ -1780,7 +1783,8 @@ component AddBuildBox inherits Rectangle {
     refusal := Line {
         x: 0;
         y: fields.height + 4 * Size.px;
-        width: parent.width;
+        // A long sentence of the list ends before the tip of the cross.
+        width: field.width;
         visible: root.refused;
         text: BuildsView.add-refused;
         color: Theme.error;

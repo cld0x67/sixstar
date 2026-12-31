@@ -34,11 +34,20 @@ const DATE: &str = "2026-12-13T03:38:44Z";
 const LINK: &str = "https://forge.example/maker/larp";
 
 fn updates_with(config: &std::path::Path, extra_builds: Vec<Value>) -> Arc<Updates> {
+    updates_dropping(config, extra_builds, json!([]))
+}
+
+fn updates_dropping(
+    config: &std::path::Path,
+    extra_builds: Vec<Value>,
+    dropped: Value,
+) -> Arc<Updates> {
     let mut list: Value =
         serde_json::from_str(include_str!("../../../src/engine/list/built-in.json"))
             .expect("the built-in list");
     list["hosts"] = json!(["https://127.0.0.1/"]);
     list["builds"] = Value::Array(extra_builds);
+    list["dropped"] = dropped;
     let key = Lists::open(config).trusted_key().to_owned();
     let lists = Lists::open_from(config, &key, &list.to_string()).expect("the list");
     Arc::new(Updates::start(lists, config, None, false, |_| {}).expect("the update thread"))
@@ -1185,6 +1194,17 @@ fn the_line_beside_play_names_the_played_own_build_and_what_is_missing() {
     assert_eq!(
         sentence(&direct),
         "larp (forge.example/maker)'s files are missing or changed. Repair it on the Builds page."
+    );
+    // Dropped by the list, it cannot be repaired: the list's text.
+    let dropped = json!([{
+        "kind": "build", "id": "fork", "repository": LINK, "reason": "discontinued",
+        "text": "Its maker stopped.",
+    }]);
+    direct.updates = updates_dropping(&direct.folders.config, vec![], dropped);
+    direct.worker.updates = Some(Arc::clone(&direct.updates));
+    assert_eq!(
+        sentence(&direct),
+        "larp (forge.example/maker): Its maker stopped."
     );
 }
 

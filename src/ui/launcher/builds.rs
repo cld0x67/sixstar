@@ -11,21 +11,22 @@ use std::sync::Arc;
 use std::thread;
 
 use crate::engine::builds::{
-    self, FileRule, InstallError, Installed, LookupError, OwnBuild, OwnChoice, OwnInstall,
-    OwnLookup, Release, Source, own,
+    self, ChoiceError, FileRule, InstallError, Installed, LookupError, OwnBuild, OwnChoice,
+    OwnInstall, OwnLookup, Release, Source, own,
 };
 use crate::engine::fetch::{self, Cancel};
 use crate::engine::hardware::Maker;
-use crate::engine::list::{self, Build, CardMaker};
+use crate::engine::list::{self, Build, CardMaker, Dropped, Lists, Reason};
 use crate::engine::setup::{self, Files};
 use crate::engine::state::DataFolder;
+use crate::engine::update::Updates;
 use crate::ui::screen::{
     AddBuild, BuildCard, BuildOffer, BuildQuestion, BuildRef, BuildSource, BuildWork, Builds,
-    FileChoice, FileRow, OwnCard,
+    FileChoice, FileRow, OwnCard, Stage,
 };
 use crate::ui::words;
 
-use super::{Kind, Message, Unopened, Worker, deliver, progress_shown};
+use super::{Cause, Kind, Message, Unopened, Worker, deliver, progress_shown};
 
 /// What a card showed an install or removal was asked for: the build's source, the data folder
 /// its files go into and whether it fit here, so a question about a card whose build stops or
@@ -65,6 +66,8 @@ pub(super) struct Shelf {
     file_open: BTreeSet<String>,
     /// Why the last look-up, install or removal of a build failed, by its id.
     problems: BTreeMap<String, Problem>,
+    /// The sentence of each build's last failed look-up, by its id.
+    unanswered: BTreeMap<String, String>,
     /// The builds the check under way has still to ask, by id, with their source and the build's
     /// stamp when the check started.
     looking: BTreeMap<String, (Consent, u64)>,
@@ -95,6 +98,10 @@ pub(super) struct Shelf {
     /// asks once with the maker known then, and asks again when the maker becomes known or
     /// changes, or after the card was removed and added again.
     own_asked: BTreeMap<String, Option<CardMaker>>,
+    /// Counts the presses of Play that wait for the person's yes to a broken version.
+    broken_asked: u64,
+    /// The serial of the last list whose faults in `dropped` were logged.
+    faults_logged: Option<u64>,
 }
 
 impl Shelf {
@@ -129,6 +136,41 @@ fn card_key(build: &Build) -> String {
         format!("source:{}", build.repository)
     } else {
         build.id.clone()
+    }
+}
+
+/// Whether the list in use by now drops `version` of `build`.
+fn is_dropped(updates: Option<&Updates>, build: &Build, version: &str) -> bool {
+    updates.is_some_and(|updates| {
+        let dropped = |lists: &Lists| builds::dropped(lists.current(), build, Some(version));
+        updates.with_lists(dropped).is_some()
+    })
+}
+
+/// Puts on `card` what the list says against its build: REMOVE alone is left on one that is
+/// blocked or not installed, any other goes on as it is. A blocked one gets nothing of its maker:
+/// a failed look-up, which `unanswered` holds, is not named on it.
+fn show_dropped(card: &mut BuildCard, entry: Dropped, unanswered: &BTreeMap<String, String>) {
+    let blocked = entry.reason == Reason::Malware;
+    if blocked
+        && matches!(&card.id, BuildRef::Id(id) if unanswered.get(id) == card.problem.as_ref())
+    {
+        card.problem = None;
+    }
+    card.gray = blocked || !card.installed;
+    card.reason.clear();
+    card.sentence.clear();
+    card.ask_first = false;
+    if card.gray {
+        card.offer = None;
+        let said = if blocked {
+            words::blocked(&entry.text)
+        } else {
+            entry.text
+        };
+        card.problem = Some(words::with_problem(said, card.problem.take()));
+    } else {
+        card.reason = entry.text;
     }
 }
 
@@ -208,6 +250,12 @@ impl Worker {
         })
     }
 
+    /// What the list in use says against `build` at `version`.
+    fn dropped(&self, build: &Build, version: Option<&str>) -> Option<Dropped> {
+        let updates = self.updates.as_ref()?;
+        updates.with_lists(|lists| builds::dropped(lists.current(), build, version))
+    }
+
     /// Whether the list offers the build for this computer.
     fn fits(&self, build: &Build) -> bool {
         self.standing_of(build)
@@ -256,16 +304,14 @@ impl Worker {
             .is_some_and(|build| Source::of(&build) == *source)
     }
 
-    /// The name the signed list gives the build of this id; its id where the list names it no
-    /// more.
+    /// The name the signed list gives the build of this id, or the one it was installed under
+    /// where the list names it no more.
     pub(super) fn build_name(&self, id: &str) -> String {
         if own::is_own_id(id) {
             return self.own_label(id);
         }
-        self.listed_builds()
-            .into_iter()
-            .find(|build| build.id == id)
-            .map_or_else(|| id.to_owned(), |build| build.name)
+        self.listed(id)
+            .map_or_else(|| self.installed_name(id), |build| build.name)
     }
 
     /// The name a build is shown by on the Getting ready list and the run: an own build by its
@@ -316,6 +362,7 @@ impl Worker {
         let (Some(data_folder), Some(updates)) = (self.data_folder(), self.updates.clone()) else {
             return;
         };
+        self.log_dropped_faults(&updates);
         let listed = self.listed_builds();
         let own_entries: Vec<OwnBuild> = self.more.own_builds.iter().cloned().collect();
         self.shelf.looks = self.shelf.looks.wrapping_add(1);
@@ -382,6 +429,22 @@ impl Worker {
         });
     }
 
+    /// Logs, once for each list, what of its `dropped` cannot be read.
+    fn log_dropped_faults(&mut self, updates: &Updates) {
+        let (serial, faults) = updates.with_lists(|lists| {
+            let list = lists.current();
+            let left_out = list.left_out.iter();
+            let faults = left_out.filter(|fault| fault.part.starts_with("dropped"));
+            let faults: Vec<String> = faults.map(ToString::to_string).collect();
+            (list.serial, faults)
+        });
+        if self.shelf.faults_logged.replace(serial) != Some(serial) {
+            for fault in faults {
+                self.log("the signed list", &fault);
+            }
+        }
+    }
+
     pub(super) fn builds_seen(&mut self, look: u64, seen: Seen) {
         if look == self.shelf.looks && Some(&seen.target) == self.data_folder().as_ref() {
             // The record on the disk names the program: a kill before the settings kept it, or a
@@ -425,8 +488,12 @@ impl Worker {
 
     /// Whether the update check asks the maker of `build`: when the list offers it for this
     /// computer, or the person tried it and it is installed; every read own build, installed or
-    /// not. Nobody agreed to anything of a gray build's maker.
+    /// not. Nobody agreed to anything of a gray build's maker, and a build the list drops whole
+    /// gets no updates.
     fn asks_maker(&self, build: &Build) -> bool {
+        if self.dropped(build, None).is_some() {
+            return false;
+        }
         if own::is_own_id(&build.id) {
             return true;
         }
@@ -552,12 +619,22 @@ impl Worker {
     }
 
     /// The sentence beside Play when a start could not be made, naming a chosen build the list
-    /// has dropped by the name it was installed under.
+    /// no longer names by the name it was installed under.
+    /// For one the list drops, which nothing can install or repair, the list's text stands there.
     pub(super) fn start_sentence(
         &self,
         error: &builds::StartError,
         maker: Option<Maker>,
     ) -> String {
+        if let builds::StartError::Files(
+            setup::FilesError::BuildNotInstalled { .. } | setup::FilesError::BuildIncomplete { .. },
+        ) = error
+            && let Some(id) = &self.more.build
+            && let Some(Dropped { text, .. }) = self.entry_against(id)
+        {
+            let name = self.build_name(id);
+            return words::files_error(&setup::FilesError::BuildBroken { name, text }, maker);
+        }
         if let builds::StartError::Files(setup::FilesError::BuildNotInstalled { id, name: None }) =
             error
         {
@@ -566,7 +643,82 @@ impl Worker {
             }
             return words::build_no_longer_offered(&self.installed_name(id));
         }
+        if let builds::StartError::Files(setup::FilesError::BuildBlocked { text, .. }) = error
+            && let Some(id) = &self.more.build
+        {
+            return words::build_blocked(&self.build_name(id), text);
+        }
         words::start_files_error(error, maker)
+    }
+
+    /// The list's entry against the version of `id` installed here, else against its newest one.
+    fn entry_against(&self, id: &str) -> Option<Dropped> {
+        let named = self.listed(id).or_else(|| self.own_build_of(id));
+        let build = named.or_else(|| self.leftover_build(id));
+        let installed = build.as_ref().and_then(|build| self.installed_build(build));
+        let newest = self.shelf.newest.get(id);
+        let newest = newest.map(|(_, release)| &*release.version);
+        let version = installed.map(|installed| &*installed.version).or(newest);
+        let link = build.as_ref().map(|build| &*build.repository);
+        let updates = self.updates.as_ref()?;
+        updates.with_lists(|lists| lists.current().dropped_build(id, link, version).cloned())
+    }
+
+    /// Why Play is off while the chosen build is one the list calls malware, by the check that
+    /// refuses its start.
+    pub(super) fn blocked_build(&self) -> Option<Stage> {
+        let id = self.more.build.as_deref()?;
+        let (updates, data_folder) = (self.updates.as_ref()?, self.data_folder()?);
+        let card = self.current_build_card();
+        let Err(ChoiceError::Blocked { text, .. }) =
+            builds::chosen(updates, &data_folder, card, &self.more)
+        else {
+            return None;
+        };
+        Some(Stage::Blocked(words::build_blocked(
+            &self.build_name(id),
+            &text,
+        )))
+    }
+
+    /// Counts a press of Play that was refused for want of the person's yes to a broken version:
+    /// the question stands in the refusal's place.
+    fn ask_about_broken(&mut self) {
+        if !matches!(self.failed_on(), Some(Cause::Files)) {
+            return;
+        }
+        let (Some(updates), Some(data_folder)) = (&self.updates, self.data_folder()) else {
+            return;
+        };
+        if let Err(builds::StartError::Files(setup::FilesError::BuildBroken { .. })) =
+            self.start_files(updates, &self.more, &data_folder)
+        {
+            self.after = None;
+            self.shelf.broken_asked = self.shelf.broken_asked.wrapping_add(1);
+        }
+    }
+
+    /// Keeps the person's yes to the installed version of `build`, which the list calls broken,
+    /// and starts it; whether it was asked about that.
+    fn play_broken(&mut self, build: &BuildRef, consent: &str) -> bool {
+        let Some(entry) = self.consented(build, consent) else {
+            return false;
+        };
+        let Some(installed) = self.installed_build(&entry) else {
+            return false;
+        };
+        let version = installed.version.clone();
+        let dropped = self.dropped(&entry, Some(&version));
+        if dropped.is_none_or(|dropped| dropped.reason != Reason::Broken) {
+            return false;
+        }
+        let versions = self.more.broken_builds.entry(entry.id).or_default();
+        if versions.insert(version) {
+            self.touched = true;
+            self.save();
+        }
+        self.press_play();
+        true
     }
 
     /// The repository of the own build whose save set is `larp-<32 hex>`, from the settings or an
@@ -706,14 +858,23 @@ impl Worker {
         let choice = match build {
             BuildRef::Official => None,
             BuildRef::Id(id) => {
-                let Some(entry) = self.listed(&id).or_else(|| self.own_build_of(&id)) else {
+                let entry = self
+                    .listed(&id)
+                    .or_else(|| self.own_build_of(&id))
+                    .or_else(|| self.leftover_build(&id));
+                let Some(entry) = entry.filter(|entry| card_key(entry) == entry.id) else {
                     return;
                 };
-                if self.installed_build(&entry).is_none()
-                    || !self
+                let Some(installed) = self.installed_build(&entry) else {
+                    return;
+                };
+                let may_use = match self.dropped(&entry, Some(&installed.version)) {
+                    Some(dropped) => dropped.reason != Reason::Malware,
+                    None => self
                         .standing_of(&entry)
-                        .is_some_and(|standing| standing.may_use())
-                {
+                        .is_some_and(|standing| standing.may_use()),
+                };
+                if !may_use {
                     return;
                 }
                 if own::is_own_id(&entry.id)
@@ -883,9 +1044,12 @@ impl Worker {
     }
 
     /// Installs the build the person answered the try question about with yes: the yes is kept
-    /// for this source, with the install warning's yes, before anything can fail.
+    /// for this source, with the install warning's yes, before anything can fail. The same yes
+    /// answers the question about a version the list calls broken.
     pub(super) fn try_build(&mut self, build: &BuildRef, consent: &str) {
-        self.install_answered(build, consent, true, true);
+        if !self.play_broken(build, consent) {
+            self.install_answered(build, consent, true, true);
+        }
     }
 
     fn install_answered(&mut self, build: &BuildRef, consent: &str, warned: bool, tried: bool) {
@@ -895,6 +1059,9 @@ impl Worker {
         let Some(entry) = self.consented(build, consent) else {
             return;
         };
+        if self.dropped(&entry, None).is_some() {
+            return;
+        }
         if own::is_own_id(&entry.id) {
             self.install_own_build(entry, warned);
             return;
@@ -962,6 +1129,7 @@ impl Worker {
             cancel: cancel.clone(),
             progress: None,
         };
+        let updates = self.updates.clone();
         self.begin_build_work(work, move || {
             let tell = |worked| deliver(&sender, Message::BuildWorked(number, worked));
             let release = match known {
@@ -978,6 +1146,11 @@ impl Worker {
                     }
                 },
             };
+            if is_dropped(updates.as_deref(), &entry, &release.version) {
+                drop(data);
+                tell(Worked::LookupFailed(LookupError::Cancelled));
+                return;
+            }
             let installed = install(&data, &entry, &release, &cancel, &mut |progress| {
                 tell(Worked::Progress(progress));
             });
@@ -1031,6 +1204,7 @@ impl Worker {
             cancel: cancel.clone(),
             progress: None,
         };
+        let updates = self.updates.clone();
         self.begin_build_work(work, move || {
             let tell = |worked| deliver(&sender, Message::BuildWorked(number, worked));
             let choice = match known {
@@ -1064,6 +1238,11 @@ impl Worker {
                     }
                 }
             };
+            if is_dropped(updates.as_deref(), &entry, &choice.release.version) {
+                drop(data);
+                tell(Worked::OwnLookupFailed(Box::new(LookupError::Cancelled)));
+                return;
+            }
             let installed = builds::install_own_with(
                 &conduct,
                 data.path(),
@@ -1228,7 +1407,7 @@ impl Worker {
     /// Asks the maker of the own build `entry` for its newest release, beside the window.
     fn ask_own_maker(&mut self, entry: &OwnBuild) {
         let id = entry.id();
-        let Some(build) = entry.build() else {
+        let Some(build) = entry.build().filter(|build| self.asks_maker(build)) else {
             return;
         };
         let repository = entry.repository.clone();
@@ -1565,6 +1744,8 @@ impl Worker {
             self.shelf.own_looks.remove(id);
         }
         let sentence = words::own_lookup_error(error, &self.own_label(id));
+        let unanswered = &mut self.shelf.unanswered;
+        unanswered.insert(id.to_owned(), sentence.clone());
         self.shelf.problems.insert(
             id.to_owned(),
             Problem {
@@ -1620,6 +1801,8 @@ impl Worker {
             self.shelf.newest.remove(id);
         }
         let sentence = words::lookup_error(error, &self.build_name(id));
+        let unanswered = &mut self.shelf.unanswered;
+        unanswered.insert(id.to_owned(), sentence.clone());
         self.shelf.problems.insert(
             id.to_owned(),
             Problem {
@@ -1654,6 +1837,7 @@ impl Worker {
                 let rule = entry.file_rule.clone();
                 Some((entry.build()?, rule))
             })
+            .filter(|(build, _)| self.asks_maker(build))
             .collect();
         asked.extend(own.iter().map(|(build, _)| build.clone()));
         if asked.is_empty() {
@@ -1844,6 +2028,15 @@ impl Worker {
             self.shelf.add_question = None;
             return;
         };
+        let dropped = own::build_of(&repository, None).and_then(|build| self.dropped(&build, None));
+        if let Some(entry) = dropped {
+            self.shelf.add_refused = match entry.reason {
+                Reason::Malware => words::blocked(&entry.text),
+                Reason::Broken | Reason::Discontinued => entry.text,
+            };
+            self.shelf.add_question = None;
+            return;
+        }
         self.shelf.add_refused.clear();
         if let Some(card) = self.card_of_repository(&repository) {
             self.close_add_build();
@@ -1975,6 +2168,9 @@ impl Worker {
             .get(&id)
             .filter(|(stored, _)| *stored == source)
             .map(|(_, choice)| choice);
+        let newest_version = newest.map(|choice| choice.release.version.as_str());
+        let unoffered = newest_version.and_then(|version| self.dropped(&build, Some(version)));
+        let newest = newest.filter(|_| unoffered.is_none());
         let offer = if let (Some(choice), Some(data_folder)) = (newest, self.data_folder()) {
             builds::own_offer(&data_folder, &build, choice, installed)
         } else {
@@ -2030,7 +2226,7 @@ impl Worker {
                 .then_some(BuildWork::LookingUp),
         };
         let played = self.more.build.as_deref() == Some(id.as_str());
-        let card = BuildCard {
+        let mut card = BuildCard {
             id: BuildRef::Id(id.clone()),
             name: entry.name(),
             line: entry.line(),
@@ -2045,15 +2241,32 @@ impl Worker {
             reason: String::new(),
             sentence: String::new(),
         };
+        if let Some(entry) = self.dropped_card(&build, installed, unoffered) {
+            show_dropped(&mut card, entry, &self.shelf.unanswered);
+        }
         let own_card = OwnCard {
-            file_choice,
-            program_choice: pending,
+            file_choice: file_choice.filter(|_| !card.gray),
+            program_choice: pending.filter(|_| !card.gray),
             other_file,
             confirmed: entry.confirmed,
             remove_title: words::own_remove_title(&entry.label()),
             remove_text: words::own_remove_text(has_files, played),
         };
         Some((card, own_card, build))
+    }
+
+    /// The entry a card shows: the one about the installed version, or about what there is to
+    /// install, which is `unoffered` where the newest release is one that an entry hits.
+    fn dropped_card(
+        &self,
+        build: &Build,
+        installed: Option<&Installed>,
+        unoffered: Option<Dropped>,
+    ) -> Option<Dropped> {
+        match installed {
+            Some(installed) => self.dropped(build, Some(&installed.version)),
+            None => unoffered.or_else(|| self.dropped(build, None)),
+        }
     }
 
     /// The ADD BUILD box's state for the screen.
@@ -2068,18 +2281,15 @@ impl Worker {
 
     /// The builds as the cards show them, and which one Play starts: the official larp, the builds
     /// that fit, the own builds in the order added, the ones that do not (gray or tried) in the
-    /// list's order, an installation a removed own build left behind, the "Soon" entries, and a
-    /// chosen build the list no longer names.
+    /// list's order, the installations no list or setting names any more, the "Soon" entries, and
+    /// a chosen build that no list names and that is not installed.
     pub(super) fn builds_shown(&mut self) -> Builds {
+        self.ask_about_broken();
         self.sync_own_looks();
         let listed = self.listed_builds();
         let soon: Vec<list::Soon> = self.updates.as_ref().map_or_else(Vec::new, |updates| {
             updates.with_lists(|lists| lists.current().soon.clone())
         });
-        let soon: Vec<list::Soon> = soon
-            .into_iter()
-            .filter(|entry| !listed.iter().any(|build| build.id == entry.id))
-            .collect();
         let target = self.data_folder();
         let official = self
             .shelf
@@ -2092,20 +2302,25 @@ impl Worker {
             .as_ref()
             .filter(|seen| Some(&seen.target) == target.as_ref())
             .map_or_else(Vec::new, |seen| seen.leftovers.clone());
+        // Two sources of one build have one card: the second's comes once the first is removed.
+        let mut keys: BTreeSet<String> = listed.iter().map(card_key).collect();
         let leftovers: Vec<builds::Unlisted> = leftovers
             .into_iter()
-            .filter(|leftover| {
-                !listed
-                    .iter()
-                    .any(|build| card_key(build) == card_key(&leftover.build))
-            })
-            .filter(|leftover| builds::is_repository_larp_build(&leftover.build))
+            .filter(|leftover| keys.insert(card_key(&leftover.build)))
             .collect();
+        let soon = soon.iter().filter(|entry| !keys.contains(&entry.id));
         // Each listed build shows as fitting, gray or tried; one whose card the first check has
-        // not decided yet is hidden unless it is chosen.
+        // not decided yet, or that the list drops, is hidden unless it is chosen or installed.
         let chosen_id = self.more.build.clone();
         let (mut fitting, mut other) = (Vec::new(), Vec::new());
         for build in &listed {
+            let chosen = chosen_id.as_ref() == Some(&build.id);
+            if !chosen
+                && self.installed_build(build).is_none()
+                && self.dropped(build, None).is_some()
+            {
+                continue;
+            }
             match self.standing_of(build) {
                 Some(standing) if standing.fits() => fitting.push((build.clone(), Some(standing))),
                 Some(standing) => other.push((build.clone(), Some(standing))),
@@ -2115,12 +2330,8 @@ impl Worker {
                 None => {}
             }
         }
-        // A chosen build the list no longer names keeps the name it was installed under and shows
-        // its installation.
-        let unlisted = chosen_id
-            .as_deref()
-            .filter(|id| !listed.iter().any(|build| build.id == *id) && !own::is_own_id(id))
-            .map(|id| (id.to_owned(), self.installed_unlisted(id).cloned()));
+        // A chosen build the list no longer names and nobody has installed keeps its name.
+        let unlisted = chosen_id.filter(|id| !own::is_own_id(id) && !keys.contains(id));
         let mut cards = vec![BuildCard::official(
             official.as_ref().map(|(version, _)| version.clone()),
             official.is_some_and(|(_, there)| there),
@@ -2170,9 +2381,10 @@ impl Worker {
             let consent = self.card_consent(build);
             consents.push(consent);
         }
-        // An installation a removed own build left behind: listed as any installed build is,
-        // removable, and not a choice for Play.
+        // An installation no list names any more, which goes on as a choice for Play, or one a
+        // removed own build left behind, which is none. Both are removable.
         for leftover in &leftovers {
+            let is_own = builds::is_repository_larp_build(&leftover.build);
             let key = card_key(&leftover.build);
             let source = Source::of(&leftover.build);
             let installed = self.installed_build(&leftover.build);
@@ -2184,11 +2396,19 @@ impl Worker {
                 .get(&key)
                 .filter(|problem| problem.source == source && problem.target == target)
                 .map(|problem| problem.sentence.clone());
-            cards.push(BuildCard {
+            let mut card = BuildCard {
                 id: BuildRef::Id(key.clone()),
-                name: own::label_of(&leftover.build.repository),
+                name: if is_own {
+                    own::label_of(&leftover.build.repository)
+                } else {
+                    self.installed_name(&key)
+                },
                 line: String::new(),
-                source: BuildSource::Unlisted,
+                source: if is_own {
+                    BuildSource::Unlisted
+                } else {
+                    BuildSource::Maker
+                },
                 version,
                 installed,
                 offer: None,
@@ -2198,12 +2418,16 @@ impl Worker {
                 gray: false,
                 reason: String::new(),
                 sentence: String::new(),
-            });
+            };
+            if let Some(entry) = self.dropped(&leftover.build, Some(&leftover.installed.version)) {
+                show_dropped(&mut card, entry, &self.shelf.unanswered);
+            }
+            cards.push(card);
             ids.push(Some(key));
             consents.push(self.card_consent(&leftover.build));
         }
         // A "Soon" entry is a gray card with nothing to ask, download, choose or keep.
-        for entry in &soon {
+        for entry in soon {
             cards.push(BuildCard {
                 id: BuildRef::Id(entry.id.clone()),
                 name: entry.name.clone(),
@@ -2222,18 +2446,14 @@ impl Worker {
             ids.push(None);
             consents.push(String::new());
         }
-        if let Some((id, installed)) = &unlisted {
-            let (version, is_installed) = match installed {
-                Some(leftover) => (Some(leftover.installed.version.clone()), true),
-                None => (None, false),
-            };
-            cards.push(BuildCard {
+        if let Some(id) = unlisted {
+            let mut card = BuildCard {
                 id: BuildRef::Id(id.clone()),
-                name: self.installed_name(id),
+                name: self.installed_name(&id),
                 line: String::new(),
                 source: BuildSource::Unlisted,
-                version,
-                installed: is_installed,
+                version: None,
+                installed: false,
                 offer: None,
                 ask_first: false,
                 work: None,
@@ -2241,12 +2461,17 @@ impl Worker {
                 gray: false,
                 reason: String::new(),
                 sentence: String::new(),
+            };
+            let entry = self.updates.as_ref().and_then(|updates| {
+                updates.with_lists(|lists| lists.current().dropped_build(&id, None, None).cloned())
             });
-            ids.push(Some(id.clone()));
-            consents.push(match installed {
-                Some(leftover) => self.card_consent(&leftover.build),
-                None => String::new(),
-            });
+            if let Some(entry) = entry {
+                card.problem.take_if(|_| entry.reason == Reason::Malware);
+                show_dropped(&mut card, entry, &self.shelf.unanswered);
+            }
+            cards.push(card);
+            ids.push(Some(id));
+            consents.push(String::new());
         }
         let chosen = ids
             .iter()
@@ -2294,6 +2519,7 @@ impl Worker {
             add: self.add_shown(),
             reveal: self.shelf.reveal,
             reveal_card,
+            broken_asked: self.shelf.broken_asked,
         }
     }
 
@@ -2329,14 +2555,16 @@ impl Worker {
             // decided keeps its card with name and line, without a reason, a sentence or a button.
             None => (true, String::new(), String::new()),
         };
-        let offer = if gray {
+        let newest = self.shelf.newest.get(&id);
+        let newest = newest
+            .filter(|(stored, _)| *stored == source)
+            .map(|(_, release)| release);
+        let unoffered = newest.and_then(|release| self.dropped(build, Some(&release.version)));
+        let offer = if gray || unoffered.is_some() {
             None
         } else {
-            self.shelf
-                .newest
-                .get(&id)
-                .filter(|(stored, _)| *stored == source)
-                .and_then(|(_, release)| builds::offer(release, installed))
+            newest
+                .and_then(|release| builds::offer(release, installed))
                 .map(|offer| BuildOffer {
                     version: offer.version,
                     size: offer.size,
@@ -2367,7 +2595,7 @@ impl Worker {
                 self.more.warned_sources.get(&id) != Some(&source)
             }
         };
-        BuildCard {
+        let mut card = BuildCard {
             id: BuildRef::Id(id.clone()),
             name: build.name.clone(),
             line: build.line.clone(),
@@ -2386,7 +2614,11 @@ impl Worker {
             gray,
             reason,
             sentence,
+        };
+        if let Some(entry) = self.dropped_card(build, installed, unoffered) {
+            show_dropped(&mut card, entry, &self.shelf.unanswered);
         }
+        card
     }
 }
 

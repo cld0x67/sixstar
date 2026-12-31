@@ -120,6 +120,11 @@ impl Worker {
 
     /// Reads the list and the versions again as another window left them.
     pub(super) fn catch_up(&mut self) {
+        let serial = |worker: &Self| {
+            let updates = worker.updates.as_ref()?;
+            Some(updates.with_lists(|lists| lists.current().serial))
+        };
+        let before = serial(self);
         if let Some(updates) = &self.updates {
             updates.catch_up();
         }
@@ -127,6 +132,9 @@ impl Worker {
             lists.catch_up();
         }
         self.launcher_offer_changed();
+        if serial(self) != before {
+            self.versions_changed();
+        }
     }
 
     pub(super) fn check_updates(&mut self) {

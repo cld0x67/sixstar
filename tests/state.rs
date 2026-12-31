@@ -346,6 +346,7 @@ fn written_by_another(root: &Path) -> Settings {
                 "archive_parts": null,
             }}),
         ),
+        ("broken_builds", serde_json::json!({"fast": ["v1"]})),
         ("private_saves", choice(1)),
         ("retired_private_saves", choice(2)),
         ("automatic_backups", serde_json::json!(false)),
@@ -806,7 +807,7 @@ fn the_tried_yes_is_kept_for_one_source_and_a_damaged_entry_gives_none() {
         serde_json::json!("not a map"),
         serde_json::json!(7),
     ];
-    for name in ["tried_sources", "warned_sources"] {
+    for name in ["broken_builds", "tried_sources", "warned_sources"] {
         for not_map in &not_maps {
             let mut damaged_map = serde_json::json!({
                 "version": 1, "sound": false, "build": "fast",

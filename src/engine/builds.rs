@@ -33,7 +33,9 @@ use crate::engine::fetch::{
 use crate::engine::find::same_name;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::hardware::Card;
-use crate::engine::list::{self, Build, CardMaker, System};
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::list::Reason;
+use crate::engine::list::{self, Build, CardMaker, Dropped, List, System};
 #[cfg(target_os = "linux")]
 use crate::engine::mods::{self, Tools};
 #[cfg(any(target_os = "linux", windows))]
@@ -384,13 +386,44 @@ pub(crate) enum ChoiceError {
     NotForSystem { name: String, systems: Vec<System> },
     /// The list keeps the build for other graphics cards.
     NotForCard { name: String, cards: OtherCards },
+    /// The list calls the build, or its installed version, malware.
+    Blocked { name: String, text: String },
+    /// The list calls the installed version broken, and the person has not agreed to play it.
+    Broken { name: String, text: String },
+}
+
+/// What `list` says against `build` at `version`: its strictest entry, or the default one for a
+/// build of a list that `list` neither names nor drops. Without a version, for one that is not
+/// known, only an entry for every version counts. A start, the cards, installs and updates all ask
+/// this.
+pub fn dropped(list: &List, build: &Build, version: Option<&str>) -> Option<Dropped> {
+    let own = is_repository_larp_build(build);
+    let id = if own {
+        repository_larp_id(Source::of(build).key())
+    } else {
+        build.id.clone()
+    };
+    let entry = list.dropped_build(&id, Some(&build.repository), version);
+    entry.cloned().or_else(|| {
+        let gone = !own && !list.builds.iter().any(|listed| listed.id == build.id);
+        gone.then(|| Dropped::unnamed(build))
+    })
+}
+
+/// Whether the person agreed to play this version of the build `id` although the list calls it
+/// broken.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn plays_broken(settings: &Settings, id: &str, version: &str) -> bool {
+    let agreed = settings.broken_builds.get(id);
+    agreed.is_some_and(|versions| versions.contains(version))
 }
 
 /// The installed version of the build `settings.build` names: a build of the signed list that the
 /// list in use names for this computer, or that the person agreed to try, with its source
-/// confirmed; or an own build of a read entry, confirmed, with its files whole and its program
-/// known. The one function the window, `--play`, `print-start` and `bench` ask which build a
-/// start uses.
+/// confirmed; one the list no longer names, from its own record; or an own build of a read entry,
+/// confirmed, with its files whole and its program known. Nothing the list calls malware, and
+/// nothing it calls broken before the person agreed to that version. The one function the window,
+/// `--play`, `print-start` and `bench` ask which build a start uses.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn chosen(
     updates: &Updates,
@@ -401,98 +434,160 @@ pub(crate) fn chosen(
     let Some(id) = settings.build.as_deref() else {
         return Ok(None);
     };
-    if own::is_own_id(id) {
-        return own_chosen(data_folder, id, settings);
-    }
+    let is_own = own::is_own_id(id);
     let listed = updates.with_lists(|lists| {
-        lists
-            .current()
-            .builds
-            .iter()
-            .find(|build| build.id == id)
-            .cloned()
+        let mut builds = lists.current().builds.iter();
+        builds.find(|build| build.id == id).cloned()
     });
-    let Some(build) = listed else {
-        return Err(ChoiceError::NotInstalled {
-            id: id.to_owned(),
-            name: None,
+    let is_listed = listed.is_some();
+    let own = settings.own_builds.find_id(id);
+    let mut found = None;
+    let build = if is_own {
+        own.and_then(OwnBuild::build)
+    } else {
+        listed.or_else(|| {
+            let left = recorded(data_folder, id, settings)?;
+            found = Some(left.installed);
+            Some(left.build)
+        })
+    };
+    let Some(build) = build else {
+        // An own build whose entry cannot be read still has its repository there.
+        let repository = settings.own_builds.repository_for_id(id);
+        let name = repository.as_deref().map(own::label_of);
+        let entry = updates.with_lists(|lists| {
+            let list = lists.current();
+            list.dropped_build(id, repository.as_deref(), None).cloned()
+        });
+        let id = id.to_owned();
+        return Err(match entry {
+            Some(entry) if entry.reason == Reason::Malware => ChoiceError::Blocked {
+                name: name.unwrap_or(id),
+                text: entry.text,
+            },
+            Some(_) | None => ChoiceError::NotInstalled { id, name },
         });
     };
-    match standing(&build, card, settings) {
-        Standing::MayTry(Fit::OtherSystems { systems, .. }) => {
-            return Err(ChoiceError::NotForSystem {
-                name: build.name,
-                systems,
-            });
-        }
-        Standing::MayTry(Fit::OtherCards(cards)) => {
-            return Err(ChoiceError::NotForCard {
-                name: build.name,
-                cards,
-            });
-        }
-        Standing::Fits | Standing::Tried(_) | Standing::MayTry(Fit::Fits) => {}
-    }
-    if settings.warned_sources.get(id) != Some(&Source::of(&build)) {
-        return Err(ChoiceError::NotInstalled {
-            id: id.to_owned(),
-            name: Some(build.name),
+    let name = if is_own {
+        own::label_of(&build.repository)
+    } else {
+        build.name.clone()
+    };
+    let state = match found {
+        Some(installed) => Ok(Some(installed)),
+        None => installed_state(data_folder, &build),
+    };
+    let version = match &state {
+        Ok(Some(installed)) => Some(installed.version.as_str()),
+        Ok(None) | Err(_) => None,
+    };
+    let entry = updates.with_lists(|lists| dropped(lists.current(), &build, version));
+    // Before every other refusal, whose advice would be to install it again or to try it.
+    if let Some(entry) = &entry
+        && entry.reason == Reason::Malware
+    {
+        return Err(ChoiceError::Blocked {
+            name,
+            text: entry.text.clone(),
         });
     }
-    match installed_state(data_folder, &build) {
-        Ok(Some(installed)) if installed.damaged => {
-            Err(ChoiceError::Incomplete { name: build.name })
+    let installed = match own {
+        Some(own) => own_chosen(state, own)?,
+        None => listed_chosen(state, &build, is_listed, entry.is_some(), card, settings)?,
+    };
+    match entry {
+        Some(entry)
+            if entry.reason == Reason::Broken
+                && !plays_broken(settings, id, &installed.version) =>
+        {
+            Err(ChoiceError::Broken {
+                name,
+                text: entry.text,
+            })
         }
-        Ok(Some(installed)) => Ok(Some(installed)),
-        Ok(None) | Err(UnreadableInstalled::Unreadable) => Err(ChoiceError::NotInstalled {
-            id: id.to_owned(),
-            name: Some(build.name),
+        Some(_) | None => Ok(Some(installed)),
+    }
+}
+
+/// The build `id` as its installation's record names it, for one no list names any more: of
+/// several sources the one the person confirmed last.
+#[cfg(any(target_os = "linux", windows))]
+fn recorded(data_folder: &Path, id: &str, settings: &Settings) -> Option<Unlisted> {
+    let confirmed = settings.warned_sources.get(id);
+    let wanted = |build: &Build| build.id == id && !is_repository_larp_build(build);
+    installations(data_folder, wanted)
+        .into_iter()
+        .max_by_key(|left| confirmed == Some(&Source::of(&left.build)))
+}
+
+/// The installed version of a build of a list, whose place on the disk says `state`. One that is
+/// `dropped` is not asked whether it fits here: the person has it from when the list offered it.
+/// One no longer `listed` has no source to compare the person's yes with.
+#[cfg(any(target_os = "linux", windows))]
+fn listed_chosen(
+    state: Result<Option<Installed>, UnreadableInstalled>,
+    build: &Build,
+    listed: bool,
+    dropped: bool,
+    card: Option<&Card>,
+    settings: &Settings,
+) -> Result<Installed, ChoiceError> {
+    let not_installed = |name: Option<&String>| ChoiceError::NotInstalled {
+        id: build.id.clone(),
+        name: name.cloned(),
+    };
+    if !dropped {
+        match standing(build, card, settings) {
+            Standing::MayTry(Fit::OtherSystems { systems, .. }) => {
+                return Err(ChoiceError::NotForSystem {
+                    name: build.name.clone(),
+                    systems,
+                });
+            }
+            Standing::MayTry(Fit::OtherCards(cards)) => {
+                return Err(ChoiceError::NotForCard {
+                    name: build.name.clone(),
+                    cards,
+                });
+            }
+            Standing::Fits | Standing::Tried(_) | Standing::MayTry(Fit::Fits) => {}
+        }
+    }
+    if listed && settings.warned_sources.get(&build.id) != Some(&Source::of(build)) {
+        return Err(not_installed(Some(&build.name)));
+    }
+    match state {
+        // Nothing can repair a dropped one.
+        Ok(Some(installed)) if installed.damaged && dropped => Err(not_installed(None)),
+        Ok(Some(installed)) if installed.damaged => Err(ChoiceError::Incomplete {
+            name: build.name.clone(),
         }),
+        Ok(Some(installed)) => Ok(installed),
+        Ok(None) | Err(UnreadableInstalled::Unreadable) => Err(not_installed(Some(&build.name))),
         #[cfg(windows)]
         Err(UnreadableInstalled::InUse { path }) => Err(ChoiceError::InUse { path }),
     }
 }
 
-/// The installed version of the played own build `id`, when its entry is read, the person said
-/// yes to it, its files are whole and its program is known.
+/// The installed version of the played own build of `entry`, whose place on the disk says `state`,
+/// when the person said yes to it, its files are whole and its program is known.
 #[cfg(any(target_os = "linux", windows))]
 fn own_chosen(
-    data_folder: &Path,
-    id: &str,
-    settings: &Settings,
-) -> Result<Option<Installed>, ChoiceError> {
-    let Some(entry) = settings.own_builds.find_id(id) else {
-        let name = settings
-            .own_builds
-            .repository_for_id(id)
-            .map(|repository| own::label_of(&repository));
-        return Err(ChoiceError::NotInstalled {
-            id: id.to_owned(),
-            name,
-        });
-    };
-    let label = entry.label();
+    state: Result<Option<Installed>, UnreadableInstalled>,
+    entry: &OwnBuild,
+) -> Result<Installed, ChoiceError> {
+    let name = entry.label();
     if !entry.confirmed {
-        return Err(ChoiceError::NotConfirmed { name: label });
+        return Err(ChoiceError::NotConfirmed { name });
     }
-    if entry.program.is_none() {
-        return Err(ChoiceError::NotInstalled {
-            id: id.to_owned(),
-            name: Some(label),
-        });
-    }
-    let Some(build) = entry.build() else {
-        return Err(ChoiceError::NotInstalled {
-            id: id.to_owned(),
-            name: Some(label),
-        });
-    };
-    match installed_state(data_folder, &build) {
-        Ok(Some(installed)) if installed.damaged => Err(ChoiceError::Incomplete { name: label }),
-        Ok(Some(installed)) => Ok(Some(installed)),
-        Ok(None) | Err(UnreadableInstalled::Unreadable) => Err(ChoiceError::NotInstalled {
-            id: id.to_owned(),
-            name: Some(label),
+    match state {
+        Ok(Some(installed)) if installed.damaged && entry.program.is_some() => {
+            Err(ChoiceError::Incomplete { name })
+        }
+        Ok(Some(installed)) if entry.program.is_some() => Ok(installed),
+        Ok(_) | Err(UnreadableInstalled::Unreadable) => Err(ChoiceError::NotInstalled {
+            id: entry.id(),
+            name: Some(name),
         }),
         #[cfg(windows)]
         Err(UnreadableInstalled::InUse { path }) => Err(ChoiceError::InUse { path }),
@@ -877,6 +972,13 @@ pub struct Unlisted {
 /// The installations under `data_folder`'s tools tree whose source keys are none of `known`, each
 /// with the build its record names, sorted by their folder name. Reads, and changes nothing.
 pub fn unlisted(data_folder: &Path, known: &[Sha256]) -> Vec<Unlisted> {
+    let wanted = |build: &Build| !known.contains(&Source::of(build).key());
+    installations(data_folder, wanted)
+}
+
+/// The installations of the `wanted` builds, by their records. The files of no other are looked at:
+/// every screen asks for the chosen build alone once it left the list.
+fn installations(data_folder: &Path, wanted: impl Fn(&Build) -> bool) -> Vec<Unlisted> {
     let tools = data_folder.join(TOOLS);
     let Ok(entries) = fs::read_dir(&tools) else {
         return Vec::new();
@@ -901,7 +1003,7 @@ pub fn unlisted(data_folder: &Path, known: &[Sha256]) -> Vec<Unlisted> {
                 build.name.push_str(name);
             }
             let folder = folder_name(&build, key).ok()?;
-            if known.contains(&key) || folder != name {
+            if !wanted(&build) || folder != name {
                 return None;
             }
             let installed = installed(data_folder, &build)?;
@@ -915,6 +1017,17 @@ pub fn unlisted(data_folder: &Path, known: &[Sha256]) -> Vec<Unlisted> {
 fn sound_build_name(name: &str) -> bool {
     let length = name.chars().count();
     (1..=64).contains(&length) && !name.trim().is_empty() && !name.chars().any(char::is_control)
+}
+
+/// The name `installed` was installed under, from its record; `None` in one an older launcher
+/// wrote.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn installed_name(installed: &Installed) -> Option<String> {
+    let maker = format!("maker-{}", folder_key(installed.source));
+    let mut folders = installed.root.ancestors();
+    let folder = folders.find(|folder| folder.file_name() == Some(OsStr::new(&maker)))?;
+    let name = Record::read_any(folder)?.name?;
+    sound_build_name(&name).then_some(name)
 }
 
 /// The repository the record of `installed` names, when it is the larp of a person's repository:

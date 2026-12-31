@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use sixstar::engine::fetch::Sha256;
 use sixstar::engine::list::{
-    Build, CardMaker, Choice, Component, Crash, Date, File, Fix, Helper, Kind, Larp, Launcher,
-    List, Measurement, Mod, ModFile, Preset, Recompile, Remedy, Soon, Source, System, When,
+    Build, CardMaker, Choice, Component, Crash, Date, Dropped, DroppedKind, File, Fix, Helper,
+    Kind, Larp, Launcher, List, Measurement, Mod, ModFile, Preset, Reason, Recompile, Remedy, Soon,
+    Source, System, When,
 };
 
 /// The list hosts the built-in list names, in order: GitHub, gtahub, Tangled and GitFlic.
@@ -161,8 +162,56 @@ pub(crate) fn changes(
         MOD_FIELDS,
         &mut out,
     );
+    diff_by_id(
+        "dropped",
+        &keyed(&before.dropped, &after.dropped),
+        &keyed(&after.dropped, &before.dropped),
+        |(key, _)| key.as_str(),
+        DROPPED_FIELDS,
+        &mut out,
+    );
     out
 }
+
+/// Each entry of `dropped` with what tells it from the others: several can be about one build.
+/// Their reason tells two about the same versions apart, whether this list or the `other` has them.
+fn keyed(dropped: &[Dropped], other: &[Dropped]) -> Vec<(String, Dropped)> {
+    let key = |entry: &Dropped| {
+        let kind = match entry.kind {
+            DroppedKind::Build => "build",
+            DroppedKind::Mod => "mod",
+        };
+        if entry.versions.is_empty() {
+            format!("{kind} {}", entry.id)
+        } else {
+            format!("{kind} {} {}", entry.id, names(entry.versions.iter()))
+        }
+    };
+    let is_repeated = |name: &str| {
+        let same = |list: &[Dropped]| list.iter().filter(|entry| key(entry) == name).count();
+        same(dropped) > 1 || same(other) > 1
+    };
+    let entries = dropped.iter().map(|entry| match key(entry) {
+        name if is_repeated(&name) => (format!("{name} {:?}", entry.reason), entry.clone()),
+        name => (name, entry.clone()),
+    });
+    entries.collect()
+}
+
+const DROPPED_FIELDS: &[Field<(String, Dropped)>] = &[
+    ("repository", |(_, entry)| {
+        entry.repository.clone().unwrap_or_default()
+    }),
+    ("reason", |(_, entry)| {
+        let reason = match entry.reason {
+            Reason::Malware => "malware",
+            Reason::Broken => "broken",
+            Reason::Discontinued => "discontinued",
+        };
+        reason.to_owned()
+    }),
+    ("text", |(_, entry)| quote(&entry.text)),
+];
 
 /// A field of an entry as the report names it and prints its value.
 type Field<T> = (&'static str, fn(&T) -> String);

@@ -138,6 +138,14 @@ pub struct Settings {
         deserialize_with = "confirmed_sources"
     )]
     pub tried_sources: BTreeMap<String, crate::engine::builds::Source>,
+    /// The versions of each build id that the person agreed to play although the list calls them
+    /// broken.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "confirmed_sources"
+    )]
+    pub broken_builds: BTreeMap<String, BTreeSet<String>>,
     /// The builds the person added by their repository links, in the order added. An entry this
     /// version does not read keeps its place in the file as it is.
     #[serde(
@@ -204,6 +212,7 @@ impl Default for Settings {
             warned_builds: BTreeSet::new(),
             warned_sources: BTreeMap::new(),
             tried_sources: BTreeMap::new(),
+            broken_builds: BTreeMap::new(),
             own_builds: crate::engine::builds::OwnBuilds::default(),
             sources: Sources::default(),
             private_saves: Vec::new(),
@@ -525,6 +534,7 @@ impl Settings {
             warned_builds,
             warned_sources,
             tried_sources,
+            broken_builds,
             own_builds,
             sources,
         } = window;
@@ -550,6 +560,7 @@ impl Settings {
         self.warned_builds.clone_from(warned_builds);
         self.warned_sources.clone_from(warned_sources);
         self.tried_sources.clone_from(tried_sources);
+        self.broken_builds.clone_from(broken_builds);
         self.own_builds.clone_from(own_builds);
         self.sources.clone_from(sources);
     }
@@ -674,6 +685,11 @@ impl Settings {
                 &read.tried_sources,
                 file.tried_sources,
             ),
+            broken_builds: changed_entries(
+                self.broken_builds,
+                &read.broken_builds,
+                file.broken_builds,
+            ),
             own_builds: crate::engine::builds::OwnBuilds::on_top_of(
                 self.own_builds,
                 &read.own_builds,
@@ -764,22 +780,18 @@ fn changed_entries<K: Ord, V: PartialEq>(
     file
 }
 
-/// A map of build ids to confirmed sources. An entry that is not a source is left out, and so is
-/// everything where the map itself is damaged: neither gives a yes, and the rest of the file and
-/// its yeses stand.
-fn confirmed_sources<'de, D: Deserializer<'de>>(
+/// A map of build ids to what the person confirmed, a source or versions. An entry of another form
+/// is left out, and so is everything where the map itself is damaged: neither gives a yes, and the
+/// rest of the file and its yeses stand.
+fn confirmed_sources<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(
     deserializer: D,
-) -> Result<BTreeMap<String, crate::engine::builds::Source>, D::Error> {
+) -> Result<BTreeMap<String, T>, D::Error> {
     let Value::Object(raw) = Value::deserialize(deserializer)? else {
         return Ok(BTreeMap::new());
     };
     Ok(raw
         .into_iter()
-        .filter_map(|(id, value)| {
-            serde_json::from_value::<crate::engine::builds::Source>(value)
-                .ok()
-                .map(|source| (id, source))
-        })
+        .filter_map(|(id, value)| Some((id, serde_json::from_value(value).ok()?)))
         .collect())
 }
 

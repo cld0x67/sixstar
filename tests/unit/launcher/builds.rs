@@ -23,18 +23,20 @@ use crate::engine::hardware::{
     Card, Driver, DriverId, Kind as CardKind, Maker, Needs, Report, Sandbox, SystemFacts,
 };
 use crate::engine::launch;
-use crate::engine::list::{Build, Lists};
+use crate::engine::list::{Accepted, Build, Lists};
 use crate::engine::mods::Tools;
 use crate::engine::setup::{self, Files, Host, Part, Planned, Ready, SetupError};
 use crate::engine::state::{DataFolder, Folders, Settings};
 use crate::engine::test_server::Server;
 use crate::engine::update::Updates;
+use crate::engine::update::tests::Key;
 use crate::ui::launcher::{InstallBuild, Launcher, LookUp, Message, Parts, Worker};
 use crate::ui::portal::Portal;
 use crate::ui::screen::{
     BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Event, Page, Progress, Screen, Stage,
     Step as Shown,
 };
+use crate::ui::words;
 
 const WAIT: Duration = Duration::from_secs(20);
 /// How a repository refuses a build's release.
@@ -741,8 +743,12 @@ fn play_with_the_chosen_builds_files_gone_is_refused_with_its_name() {
 
     fs::remove_dir_all(fixture.data().join(folder("fast"))).expect("remove Fast's files");
     run.handle(Event::Play);
-    let refused = run.until("Play refused", |screen| {
-        matches!(screen.stage, Stage::Failed(_))
+    // The Builds page is told too: its card no longer says installed. A screen that the check
+    // after the choice draws while the folder goes says that files are missing, on a card that
+    // still says installed.
+    let refused = run.until("Play refused, Fast not installed on its card", |screen| {
+        let card = screen.builds.cards.get(1);
+        card.is_some_and(|card| !card.installed)
     });
     assert_eq!(
         refused.stage,
@@ -750,14 +756,6 @@ fn play_with_the_chosen_builds_files_gone_is_refused_with_its_name() {
             "Fast isn't installed. Install it on the Builds page, or pick another build.".into()
         )
     );
-    // The Builds page is told too: its card no longer says installed.
-    run.until("Fast not installed on its card", |screen| {
-        screen
-            .builds
-            .cards
-            .get(1)
-            .is_some_and(|card| !card.installed)
-    });
     assert_eq!(fixture.prepared(), None, "the setup ran");
     assert_eq!(refused.builds.chosen, 1);
     assert_eq!(fixture.settings().build.as_deref(), Some("fast"));
@@ -3704,9 +3702,8 @@ fn a_soon_entry_shows_unless_a_build_of_its_id_was_taken() {
     assert_eq!(screen.builds.cards[1].source, BuildSource::Soon);
 }
 
-/// D4: a chosen build the list no longer names keeps the name it was installed under and shows
-/// its installed version, saying the list dropped it, not "Not installed"; Play names it by that
-/// name, and the card's REMOVE works.
+/// A chosen build the list no longer names keeps the name it was installed under, says that it gets
+/// no more updates and goes on playing, chosen or chosen again; the card's REMOVE works.
 #[test]
 fn a_chosen_build_the_list_no_longer_names_keeps_the_name_it_was_installed_under() {
     let fixture = Fixture::new();
@@ -3735,30 +3732,34 @@ fn a_chosen_build_the_list_no_longer_names_keeps_the_name_it_was_installed_under
     }
     let screen = direct.screen();
     assert_eq!(screen.builds.chosen, 1);
-    assert_eq!(
-        screen.builds.cards[1],
-        BuildCard {
-            id: BuildRef::Id("fast".into()),
-            name: "Fast".to_owned(),
-            line: String::new(),
-            source: BuildSource::Unlisted,
-            version: Some("v1".to_owned()),
-            installed: true,
-            offer: None,
-            ask_first: false,
-            work: None,
-            problem: Some(crate::ui::words::BUILD_NOT_LISTED.to_owned()),
-            gray: false,
-            reason: String::new(),
-            sentence: String::new(),
-        }
-    );
-    assert!(!screen.builds.cards[1].can_start());
-    let refused = "Fast is no longer offered. Pick another build.";
-    assert_eq!(screen.stage, Stage::Failed(refused.to_owned()));
-    direct.handle(Event::Play);
-    assert!(direct.worker.job.is_none());
-    assert_eq!(direct.screen().stage, Stage::Failed(refused.to_owned()));
+    let gone_from_the_list = BuildCard {
+        id: BuildRef::Id("fast".into()),
+        name: "Fast".to_owned(),
+        line: String::new(),
+        source: BuildSource::Maker,
+        version: Some("v1".to_owned()),
+        installed: true,
+        offer: None,
+        ask_first: false,
+        work: None,
+        problem: None,
+        gray: false,
+        reason: screen.builds.cards[1].reason.clone(),
+        sentence: String::new(),
+    };
+    assert!(!gone_from_the_list.reason.is_empty(), "it says so");
+    assert_eq!(screen.builds.cards[1], gone_from_the_list);
+    assert!(screen.builds.cards[1].can_start());
+    let started = played(&mut direct, &fixture);
+    assert_eq!(started.as_deref(), Some("Some(\"fast v1\")"));
+    // Its card stands there while the official larp is chosen, and it can be chosen again.
+    direct.handle(Event::ChooseBuild(BuildRef::Official));
+    let screen = direct.screen();
+    assert_eq!(screen.builds.chosen, 0);
+    assert_eq!(screen.builds.cards[1], gone_from_the_list);
+    direct.handle(Event::ChooseBuild(BuildRef::Id("fast".into())));
+    let screen = direct.screen();
+    assert_eq!(screen.builds.chosen, 1);
     // The card's REMOVE works: the installation it shows goes.
     direct.handle(Event::RemoveBuild(
         BuildRef::Id("fast".into()),
@@ -3766,10 +3767,12 @@ fn a_chosen_build_the_list_no_longer_names_keeps_the_name_it_was_installed_under
     ));
     let removed = direct.pump("removed", |s| !s.builds.cards[1].installed);
     assert_eq!(removed.builds.cards[1].source, BuildSource::Unlisted);
+    let stage = direct.screen().stage;
+    assert!(matches!(stage, Stage::Failed(_)), "{stage:?}");
     assert!(!fixture.data().join(folder("fast")).exists());
 }
 
-/// D4: an installation record an older launcher wrote has no name; the last run's recorded name
+/// An installation record an older launcher wrote has no name; the last run's recorded name
 /// stands in, and the card still shows the build installed rather than "Not installed".
 #[test]
 fn an_old_install_record_without_a_name_keeps_the_name_the_last_run_recorded() {
@@ -3825,14 +3828,7 @@ fn an_old_install_record_without_a_name_keeps_the_name_the_last_run_recorded() {
     assert_eq!(screen.builds.cards[1].name, "Fast");
     assert_eq!(screen.builds.cards[1].version.as_deref(), Some("v1"));
     assert!(screen.builds.cards[1].installed);
-    assert_eq!(
-        screen.builds.cards[1].problem.as_deref(),
-        Some(crate::ui::words::BUILD_NOT_LISTED)
-    );
-    assert_eq!(
-        screen.stage,
-        Stage::Failed("Fast is no longer offered. Pick another build.".to_owned())
-    );
+    assert!(screen.builds.cards[1].can_start());
 }
 
 #[test]
@@ -5532,4 +5528,358 @@ fn the_official_card_follows_the_data_folder_in_use_and_its_last_look() {
             "left: {left}"
         );
     }
+}
+
+/// The update thread over the built-in list with `builds` and `dropped` in it, asking no host.
+fn updates_dropping(config: &Path, builds: &[Value], dropped: &Value) -> Arc<Updates> {
+    let mut list: Value = serde_json::from_str(BUILT_IN).expect("the built-in list");
+    list["builds"] = Value::Array(builds.to_vec());
+    list["dropped"] = dropped.clone();
+    let key = Lists::open(config).trusted_key().to_owned();
+    let lists = Lists::open_from(config, &key, &list.to_string()).expect("the list with drops");
+    Arc::new(Updates::start(lists, config, None, false, |_| {}).expect("the update thread"))
+}
+
+/// An entry against Fast, for the versions given or for every one.
+fn drops(reason: &str, versions: &[&str]) -> Value {
+    let mut entry = json!({
+        "kind": "build", "id": "fast", "repository": "https://forge.example/maker/fast",
+        "reason": reason, "text": "It reads your files.",
+    });
+    if !versions.is_empty() {
+        entry["versions"] = json!(versions);
+    }
+    entry
+}
+
+/// A window whose list offered Fast v1, which was installed and chosen in it.
+fn fast_chosen(fixture: &Fixture, v1: &Served) -> Direct {
+    fast_chosen_by(fixture, v1, updates(&fixture.folders.config, &[fast()]))
+}
+
+fn fast_chosen_by(fixture: &Fixture, v1: &Served, updates: Arc<Updates>) -> Direct {
+    let mut direct = Direct::start(
+        fixture,
+        Some(Maker::Nvidia),
+        updates,
+        finding(&v1.release, &Arc::default()),
+        installing(&[v1]),
+    );
+    let id = BuildRef::Id("fast".to_owned());
+    let consent = consent_for(&direct.screen(), "fast");
+    direct.handle(Event::InstallBuild(id.clone(), consent, true));
+    direct.pump("Fast installed", |s| s.builds.cards[1].installed);
+    direct.handle(Event::ChooseBuild(id));
+    direct
+}
+
+/// Takes `updates` as a check that accepted a list does, up to the look at the data folder.
+fn take_list(direct: &mut Direct, updates: Arc<Updates>) -> Screen {
+    direct.swap_list(updates);
+    look_afresh(direct)
+}
+
+/// Presses Play and gives what the setup was asked to get ready, once the stand-in ended it.
+fn played(direct: &mut Direct, fixture: &Fixture) -> Option<String> {
+    drop(fs::remove_file(fixture.root.path().join("prepared")));
+    direct.handle(Event::Play);
+    direct.wait("Play is over", |worker| {
+        worker.job.is_none() && worker.play_kept.is_none()
+    });
+    fixture.prepared()
+}
+
+/// The list blocks the chosen build: nothing starts it, chooses it or brings it again, the
+/// official larp does not take its place, and REMOVE is what its card is left with.
+#[test]
+fn a_blocked_build_is_started_by_no_press_and_can_be_removed() {
+    for listed in [&[][..], &[fast()][..]] {
+        let fixture = Fixture::new();
+        let v1 = served("v1", 100);
+        let mut direct = fast_chosen(&fixture, &v1);
+        direct.worker.more.lists_off = true;
+        let config = &fixture.folders.config;
+        let dropped = json!([drops("malware", &["v1"])]);
+        let screen = take_list(&mut direct, updates_dropping(config, listed, &dropped));
+        let refused = Stage::Blocked(words::build_blocked("Fast", "It reads your files."));
+        assert_eq!((screen.builds.chosen, &screen.stage), (1, &refused));
+        // The jobs on the Windows folder run larp's official release.
+        #[cfg(target_os = "linux")]
+        assert_eq!(screen.more.proton.unavailable, None);
+        let card = &screen.builds.cards[1];
+        assert_eq!(card.problem, Some(words::blocked("It reads your files.")));
+        assert!(card.installed && !card.can_start(), "{card:?}");
+        assert_eq!((&card.offer, card.reason.as_str()), (&None, ""));
+
+        let id = BuildRef::Id("fast".to_owned());
+        let consent = consent_for(&screen, "fast");
+        assert_eq!(played(&mut direct, &fixture), None);
+        direct.handle(Event::TryBuild(id.clone(), consent.clone()));
+        direct.handle(Event::InstallBuild(id.clone(), consent, true));
+        direct.wait("nothing is under way", |worker| {
+            worker.job.is_none() && worker.shelf.work.is_none()
+        });
+        assert_eq!(played(&mut direct, &fixture), None);
+        let settings = fixture.settings();
+        assert_eq!(settings.build.as_deref(), Some("fast"));
+        assert!(settings.tried_sources.is_empty() && settings.broken_builds.is_empty());
+
+        // Once the official larp is chosen, it cannot be chosen again.
+        direct.handle(Event::ChooseBuild(BuildRef::Official));
+        direct.handle(Event::ChooseBuild(id.clone()));
+        assert_eq!(direct.screen().builds.chosen, 0);
+        let consent = consent_for(&direct.screen(), "fast");
+        assert!(fixture.data().join(folder("fast")).exists());
+        direct.handle(Event::RemoveBuild(id, consent));
+        direct.wait("the removal", |worker| worker.shelf.work.is_none());
+        assert!(!fixture.data().join(folder("fast")).exists());
+    }
+}
+
+/// Another window took a list while this one kept the focus: a press of Play starts nothing that
+/// the list calls malware, whether the list still names the build or not, and also where the list
+/// came while the press waited for the system check.
+#[test]
+fn a_press_of_play_goes_by_the_list_another_window_took() {
+    for (still_listed, waited) in [(true, false), (false, false), (true, true)] {
+        let fixture = Fixture::new();
+        let v1 = served("v1", 100);
+        let config = &fixture.folders.config;
+        let key = Key::new();
+        let mut list: Value = serde_json::from_str(BUILT_IN).expect("the built-in list");
+        list["serial"] = json!(1);
+        list["builds"] = json!([fast()]);
+        let older = list.to_string();
+        let open = || Lists::open_from(config, &key.public, &older).expect("the older list");
+        let updates = Updates::start(open(), config, None, false, |_| {});
+        let updates = Arc::new(updates.expect("the update thread"));
+        let mut direct = fast_chosen_by(&fixture, &v1, updates);
+        let report = direct.worker.report.clone();
+        if waited {
+            direct.worker.report = None;
+            direct.handle(Event::Play);
+            assert!(direct.worker.play_kept.is_some(), "the press waits");
+        }
+
+        list["serial"] = json!(2);
+        list["dropped"] = json!([drops("malware", &["v1"])]);
+        if !still_listed {
+            list["builds"] = json!([]);
+        }
+        let newer = list.to_string();
+        let signature = key.sign(newer.as_bytes());
+        let taken = open().accept(newer.as_bytes(), &signature);
+        assert_eq!(taken.expect("the newer list"), Accepted::New);
+
+        if waited {
+            direct.worker.report = report;
+            direct.worker.go_on_with_play();
+            direct.wait("Play is over", |worker| {
+                worker.job.is_none() && worker.play_kept.is_none()
+            });
+        } else {
+            played(&mut direct, &fixture);
+        }
+        let case = format!("still listed: {still_listed}, waited: {waited}");
+        assert_eq!(fixture.prepared(), None, "{case}");
+        let refused = Stage::Blocked("Fast is blocked: It reads your files.".to_owned());
+        direct.pump("why Play is off", |screen| screen.stage == refused);
+    }
+}
+
+/// A chosen build that the list drops and whose files are damaged or gone can be neither installed
+/// nor repaired: the line beside Play gives the list's text.
+#[test]
+fn the_line_beside_play_gives_the_text_of_a_dropped_build_without_whole_files() {
+    for (listed, reason, versions, gone, newest, name) in [
+        (true, "discontinued", &[][..], true, "v1", "Fast"),
+        (false, "broken", &[], true, "v1", "fast"),
+        (true, "broken", &["v1"], false, "v1", "Fast"),
+        (false, "discontinued", &["v1"], false, "v1", "Fast"),
+        (true, "discontinued", &["v2"], true, "v2", "Fast"),
+    ] {
+        let case = format!("{reason} {versions:?}, listed {listed}, gone {gone}");
+        let fixture = Fixture::new();
+        let v1 = served("v1", 100);
+        let mut direct = fast_chosen(&fixture, &v1);
+        let newest = served(newest, 200);
+        direct.worker.parts.look_up = finding(&newest.release, &Arc::default());
+        direct.handle(Event::CheckBuilds);
+        direct.wait("the check", |worker| worker.shelf.check.is_none());
+        let maker = fixture.data().join(folder("fast"));
+        if gone {
+            fs::remove_dir_all(&maker).expect("take the build away");
+        } else {
+            let program = maker.join("v1/files/bin/run.exe");
+            fs::remove_file(program).expect("damage the build");
+        }
+        let offers = if listed { vec![fast()] } else { Vec::new() };
+        let dropped = json!([drops(reason, versions)]);
+        let config = &fixture.folders.config;
+        take_list(&mut direct, updates_dropping(config, &offers, &dropped));
+        assert_eq!(played(&mut direct, &fixture), None, "{case}");
+        let said = Stage::Failed(format!("{name}: It reads your files."));
+        assert_eq!(direct.screen().stage, said, "{case}");
+    }
+}
+
+/// A blocked build's card names no failed look-up at its maker, and still why REMOVE failed.
+#[test]
+fn a_blocked_builds_card_says_the_lists_text_and_no_failed_look_up() {
+    for listed in [&[][..], &[fast()][..]] {
+        let fixture = Fixture::new();
+        let v1 = served("v1", 100);
+        let mut direct = fast_chosen(&fixture, &v1);
+        direct.worker.parts.look_up = Arc::new(|_, _| {
+            Err(LookupError::NoConnection {
+                address: "https://forge.example/maker/fast".to_owned(),
+                detail: "no route".to_owned(),
+            })
+        });
+        direct.handle(Event::CheckBuilds);
+        let screen = direct.wait("the check", |worker| worker.shelf.check.is_none());
+        let failed = screen.builds.cards[1].problem.clone();
+        assert!(failed.is_some(), "the look-up failed");
+
+        let config = &fixture.folders.config;
+        let dropped = json!([drops("malware", &["v1"])]);
+        let screen = take_list(&mut direct, updates_dropping(config, listed, &dropped));
+        let blocked = "Blocked: It reads your files.";
+        assert_eq!(screen.builds.cards[1].problem.as_deref(), Some(blocked));
+
+        let problems = &mut direct.worker.shelf.problems;
+        let problem = problems.get_mut("fast").expect("the failed look-up");
+        problem.sentence = "It stays.".to_owned();
+        let card = &direct.screen().builds.cards[1];
+        let kept = format!("{blocked} It stays.");
+        assert_eq!(card.problem.as_deref(), Some(&*kept));
+    }
+}
+
+/// A version the list blocks is neither offered in place of the one in use nor brought by a press
+/// of INSTALL that looks its release up first; the version in use goes on.
+#[test]
+fn a_blocked_newest_release_is_neither_offered_nor_installed() {
+    let fixture = Fixture::new();
+    let (v1, v2) = (served("v1", 100), served("v2", 200));
+    let mut direct = fast_chosen(&fixture, &v1);
+    direct.worker.parts.look_up = finding(&v2.release, &Arc::default());
+    direct.worker.parts.install_build = installing(&[&v2]);
+    let config = fixture.folders.config.clone();
+    let blocked = json!([drops("malware", &["v2"])]);
+    take_list(&mut direct, updates_dropping(&config, &[fast()], &blocked));
+    direct.handle(Event::CheckBuilds);
+    let screen = direct.wait("the check", |worker| worker.shelf.check.is_none());
+    assert_eq!(direct.worker.shelf.newest["fast"].1.version, "v2");
+    let card = &screen.builds.cards[1];
+    assert_eq!(
+        (&card.offer, &card.problem, card.gray),
+        (&None, &None, false)
+    );
+    let started = played(&mut direct, &fixture);
+    assert_eq!(started.as_deref(), Some("Some(\"fast v1\")"));
+
+    // Without the entry the same release is offered.
+    let screen = take_list(
+        &mut direct,
+        updates_dropping(&config, &[fast()], &json!([])),
+    );
+    assert!(screen.builds.cards[1].offer.is_some());
+
+    // Removed, the build stands there with why, and INSTALL brings nothing.
+    let id = BuildRef::Id("fast".to_owned());
+    let screen = take_list(&mut direct, updates_dropping(&config, &[fast()], &blocked));
+    direct.handle(Event::RemoveBuild(id.clone(), consent_for(&screen, "fast")));
+    direct.wait("the removal", |worker| worker.shelf.work.is_none());
+    let screen = direct.screen();
+    let card = &screen.builds.cards[1];
+    assert_eq!(card.problem, Some(words::blocked("It reads your files.")));
+    assert!(card.gray && card.offer.is_none(), "{card:?}");
+    for known in [true, false] {
+        if !known {
+            direct.worker.shelf.newest.clear();
+        }
+        let consent = consent_for(&direct.screen(), "fast");
+        direct.handle(Event::InstallBuild(id.clone(), consent, true));
+        direct.wait("the install", |worker| worker.shelf.work.is_none());
+        let brought = fixture.data().join(folder("fast")).join("v2");
+        assert!(!brought.exists(), "known: {known}");
+    }
+}
+
+/// Play asks once whether to start a version the list calls broken, starts nothing before the
+/// yes, and keeps the yes over a restart.
+#[test]
+fn a_broken_version_asks_once_and_then_starts() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let mut direct = fast_chosen(&fixture, &v1);
+    let config = fixture.folders.config.clone();
+    let broken = json!([drops("broken", &[])]);
+    let screen = take_list(&mut direct, updates_dropping(&config, &[], &broken));
+    let card = &screen.builds.cards[1];
+    assert_eq!(card.reason, "It reads your files.");
+    assert!(card.can_start() && card.problem.is_none(), "{card:?}");
+    assert_eq!(screen.builds.broken_asked, 0, "only a press of Play asks");
+    for presses in 1..=2 {
+        assert_eq!(played(&mut direct, &fixture), None);
+        assert_eq!(direct.screen().builds.broken_asked, presses);
+    }
+    // Later looks at the disk ask nothing by themselves.
+    let screen = look_afresh(&mut direct);
+    assert_eq!(screen.builds.broken_asked, 2);
+    assert!(fixture.settings().broken_builds.is_empty());
+
+    let id = BuildRef::Id("fast".to_owned());
+    direct.handle(Event::TryBuild(id, consent_for(&screen, "fast")));
+    direct.wait("Play is over", |worker| {
+        worker.job.is_none() && worker.play_kept.is_none()
+    });
+    assert_eq!(fixture.prepared().as_deref(), Some("Some(\"fast v1\")"));
+    drop(direct);
+
+    let mut reopened = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates_dropping(&config, &[], &broken),
+        finding(&v1.release, &Arc::default()),
+        installing(&[]),
+    );
+    let started = played(&mut reopened, &fixture);
+    assert_eq!(started.as_deref(), Some("Some(\"fast v1\")"));
+    assert_eq!(reopened.screen().builds.broken_asked, 0);
+}
+
+/// The repository of a build the list drops cannot be added by its link, in any spelling, and no
+/// host is asked; another repository of the same maker can.
+#[test]
+fn the_link_of_a_dropped_build_cannot_be_added() {
+    let fixture = Fixture::new();
+    let dropped = json!([drops("malware", &[])]);
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates_dropping(&fixture.folders.config, &[], &dropped),
+        Arc::new(|_, _| panic!("a host was asked")),
+        installing(&[]),
+    );
+    direct.handle(Event::OpenAddBuild);
+    for link in [
+        "https://forge.example/maker/fast",
+        "https://forge.example/maker/fast/",
+        "https://forge.example/maker/fast.git",
+        "https://FORGE.example/maker/Fast",
+    ] {
+        direct.handle(Event::AddOwnBuild(link.to_owned()));
+        let add = direct.screen().builds.add;
+        let blocked = words::blocked("It reads your files.");
+        assert_eq!(add.refused, blocked, "{link}");
+        assert_eq!(add.question, None, "{link}");
+    }
+    direct.handle(Event::AddOwnBuild(
+        "https://forge.example/maker/faster".to_owned(),
+    ));
+    let add = direct.screen().builds.add;
+    assert_eq!(add.refused, "");
+    assert!(add.question.is_some());
 }
