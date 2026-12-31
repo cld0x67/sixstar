@@ -1,0 +1,14 @@
+# red: play::windows::tests::build_commands_name_the_prepared_program_and_the_build_for_the_window
+diff --git a/src/engine/builds.rs b/src/engine/builds.rs
+index 18787c9..4e42d5a 100644
+--- a/src/engine/builds.rs
++++ b/src/engine/builds.rs
+@@ -444,7 +444,7 @@ pub(crate) fn chosen(
+     let build = if is_own {
+         own.and_then(OwnBuild::build)
+     } else {
+-        listed.or_else(|| recorded(data_folder, id, settings))
++        listed.or_else(|| recorded(data_folder, id, settings).filter(|_| false))
+     };
+     let Some(build) = build else {
+         // An own build whose entry cannot be read still has its repository there.
