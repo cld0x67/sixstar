@@ -1273,7 +1273,7 @@ fn an_unreadable_settings_file_is_kept_beside_and_defaults_follow() {
     let recovered = state.recovered().expect("the reason and the kept name");
     assert_eq!(
         recovered.kept_as,
-        Some(folders.config.join("settings.json.unreadable"))
+        folders.config.join("settings.json.unreadable")
     );
     assert_eq!(
         fs::read(folders.config.join("settings.json.unreadable")).expect("read the kept file"),
@@ -4165,9 +4165,7 @@ fn the_kept_copy_of_an_unreadable_settings_file_is_private() {
         let state = open_retrying(&folders).expect("open with the defaults");
         let kept = folders.config.join(name);
         assert_eq!(
-            state
-                .recovered()
-                .and_then(|recovered| recovered.kept_as.as_ref()),
+            state.recovered().map(|recovered| &recovered.kept_as),
             Some(&kept)
         );
         assert_eq!(mode_of(&kept), 0o600, "from {mode:o}");
@@ -4235,9 +4233,7 @@ fn a_linked_unreadable_settings_file_keeps_its_targets_mode() {
     let state = State::open(folders.clone()).expect("open with the defaults");
     let kept = folders.config.join("settings.json.unreadable");
     assert_eq!(
-        state
-            .recovered()
-            .and_then(|recovered| recovered.kept_as.as_ref()),
+        state.recovered().map(|recovered| &recovered.kept_as),
         Some(&kept)
     );
     assert_eq!(mode_of(&target), 0o664);

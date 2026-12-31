@@ -750,6 +750,12 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
         StartError::ConfigInUse { .. } | StartError::DataInUse { .. } => {
             "Another SixStar window is already open.".to_owned()
         }
+        // PLACEHOLDER(copy)
+        StartError::SettingsHeld { .. } => {
+            "SixStar can't read your settings file. Another program may be using it. SixStar keeps \
+             trying."
+                .to_owned()
+        }
         // W1's line for the slots, which the window shows before it judges anything.
         StartError::GameNotChosen => {
             "Choose the game folder or exe. The other is auto-detected.".to_owned()
@@ -785,24 +791,15 @@ pub(crate) fn folder_error(error: &FolderError) -> String {
 
 /// The settings that could not be read and were replaced by the recommended ones.
 pub(crate) fn recovered(recovered: &Recovered, home: Option<&Path>) -> String {
-    let kept = recovered
-        .kept_as
-        .as_deref()
-        .map(|kept| shown_path(kept, home));
-    match (&recovered.reason, kept) {
-        (Unreadable::Version(_), Some(kept)) => format!(
+    let kept = shown_path(&recovered.kept_as, home);
+    match recovered.reason {
+        Unreadable::Version(_) => format!(
             "Your settings are from a newer SixStar. Using the recommended ones. Newer file kept \
              as {kept}."
         ),
-        (Unreadable::Version(_), None) => {
-            "Your settings are from a newer SixStar. Using the recommended ones.".to_owned()
-        }
-        (Unreadable::Io(_) | Unreadable::Format(_), Some(kept)) => format!(
+        Unreadable::Io(_) | Unreadable::Format(_) => format!(
             "Couldn't read your settings. Using the recommended ones. Old file kept as {kept}."
         ),
-        (Unreadable::Io(_) | Unreadable::Format(_), None) => {
-            "Couldn't read your settings. Using the recommended ones.".to_owned()
-        }
     }
 }
 
@@ -5355,7 +5352,7 @@ mod tests {
         );
         let recovered = Recovered {
             reason: Unreadable::Version(7),
-            kept_as: Some(home.join(".config/sixstar/settings.json.unreadable")),
+            kept_as: home.join(".config/sixstar/settings.json.unreadable"),
         };
         assert_eq!(
             super::recovered(&recovered, Some(home)),

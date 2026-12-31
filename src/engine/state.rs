@@ -24,6 +24,8 @@ use std::sync::Arc;
 
 pub use folders::{FolderError, Folders};
 pub use log::{LogError, PastRun, RunLog, log_tail, past_runs};
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use settings::fault as settings_fault;
 pub(crate) use settings::path_bytes;
 pub use settings::{
     ExtraFolder, Loaded, NamedKind, OwnPreset, Profile, Proton, Recovered, SaveError, Section,
@@ -160,9 +162,11 @@ impl State {
     /// A missing settings file stays missing until [`State::save`], and an unreadable one is moved
     /// aside only once the config folder is claimed, so a refused start writes no settings file
     /// (on Windows and macOS the config claim is a lock file in the config folder, so it makes
-    /// that folder and may leave its lock file there). A config folder that is there is opened to
-    /// its user alone before the settings are read, because its mode can also keep this user out
-    /// of them. A config folder another launcher is closing is waited for a short, bounded time
+    /// that folder and may leave its lock file there). A settings file that another program is
+    /// using, or that cannot be moved aside, refuses the start and stays as it is: a state on the
+    /// defaults would save them over it. A config folder that is there is opened to its user alone
+    /// before the settings are read, because its mode can also keep this user out of them. A
+    /// config folder another launcher is closing is waited for a short, bounded time
     /// before the start is refused as in use, so a relaunched launcher opens at once. A build's
     /// own set that a delete removed in a stop before the settings were saved leaves its record in
     /// the store, and opening ends that build's separate choice in the settings it hands out
@@ -193,6 +197,17 @@ impl State {
         loaded.settings.migrate_link();
         #[cfg(not(any(target_os = "linux", windows)))]
         let loaded = Settings::load(&config);
+        let settings_held = || StartError::SettingsHeld {
+            path: config.join(settings::FILE),
+        };
+        // Before the data folder is judged, which only the defaults name here.
+        if loaded
+            .unreadable
+            .as_ref()
+            .is_some_and(Unreadable::is_in_use)
+        {
+            return Err(settings_held());
+        }
         let custom_data = loaded.settings.data_folder.is_some();
         let chosen = loaded
             .settings
@@ -230,7 +245,9 @@ impl State {
         let _ = crate::engine::saves::end_deleted_private_saves(&data, &mut loaded.settings);
         let recovered = loaded
             .unreadable
-            .map(|reason| settings::recover(&config, reason));
+            .map(|reason| settings::recover(&config, reason))
+            .transpose()
+            .map_err(|_still_in_place| settings_held())?;
         Ok(Self {
             settings: loaded.settings,
             recovered,
@@ -477,6 +494,13 @@ pub enum StartError {
         path.display()
     )]
     DataInUse { path: PathBuf },
+    /// The settings file was neither read as settings nor moved aside.
+    // PLACEHOLDER(copy)
+    #[error(
+        "cannot read the settings file {}: another program may be using it; try again in a moment",
+        path.display()
+    )]
+    SettingsHeld { path: PathBuf },
     /// The data folder is judged against both game paths, and one of them is not chosen yet.
     #[error("the game folder and the game exe must be chosen before the data folder is used")]
     GameNotChosen,

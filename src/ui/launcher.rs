@@ -88,8 +88,8 @@ use crate::engine::setup::{self, Files, Ready, SetupError};
 #[cfg(target_os = "linux")]
 use crate::engine::state::Proton;
 use crate::engine::state::{
-    self, DataFolder, DataFolderError, ExtraFolder, FolderError, Folders, Profile, Section as Part,
-    Settings, StartError, State,
+    self, DataFolder, DataFolderError, ExtraFolder, FolderError, Folders, Loaded, Profile,
+    Section as Part, Settings, StartError, State,
 };
 use crate::engine::update::{self, Updates};
 use crate::engine::watch::Person;
@@ -857,6 +857,10 @@ struct Worker {
     state: Option<State>,
     /// Why the settings could not be opened: blocks Play.
     state_problem: Option<Unopened>,
+    /// What the log last said of that.
+    refusal_logged: String,
+    /// This window has found the settings file readable, or missing, once.
+    was_read: bool,
     /// Why the data folder the start found, or the one the person chose last, cannot be used.
     data_folder_problem: Option<String>,
     /// The box of the Folders page to type a path in that is open, and why it is there.
@@ -966,8 +970,9 @@ struct Worker {
     /// When a game outside the window was first seen ended while its start still held the folders.
     #[cfg(any(target_os = "linux", windows))]
     letting_go: Option<Instant>,
-    /// When a window refused because another launcher holds the settings or the data folder last
-    /// asked again, by [`Parts::clock`]: `None` while no such refusal stands.
+    /// When a window refused because another launcher holds the settings or the data folder, or
+    /// another program the settings file, last asked again, by [`Parts::clock`]: `None` while no
+    /// such refusal stands.
     #[cfg(any(target_os = "linux", windows))]
     refused_at: Option<SystemTime>,
     /// When the data folder was last looked at for a game from outside the window.
@@ -1635,6 +1640,8 @@ impl Worker {
             sender,
             state: None,
             state_problem: None,
+            refusal_logged: String::new(),
+            was_read: false,
             data_folder_problem: None,
             typing_folder: None,
             folders_reset: None,
@@ -2006,7 +2013,9 @@ impl Worker {
         // instead of that another window is open. Every job of the window takes that lock too, and so
         // does its work on the saves. While another window only gets something ready, the claim
         // below names that window.
-        let chosen = Settings::load(&folders.config)
+        let found = Settings::load(&folders.config);
+        self.was_read |= found.unreadable.is_none();
+        let chosen = found
             .settings
             .data_folder
             .unwrap_or_else(|| folders.data.clone());
@@ -2065,6 +2074,9 @@ impl Worker {
             }
             (ended_outside, holder == Some(Holder::Setup))
         };
+        // A choice that was not saved stays said until the next one.
+        self.data_folder_problem
+            .take_if(|why| why != words::DATA_FOLDER_NOT_SAVED);
         match State::open_holding(folders.clone(), self.held_data(&chosen)) {
             Ok(state) => {
                 #[cfg(any(target_os = "linux", windows))]
@@ -2073,7 +2085,6 @@ impl Worker {
                     self.refused_at = None;
                 }
                 self.state_problem = None;
-                self.data_folder_problem = None;
                 let recovered = state
                     .recovered()
                     .map(|recovered| words::recovered(recovered, self.parts.home.as_deref()));
@@ -2087,14 +2098,21 @@ impl Worker {
                 self.recovered = recovered;
             }
             Err(error) => {
-                self.log("the settings", &error);
+                // A refused window asks again each second: the log gets each refusal once.
+                let refusal = error.to_string();
+                if self.state_problem.is_none() || self.refusal_logged != refusal {
+                    self.log("the settings", &refusal);
+                    self.refusal_logged = refusal;
+                }
                 #[cfg(any(target_os = "linux", windows))]
-                if (preparing || ended_outside)
-                    && matches!(
-                        error,
-                        StartError::ConfigInUse { .. } | StartError::DataInUse { .. }
-                    )
-                {
+                let held_elsewhere = matches!(
+                    error,
+                    StartError::ConfigInUse { .. }
+                        | StartError::DataInUse { .. }
+                        | StartError::SettingsHeld { .. }
+                );
+                #[cfg(any(target_os = "linux", windows))]
+                if (preparing || ended_outside) && held_elsewhere {
                     // The start of that game lets go of the folders once it has said how it ended,
                     // and one that gets a game ready may play it first.
                     let since = self.letting_go.get_or_insert_with(Instant::now);
@@ -2107,11 +2125,6 @@ impl Worker {
                         self.letting_go = None;
                     }
                 }
-                #[cfg(any(target_os = "linux", windows))]
-                let held_elsewhere = matches!(
-                    error,
-                    StartError::ConfigInUse { .. } | StartError::DataInUse { .. }
-                );
                 let sentence = words::start_error(&error, self.parts.home.as_deref());
                 self.state_problem = Some(match error {
                     StartError::DataFolder(_) => {
@@ -2121,20 +2134,19 @@ impl Worker {
                     StartError::ConfigFolder { .. }
                     | StartError::ConfigInUse { .. }
                     | StartError::DataInUse { .. }
+                    | StartError::SettingsHeld { .. }
                     | StartError::GameNotChosen
                     | StartError::Unrecorded(_)
-                    | StartError::NotUsed { .. } => {
-                        self.data_folder_problem = None;
-                        Unopened::Other(sentence)
-                    }
+                    | StartError::NotUsed { .. } => Unopened::Other(sentence),
                 });
                 if !self.touched {
                     self.load(&Settings::load(&folders.config).settings);
                 }
                 #[cfg(any(target_os = "linux", windows))]
                 {
-                    // Another launcher holding the settings or the data folder may let go at any
-                    // moment: the window asks again by its clock until they open.
+                    // Another launcher holding the settings or the data folder, or another program
+                    // the settings file, may let go at any moment: the window asks again by its
+                    // clock until they open.
                     self.refused_at = held_elsewhere.then(|| (self.parts.clock)());
                 }
             }
@@ -3635,12 +3647,7 @@ impl Worker {
         let Some(state) = self.state.as_mut() else {
             return;
         };
-        // The file nobody could read still lies in its place: a size alone does not replace it.
-        let is_unread = self.recovered.is_some()
-            && state
-                .recovered()
-                .is_some_and(|recovered| recovered.kept_as.is_none());
-        if !is_unread && state.settings().window_size != Some(size) {
+        if state.settings().window_size != Some(size) {
             state.settings_mut().window_size = Some(size);
             self.save();
         }
@@ -3991,8 +3998,9 @@ impl Worker {
         }
         // Written while this launcher holds the settings, or while nobody does after a start that
         // was refused for its data folder alone; dropping the state lets the choice be claimed. A
-        // file that cannot be read is moved aside by the save, never written over. With what was
-        // written goes the data folder the file named before.
+        // file this window never could read is moved aside by the save, never written over. One it
+        // did read holds the person's settings, whatever keeps it from being read now, and nothing
+        // is written then. With what was written goes the data folder the file named before.
         let written = match self.state.take() {
             Some(mut state) => {
                 let data_folder = &mut state.settings_mut().data_folder;
@@ -4009,7 +4017,15 @@ impl Worker {
                 }
             }
             None if matches!(self.state_problem, Some(Unopened::DataFolder(_))) => {
-                let mut settings = Settings::load(&folders.config).settings;
+                let Loaded {
+                    mut settings,
+                    unreadable,
+                } = Settings::load(&folders.config);
+                if let Some(why) = unreadable.filter(|why| self.was_read || why.is_in_use()) {
+                    self.log("the settings", &why);
+                    self.data_folder_problem = Some(words::DATA_FOLDER_NOT_SAVED.to_owned());
+                    return;
+                }
                 let before = std::mem::replace(&mut settings.data_folder, chosen.clone());
                 match settings.save(&folders.config) {
                     Ok(()) => Some((settings, before)),
@@ -4020,7 +4036,10 @@ impl Worker {
                     }
                 }
             }
-            None => None,
+            None => {
+                self.data_folder_problem = Some(words::DATA_FOLDER_NOT_SAVED.to_owned());
+                None
+            }
         };
         let Some((mut settings, before)) = written else {
             return;
@@ -4045,6 +4064,11 @@ impl Worker {
                     self.downloads = None;
                     self.build_target_changed();
                 }
+            }
+            // The file names the choice by now, and opens with it once the other program lets go.
+            Err(StartError::SettingsHeld { .. }) => {
+                self.data_folder_problem = None;
+                self.open_state();
             }
             Err(error) => {
                 self.log("the data folder chosen", &error);
@@ -5599,6 +5623,10 @@ mod mod_tests;
 #[cfg(all(test, windows))]
 #[path = "../../tests/unit/launcher/mods_windows.rs"]
 mod mod_windows_tests;
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+#[path = "../../tests/unit/launcher/settings_held.rs"]
+mod settings_held_tests;
 
 #[cfg(test)]
 #[cfg(target_os = "linux")]

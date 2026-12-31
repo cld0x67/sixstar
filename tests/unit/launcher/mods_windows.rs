@@ -193,6 +193,15 @@ fn open_worker(root: &Path, lists: Lists, portal: Portal) -> (Worker, mpsc::Rece
     (worker, rx)
 }
 
+/// The parts of a window that closed on `root`, whose settings name a game there.
+pub(super) fn parts_with_a_game(root: &Path) -> Parts {
+    let list = list_of(&root.join("config"), &[], &[]);
+    let portal = Portal::with_folder_opener(no_choice, no_open);
+    let (mut worker, _rx) = open_worker(root, list, portal);
+    worker.quit();
+    worker.parts
+}
+
 /// Hands the worker the messages of its threads until its change is done.
 fn finish(worker: &mut Worker, rx: &mpsc::Receiver<Message>) {
     while worker.changing_mod() {
@@ -398,7 +407,6 @@ fn the_closed_windows_size_leaves_a_settings_file_that_was_held() {
         .unwrap();
     worker.open_state();
     drop(held);
-    assert!(worker.recovered.is_some());
     worker.keep_window_size([1040, 720]);
     assert_eq!(fs::read(&file).unwrap(), before);
     worker.quit();

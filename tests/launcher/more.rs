@@ -5,7 +5,7 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use sixstar::engine::state::{ExtraFolder, Proton, Settings, State};
 use sixstar::ui::{Access, Event, FolderBox, Portal, ProtonSwitch, Screen, Section, Spot, Stage};
@@ -387,27 +387,90 @@ fn folder_asked(title: &str, start_in: Option<&Path>) -> Asked {
     }
 }
 
+/// The page says that a data folder chosen meanwhile was not saved, and still does once the
+/// settings open on the one before.
 #[test]
 fn change_writes_no_settings_another_launcher_holds() {
     let home = Home::new("held-settings");
     let other = State::open(home.folders()).expect("another launcher's claim");
     let chosen = home.root.join("chosen");
     fs::create_dir_all(&chosen).expect("create the chosen folder");
-    let mut run = Run::start(&home, &FakeCheck::default());
+    let asks_again = Setup {
+        clock: SystemTime::now,
+        ..Setup::default()
+    };
+    let mut run = Run::start_with(&home, &FakeCheck::default(), asks_again);
     let held = run.until("held", |screen| matches!(screen.stage, Stage::Blocked(_)));
-    // The folder shows nothing here: the switch after it tells that it was taken in.
     run.handle(Event::TypedFolder(FolderBox::Data, chosen));
     run.handle(Event::Allow(Access::Network, true));
     let shown = run.until("the switch moved", |screen| {
         screen.allowed.contains(&Access::Network)
     });
     assert_eq!(shown.stage, held.stage);
-    assert_eq!(shown.more.folders.data_folder_problem, None);
+    assert_eq!(
+        shown.more.folders.data_folder_problem.as_deref(),
+        Some(DATA_FOLDER_NOT_SAVED)
+    );
     assert!(
         !home.folders().config.join("settings.json").exists(),
         "a settings file was written beside another launcher"
     );
     drop(other);
+    let shown = run.until("open", |screen| {
+        !matches!(screen.stage, Stage::Blocked(_) | Stage::Checking)
+    });
+    assert_eq!(
+        shown.more.folders.data_folder_problem.as_deref(),
+        Some(DATA_FOLDER_NOT_SAVED)
+    );
+    assert_eq!(home.settings().data_folder, None);
+}
+
+/// A window that read the settings waits for another data folder, and by then the file cannot be
+/// read: the choice writes nothing over it and moves nothing, and is saved once it reads again.
+#[test]
+fn a_data_folder_chosen_while_the_settings_cannot_be_read_leaves_the_file() {
+    let home = Home::new("choice-over-unread-settings");
+    let file = home.folders().config.join("settings.json");
+    let refused = home.file("a-file", b"in the way");
+    let chosen = home.root.join("chosen");
+    fs::create_dir_all(&chosen).expect("create the chosen folder");
+    let mut kept = Settings::default();
+    kept.hdr = true;
+    kept.data_folder = Some(refused);
+    keep(&home, &kept);
+    let good = fs::read(&file).expect("read the settings");
+    let mut run = Run::start(&home, &FakeCheck::default());
+    run.until("refused", |screen| {
+        screen.stage == Stage::Blocked(D2.to_owned())
+    });
+    let half = &good[..good.len() / 2];
+    for (bytes, mode) in [(half, 0o600), (&good[..], 0o000)] {
+        fs::write(&file, bytes).expect("change the settings");
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).expect("change the mode");
+        run.handle(Event::TypedFolder(FolderBox::Data, chosen.clone()));
+        run.until("not saved", |screen| {
+            screen.more.folders.data_folder_problem.as_deref() == Some(DATA_FOLDER_NOT_SAVED)
+        });
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("give the mode back");
+        assert!(
+            fs::read(&file).expect("read it") == bytes,
+            "{mode:o}: written"
+        );
+        assert!(!file.with_file_name("settings.json.unreadable").exists());
+        fs::write(&file, &good).expect("give the settings back");
+        // Asks again, which says the refusal alone.
+        run.launcher.came_to_front();
+        run.until("refused again", |screen| {
+            screen.more.folders.data_folder_problem.as_deref() == Some(D2)
+        });
+    }
+    run.handle(Event::TypedFolder(FolderBox::Data, chosen.clone()));
+    run.until("the new data folder", |screen| {
+        screen.more.folders.data_folder.as_ref() == Some(&chosen)
+    });
+    kept.data_folder = Some(chosen);
+    assert_eq!(home.settings(), kept);
 }
 
 #[test]

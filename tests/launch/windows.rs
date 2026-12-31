@@ -862,6 +862,50 @@ fn play_while_a_game_runs_is_refused_with_that_reason() {
     );
 }
 
+/// `--play` and `print-start` meet good settings that another program holds: both say so, start
+/// nothing and leave the file where it is, as it is.
+#[test]
+fn a_command_start_leaves_settings_another_program_holds() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let folder = TempDir::with_prefix("person-").expect("a folder for the test");
+    let root = fs::canonicalize(folder.path()).expect("the folder exists");
+    let config = root.join("Roaming").join("sixstar");
+    let mut settings = Settings::default();
+    settings.sound = false;
+    settings.save(&config).expect("save the settings");
+    let file = config.join("settings.json");
+    let before = fs::read(&file).expect("read the settings");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file)
+        .expect("hold the settings");
+    let refusal = sixstar::engine::state::StartError::SettingsHeld { path: file.clone() };
+    for command in ["--play", "print-start"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sixstar"))
+            .arg(command)
+            .env("APPDATA", root.join("Roaming"))
+            .env("LOCALAPPDATA", root.join("Local"))
+            .env("USERPROFILE", root.join("zebra"))
+            .output()
+            .expect("start the program");
+        assert_eq!(
+            (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr).into_owned()
+            ),
+            (Some(2), format!("sixstar: {refusal}\n")),
+            "{command}"
+        );
+        assert_eq!(output.stdout, b"", "{command}");
+        assert!(!root.join("Local").exists(), "{command} made a data folder");
+    }
+    drop(held);
+    assert_eq!(fs::read(&file).expect("read the settings"), before);
+    assert!(!config.join("settings.json.unreadable").exists());
+}
+
 /// A check whose asking process ends while the game runs is not held open by the game: it answers
 /// with no cards while the game still runs. How long the runner takes to schedule the check thread
 /// and start the game, and the asker's own patience, are not bounded here.

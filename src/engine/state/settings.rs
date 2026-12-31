@@ -27,7 +27,7 @@ use serde_json::{Map, Value};
 
 use super::sources::Sources;
 
-const FILE: &str = "settings.json";
+pub(super) const FILE: &str = "settings.json";
 const TEMP_FILE: &str = "settings.json.tmp";
 const KEPT_SUFFIX: &str = ".unreadable";
 const VERSION: u32 = 1;
@@ -724,7 +724,7 @@ impl Settings {
             file.write_all(&bytes)?;
             file.sync_all()?;
             drop(file);
-            // A start that could not move an unreadable file aside left it in place.
+            // The file can have changed since these settings were read from it.
             if Self::load(config_folder).unreadable.is_some() {
                 move_aside(config_folder)?;
             }
@@ -1137,8 +1137,8 @@ pub struct Loaded {
 pub struct Recovered {
     /// Why the file could not be read as settings, as a sentence the window can show.
     pub reason: Unreadable,
-    /// Where the file now sits beside `settings.json`, if it could be moved.
-    pub kept_as: Option<PathBuf>,
+    /// Where the file now sits beside `settings.json`.
+    pub kept_as: PathBuf,
 }
 
 /// Why the settings file could not be read as settings.
@@ -1150,6 +1150,18 @@ pub enum Unreadable {
     Format(#[source] serde_json::Error),
     #[error("the settings file has version {0}, which this launcher cannot read")]
     Version(u32),
+}
+
+impl Unreadable {
+    /// Whether another program keeps the file from being read, which says nothing against what
+    /// the file holds.
+    pub(crate) fn is_in_use(&self) -> bool {
+        const SHARING_VIOLATION: i32 = 32;
+        const LOCK_VIOLATION: i32 = 33;
+        cfg!(windows)
+            && matches!(self, Self::Io(error)
+                if matches!(error.raw_os_error(), Some(SHARING_VIOLATION | LOCK_VIOLATION)))
+    }
 }
 
 /// Why the settings file could not be written. The window shows the sentence.
@@ -1176,11 +1188,8 @@ pub(super) fn close_to_others(config_folder: &Path) -> io::Result<()> {
 }
 
 /// Moves an unreadable settings file aside; the caller must have claimed both folders.
-pub(super) fn recover(config_folder: &Path, reason: Unreadable) -> Recovered {
-    Recovered {
-        reason,
-        kept_as: move_aside(config_folder).ok(),
-    }
+pub(super) fn recover(config_folder: &Path, reason: Unreadable) -> io::Result<Recovered> {
+    move_aside(config_folder).map(|kept_as| Recovered { reason, kept_as })
 }
 
 fn move_aside(config_folder: &Path) -> io::Result<PathBuf> {
@@ -1193,6 +1202,8 @@ fn move_aside(config_folder: &Path) -> io::Result<PathBuf> {
         };
         let candidate = config_folder.join(name);
         if fs::symlink_metadata(&candidate).is_err() {
+            #[cfg(test)]
+            fault::point("aside")?;
             fs::rename(config_folder.join(FILE), &candidate)?;
             // A link keeps its target's mode: that file is the person's own. A file another user
             // owns refuses this; the closed config folder still hides it.
@@ -1368,10 +1379,11 @@ mod optional_path_bytes {
     }
 }
 
-/// Lets an inline test make a step of [`Settings::write`] fail once the temporary file is made,
-/// to see the temporary removed and the first error kept.
+/// Lets an inline test make a step on the settings file fail: one of [`Settings::write`] once the
+/// temporary file is made, to see the temporary removed and the first error kept, or the move
+/// aside.
 #[cfg(test)]
-mod fault {
+pub(crate) mod fault {
     use std::cell::RefCell;
     use std::io;
 
@@ -1381,20 +1393,15 @@ mod fault {
         static AT: RefCell<Option<(&'static str, Act)>> = const { RefCell::new(None) };
     }
 
-    /// Has `act` run once, when the write reaches `step`.
-    pub(super) fn at(step: &'static str, act: impl FnOnce() -> io::Result<()> + 'static) {
+    /// Has `act` run once, when this thread reaches `step`.
+    pub(crate) fn at(step: &'static str, act: impl FnOnce() -> io::Result<()> + 'static) {
         AT.with_borrow_mut(|at| *at = Some((step, Box::new(act))));
     }
 
-    /// Runs the act waiting for `step`; any other step passes.
+    /// Runs the act waiting for `step`, which may set the next one; any other step passes.
     pub(super) fn point(step: &'static str) -> io::Result<()> {
-        AT.with_borrow_mut(|at| match at.take() {
-            Some((waiting, act)) if waiting == step => act(),
-            other => {
-                *at = other;
-                Ok(())
-            }
-        })
+        let act = AT.with_borrow_mut(|at| at.take_if(|(waiting, _)| *waiting == step));
+        act.map_or(Ok(()), |(_, act)| act())
     }
 }
 
