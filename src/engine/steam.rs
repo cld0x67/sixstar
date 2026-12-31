@@ -17,6 +17,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use folder::{Folder, Over, Staged};
+#[cfg(target_os = "linux")]
+use rustix::io::Errno;
 use vdf::Desired;
 
 /// The most bytes a `shortcuts.vdf` may hold for this part to read it.
@@ -335,8 +337,11 @@ fn running_in(proc_root: &Path) -> io::Result<bool> {
                     return Ok(true);
                 }
             }
-            // One process ending between listing `/proc` and reading it is no failure.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            // One process ending between listing `/proc` and reading it is no failure: its file is
+            // not found, or it was open already and its read answers `ESRCH`.
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    || Errno::from_io_error(&error) == Some(Errno::SRCH) => {}
             Err(error) => return Err(error),
         }
     }
