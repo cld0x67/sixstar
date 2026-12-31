@@ -131,6 +131,74 @@ fn a_builds_folder_links_its_release_with_sdl3_beside_its_executable_and_no_d3d1
     assert!(!prepared.join("v3").exists());
 }
 
+/// larp creates `options.ini` from the release's `options.example.ini` at its root, which is the
+/// prepared folder. Bytes of the example are the build's: the next start keeps its links as they
+/// are and a removal takes the folder. Other bytes are a person's file and keep all of it.
+#[test]
+fn larp_options_from_the_released_example_is_the_builds_and_other_bytes_are_the_persons() {
+    use std::os::unix::fs::MetadataExt;
+    for persons in [false, true] {
+        let name = if persons {
+            "build-options-person"
+        } else {
+            "build-options"
+        };
+        let scratch = Scratch::new(name);
+        let data = scratch.0.join("data");
+        let release = data.join("tools/build-options/v1/files");
+        write_all(
+            &release,
+            &[
+                ("bin/run.exe", "run"),
+                ("options.example.ini", "[larp]\ncard_budget = 4096\n"),
+            ],
+        );
+        let sdl3 = data.join("tools/sdl3/3.4.22/files");
+        write_all(&sdl3, &[("SDL3.dll", "sdl3")]);
+        let tools = Tools::find(&data).expect("the tools folder");
+        let build = installed("options", "v1", &release, "bin/run.exe");
+        let exe = prepare_build_in(&tools, &build, &sdl3).expect("make the build's folder");
+        let prepared = data.join("tools/.setup/makers").join("01".repeat(32));
+        let folder = prepared.join("v1");
+        assert_eq!(exe, folder.join("bin/run.exe"));
+        let options = if persons {
+            b"[larp]\ncard_budget = 2048\n".as_slice()
+        } else {
+            b"[larp]\ncard_budget = 4096\n".as_slice()
+        };
+        fs::write(folder.join("options.ini"), options).expect("write options");
+        let inode = |path: &Path| fs::symlink_metadata(path).expect("look at it").ino();
+        let before = (inode(&folder), inode(&exe));
+        if !persons {
+            fs::set_permissions(&prepared, fs::Permissions::from_mode(0o500))
+                .expect("keep the parent from making a new layout");
+        }
+        let again = prepare_build_in(&tools, &build, &sdl3);
+        if !persons {
+            fs::set_permissions(&prepared, fs::Permissions::from_mode(0o700))
+                .expect("let the parent be written again");
+        }
+        assert_eq!(again.expect("start again"), exe, "person's: {persons}");
+        assert_eq!(
+            (inode(&folder), inode(&exe)),
+            before,
+            "linked anew, person's: {persons}"
+        );
+        assert_eq!(fs::read(folder.join("options.ini")).expect("kept"), options);
+        clear_prepared(&prepared, Path::new("bin/run.exe"), None).expect("remove the build");
+        assert_eq!(
+            fs::read(folder.join("options.ini")).ok().as_deref(),
+            persons.then_some(options),
+            "what the removal leaves, person's: {persons}"
+        );
+        assert_eq!(
+            prepared.exists(),
+            persons,
+            "the folder after the removal, person's: {persons}"
+        );
+    }
+}
+
 #[test]
 fn successive_setups_share_title_bytes_but_plan_distinct_writable_caches() {
     use std::ffi::OsStr;

@@ -17,6 +17,8 @@ pub enum Known {
     UnsupportedCard,
     /// An assertion in the game.
     Breakpoint,
+    /// The processor lacks instructions the build needs.
+    MissingInstructions,
     /// No copy of a texture that the processor has to read.
     NoHostCopy,
     /// larp made no Direct3D 12 device.
@@ -41,6 +43,9 @@ impl Known {
                 "Cards without DXR / SM 6.6 are not supported by Larp's GPU layer"
             }
             Self::Breakpoint => "Engine breakpoint / assertion (int3)",
+            Self::MissingInstructions => {
+                "larp's own stop: this build uses instructions the processor doesn't have"
+            }
             Self::NoHostCopy => "the CPU readback path has no usable host copy",
             Self::NoDevice => "host-device initialization failure",
             Self::NoReplacementShaders => "larp.exe ran outside the Larp runtime folder",
@@ -55,6 +60,7 @@ impl Known {
             -1_073_741_819 => Self::AccessViolation,
             -1_073_740_791 => Self::Abort,
             78 => Self::NoRayTracing,
+            1_313_817_424 => Self::MissingInstructions,
             -2_147_483_645 => Self::Breakpoint,
             _ => return None,
         })
@@ -63,7 +69,7 @@ impl Known {
 
 /// Lines that larp, the game or Wine end a run with, by what they mean. The first that a line
 /// holds counts.
-const FATAL: [(&str, Option<Known>); 11] = [
+const FATAL: [(&str, Option<Known>); 12] = [
     (
         "host device: unsupported GPU: it reports no DirectX ray tracing",
         Some(Known::NoRayTracing),
@@ -89,6 +95,10 @@ const FATAL: [(&str, Option<Known>); 11] = [
         "no replacement shaders: none of these folders exists",
         Some(Known::NoReplacementShaders),
     ),
+    (
+        "no replacement shaders: this folder holds none of them",
+        Some(Known::NoReplacementShaders),
+    ),
     ("; device removed: ", Some(Known::DeviceRemoved)),
     ("larp: unhandled exception", None),
     ("larp: panic on thread", None),
@@ -101,9 +111,14 @@ const QUEUED: &str = "pipelines: those of the title's creations in earlier runs 
 const ALL_MADE: &str = "pipelines: every queued one is made, the title gets its input";
 /// larp v1.4.0, when the title got its input before the last pipeline was made.
 const WARMUP_DONE: &str = "pipelines: every queued one is made, startup warmup complete";
-/// Another maker's build: the title's render phases are built, and the hold until every queued
-/// pipeline is made ends, giving the title its input.
-const PHASES_BUILT: &str = "pipelines: the title's render phases are built, it was held until every queued pipeline was made";
+/// The title's render phases are built and the hold ends; v1.4.0 writes the first line, v1.4.1 and
+/// later the second.
+const PHASES_BUILT: [&str; 2] = [
+    "pipelines: the title's render phases are built, it was held until every queued pipeline was made",
+    "pipelines: the title's render phases are built, it was held for the queued pipelines",
+];
+/// larp v1.4.2 lets the title start when the wait runs long; no count of its own shows after it.
+const LET_GO: &str = "pipelines: preparation will continue in play. First uses may hitch.";
 /// Another maker's build writes this every 10 s while pipelines are queued or made.
 const PROGRESS: &str = "pipeline progress: queue and pipeline cache activity";
 const BEING_MADE: &str = " being made)";
@@ -114,6 +129,15 @@ const SHOWN_FROM: u64 = 10;
 const FIRST_FRAME_STALL: (&str, &str) = ("stall: no frame begun for ", " s (frame 1)");
 const EXIT: (&str, &str) = ("[larp exited with code ", "]");
 
+/// Whether the title is held, has its input, or was let go while pipelines stayed queued.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Play {
+    #[default]
+    Held,
+    Playing,
+    Released,
+}
+
 /// What larp has said so far. The log is the game's own output, so a line the game writes may
 /// change only what the window says of the wait, never how the run ends.
 #[derive(Debug, Default)]
@@ -122,8 +146,7 @@ pub(super) struct Said {
     /// Shaders queued or being made, and how many in all when a total is named.
     left: u64,
     all: Option<u64>,
-    /// The title got its input: larp held it at its menu until then.
-    played: bool,
+    play: Play,
     /// The batch under way reached [`SHOWN_FROM`].
     shown: bool,
     fatal: Option<Fatal>,
@@ -141,14 +164,19 @@ impl Said {
             }
         } else if line.contains(ALL_MADE)
             || line.contains(WARMUP_DONE)
-            || line.contains(PHASES_BUILT)
+            || PHASES_BUILT.iter().any(|built| line.contains(*built))
         {
-            self.played = true;
+            if self.play == Play::Held {
+                self.play = Play::Playing;
+            }
+            self.batch(0, None);
+        } else if line.contains(LET_GO) {
+            self.play = Play::Released;
             self.batch(0, None);
         } else if line.contains(PROGRESS) {
             // After the title has its input the game plays, and a wrong preparing line there is
             // worse than none.
-            if !self.played
+            if self.play == Play::Held
                 && let Some(waiting) = field(line, "waiting")
             {
                 let all = field(line, "made").map(|made| made.saturating_add(waiting));
@@ -175,7 +203,7 @@ impl Said {
     /// the last reading, so what was made stays; with no total named, the first rise of a shown
     /// wait names one, the new count, with nothing made yet.
     fn note_being_made(&mut self, left: u64) {
-        let showing = !self.played || self.shown;
+        let showing = self.play == Play::Held || self.shown;
         let all = match self.all {
             Some(all) => Some(all.saturating_add(left.saturating_sub(self.left))),
             None if showing && self.left > 0 && left > self.left => Some(left),
@@ -191,7 +219,9 @@ impl Said {
     }
 
     pub(super) fn shaders(&self) -> Option<Shaders> {
-        (self.left > 0 && (!self.played || self.shown)).then_some(Shaders {
+        let waiting =
+            self.left > 0 && self.play != Play::Released && (self.play == Play::Held || self.shown);
+        waiting.then_some(Shaders {
             left: self.left,
             all: self.all,
         })
