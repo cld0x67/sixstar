@@ -7,8 +7,8 @@ use sixstar::engine::watch::{
 };
 
 use crate::larp::{
-    all_made, being_made, error, exited, input_during_warmup, maker_progress, presenting, queued,
-    render_phases_built, warmup_done,
+    all_made, being_made, error, exited, input_during_warmup, let_go, let_go_v141, maker_progress,
+    presenting, queued, render_phases_built, render_phases_built_for_queued_pipelines, warmup_done,
 };
 use crate::{append, log};
 
@@ -393,6 +393,71 @@ fn a_makers_pipeline_progress_counts_down_until_the_title_gets_its_input() {
     assert_eq!(after(render_phases_built()), None);
     // The title plays now: a later progress line never shows preparing again.
     assert_eq!(after(maker_progress(0, 900)), None);
+}
+
+/// larp v1.4.0 writes the first render-phases line and v1.4.1 and later the second: the wait for
+/// shaders is over after either.
+#[test]
+fn the_render_phases_line_ends_the_wait_in_either_wording() {
+    for line in [
+        render_phases_built(),
+        render_phases_built_for_queued_pipelines(),
+    ] {
+        let (_folder, log) = log();
+        let now = Instant::now();
+        let mut watch = Watch::new(log.clone(), now);
+        append(&log, being_made(5).raw);
+        append(&log, line.raw);
+        assert_eq!(watch.poll(now, Duration::ZERO).shaders, None);
+    }
+}
+
+/// larp v1.4.1 and v1.4.2 let the title start while pipelines stay queued: the window shows a
+/// playing game from that line on, and no count of the same run brings the shader wait back.
+#[test]
+fn after_the_let_go_line_the_game_plays_and_no_count_brings_the_wait_back() {
+    for let_go_line in [let_go(1_800, 50_000), let_go_v141(1_800, 50_000)] {
+        let (_folder, log) = log();
+        let now = Instant::now();
+        let mut watch = Watch::new(log.clone(), now);
+        append(&log, queued(93_535, 93_535).raw);
+        append(&log, presenting().raw);
+        append(&log, being_made(50_000).raw);
+        assert_eq!(
+            watch.poll(now, Duration::ZERO),
+            Status {
+                pictures: true,
+                shaders: Some(Shaders {
+                    left: 50_000,
+                    all: Some(93_535)
+                }),
+                ..Status::default()
+            }
+        );
+        append(&log, let_go_line.raw);
+        assert_eq!(
+            watch.poll(now, Duration::ZERO),
+            Status {
+                pictures: true,
+                ..Status::default()
+            }
+        );
+        for line in [
+            queued(40_000, 40_000).raw,
+            being_made(40_000).raw,
+            all_made(50_000).raw,
+            being_made(20_000).raw,
+        ] {
+            append(&log, line);
+            assert_eq!(
+                watch.poll(now, Duration::ZERO),
+                Status {
+                    pictures: true,
+                    ..Status::default()
+                }
+            );
+        }
+    }
 }
 
 /// A progress or render-phases line is the game's own output: it changes only the shader wait,

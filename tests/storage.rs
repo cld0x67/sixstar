@@ -2693,6 +2693,67 @@ fn an_unused_prepared_larp_folder_is_counted_and_cleared_with_its_version() {
     assert_eq!(before.total - after.total, cleared.freed);
 }
 
+/// larp's own `options.ini` at the top of an unused prepared larp folder goes with its version,
+/// while bytes other than the release's `options.example.ini` are a person's and keep the folder.
+#[test]
+fn larp_options_in_an_unused_prepared_folder_go_with_its_version_while_other_bytes_stay() {
+    for persons in [false, true] {
+        let scratch = Scratch::new(if persons {
+            "prepared-larp-options-person"
+        } else {
+            "prepared-larp-options"
+        });
+        let data_folder = claim(&scratch);
+        let data = data_folder.path().to_owned();
+        let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+        let updates = updates_for(&scratch.path().join("updates"), &value);
+        let settings = Settings::default();
+        let context = context(Some(&updates), &settings);
+        let old_larp = version(
+            &data,
+            LARP_PACKAGE,
+            "v1.3.0",
+            &[("bin/larp.exe", 40), ("options.example.ini", 12)],
+        );
+        let old_sdl = version(&data, SDL3_PACKAGE, "3.4.21", &[("SDL3.dll", 5)]);
+        let name = prepared_name("v1.3.0", "3.4.21");
+        let prepared = data.join("tools/.setup/larp").join(&name);
+        fs::create_dir_all(prepared.join("bin")).expect("the prepared folder");
+        fs::hard_link(
+            old_larp.path.join("files/bin/larp.exe"),
+            prepared.join("bin/larp.exe"),
+        )
+        .expect("a hard link to larp");
+        fs::hard_link(
+            old_sdl.path.join("files/SDL3.dll"),
+            prepared.join("bin/SDL3.dll"),
+        )
+        .expect("a hard link to SDL3");
+        let options = if persons {
+            vec![b'y'; 12]
+        } else {
+            vec![b'x'; 12]
+        };
+        fs::write(prepared.join("options.ini"), &options).expect("larp's or the person's file");
+
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+        assert!(!old_larp.path.exists());
+        let kept = data
+            .join("tools/.setup/larp")
+            .join(format!(".kept-1@{name}"));
+        assert_eq!(
+            kept.exists(),
+            persons,
+            "the prepared folder after the clear, person's: {persons}"
+        );
+        assert_eq!(
+            fs::read(kept.join("options.ini")).ok().as_deref(),
+            persons.then_some(options.as_slice()),
+            "options.ini after the clear, person's: {persons}"
+        );
+    }
+}
+
 /// The two systems' packages in one data folder: this system's unused version is under downloaded
 /// updates and is cleared; the other system's larp, SDL3 and launcher folders, whose records this
 /// system cannot read, stay game data, are neither offered nor named for clearing, and keep every

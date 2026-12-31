@@ -42,6 +42,28 @@ fn wrapped(version: &str) -> Vec<u8> {
     ])
 }
 
+#[cfg(target_os = "linux")]
+const OPTIONS_EXAMPLE: &[u8] = b"[larp]\ncard_budget = 4096\n";
+
+/// `wrapped` with larp's `options.example.ini` at the top of the release, from which larp copies
+/// its `options.ini` into the prepared folder.
+#[cfg(target_os = "linux")]
+fn wrapped_with_options(version: &str) -> Vec<u8> {
+    let names = [
+        format!("Fast {version}\\"),
+        format!("Fast {version}\\bin\\"),
+        format!("Fast {version}\\bin\\run.exe"),
+        format!("Fast {version}\\options.example.ini"),
+    ];
+    let run = format!("run {version}");
+    zip_of(&[
+        (&names[0], b"", false),
+        (&names[1], b"", false),
+        (&names[2], run.as_bytes(), true),
+        (&names[3], OPTIONS_EXAMPLE, false),
+    ])
+}
+
 /// What a lookup would find for an archive at `address`.
 fn release_at(address: String, version: &str, published: u64, archive: &[u8]) -> Release {
     Release {
@@ -425,6 +447,59 @@ fn a_failed_update_keeps_the_version_before_and_a_completed_one_replaces_it() {
     assert!(!first.root.exists());
     #[cfg(target_os = "linux")]
     assert!(!started.exists());
+}
+
+/// larp's `options.ini` in a build's prepared folder is larp's, not a person's: an update takes
+/// the old version's folder and a removal the build's while the release still holds the example;
+/// other bytes are a person's and keep all of it.
+#[cfg(target_os = "linux")]
+#[test]
+fn larp_options_in_a_build_s_prepared_folder_go_with_it_while_other_bytes_stay() {
+    for persons in [false, true] {
+        let data = Scratch::new(if persons {
+            "options-person"
+        } else {
+            "options-build"
+        });
+        let install = |data: &Path, version: &str, published: u64| {
+            let archive = wrapped_with_options(version);
+            let server = Server::of(&archive);
+            let mut release = release_at(server.address("fast.zip"), version, published, &archive);
+            release.source = Source::of(&fast()).key();
+            install_quick(data, &server, &fast(), &release).expect("install the version")
+        };
+        let first = install(&data, "v1", V1_4_0);
+        let old = start_folder(&data, &first);
+        let options: &[u8] = if persons {
+            b"[larp]\ncard_budget = 2048\n"
+        } else {
+            OPTIONS_EXAMPLE
+        };
+        fs::write(old.join("options.ini"), options).expect("larp writes options.ini");
+        let second = install(&data, "v2", V1_4_0 + 1);
+        assert_eq!(
+            old.exists(),
+            persons,
+            "the old version's prepared folder stays, person's: {persons}"
+        );
+        assert_eq!(
+            fs::read(old.join("options.ini")).ok().as_deref(),
+            persons.then_some(options),
+            "the old options.ini, person's: {persons}"
+        );
+        let current = start_folder(&data, &second);
+        fs::write(current.join("options.ini"), OPTIONS_EXAMPLE).expect("larp writes options.ini");
+        builds::remove_in(&data, &fast()).expect("remove the build");
+        assert!(
+            !current.exists(),
+            "the build's prepared folder stays, person's: {persons}"
+        );
+        assert_eq!(
+            fs::read(old.join("options.ini")).ok().as_deref(),
+            persons.then_some(options),
+            "the old options.ini after the removal, person's: {persons}"
+        );
+    }
 }
 
 /// The folder of links a start of the installed version makes, as the setup leaves it.

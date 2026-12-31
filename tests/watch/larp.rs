@@ -146,8 +146,8 @@ pub(crate) fn maker_progress(made: u64, waiting: u64) -> Line {
     )
 }
 
-/// Another maker's build: `pipeline/make.rs` writes this when the title's render phases are
-/// built and the hold until every queued pipeline is made ends.
+/// `crates/larp-gpu/src/pipeline/make.rs` in v1.4.0: the title's render phases are built and the
+/// hold until every queued pipeline is made ends.
 pub(crate) fn render_phases_built() -> Line {
     line(
         "INFO",
@@ -157,6 +157,55 @@ pub(crate) fn render_phases_built() -> Line {
         &[
             ("queued_at_its_start", "22731".into()),
             ("ms", "104713".into()),
+        ],
+    )
+}
+
+/// `crates/larp-gpu/src/pipeline/make.rs` from v1.4.1: the title's render phases are built and
+/// the hold for the queued pipelines ends.
+pub(crate) fn render_phases_built_for_queued_pipelines() -> Line {
+    line(
+        "INFO",
+        "larp_gpu::pipeline::make",
+        "pipelines: the title's render phases are built, it was held for the queued pipelines",
+        &[
+            ("queued_at_its_start", "22731".into()),
+            ("ms", "104713".into()),
+            ("held_for_all", "false".into()),
+        ],
+    )
+}
+
+/// `crates/larp-gpu/src/pipeline/make/let_go.rs` in v1.4.2: the hold ends after its wait runs
+/// long, preparation continues in play, and the count still queued stays in the line's fields.
+pub(crate) fn let_go(stood_s: u64, still_queued: u64) -> Line {
+    line(
+        "WARN",
+        "larp_gpu::pipeline::make::let_go",
+        "pipelines: preparation will continue in play. First uses may hitch. Set \
+         LARP_PRELOAD_LET_GO=0 to wait for all",
+        &[
+            ("stood_s", stood_s.to_string()),
+            ("still_queued", still_queued.to_string()),
+            ("reason", "\"thirty minutes elapsed\"".into()),
+        ],
+    )
+}
+
+/// `crates/larp-gpu/src/pipeline/make.rs` in v1.4.1: the hold ends after its wait runs long and
+/// the world starts now, with those the title asks for first made in play.
+pub(crate) fn let_go_v141(stood_s: u64, still_queued: u64) -> Line {
+    line(
+        "WARN",
+        "larp_gpu::pipeline::make",
+        "pipelines: the rest would take hours, the world starts now and they are made in play, \
+         those it asks for first (LARP_PRELOAD_LET_GO=0 waits for all)",
+        &[
+            ("queued_at_its_start", "22731".into()),
+            ("still_queued", still_queued.to_string()),
+            ("new_shaders_queued", "364".into()),
+            ("stood_s", stood_s.to_string()),
+            ("rest_estimate_min", "120".into()),
         ],
     )
 }
