@@ -173,10 +173,12 @@ fn an_export_holds_the_effective_value_of_every_offered_option_in_larps_format()
         [
             ("--console", "series-s"),
             ("LARP_DISPLAY_MODE", "windowed"),
+            ("tearing", "1"),
             ("LARP_RESOLUTION", "1920x1080"),
             ("stretch", "0"),
             ("gamma", "7"),
             ("heat_haze", "1"),
+            ("depth_of_field", "1"),
             ("game_language", "auto"),
             ("style", "new"),
             ("see", "20"),
@@ -204,8 +206,9 @@ fn an_export_holds_the_effective_value_of_every_offered_option_in_larps_format()
             ("panel_color", "black"),
             ("panel_small_detail", "1"),
             ("lamp_contact_shadows", "1"),
-            ("fg_backend", "ngx"),
-            ("mfg_unlocker", "0"),
+            ("fg_backend", "auto"),
+            ("mfg_unlocker", "auto"),
+            ("lamp_shadow_reach", "1"),
         ]
     );
 }
@@ -653,6 +656,18 @@ fn a_larp_written_export_imports_every_section_skipping_only_the_proton_owned_na
             );
             continue;
         }
+        // Keys larp retired in v1.4.1 are left out like any key the table lacks.
+        if [
+            "desired_fps",
+            "graphics_quality_preset",
+            "async_compute_enabled",
+            "sharpen_intensity",
+            "texture_quality",
+        ]
+        .contains(&key)
+        {
+            continue;
+        }
         let allowed = ALLOWED
             .iter()
             .find(|allowed| allowed.f10.as_ref().is_some_and(|option| option.key == key))
@@ -671,10 +686,10 @@ fn a_larp_written_export_imports_every_section_skipping_only_the_proton_owned_na
         };
         expected.insert(allowed.name, canonical.to_owned());
     }
-    assert_eq!(expected.len(), 142);
+    assert_eq!(expected.len(), 137);
 
     let imported = parse(LARP_EXPORT.as_bytes()).unwrap();
-    assert_eq!(imported.skipped, 1);
+    assert_eq!(imported.skipped, 6);
     assert_eq!(imported.switch_decided, BTreeSet::from(["LARP_HDR"]));
     assert_eq!(imported.settings.len(), expected.len());
     let got: BTreeMap<&str, &str> = imported
@@ -761,22 +776,31 @@ fn the_f10_table_reads_each_file_by_its_own_rules() {
         ("upscaler", "1", Some("dlss")),
         ("upscaler", "2", Some("fsr")),
         ("upscaler", "3", None),
+        ("upscaler", "4", Some("xess")),
         ("upscaler_mode", "0.58", Some("balanced")),
         ("upscaler_mode", "1", Some("native")),
         ("upscaler_stabilise", "4", Some("strong")),
         ("upscaler_sharpening", "0", Some("off")),
+        ("upscaler_sharpening", "0.05", Some("0.05")),
         ("hud_placement", "1", Some("screen edges")),
         ("texture_detail", "2", Some("2 levels down")),
         ("frame_generation", "2", Some("3x")),
         ("frame_generator", "3", Some("mvfg")),
+        ("frame_generator", "4", None),
+        ("frame_generator", "5", Some("xess")),
         ("reflex", "2", Some("boost")),
         ("hud_scale", "1.5", Some("150%")),
         ("resolution", "251660400", Some("3840x2160")),
         ("resolution", "125830200", Some("1920x1080")),
         ("resolution", "188745480", Some("2880x1800")),
+        ("background_fps", "0", Some("off")),
+        ("background_fps", "30", Some("30")),
+        ("color_filter", "0", Some("off")),
+        ("color_filter", "100", Some("100%")),
         ("draw_scale", "0.8", Some("80%")),
         ("shadow_sharpness", "50", Some("50%")),
         ("hdr_paper_white", "100", Some("100")),
+        ("texture_level_bias", "-1.9", Some("-1.9")),
         ("gamma", "15.0", Some("15")),
         // menu_style.ini: the exact text.
         ("style", "new", Some("new")),
@@ -790,13 +814,18 @@ fn the_f10_table_reads_each_file_by_its_own_rules() {
         ("console", "SERIES-S", None),
         ("display_mode", "fullscreen", None),
         ("display_mode", "borderless", Some("borderless")),
+        ("tearing", "0", Some("0")),
         ("game_language", "de-DE", Some("de-DE")),
+        ("color_filter", "off", Some("off")),
         ("heat_haze", "0", Some("0")),
+        ("depth_of_field", "1", Some("1")),
         ("native_kbm", "1", Some("1")),
         ("lamp_contact_shadows", "auto", Some("auto")),
+        ("lamp_shadow_reach", "2.5", Some("2.5")),
         ("controls", "direct", Some("direct")),
         ("prompts", "nintendo", Some("nintendo")),
         ("perf_overlay", "full", Some("full")),
+        ("fg_backend", "auto", Some("auto")),
         ("stream_budget", "default", Some("default")),
         // controls.ini: each key's own truth words as larp reads them.
         ("enabled", "1", Some("on")),

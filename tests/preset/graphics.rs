@@ -52,7 +52,12 @@ fn rows_cover_the_table_in_order_with_controls_and_choices() {
 
     let rate = row(&page, "frame_rate");
     assert_eq!(rate.control, Control::Slider);
-    assert_eq!(stops(rate), ["15", "20", "25", "30", "40", "60", "default"]);
+    assert_eq!(
+        stops(rate),
+        [
+            "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "default",
+        ]
+    );
     assert_eq!(
         rate.value,
         RowValue::Preset(PresetValue {
@@ -71,10 +76,21 @@ fn rows_cover_the_table_in_order_with_controls_and_choices() {
 
     let opacity = row(&page, "panel_opacity");
     assert_eq!(opacity.control, Control::Slider);
-    assert_eq!(stops(opacity), ["0", "25", "50", "75", "100"]);
+    assert_eq!(
+        stops(opacity),
+        [
+            "0", "5", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "65", "70",
+            "75", "80", "85", "90", "95", "100",
+        ]
+    );
 
     let gain = row(&page, "haptics_gain");
-    assert_eq!(stops(gain), ["0", "4", "6", "8", "10", "12", "14"]);
+    assert_eq!(
+        stops(gain),
+        [
+            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14",
+        ]
+    );
 
     let language = row(&page, "language");
     assert_eq!(language.control, Control::Picker);
@@ -106,7 +122,11 @@ fn rows_cover_the_table_in_order_with_controls_and_choices() {
     assert_eq!(budget.control, Control::Picker);
     assert_eq!(
         stops(budget),
-        ["default", "2000", "3000", "4000", "5000", "6000"]
+        [
+            "default", "1500", "1750", "2000", "2250", "2500", "2750", "3000", "3250", "3500",
+            "3750", "4000", "4250", "4500", "4750", "5000", "5250", "5500", "5750", "6000", "6250",
+            "6500", "6750", "7000", "7250", "7500", "7750", "8000",
+        ]
     );
 }
 
@@ -204,7 +224,9 @@ fn a_personal_change_wins_with_the_presets_value_beside_it() {
     );
     assert_eq!(
         stops(rate),
-        ["15", "20", "25", "30", "40", "60", "75", "default"]
+        [
+            "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "75", "default",
+        ]
     );
 
     let budget = row(&page, "stream_budget");
@@ -220,7 +242,11 @@ fn a_personal_change_wins_with_the_presets_value_beside_it() {
     );
     assert_eq!(
         stops(budget),
-        ["default", "2000", "3000", "4000", "5000", "6000", "2400"]
+        [
+            "default", "1500", "1750", "2000", "2250", "2500", "2750", "3000", "3250", "3500",
+            "3750", "4000", "4250", "4500", "4750", "5000", "5250", "5500", "5750", "6000", "6250",
+            "6500", "6750", "7000", "7250", "7500", "7750", "8000", "2400",
+        ]
     );
 
     assert_eq!(
@@ -348,7 +374,13 @@ fn default_in_effect_is_a_choice_of_its_row() {
     );
     let opacity = row(&page, "panel_opacity");
     assert_eq!(opacity.control, Control::Slider);
-    assert_eq!(stops(opacity), ["0", "25", "50", "75", "100", "default"]);
+    assert_eq!(
+        stops(opacity),
+        [
+            "0", "5", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "65", "70",
+            "75", "80", "85", "90", "95", "100", "default",
+        ]
+    );
     assert_eq!(
         opacity.value,
         RowValue::Person {

@@ -1239,8 +1239,28 @@ struct Exception {
     rule: u8,
     reason: &'static str,
 }
-/// Empty until the run on the finished branch makes the list its window agrees with.
-const EXCEPTIONS: &[Exception] = &[];
+/// Faults only the window at 760x560 shows, where the tips of the rows around Frame-rate cap cover
+/// the rows below them.
+const EXCEPTIONS: &[Exception] = &[
+    Exception {
+        state: "*",
+        control: "Put back Frame-rate cap",
+        rule: 7,
+        reason: "its tip covers FPS in the background at 760x560",
+    },
+    Exception {
+        state: "*",
+        control: "FPS in the background",
+        rule: 7,
+        reason: "its tip covers Sync interval at 760x560",
+    },
+    Exception {
+        state: "*",
+        control: "Changed by you",
+        rule: 7,
+        reason: "its tip covers FPS in the background at 760x560",
+    },
+];
 
 fn excuse(
     list: &[Exception],
