@@ -1,0 +1,14 @@
+# red: play::windows::tests::build_commands_name_the_prepared_program_and_the_build_for_the_window
+diff --git a/src/play/windows.rs b/src/play/windows.rs
+index 49ad3d3..f5f6c49 100644
+--- a/src/play/windows.rs
++++ b/src/play/windows.rs
+@@ -228,7 +228,7 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
+     let saves = sixstar::engine::saves::Saves::open(data.clone(), &settings)
+         .map_err(|error| error.to_string())?;
+     saves.check().map_err(|error| error.to_string())?;
+-    mods::switch_off_blocked(&data, &updates).map_err(|error| error.to_string())?;
++    let _ = mods::switch_off_blocked;
+     let mut ready = ready_without_downloads(&data, &files)?;
+     ready.saves = saves.root();
+     let release = sixstar::engine::saves::Build::chosen(&files, &updates);
