@@ -9,7 +9,7 @@ use std::thread;
 
 use crate::engine::fetch::{self, Cancel};
 use crate::engine::launch;
-use crate::engine::list::{Helper, Mod};
+use crate::engine::list::{Helper, List, Mod, Reason};
 use crate::engine::mods::{self, Error, Installed, ListedKey, Selection, Store};
 #[cfg(windows)]
 use crate::engine::setup;
@@ -238,6 +238,7 @@ impl Library {
             group,
             tested,
             update,
+            blocked: false,
             enabled: installed.map(Installed::enabled),
             problem: (!problems.is_empty()).then(|| problems.join(" ")),
             work: work.map(|work| work.label.clone()),
@@ -328,6 +329,28 @@ impl Library {
         }
         cards
     }
+
+    /// Puts on each card what `list` says against its installed mod: under its name, or on a
+    /// blocked one as its problem, before why its last change failed.
+    fn show_dropped(&self, list: &List, cards: &mut [ModCard]) {
+        for item in self.store.installed() {
+            let Some(entry) = mods::dropped(list, item) else {
+                continue;
+            };
+            let key = self.installed_key(item);
+            let Some(card) = cards.iter_mut().find(|card| card.key == key) else {
+                continue;
+            };
+            match entry.reason {
+                Reason::Malware => {
+                    card.blocked = true;
+                    let failed = self.problems.get(&ProblemKey::Action(key)).cloned();
+                    card.problem = Some(words::with_problem(words::blocked(&entry.text), failed));
+                }
+                Reason::Broken | Reason::Discontinued => card.line.clone_from(&entry.text),
+            }
+        }
+    }
 }
 
 impl Worker {
@@ -401,12 +424,14 @@ impl Worker {
             self.library
                 .load(self.state.as_ref().map(State::data_folder));
         }
+        self.switch_off_blocked();
         let (cards, offered) = match self.updates.as_ref() {
             None => (self.library.cards(0, &[], &[]), Vec::new()),
             Some(updates) => updates.with_lists(|lists| {
                 let list = lists.current();
                 let offered: Vec<ListedKey> = list.mods.iter().map(ListedKey::of).collect();
-                let cards = self.library.cards(list.serial, &list.mods, &list.helpers);
+                let mut cards = self.library.cards(list.serial, &list.mods, &list.helpers);
+                self.library.show_dropped(list, &mut cards);
                 (cards, offered)
             }),
         };
@@ -460,6 +485,26 @@ impl Worker {
             shown.status = Some(work.label.clone());
         }
         shown
+    }
+
+    /// Turns off the mods the list calls malware, one after the other as their switches would.
+    /// One that did not go off is tried again before each start.
+    fn switch_off_blocked(&mut self) {
+        let Some(updates) = &self.updates else {
+            return;
+        };
+        let store = &self.library.store;
+        let Some(item) = updates.with_lists(|lists| mods::blocked(lists.current(), store)) else {
+            return;
+        };
+        let (item, key) = (item.clone(), self.library.installed_key(item));
+        let failed = ProblemKey::Action(key.clone());
+        if !self.library.problems.contains_key(&failed)
+            && self.mods_unavailable().is_none()
+            && self.mod_work().is_none()
+        {
+            self.change_mod(key, Change::Enable(item, false));
+        }
     }
 
     pub(super) fn mod_action(&mut self, action: ModAction) {
@@ -576,7 +621,9 @@ impl Worker {
                 }
             }
             ModAction::Enable(key, on) => {
-                self.change_installed(key, |item| Change::Enable(item, on))
+                if !(on && self.is_blocked(&key)) {
+                    self.change_installed(key, |item| Change::Enable(item, on));
+                }
             }
             ModAction::Remove(key) => self.change_installed(key, Change::Remove),
             ModAction::Cancel(_)
@@ -587,6 +634,19 @@ impl Worker {
             | ModAction::Typed(_)
             | ModAction::StopTyping => {}
         }
+    }
+
+    /// Whether the list in use calls the installed mod behind `key` malware.
+    fn is_blocked(&self, key: &str) -> bool {
+        let mut installed = self.library.store.installed().iter();
+        let item = installed.find(|item| self.library.installed_key(item) == key);
+        let Some((item, updates)) = item.zip(self.updates.as_ref()) else {
+            return false;
+        };
+        updates.with_lists(|lists| {
+            let entry = mods::dropped(lists.current(), item);
+            entry.is_some_and(|entry| entry.reason == Reason::Malware)
+        })
     }
 
     /// The listed mod behind `key`, in the list in use, with the list's helpers.

@@ -255,6 +255,7 @@ impl Worker {
             self.forget_kept_play();
             return;
         }
+        self.catch_up();
         // The answer just taken can call for a look at larp's files, which only the next screen
         // would start: after a restore, or the first one once the system check is there.
         self.look_at_changes();

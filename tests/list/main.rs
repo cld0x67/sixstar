@@ -3,6 +3,7 @@
 
 mod bench;
 mod content;
+mod dropped;
 mod export;
 mod f10;
 mod keeping;

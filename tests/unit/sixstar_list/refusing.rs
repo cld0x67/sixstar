@@ -202,6 +202,101 @@ fix 1 (frame-generation) is left out: the setting LARP_FRAME_RATE does not take 
     assert!(!out.join("sixstar.json").exists());
 }
 
+/// Every list that would block less, more or other than the maker wrote is refused before it can be
+/// signed; one that says different things of different versions is not.
+#[test]
+fn an_entry_that_drops_something_other_than_it_says_is_refused() {
+    let entry = |id: &str, versions: Value| {
+        json!({
+            "kind": "build", "id": id, "repository": format!("https://forge.example/maker/{id}"),
+            "reason": "malware", "text": "It reads your files.", "versions": versions,
+        })
+    };
+    let with = |field: &str, value: Value| {
+        let mut entry = entry("fast", json!(["v1.2"]));
+        entry[field] = value;
+        entry
+    };
+    let without = |field: &str| {
+        let mut entry = entry("fast", json!(["v1.2"]));
+        entry.as_object_mut().unwrap().remove(field);
+        entry
+    };
+    let left_out = "the launcher of today would leave entries out:\ndropped";
+    let listed = "dropped fast names no versions, and the list still offers that build";
+    let moved = "dropped moved names no versions, and the list still offers that build";
+    let twice = "dropped fast and dropped fast give the same version different texts";
+    let mut same_repository = without("versions");
+    same_repository["id"] = json!("moved");
+    for (dropped, expected) in [
+        (json!({}), left_out),
+        (json!([with("kind", json!("helper"))]), left_out),
+        (json!([with("reason", json!("haunted"))]), left_out),
+        (json!([with("text", json!("x".repeat(301)))]), left_out),
+        (json!([without("text")]), left_out),
+        (json!([without("repository")]), left_out),
+        (json!([with("versions", json!([]))]), left_out),
+        (json!([with("versions", json!(["v1/2"]))]), left_out),
+        (json!([with("zz_new", json!(1))]), left_out),
+        (json!([without("versions")]), listed),
+        (json!([same_repository]), moved),
+        (
+            json!([
+                with("text", json!("Other.")),
+                with("reason", json!("broken"))
+            ]),
+            twice,
+        ),
+        (
+            json!([
+                with("text", json!("Other.")),
+                with("versions", json!(["v1.1", "v1.2"])),
+            ]),
+            twice,
+        ),
+    ] {
+        let home = Scratch::new("dropped");
+        let server = Server::new();
+        serve(&server);
+        let mut draft_value = draft();
+        draft_value["builds"] = json!([{
+            "id": "fast", "name": "Fast", "line": "Made for speed.",
+            "repository": "https://forge.example/maker/fast", "executable": "bin/fast.exe",
+            "systems": ["linux"],
+        }]);
+        draft_value["dropped"] = dropped.clone();
+        let draft_path = write_json(home.path(), "draft.json", &draft_value);
+        let out = home.path().join("out");
+        let local = Local::new(&server);
+        let failure = run_with(&options(&draft_path, &out), &local)
+            .err()
+            .unwrap_or_else(|| panic!("{dropped} was written"))
+            .to_string();
+        assert!(failure.starts_with(expected), "{dropped}: {failure}");
+        assert!(!out.join("sixstar.json").exists(), "{dropped}");
+    }
+
+    let home = Scratch::new("dropped-good");
+    let server = Server::new();
+    serve(&server);
+    let mut gone = entry("wide", json!([]));
+    gone.as_object_mut().unwrap().remove("versions");
+    let mut slower = gone.clone();
+    slower["reason"] = json!("discontinued");
+    slower["text"] = json!("Its maker stopped.");
+    let mut harmful = gone;
+    harmful["versions"] = json!(["v2"]);
+    let mut draft_value = draft();
+    draft_value["dropped"] = json!([harmful, slower]);
+    let draft_path = write_json(home.path(), "draft.json", &draft_value);
+    let out = home.path().join("out");
+    let local = Local::new(&server);
+    run_with(&options(&draft_path, &out), &local).expect("two entries for other versions");
+    let written = fs::read(out.join("sixstar.json")).unwrap();
+    let written: Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(written["dropped"], draft_value["dropped"]);
+}
+
 #[test]
 fn a_draft_whose_host_is_not_a_list_address_is_refused_before_any_request() {
     for bad in [

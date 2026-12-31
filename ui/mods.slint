@@ -42,6 +42,8 @@ export struct ModCardView {
     on: bool,
     /// The installed mod of a listed card is not at the list's version or lacks a helper it needs.
     update: bool,
+    /// The list calls the installed mod malware: once off, it can't be turned on.
+    blocked: bool,
     work: string,
     progress: float,
     cancel: bool,
@@ -382,7 +384,7 @@ component ModRow inherits Rectangle {
         width: root.card.installed ? root.toggle-width : 0px;
         height: root.height;
         visible: root.card.installed;
-        enabled: ModsView.enabled && root.card.installed;
+        enabled: ModsView.enabled && root.card.installed && (root.card.on || !root.card.blocked);
         name: root.card.name + ", " + root.card.source;
         tip: root.name-cut ? root.card.name : "";
         tip-place: root.name-cut ? TipPlace.whole : TipPlace.beside;

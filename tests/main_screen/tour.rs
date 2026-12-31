@@ -132,7 +132,24 @@ pub(crate) fn play() -> Vec<(&'static str, Screen)> {
     ];
     own_long.builds.consents = vec![String::new(); 2];
     own_long.builds.chosen = 1;
+    let dropped = |chosen: usize, stage: Stage| {
+        let mut screen = Screen {
+            page: Page::Main,
+            stage,
+            ..dropped_builds()
+        };
+        screen.builds.chosen = chosen;
+        screen
+    };
+    let blocked = format!("Alpine is blocked: {}", long_sentence());
+    let broken = format!("Fast: {}", long_sentence());
+    let mut dropped_sheet = dropped(4, Stage::Ready);
+    dropped_sheet.builds.sheet = true;
     vec![
+        ("build-blocked", dropped(1, Stage::Blocked(blocked))),
+        ("build-broken", dropped(2, Stage::Failed(broken))),
+        ("build-discontinued", dropped(4, Stage::Ready)),
+        ("dropped-sheet", dropped_sheet),
         ("empty", screens::empty()),
         ("ready", screens::found()),
         ("after-games", screens::after_game(now)),
@@ -673,6 +690,42 @@ fn build_page() -> Screen {
     screen
 }
 
+/// A sentence of the list of 300 characters, the longest it may hold.
+fn long_sentence() -> String {
+    let words = "Its last release sends the names of your files to a server of its maker's. ";
+    let mut sentence: String = words.chars().cycle().take(299).collect();
+    sentence.push('.');
+    sentence
+}
+
+/// The Builds page with every build dropped by the list: one blocked and chosen, one broken, one
+/// discontinued and one whose newest release is blocked before it was ever installed.
+fn dropped_builds() -> Screen {
+    let mut screen = build_page();
+    let blocked = format!("Blocked: {}", long_sentence());
+    screen.builds.cards[1] = BuildCard {
+        gray: true,
+        problem: Some(blocked.clone()),
+        ..maker("Alpine", "v5")
+    };
+    screen.builds.cards[2].reason = long_sentence();
+    screen.builds.cards[3] = BuildCard {
+        version: None,
+        installed: false,
+        gray: true,
+        problem: Some(blocked),
+        ..maker("Wide", "v2")
+    };
+    screen.builds.cards.push(BuildCard {
+        line: String::new(),
+        reason: "SixStar no longer offers this build. It gets no more updates here.".into(),
+        ..maker("Quick", "v3")
+    });
+    screen.builds.consents.push(String::new());
+    screen.builds.chosen = 1;
+    screen
+}
+
 fn own_entry(confirmed: bool) -> OwnCard {
     OwnCard {
         confirmed,
@@ -894,6 +947,7 @@ fn builds() -> Vec<(&'static str, Screen)> {
     );
     vec![
         ("builds", build_page()),
+        ("builds-dropped", dropped_builds()),
         ("builds-chosen", chosen),
         ("builds-looking", looking),
         ("builds-installing", installing),
@@ -918,6 +972,13 @@ fn builds() -> Vec<(&'static str, Screen)> {
             add_box(
                 "https://localhost/a/b",
                 "That isn't a repository link. Use one like https://host/owner/name.",
+            ),
+        ),
+        (
+            "builds-own-add-blocked",
+            add_box(
+                "https://forge.example/maker/larp",
+                &format!("Blocked: {}", long_sentence()),
             ),
         ),
         ("builds-own-unconfirmed-chosen", unconfirmed),
@@ -987,7 +1048,29 @@ fn mods() -> Vec<(&'static str, Screen)> {
     );
     faults.mods.cards[2].source = "Previously listed".into();
     faults.mods.cards[2].enabled = Some(true);
+    // The list names neither of these two any more, so nobody knows their makers.
+    let mut dropped = mod_page();
+    dropped.mods.cards[1] = ModCard {
+        key: "listed:3".into(),
+        id: "shade".into(),
+        name: "Shade".into(),
+        source: "Previously listed".into(),
+        enabled: Some(false),
+        blocked: true,
+        problem: Some(format!("Blocked: {}", long_sentence())),
+        ..ModCard::default()
+    };
+    dropped.mods.cards[2] = ModCard {
+        key: "listed:4".into(),
+        id: "clear-water".into(),
+        name: "Clear water".into(),
+        source: "Previously listed".into(),
+        enabled: Some(true),
+        line: long_sentence(),
+        ..ModCard::default()
+    };
     vec![
+        ("mods-dropped", dropped),
         ("mods", mod_page()),
         ("mods-empty", empty),
         ("mods-downloading", busy),
@@ -1004,6 +1087,10 @@ pub(crate) fn questions() -> Vec<(&'static str, Screen, &'static [&'static str])
     for card in &mut asked.builds.cards {
         card.ask_first = true;
     }
+    let mut broken = dropped_builds();
+    broken.page = Page::Main;
+    broken.builds.chosen = 2;
+    broken.builds.broken_asked = 1;
     let mut changed = screens::found();
     *changed.changes = ChangesQuestion {
         showing: true,
@@ -1046,6 +1133,7 @@ pub(crate) fn questions() -> Vec<(&'static str, Screen, &'static [&'static str])
     vec![
         ("install-build", asked.clone(), &["Install Wide"]),
         ("remove-build", asked, &["Remove Fast"]),
+        ("play-broken", broken, &[]),
         ("add-build-sandbox", add_question(true), &[]),
         ("add-build-no-sandbox", add_question(false), &[]),
         ("sandbox-off", safety(), &["Sandbox"]),

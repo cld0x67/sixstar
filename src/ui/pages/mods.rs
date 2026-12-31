@@ -129,6 +129,7 @@ fn card_view(card: &ModCard) -> ModCardView {
         installed: card.enabled.is_some(),
         on: card.enabled == Some(true),
         update: card.update,
+        blocked: card.blocked,
         work: text(card.work.as_deref()),
         progress: card.progress.map_or(-1.0, |value| f32::from(value) / 100.0),
         cancel: card.cancel,
@@ -152,6 +153,7 @@ fn card_same(one: &ModCardView, other: &ModCardView) -> bool {
         && one.installed == other.installed
         && one.on == other.on
         && one.update == other.update
+        && one.blocked == other.blocked
         && one.problem == other.problem
 }
 

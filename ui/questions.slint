@@ -131,17 +131,20 @@ export component Questions inherits Rectangle {
         }
     }
 
-    if Question.asking == Asking.try-build: QuestionBox {
+    if Question.asking == Asking.try-build || Question.asking == Asking.play-broken: QuestionBox {
+        property <bool> broken: Question.asking == Asking.play-broken;
         glyph: Glyphs.alert;
         title: "Try " + Question.build-name + " anyway?";
-        text: Question.build-reason + " It may not start. SixStar doesn't check it."
+        text: self.broken ? Question.build-reason
+            : Question.build-reason + " It may not start. SixStar doesn't check it."
             + (MainView.sandboxed && !SettingsView.sandbox-off
                 ? ""
                 : " No sandbox holds it: it can read and change all your files.");
-        safe-text: "DON'T TRY";
-        safe-name: "Don't try";
-        risky-text: "TRY";
-        risky-name: "Try";
+        // PLACEHOLDER(copy): the two answers about a broken build.
+        safe-text: self.broken ? "CANCEL" : "DON'T TRY";
+        safe-name: self.broken ? "Cancel" : "Don't try";
+        risky-text: self.broken ? "PLAY ANYWAY" : "TRY";
+        risky-name: self.broken ? "Play anyway" : "Try";
         answered(risky) => {
             Question.asking = Asking.nothing;
             if (risky) {
