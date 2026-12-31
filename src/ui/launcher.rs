@@ -1785,7 +1785,12 @@ impl Worker {
                     self.finish_saves_on_close(receiver);
                     return self.own.leave();
                 }
-                Message::WindowClosed(size) => self.keep_window_size(size),
+                // This and `QuestionOpened` show nothing new, and a new screen reads the game's folder:
+                // on a drive that never answers, that would keep the closing program running.
+                Message::WindowClosed(size) => {
+                    self.keep_window_size(size);
+                    continue;
+                }
                 Message::Event(event) => {
                     if self.takes(&event) {
                         self.event(event);
@@ -1797,7 +1802,10 @@ impl Worker {
                 Message::Mod(reply) => self.mod_reply(reply),
                 // Whatever the person installed, plugged in or fixed meanwhile.
                 Message::Front => self.front(),
-                Message::QuestionOpened => self.forget_kept_play(),
+                Message::QuestionOpened => {
+                    self.forget_kept_play();
+                    continue;
+                }
                 Message::RequestOpened(site, opened) => self.request_opened(site, opened),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::SaveGarageOpened(opened) => self.save_garage_opened(opened),
@@ -1807,7 +1815,9 @@ impl Worker {
                 Message::Saves(number, answer) => self.saves_answered(number, *answer),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Looked(looked) => {
-                    if !self.take_look(looked) {
+                    let changed = self.take_look(looked);
+                    self.retry_changed_saves();
+                    if !changed {
                         continue;
                     }
                 }
@@ -1933,7 +1943,6 @@ impl Worker {
             if look_left.is_some_and(|left| left.is_zero()) {
                 self.looking = true;
                 self.start_look();
-                self.retry_changed_saves();
                 continue;
             }
             let soonest = minute_left.into_iter().chain(look_left).min();
