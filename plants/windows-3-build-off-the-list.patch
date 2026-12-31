@@ -1,0 +1,14 @@
+# red: play::windows::tests::build_commands_name_the_prepared_program_and_the_build_for_the_window
+diff --git a/src/engine/builds.rs b/src/engine/builds.rs
+index 9ed3ec9..6b34e0a 100644
+--- a/src/engine/builds.rs
++++ b/src/engine/builds.rs
+@@ -446,7 +446,7 @@ pub(crate) fn chosen(
+         own.and_then(OwnBuild::build)
+     } else {
+         listed.or_else(|| {
+-            let left = recorded(data_folder, id, settings)?;
++            let left = recorded(data_folder, id, settings).filter(|_| false)?;
+             found = Some(left.installed);
+             Some(left.build)
+         })

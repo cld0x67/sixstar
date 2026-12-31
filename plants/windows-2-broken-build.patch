@@ -1,0 +1,15 @@
+# red: play::windows::tests::build_commands_name_the_prepared_program_and_the_build_for_the_window
+diff --git a/src/engine/builds.rs b/src/engine/builds.rs
+index 18787c9..3411f04 100644
+--- a/src/engine/builds.rs
++++ b/src/engine/builds.rs
+@@ -489,7 +489,8 @@ pub(crate) fn chosen(
+     };
+     match entry {
+         Some(entry)
+-            if entry.reason == Reason::Broken
++            if false
++                && entry.reason == Reason::Broken
+                 && !plays_broken(settings, id, &installed.version) =>
+         {
+             Err(ChoiceError::Broken {

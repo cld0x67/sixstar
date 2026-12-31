@@ -1,0 +1,13 @@
+# red: play::windows::tests::build_commands_name_the_prepared_program_and_the_build_for_the_window
+diff --git a/src/engine/builds.rs b/src/engine/builds.rs
+index 18787c9..a61c0c3 100644
+--- a/src/engine/builds.rs
++++ b/src/engine/builds.rs
+@@ -477,6 +477,7 @@ pub(crate) fn chosen(
+     // Before every other refusal, whose advice would be to install it again or to try it.
+     if let Some(entry) = &entry
+         && entry.reason == Reason::Malware
++        && false
+     {
+         return Err(ChoiceError::Blocked {
+             name,
