@@ -1285,6 +1285,8 @@ fn install_inner(
     write_record(&folder, &record, cancel)?;
     drop(remove_file(&folder.join(PENDING)));
     place.check()?;
+    #[cfg(not(windows))]
+    if let Err(_leftover) = place.clear_prepared(key, &executable, Some(&record.version)) {}
     // The files of an old version tell what in its prepared folder is SixStar's, so the version
     // stays, until the next install or opening, while something of that folder is still held.
     #[cfg(windows)]
@@ -1294,9 +1296,6 @@ fn install_inner(
     if is_old_unused {
         clear_others(&folder, &slot);
     }
-    // As above, a leftover goes with the next install.
-    #[cfg(not(windows))]
-    if let Err(_leftover) = place.clear_prepared(key, &executable, Some(&record.version)) {}
     // As [`installed`] names it, whatever a link at `tools` leads to.
     let root = match root.strip_prefix(place.path()) {
         Ok(inside) => data_folder.join(TOOLS).join(inside),
@@ -1390,6 +1389,8 @@ pub(crate) fn pick_own_program_in(
     write_record(&folder, &record, &Cancel::default())?;
     remove_file(&folder.join(PENDING))?;
     place.check()?;
+    #[cfg(not(windows))]
+    if let Err(_leftover) = place.clear_prepared(key, &executable, Some(&record.version)) {}
     #[cfg(windows)]
     let is_old_unused = place.drop_prepared(key, moved_prepared);
     #[cfg(not(windows))]
@@ -1397,8 +1398,6 @@ pub(crate) fn pick_own_program_in(
     if is_old_unused {
         clear_others(&folder, &slot);
     }
-    #[cfg(not(windows))]
-    if let Err(_leftover) = place.clear_prepared(key, &executable, Some(&record.version)) {}
     let root = match root.strip_prefix(place.path()) {
         Ok(inside) => data_folder.join(TOOLS).join(inside),
         Err(_elsewhere) => root,
@@ -1575,11 +1574,12 @@ fn remove_files_in(
     key: Sha256,
     executable: &Path,
 ) -> Result<(), InstallError> {
+    place.check()?;
+    // The prepared folder goes while the files that tell what in it is SixStar's remain.
+    place.clear_prepared(key, executable, None)?;
     // Without its record the build counts as not installed, whatever a kill leaves of the rest.
     remove_file(&folder.join(INSTALLED))?;
-    remove_folder(folder)?;
-    place.check()?;
-    place.clear_prepared(key, executable, None)
+    remove_folder(folder)
 }
 
 /// On Windows the record goes first, as on Linux, so that no record is ever left without its

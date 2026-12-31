@@ -37,6 +37,8 @@ pub(in crate::engine) struct Own {
     /// The size and place of each file a build's prepared folder can hold a copy of.
     #[cfg(windows)]
     files: Vec<(u64, PathBuf)>,
+    /// larp's `options.ini` at the prepared folder's top: the folder and the example's bytes.
+    options: Option<(OsString, Vec<u8>)>,
 }
 
 impl Own {
@@ -44,6 +46,7 @@ impl Own {
     pub(super) fn of(root: &Path, name: &OsStr) -> Self {
         let tools = root.join(TOOLS);
         let mut sources = HashSet::new();
+        let mut example = None;
         let mut versions = made_from(name);
         for (folders, version) in PACKAGES.iter().zip(versions.by_ref()) {
             for package in *folders {
@@ -56,6 +59,12 @@ impl Own {
                     let name = folder.file_name();
                     if fetch::name_before(&name).or_else(|| name.to_str()) == Some(version) {
                         let files = files_below(&folder.path().join(FILES_FOLDER));
+                        if package == PACKAGES[0][0] && example.is_none() {
+                            example = files
+                                .iter()
+                                .find(|(path, _)| path.ends_with("options.example.ini"))
+                                .and_then(|(path, _)| fs::read(path).ok());
+                        }
                         sources.extend(identities(&files));
                     }
                 }
@@ -70,6 +79,7 @@ impl Own {
             ],
             #[cfg(windows)]
             files: Vec::new(),
+            options: example.map(|bytes| (name.to_os_string(), bytes)),
         }
     }
 
@@ -90,6 +100,7 @@ impl Own {
                 .into_iter()
                 .map(|(path, meta)| (meta.len(), path))
                 .collect(),
+            options: None,
         }
     }
 
@@ -111,7 +122,22 @@ impl Own {
             return fs::read_link(path)
                 .is_ok_and(|target| self.roots.iter().any(|root| target.starts_with(root)));
         }
-        meta.is_file() && identity_of(path, meta).is_some_and(|id| self.sources.contains(&id))
+        meta.is_file()
+            && (identity_of(path, meta).is_some_and(|id| self.sources.contains(&id))
+                || self.larp_options(path, meta))
+    }
+
+    fn larp_options(&self, path: &Path, meta: &Metadata) -> bool {
+        let Some((folder, example)) = &self.options else {
+            return false;
+        };
+        let Some(parent) = path.parent().and_then(Path::file_name) else {
+            return false;
+        };
+        let top = parent == folder.as_os_str() || fetch::name_before(parent) == folder.to_str();
+        top && path.ends_with("options.ini")
+            && meta.len() == example.len() as u64
+            && fs::read(path).is_ok_and(|bytes| &bytes == example)
     }
 
     /// Whether SixStar made anything below `folder`.

@@ -828,6 +828,8 @@ struct Prepared {
     /// The links this launcher put there. The release they lead to, which the executable's link
     /// names, can lie below a data folder of before a move, or be gone by now.
     links: Vec<PathBuf>,
+    /// larp's `options.ini` of the release's `options.example.ini` bytes, not the person's.
+    written: Vec<PathBuf>,
     /// The folders the links lie in, each after the one that holds it.
     folders: Vec<PathBuf>,
     /// Whether a file, a folder or a link of the person's lies there too.
@@ -871,10 +873,13 @@ impl Prepared {
         };
         let mut found = Self {
             links: Vec::new(),
+            written: Vec::new(),
             folders: Vec::new(),
             has_others: false,
         };
         let beside = ready.join(parent);
+        let options_file = ready.join("options.ini");
+        let example = fs::read(release.join("options.example.ini")).ok();
         let mod_folders = mod_folders(parent);
         let holds_mods = |path: &Path| mod_folders.iter().any(|place| path == ready.join(place));
         let mut pending = vec![ready.to_owned()];
@@ -885,6 +890,13 @@ impl Prepared {
                 let kind = entry.file_type().map_err(|e| on_disk(&path, e))?;
                 if kind.is_symlink() && is_own(&path) {
                     found.links.push(path);
+                } else if path == options_file
+                    && fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
+                    && example.as_deref().is_some_and(|example| {
+                        fs::read(&path).is_ok_and(|bytes| bytes.as_slice() == example)
+                    })
+                {
+                    found.written.push(path);
                 } else if kind.is_dir() && (beside.starts_with(&path) || holds_mods(&path)) {
                     pending.push(path);
                 } else {
@@ -897,13 +909,12 @@ impl Prepared {
     }
 }
 
-/// Deletes a superseded folder when it holds nothing but the links this launcher put there; a
-/// file, a folder or a link of the person's keeps all of it.
+/// Deletes a superseded folder when it holds nothing of the person's; anything of theirs keeps it.
 fn retire(old: &Path, executable: &Path) -> Result<(), SetupError> {
     let Some(found) = Prepared::read(old, executable)?.filter(|found| !found.has_others) else {
         return Ok(());
     };
-    for link in found.links {
+    for link in found.links.into_iter().chain(found.written) {
         fs::remove_file(&link).map_err(|e| on_disk(&link, e))?;
     }
     for dir in found.folders.iter().rev() {

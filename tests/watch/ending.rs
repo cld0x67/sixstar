@@ -60,7 +60,9 @@ fn each_exit_code_larp_documents_carries_its_meaning() {
         (-1_073_741_819, Known::AccessViolation),
         (-1_073_740_791, Known::Abort),
         (78, Known::NoRayTracing),
+        (1_313_817_424, Known::MissingInstructions),
         (-2_147_483_645, Known::Breakpoint),
+        (-805_306_369, Known::NotResponding),
     ];
     for (code, known) in documented {
         assert_eq!(
@@ -142,6 +144,16 @@ fn a_fatal_line_carries_its_meaning_before_the_code_s() {
             ),
             1,
             Known::NoReplacementShaders,
+        ),
+        (
+            error(
+                "larp_gpu::shader_replace",
+                "no replacement shaders: this folder holds none of them: Z:\\larp\\bin\\shader-replace \
+                 (restore bin/shader-replace from the matching FULL zip. LARP_SHADER_REPLACE=0 \
+                 starts without them, much slower and without ray traced shadows and reflections)",
+            ),
+            1,
+            Known::EmptyReplacementShaders,
         ),
         (
             error(
