@@ -46,6 +46,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
     super::updates::display(window, screen);
     show_builds(&window.global::<BuildsView<'_>>(), screen);
     show_own_question(window, screen);
+    show_broken_question(window, screen);
     let previous_folder = view.get_data_folder();
     show_more(&view, screen);
     mods::display(window, screen, view.get_data_folder() != previous_folder);
@@ -368,6 +369,31 @@ fn show_own_question(window: &AppWindow, screen: &Screen) {
         question.invoke_ask(Asking::AddBuild);
     } else if !open && question.get_asking() == Asking::AddBuild {
         question.set_asking(Asking::Nothing);
+    }
+}
+
+/// Asks whether to play the chosen build although the list calls its version broken, once for each
+/// press of Play. The answer goes the way of `TRY ANYWAY`'s.
+fn show_broken_question(window: &AppWindow, screen: &Screen) {
+    let view = window.global::<BuildsView<'_>>();
+    let builds = &screen.builds;
+    let asked = i32::try_from(builds.broken_asked).unwrap_or(i32::MAX);
+    if view.get_broken_seen() == asked {
+        return;
+    }
+    view.set_broken_seen(asked);
+    let question = window.global::<Question<'_>>();
+    let consent = builds.consents.get(builds.chosen);
+    if let Some((card, consent)) = builds.cards.get(builds.chosen).zip(consent)
+        && let BuildRef::Id(id) = &card.id
+        && question.get_asking() == Asking::Nothing
+    {
+        question.set_build_official(false);
+        question.set_build_id(id.into());
+        question.set_build_name(printable(&card.name).into());
+        question.set_build_consent(consent.into());
+        question.set_build_reason(printable(&card.reason).into());
+        question.invoke_ask(Asking::TryBuild);
     }
 }
 

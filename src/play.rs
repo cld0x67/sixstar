@@ -56,7 +56,7 @@ use sixstar::engine::list::Lists;
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::list::{List, Setting};
 #[cfg(target_os = "linux")]
-use sixstar::engine::mods::Tools;
+use sixstar::engine::mods::{self, Tools};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::preset;
 #[cfg(target_os = "linux")]
@@ -425,6 +425,7 @@ fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Pl
     let saves = sixstar::engine::saves::Saves::open(data.clone(), &settings)
         .map_err(|error| error.to_string())?;
     saves.check().map_err(|error| error.to_string())?;
+    mods::switch_off_blocked(&data, &updates).map_err(|error| error.to_string())?;
     let mut ready = ready_without_downloads(&data, &files, &host)?;
     ready.saves = saves.root();
     let release = sixstar::engine::saves::Build::chosen(&files, &updates);
@@ -1419,41 +1420,7 @@ mod tests {
         fixture.write_settings(&settings);
         // Without the official larp, only the chosen build makes the old version whole.
         fs::remove_dir_all(data.join("tools/larp")).expect("remove the official larp");
-        let mut old_list: serde_json::Value =
-            serde_json::from_str(fixture::BUILT_IN).expect("the built-in list");
-        old_list["builds"] = serde_json::json!([{
-            "id": "fast",
-            "name": "Fast",
-            "line": "A build of the test's own.",
-            "repository": "https://forge.example/maker/fast",
-            "executable": "bin/run.exe",
-            "systems": ["linux"],
-            "makers": []
-        }]);
-        let old_text = old_list.to_string();
-        let mut new_list = old_list.clone();
-        new_list["serial"] = serde_json::json!(11);
-        let proton_size = new_list["proton"]["files"][0]["size"]
-            .as_u64()
-            .expect("a proton size")
-            + 1;
-        new_list["proton"]["files"][0]["size"] = serde_json::json!(proton_size);
-        new_list["proton"]["files"][0]["sha256"] = serde_json::json!("09".repeat(32));
-        let new_text = new_list.to_string();
-        let (public, signature) = signed_list(&new_text);
-        let config = fixture.path("home/.config/sixstar");
-        let versions = serde_json::json!({
-            "checked_at": null,
-            "larp": { "in_use": { "list": old_text, "signature": "" }, "trying": null },
-            "proton": {
-                "in_use": { "list": old_text, "signature": "" },
-                "trying": { "list": new_text, "signature": signature },
-            },
-        });
-        fs::write(config.join("updates.json"), versions.to_string()).expect("write the versions");
-        let lists = Lists::open_from(&config, &public, &old_text).expect("the test list");
-        let updates = Updates::start(lists, &config, Some(CardMaker::Amd), false, |_| {})
-            .expect("the update thread");
+        let (public, old_text, updates) = waiting_for_proton(&fixture, &serde_json::json!([]));
         let card = card("A graphics card", Maker::Amd, 16_384);
         let older = Files::for_start_before(&updates, Some(&card), &settings, &data)
             .expect("a version before")
@@ -1463,6 +1430,18 @@ mod tests {
             Some("fast")
         );
         assert_eq!(setup::still_to_download(&data, &older), 0);
+        drop(updates);
+
+        // The version before is no way around a block.
+        let blocked = Fixture::new();
+        let (_, _, updates) = waiting_for_proton(&blocked, &serde_json::json!([drops("malware")]));
+        assert_eq!(
+            Files::for_start_before(&updates, Some(&card), &settings, &data),
+            Some(Err(FilesError::BuildBlocked {
+                name: "Fast".to_owned(),
+                text: "It reads your files.".to_owned(),
+            }))
+        );
         drop(updates);
 
         let chosen = choose(
@@ -1500,13 +1479,60 @@ mod tests {
             planned.start.variables
         );
         let saved: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(config.join("updates.json")).expect("the versions file"),
+            &fs::read_to_string(fixture.path("home/.config/sixstar/updates.json"))
+                .expect("the versions file"),
         )
         .expect("a versions record");
         assert!(
             saved["proton"]["trying"].is_null() && saved["proton"]["in_use"].is_object(),
             "the yes was taken back: {saved}"
         );
+    }
+
+    /// A list with the build Fast in it and these entries in `dropped`, in use with a newer Proton
+    /// that the person said yes to and that is not downloaded: the key it is opened with, its text
+    /// and the update thread over it.
+    fn waiting_for_proton(
+        fixture: &Fixture,
+        dropped: &serde_json::Value,
+    ) -> (String, String, Updates) {
+        let mut old_list: serde_json::Value =
+            serde_json::from_str(fixture::BUILT_IN).expect("the built-in list");
+        old_list["builds"] = serde_json::json!([{
+            "id": "fast",
+            "name": "Fast",
+            "line": "A build of the test's own.",
+            "repository": "https://forge.example/maker/fast",
+            "executable": "bin/run.exe",
+            "systems": ["linux"],
+            "makers": []
+        }]);
+        old_list["dropped"] = dropped.clone();
+        let old_text = old_list.to_string();
+        let mut new_list = old_list.clone();
+        new_list["serial"] = serde_json::json!(11);
+        let proton_size = new_list["proton"]["files"][0]["size"]
+            .as_u64()
+            .expect("a proton size")
+            + 1;
+        new_list["proton"]["files"][0]["size"] = serde_json::json!(proton_size);
+        new_list["proton"]["files"][0]["sha256"] = serde_json::json!("09".repeat(32));
+        let new_text = new_list.to_string();
+        let (public, signature) = signed_list(&new_text);
+        let config = fixture.path("home/.config/sixstar");
+        let versions = serde_json::json!({
+            "checked_at": null,
+            "larp": { "in_use": { "list": old_text, "signature": "" }, "trying": null },
+            "proton": {
+                "in_use": { "list": old_text, "signature": "" },
+                "trying": { "list": new_text, "signature": signature },
+            },
+        });
+        fs::write(config.join("updates.json"), versions.to_string()).expect("write the versions");
+        let lists = Lists::open_from(&config, &public, &old_text).expect("the test list");
+        let updates = Updates::start(lists, &config, Some(CardMaker::Amd), false, |_| {})
+            .expect("the update thread");
+        (public, old_text, updates)
     }
 
     pub(super) fn card(name: &str, maker: Maker, mebibytes: u64) -> Card {
@@ -2372,7 +2398,6 @@ mod tests {
             refused(with_fast, "Fast");
             settings.warned_sources = proof.warned_sources;
             fixture.write_settings(&settings);
-            refused(Lists::open, "fast");
             refused_as(
                 |p| with_source(p, "fast", "windows", &[]),
                 "the build Fast chosen to start is made for another system",
@@ -2709,6 +2734,241 @@ mod tests {
         )))
         .expect("take the program away");
         check_each(&fixture, "missing file", missing);
+    }
+
+    /// The program's list with these entries in `dropped`, naming the build Fast or none.
+    fn with_dropped(config: &Path, listed: bool, dropped: &serde_json::Value) -> Lists {
+        let mut list: serde_json::Value =
+            serde_json::from_str(fixture::BUILT_IN).expect("the built-in list");
+        list["builds"] = serde_json::json!([]);
+        if listed {
+            list["builds"] = serde_json::json!([{
+                "id": "fast", "name": "Fast", "line": "A build of the test's own.",
+                "repository": "https://forge.example/maker/fast", "executable": "bin/run.exe",
+                "systems": ["linux"],
+            }]);
+        }
+        list["dropped"] = dropped.clone();
+        let lists = Lists::open(config);
+        Lists::open_from(config, lists.trusted_key(), &list.to_string()).expect("the test's list")
+    }
+
+    /// What `--play`, `print-start` and `bench` each plan under that list: larp's program and the
+    /// name its backups get, or why they refuse, which leaves the data folder as it was.
+    fn each_command(
+        fixture: &Fixture,
+        listed: bool,
+        dropped: &serde_json::Value,
+    ) -> [Result<(String, String), String>; 3] {
+        let bench = Changes::default();
+        [(true, None), (false, None), (true, Some(&bench))].map(|(play, bench)| {
+            let before = tree(&fixture.data());
+            let open = |config: &Path| with_dropped(config, listed, dropped);
+            let check = |_: &Needs| found_report(Some((3840, 2160)), true);
+            match plan_on(fixture, play, bench, open, check) {
+                Ok(planned) => {
+                    let program = planned.start.variables.get(OsStr::new("SIXSTAR_LARP"));
+                    let program = program.expect("larp's program").to_string_lossy();
+                    Ok((program.into_owned(), planned.release.name.clone()))
+                }
+                Err(refused) => {
+                    let after = tree(&fixture.data());
+                    assert!(after == before, "{refused}: something changed");
+                    Err(refused)
+                }
+            }
+        })
+    }
+
+    /// Fast 'v1' installed under the name Quick, chosen and confirmed.
+    fn quick_installed(fixture: &Fixture) -> Settings {
+        let proof = install_fast(&fixture.data(), FAST, "fast", b"run");
+        let record = fixture.path(&format!("data/tools/maker-{FAST}/.installed.json"));
+        let text = fs::read_to_string(&record).expect("the record");
+        let mut value: serde_json::Value = serde_json::from_str(&text).expect("its JSON");
+        value["name"] = "Quick".into();
+        fs::write(&record, value.to_string()).expect("write the record");
+        let mut settings = sandbox_off_settings(fixture);
+        settings.build = Some("fast".to_owned());
+        settings.warned_sources = proof.warned_sources;
+        settings
+    }
+
+    fn drops(reason: &str) -> serde_json::Value {
+        serde_json::json!({
+            "kind": "build", "id": "fast", "repository": "https://forge.example/maker/fast",
+            "reason": reason, "text": "It reads your files.",
+        })
+    }
+
+    /// What a start of the build `name` says that [`drops`] calls malware.
+    fn blocked(name: &str) -> String {
+        let refused = FilesError::BuildBlocked {
+            name: name.to_owned(),
+            text: "It reads your files.".to_owned(),
+        };
+        refused.to_string()
+    }
+
+    #[test]
+    fn a_build_that_left_the_list_goes_on_playing_by_every_command() {
+        let fixture = Fixture::new();
+        fixture.set_up("exit 0");
+        let mut settings = quick_installed(&fixture);
+        // The settings can have lost the yes; the installation is there all the same.
+        settings.warned_sources.clear();
+        fixture.write_settings(&settings);
+        let program =
+            win(&fixture.path(&format!("data/tools/.setup/makers/{FAST}/v1/bin/run.exe")));
+        let mut other_version = drops("malware");
+        other_version["versions"] = serde_json::json!(["v2"]);
+        let mut other_build = drops("malware");
+        other_build["id"] = "wide".into();
+        other_build["repository"] = "https://forge.example/maker/wide".into();
+        for dropped in [
+            serde_json::json!([]),
+            serde_json::json!([drops("discontinued")]),
+            serde_json::json!([other_version, other_build]),
+        ] {
+            let started = Ok((program.clone(), "Quick".to_owned()));
+            assert_eq!(
+                each_command(&fixture, false, &dropped),
+                [started.clone(), started.clone(), started],
+                "{dropped}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_the_list_calls_malware_is_started_by_no_command() {
+        let fixture = Fixture::new();
+        fixture.set_up("exit 0");
+        let mut settings = quick_installed(&fixture);
+        settings.lists_off = true;
+        settings.tried_sources.clone_from(&settings.warned_sources);
+        settings
+            .broken_builds
+            .insert("fast".to_owned(), ["v1".to_owned()].into());
+        fixture.write_settings(&settings);
+        let mut this_version = drops("malware");
+        this_version["versions"] = serde_json::json!(["v1"]);
+        let mut same_repository = drops("malware");
+        same_repository["id"] = "wide".into();
+        for (listed, name, entry) in [
+            (false, "Quick", drops("malware")),
+            (true, "Fast", this_version),
+            (true, "Fast", same_repository),
+        ] {
+            let refused = Err(blocked(name));
+            assert_eq!(
+                each_command(&fixture, listed, &serde_json::json!([entry])),
+                [refused.clone(), refused.clone(), refused],
+                "{entry}"
+            );
+        }
+
+        // A build added by its link is blocked by its repository.
+        let fixture = Fixture::new();
+        fixture.set_up("exit 0");
+        fixture.write_settings(&install_own_build(&fixture));
+        let mut own = drops("malware");
+        own["repository"] = format!("{OWN_LINK}.git").into();
+        let refused = Err(blocked("larp (forge.example/maker)"));
+        assert_eq!(
+            each_command(&fixture, false, &serde_json::json!([own])),
+            [refused.clone(), refused.clone(), refused]
+        );
+    }
+
+    #[test]
+    fn a_broken_version_starts_by_every_command_only_after_the_yes_to_it() {
+        let fixture = Fixture::new();
+        fixture.set_up("exit 0");
+        let mut settings = quick_installed(&fixture);
+        let dropped = serde_json::json!([drops("broken")]);
+        for (versions, starts) in [
+            (&[][..], false),
+            (&["v0"][..], false),
+            (&["v0", "v1"][..], true),
+        ] {
+            let agreed = versions.iter().map(ToString::to_string).collect();
+            settings.broken_builds.insert("fast".to_owned(), agreed);
+            fixture.write_settings(&settings);
+            for (listed, planned) in [
+                (true, each_command(&fixture, true, &dropped)),
+                (false, each_command(&fixture, false, &dropped)),
+            ] {
+                for planned in planned {
+                    match planned {
+                        Ok(_) => assert!(starts, "{versions:?} {listed}"),
+                        Err(refused) => {
+                            assert!(!starts, "{versions:?} {listed}: {refused}");
+                            let where_to = "press Play in SixStar's window";
+                            assert!(refused.contains(where_to), "{refused}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_mod_the_list_calls_malware_is_loaded_by_no_start_even_when_its_file_is_gone() {
+        for (gone, build) in [(false, false), (true, false), (false, true)] {
+            let fixture = Fixture::new();
+            fixture.set_up("exit 0");
+            let mut settings = quick_installed(&fixture);
+            if !build {
+                settings.build = None;
+            }
+            fixture.write_settings(&settings);
+            let mut state = State::open(fixture.folders()).expect("the folders");
+            let data = state.judge().expect("the data folder");
+            for name in ["beam.asi", "lamp.asi"] {
+                let source = fixture.path(name);
+                fs::write(&source, name).expect("write a mod");
+                let chosen = mods::inspect(&source).expect("a mod");
+                chosen
+                    .import(&data, &Cancel::default())
+                    .expect("add the mod");
+            }
+            drop((data, state));
+            // The first of them came from the list.
+            let index = fixture.path("data/tools/.mods/current/installed.json");
+            let read = || -> serde_json::Value {
+                serde_json::from_slice(&fs::read(&index).expect("the records")).expect("JSON")
+            };
+            let mut records = read();
+            records["installed"][0]["origin"] = serde_json::json!({
+                "Listed": { "id": "beam", "package": "00".repeat(32) },
+            });
+            fs::write(&index, records.to_string()).expect("write the records");
+            let slot = records["installed"][0]["slot"]
+                .as_str()
+                .expect("its folder");
+            let package = fixture.path(&format!("data/tools/.mods/{slot}/beam.asi"));
+            let loads = |name: &str| fs::read(fixture.path(&format!("data/game/mods/{name}"))).ok();
+
+            let mut entry = serde_json::json!({
+                "kind": "mod", "id": "beam", "reason": "broken", "text": "It reads your files.",
+            });
+            let started = each_command(&fixture, false, &serde_json::json!([entry]));
+            assert!(started.iter().all(Result::is_ok), "{started:?}");
+            assert_eq!(loads("beam.asi").as_deref(), Some(&b"beam.asi"[..]));
+
+            if gone {
+                fs::remove_file(&package).expect("take the mod's file away");
+            }
+            entry["reason"] = "malware".into();
+            let started = each_command(&fixture, false, &serde_json::json!([entry]));
+            assert!(started.iter().all(Result::is_ok), "{gone}: {started:?}");
+            assert_eq!(loads("beam.asi"), None, "gone {gone}");
+            assert_eq!(loads("lamp.asi").as_deref(), Some(&b"lamp.asi"[..]));
+            let records = read();
+            let on = |at: usize| records["installed"][at]["enabled"].as_bool();
+            assert_eq!((on(0), on(1)), (Some(false), Some(true)), "gone {gone}");
+            assert_eq!(package.exists(), !gone, "the installed file stays");
+        }
     }
 
     /// The person's larp addresses come before the list's for larp's official release alone: a

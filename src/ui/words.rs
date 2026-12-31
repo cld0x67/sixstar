@@ -1240,7 +1240,7 @@ pub(crate) const BUILDS_WHILE_SETTING_UP: &str =
 /// Beside Play while a build is installed or removed.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_WORK_UNDERWAY: &str = "A build is being installed or removed.";
-/// On the card of the chosen build that the signed list no longer names.
+/// On the card of the chosen build that no signed list names any more and that is not installed.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_NOT_LISTED: &str = "This build is no longer offered. Pick another one.";
 
@@ -1375,7 +1375,30 @@ pub(crate) fn build_not_installed(name: &str) -> String {
     format!("{name} isn't installed. Install it on the Builds page, or pick another build.")
 }
 
-/// Play refused: the chosen build is no longer offered.
+/// On the card of a build or a mod that the list calls malware.
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn blocked(text: &str) -> String {
+    format!("Blocked: {text}")
+}
+
+/// What the list says of a build or a mod, then why its last change failed, when it did.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn with_problem(said: String, problem: Option<String>) -> String {
+    match problem {
+        Some(problem) => format!("{said} {problem}"),
+        None => said,
+    }
+}
+
+/// Play refused: the list calls the chosen build malware.
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn build_blocked(name: &str, text: &str) -> String {
+    format!("{} is blocked: {text}", printable(name))
+}
+
+/// Play refused: the chosen build is not installed, and no list names it any more.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn build_no_longer_offered(name: &str) -> String {
     format!(
@@ -2486,6 +2509,11 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
         }
         (setup::FilesError::BuildNotConfirmed { name }, _) => {
             format!("{name} isn't confirmed yet. Confirm it on Builds.")
+        }
+        (setup::FilesError::BuildBlocked { name, text }, _) => build_blocked(name, text),
+        // Play asks whether to start it anyway. PLACEHOLDER(copy)
+        (setup::FilesError::BuildBroken { name, text }, _) => {
+            format!("{}: {text}", printable(name))
         }
         #[cfg(windows)]
         (setup::FilesError::InUse { path }, _) => crate::engine::mods::in_use(path),

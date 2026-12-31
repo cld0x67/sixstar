@@ -25,7 +25,6 @@ use crate::engine::launch::{self, Game, Inputs, Outcome, Stopper};
 #[cfg(target_os = "linux")]
 use crate::engine::launch::{Desktop, Switch};
 use crate::engine::list::{Setting, Size};
-#[cfg(target_os = "linux")]
 use crate::engine::mods;
 use crate::engine::preset::{self, Launch};
 #[cfg(target_os = "linux")]
@@ -307,18 +306,25 @@ impl Job {
         }
     }
 
+    /// Turns off what the list calls malware before the setup looks at the mods.
+    fn switch_off_blocked(&self) -> Result<(), setup::SetupError> {
+        Ok(mods::switch_off_blocked(&self.data, &self.updates)?)
+    }
+
     #[cfg(target_os = "linux")]
     fn prepare(&self) -> Result<setup::Ready, Refusal> {
-        (self.calls.prepare)(
-            &self.data,
-            &self.files,
-            &self.host,
-            &self.cancel,
-            &mut |event| {
-                self.tell(Told::Setup(event));
-            },
-        )
-        .map_err(|error| {
+        let ready = self.switch_off_blocked().and_then(|()| {
+            (self.calls.prepare)(
+                &self.data,
+                &self.files,
+                &self.host,
+                &self.cancel,
+                &mut |event| {
+                    self.tell(Told::Setup(event));
+                },
+            )
+        });
+        ready.map_err(|error| {
             // Mods stop a start whatever version it is of: the person mends them, not the version.
             if !matches!(error, SetupError::Mods(_)) {
                 self.tell(Told::Unready);
@@ -337,10 +343,12 @@ impl Job {
 
     #[cfg(windows)]
     fn prepare(&self) -> Result<setup::Ready, Refusal> {
-        (self.calls.prepare)(&self.data, &self.files, &self.cancel, &mut |event| {
-            self.tell(Told::Setup(event));
-        })
-        .map_err(|error| {
+        let ready = self.switch_off_blocked().and_then(|()| {
+            (self.calls.prepare)(&self.data, &self.files, &self.cancel, &mut |event| {
+                self.tell(Told::Setup(event));
+            })
+        });
+        ready.map_err(|error| {
             // Mods stop a start whatever version it is of: the person mends them, not the version.
             if !matches!(
                 error,
@@ -613,23 +621,26 @@ impl Job {
 
     #[cfg(target_os = "linux")]
     fn reset(&self) -> Result<Told, String> {
-        (self.calls.reset)(
-            &self.data,
-            &self.files,
-            &self.host,
-            &self.cancel,
-            &mut |event| {
-                self.tell(Told::Setup(event));
-            },
-        )
-        .map(|reset| Told::Reset(reset.kept.into_iter().map(|(kept, _)| kept).collect()))
-        .map_err(|error| {
-            self.failed(
-                "the reset of the Windows folder",
-                &error,
-                words::setup_error(&error, &self.known()),
+        let reset = self.switch_off_blocked().and_then(|()| {
+            (self.calls.reset)(
+                &self.data,
+                &self.files,
+                &self.host,
+                &self.cancel,
+                &mut |event| {
+                    self.tell(Told::Setup(event));
+                },
             )
-        })
+        });
+        reset
+            .map(|reset| Told::Reset(reset.kept.into_iter().map(|(kept, _)| kept).collect()))
+            .map_err(|error| {
+                self.failed(
+                    "the reset of the Windows folder",
+                    &error,
+                    words::setup_error(&error, &self.known()),
+                )
+            })
     }
 
     #[cfg(target_os = "linux")]
@@ -648,16 +659,19 @@ impl Job {
             };
             Some(wayland)
         };
-        (self.calls.winecfg)(
-            &self.data,
-            &self.files,
-            &self.host,
-            wayland.as_deref(),
-            &self.cancel,
-            &mut |event| self.tell(Told::Setup(event)),
-        )
-        .map(|()| Told::Closed)
-        .map_err(|error| self.failed("winecfg", &error, words::setup_error(&error, &self.known())))
+        let closed = self.switch_off_blocked().and_then(|()| {
+            (self.calls.winecfg)(
+                &self.data,
+                &self.files,
+                &self.host,
+                wayland.as_deref(),
+                &self.cancel,
+                &mut |event| self.tell(Told::Setup(event)),
+            )
+        });
+        closed.map(|()| Told::Closed).map_err(|error| {
+            self.failed("winecfg", &error, words::setup_error(&error, &self.known()))
+        })
     }
 }
 

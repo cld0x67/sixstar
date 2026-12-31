@@ -5,7 +5,7 @@
 //! counts, Proton, umu, the two libraries, one larp) refuses the whole list, because the last one
 //! still works; so does a sort with more entries than reading is worth.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, SystemTime};
@@ -20,6 +20,8 @@ use serde_json::value::RawValue;
 
 use super::Refused;
 use super::setting::Setting;
+use crate::engine::builds::{repository_link, same_repository};
+use crate::engine::fetch::is_plain_name;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::fetch::unpack::{device_name, folded};
 #[cfg(any(target_os = "linux", windows))]
@@ -31,6 +33,8 @@ const FORMAT: u64 = 1;
 const MAX_ENTRIES: usize = 256;
 /// The curated mods alone may be this many: a large harvest is one list.
 const MAX_MODS: usize = 1024;
+/// Of more entries of `dropped`, the first this many count.
+const MAX_DROPPED: usize = 500;
 const MAX_GROUP: usize = 24;
 const MAX_MAKER: usize = 40;
 const MAX_ADDRESS: usize = 2048;
@@ -71,9 +75,11 @@ pub struct List {
     pub helpers: Vec<Helper>,
     /// The curated mods; empty in a list written before mods were offered.
     pub mods: Vec<Mod>,
+    /// The builds and mods the list calls bad or gone; empty in a list written before it could.
+    pub dropped: Vec<Dropped>,
     /// Official list hosts; empty in a list written before hosts were named.
     pub hosts: Vec<String>,
-    /// Every entry that is missing above, and why.
+    /// Every entry, and every part of a [`Dropped`] one, that is missing above, and why.
     pub left_out: Vec<LeftOut>,
     next_key: Option<Key>,
 }
@@ -216,6 +222,7 @@ impl List {
             |old, new| old.id == new.id,
         )
         .map_err(|why| Refused::Broken { part: "mod", why })?;
+        let dropped = dropped(raw.dropped, &mut left_out);
         Ok(Self {
             serial: raw.serial,
             date: raw.date,
@@ -232,10 +239,45 @@ impl List {
             soon,
             helpers,
             mods,
+            dropped,
             hosts: raw.hosts,
             left_out,
             next_key,
         })
+    }
+
+    /// The strictest entry that hits `version` of the build `id` of `repository`, the first of
+    /// several alike; without a version only an entry for every version hits.
+    pub(crate) fn dropped_build(
+        &self,
+        id: &str,
+        repository: Option<&str>,
+        version: Option<&str>,
+    ) -> Option<&Dropped> {
+        let repository = repository.and_then(repository_link);
+        self.dropped
+            .iter()
+            .filter(|entry| {
+                let same = match (&entry.repository, &repository) {
+                    (Some(entry), Some(build)) => same_repository(entry, build),
+                    (None, _) | (_, None) => false,
+                };
+                entry.kind == DroppedKind::Build
+                    && (entry.id == id || same)
+                    && (entry.versions.is_empty()
+                        || version.is_some_and(|version| {
+                            entry.versions.iter().any(|named| named == version)
+                        }))
+            })
+            .min_by_key(|entry| entry.reason)
+    }
+
+    /// The strictest entry about the mod `id`, the first of several alike.
+    pub(crate) fn dropped_mod(&self, id: &str) -> Option<&Dropped> {
+        self.dropped
+            .iter()
+            .filter(|entry| entry.kind == DroppedKind::Mod && entry.id == id)
+            .min_by_key(|entry| entry.reason)
     }
 }
 
@@ -666,7 +708,71 @@ impl ModFile {
     }
 }
 
-/// An entry of the list that does not count.
+/// What an entry of `dropped` is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DroppedKind {
+    Build,
+    Mod,
+}
+
+/// Why the list drops a build or a mod, the strictest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reason {
+    /// It never starts or loads again.
+    Malware,
+    /// A build starts after a question; a mod stays as it is.
+    Broken,
+    /// It goes on as it is and gets no updates.
+    Discontinued,
+}
+
+/// A build or a mod the list drops.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dropped {
+    pub kind: DroppedKind,
+    pub id: String,
+    /// A build's, as [`repository_link`] writes it.
+    pub repository: Option<String>,
+    pub reason: Reason,
+    /// The sentence the person reads.
+    pub text: String,
+    /// The tags of the releases of a build that are meant; empty means every one.
+    pub versions: Vec<String>,
+}
+
+impl Dropped {
+    /// What counts for a build that a list named once and neither names nor drops now.
+    pub(crate) fn unnamed(build: &Build) -> Self {
+        Self {
+            kind: DroppedKind::Build,
+            id: build.id.clone(),
+            repository: None,
+            reason: Reason::Discontinued,
+            text: default_text(DroppedKind::Build, Reason::Discontinued).to_owned(),
+            versions: Vec::new(),
+        }
+    }
+}
+
+/// What the person reads where the list gives no usable text.
+fn default_text(kind: DroppedKind, reason: Reason) -> &'static str {
+    match (reason, kind) {
+        // PLACEHOLDER(copy)
+        (Reason::Malware, _) => "SixStar's list calls this harmful.",
+        // PLACEHOLDER(copy)
+        (Reason::Broken, _) => "SixStar's list calls this broken.",
+        // PLACEHOLDER(copy)
+        (Reason::Discontinued, DroppedKind::Build) => {
+            "SixStar no longer offers this build. It gets no more updates here."
+        }
+        // PLACEHOLDER(copy)
+        (Reason::Discontinued, DroppedKind::Mod) => {
+            "SixStar no longer offers this mod. It gets no more updates here."
+        }
+    }
+}
+
+/// An entry of the list, or a part of one, that does not count.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
     "{part}{}{} is left out: {why}",
@@ -807,6 +913,9 @@ struct RawList<'a> {
     helpers: Vec<&'a RawValue>,
     #[serde(borrow, default)]
     mods: Vec<&'a RawValue>,
+    /// Read apart: a list with an unreadable one still counts.
+    #[serde(borrow, default, deserialize_with = "present")]
+    dropped: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -1549,7 +1658,7 @@ fn build(entry: &str) -> Result<Build, Fault> {
         return Err(Fault::Executable(excerpt(&raw.executable)));
     }
     if let Some(prefix) = &raw.tag_prefix
-        && (!crate::engine::fetch::is_plain_name(prefix) || prefix.starts_with('-'))
+        && (!is_plain_name(prefix) || prefix.starts_with('-'))
     {
         return Err(Fault::Word {
             field: "tag_prefix",
@@ -1656,6 +1765,118 @@ fn curated(entry: &str, helpers: &[Helper]) -> Result<Mod, Fault> {
         tested: raw.tested,
         needs,
         files,
+    })
+}
+
+/// Reads `dropped`. Unlike [`entries`] it keeps what can be read of an entry, because an entry
+/// left out would let something harmful start; a fault goes into `left_out` all the same.
+fn dropped(raw: Option<&RawValue>, left_out: &mut Vec<LeftOut>) -> Vec<Dropped> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let whole = |why| LeftOut {
+        part: "dropped",
+        place: None,
+        id: None,
+        why,
+    };
+    let entries: Vec<&RawValue> = match shape(raw.get()) {
+        Ok(entries) => entries,
+        Err(why) => {
+            left_out.push(whole(why));
+            return Vec::new();
+        }
+    };
+    if entries.len() > MAX_DROPPED {
+        left_out.push(whole(Fault::TooMany {
+            count: entries.len(),
+            limit: MAX_DROPPED,
+        }));
+    }
+    let mut kept = Vec::new();
+    for (index, entry) in entries.iter().take(MAX_DROPPED).enumerate() {
+        let mut faults = Vec::new();
+        match dropped_entry(entry.get(), &mut faults) {
+            Ok(entry) => kept.push(entry),
+            Err(why) => faults.push(("dropped", why)),
+        }
+        left_out.extend(faults.into_iter().map(|(part, why)| LeftOut {
+            part,
+            place: Some(index + 1),
+            id: id(entry.get()),
+            why,
+        }));
+    }
+    kept
+}
+
+/// One entry of `dropped`: an error only where its kind, id or reason cannot be read. What else
+/// cannot be read goes into `faults` with the part of the entry it is.
+fn dropped_entry(entry: &str, faults: &mut Vec<(&'static str, Fault)>) -> Result<Dropped, Fault> {
+    // Each value alone, so that one nobody can read costs no other.
+    let mut fields: BTreeMap<String, &RawValue> = shape(entry)?;
+    let mut read = |name: &'static str| -> Result<String, Fault> {
+        let value = fields.remove(name).ok_or(Fault::Empty { field: name })?;
+        shape(value.get())
+    };
+    let unknown = |field: &'static str, text: &str| Fault::Word {
+        field,
+        text: excerpt(text),
+    };
+    let kind = match read("kind")?.as_str() {
+        "build" => DroppedKind::Build,
+        "mod" => DroppedKind::Mod,
+        other => return Err(unknown("kind", other)),
+    };
+    let id = word("id", read("id")?)?;
+    let reason = match read("reason")?.as_str() {
+        "malware" => Reason::Malware,
+        "broken" => Reason::Broken,
+        "discontinued" => Reason::Discontinued,
+        other => {
+            faults.push(("dropped reason", unknown("reason", other)));
+            Reason::Broken
+        }
+    };
+    let text = read("text")
+        .and_then(|sentence| text("text", sentence, MAX_SENTENCE))
+        .unwrap_or_else(|why| {
+            faults.push(("dropped text", why));
+            default_text(kind, reason).to_owned()
+        });
+    let (mut repository, mut versions) = (None, Vec::new());
+    if kind == DroppedKind::Build {
+        let link = read("repository").and_then(|link| {
+            repository_link(&link).ok_or_else(|| Fault::Repository(excerpt(&link)))
+        });
+        match link {
+            Ok(link) => repository = Some(link),
+            Err(why) => faults.push(("dropped repository", why)),
+        }
+        if let Some(named) = fields.remove("versions") {
+            // Tags that cannot be read leave the entry in force for every version.
+            match shape::<Vec<String>>(named.get()) {
+                Ok(named) if named.is_empty() => faults.push(("dropped versions", Fault::NoEntry)),
+                Ok(named) => versions = named,
+                Err(why) => faults.push(("dropped versions", why)),
+            }
+        }
+        // No release with such a tag can be installed, so an entry for it alone hits nothing.
+        for tag in versions.iter().filter(|tag| !is_plain_name(tag)) {
+            faults.push(("dropped versions", unknown("version", tag)));
+        }
+    }
+    for name in fields.keys() {
+        let why = Fault::Shape(excerpt(&format!("unknown field `{name}`")));
+        faults.push(("dropped field", why));
+    }
+    Ok(Dropped {
+        kind,
+        id,
+        repository,
+        reason,
+        text,
+        versions,
     })
 }
 

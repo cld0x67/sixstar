@@ -319,14 +319,14 @@ impl Build {
             let name = if builds::is_repository_larp(installed) {
                 builds::LARP.to_owned()
             } else {
-                updates.with_lists(|lists| {
-                    lists
-                        .current()
-                        .builds
-                        .iter()
-                        .find(|build| build.id == installed.id)
-                        .map_or_else(|| installed.id.clone(), |build| build.name.clone())
-                })
+                let listed = updates.with_lists(|lists| {
+                    let mut builds = lists.current().builds.iter();
+                    let build = builds.find(|build| build.id == installed.id)?;
+                    Some(build.name.clone())
+                });
+                listed
+                    .or_else(|| builds::installed_name(installed))
+                    .unwrap_or_else(|| installed.id.clone())
             };
             return Self {
                 id: Some(builds::installed_saves_id(installed)),
