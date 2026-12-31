@@ -3276,7 +3276,7 @@ mod tests {
         );
     }
 
-    /// G-6: `--play` and `print-start` name a gone game folder or exe before "not set up" and
+    /// `--play` and `print-start` name a gone game folder or exe before "not set up" and
     /// before the saves, set up or not, and start nothing.
     #[test]
     fn commands_name_a_gone_game_folder_or_exe_before_saying_not_set_up() {
