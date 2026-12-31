@@ -10,12 +10,12 @@
 #[cfg(not(target_os = "linux"))]
 use std::fs::OpenOptions;
 use std::fs::{self, File, TryLockError};
+#[cfg(windows)]
+use std::io::Cursor;
 use std::io::{self, Read, Write};
 use std::iter;
 #[cfg(target_os = "linux")]
 use std::os::linux::net::SocketAddrExt;
-#[cfg(target_os = "linux")]
-use std::os::unix::ffi::OsStrExt;
 #[cfg(all(unix, not(target_os = "linux")))]
 use std::os::unix::fs::OpenOptionsExt;
 #[cfg(target_os = "linux")]
@@ -33,7 +33,7 @@ use super::{DataFolderError, StartError};
 #[cfg(windows)]
 use crate::engine::saves::while_in_use;
 #[cfg(windows)]
-use crate::windows::{Answerer, ask_front, serve_front};
+use crate::windows::{self, Answerer, Asker, pipe_name};
 
 const LOCK_FILE: &str = "instance.lock";
 #[cfg(target_os = "linux")]
@@ -160,7 +160,11 @@ impl ConfigClaim {
             match file.try_lock() {
                 Ok(()) => Ok(Self {
                     #[cfg(windows)]
-                    _answerer: window.and_then(|window| serve_front(config_folder, window)),
+                    _answerer: window.cloned().and_then(|window| {
+                        let name = pipe_name(fingerprint(config_folder))?;
+                        let answer = move |talk: &mut Cursor<_>| answer(talk, &window);
+                        windows::serve_front(name, SECOND, Arc::new(answer))
+                    }),
                     _file: file,
                 }),
                 Err(TryLockError::WouldBlock) => Err(StartError::ConfigInUse {
@@ -175,26 +179,23 @@ impl ConfigClaim {
     }
 }
 
-/// The abstract socket that is the claim on `config_folder`: its canonical path, so that two
-/// spellings of it share one name, under the FNV-1a fingerprint that does not spell the path out.
+/// The abstract socket that is the claim on `config_folder`.
 #[cfg(target_os = "linux")]
 fn claim_address(config_folder: &Path) -> Result<SocketAddr, StartError> {
-    let name = format!(
-        "{CLAIM_PREFIX}{:016x}",
-        fingerprint(&super::resolve(config_folder))
-    );
+    let name = format!("{CLAIM_PREFIX}{:016x}", fingerprint(config_folder));
     SocketAddr::from_abstract_name(name.as_bytes()).map_err(|source| StartError::ConfigFolder {
         path: config_folder.to_owned(),
         source,
     })
 }
 
-/// FNV-1a over the folder's bytes: the abstract name must not spell the person's path out.
-#[cfg(target_os = "linux")]
-fn fingerprint(path: &Path) -> u64 {
+/// FNV-1a over the folder's canonical path, so that two spellings of it share one name, which must
+/// not spell the person's path out.
+#[cfg(any(target_os = "linux", windows))]
+fn fingerprint(config_folder: &Path) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in path.as_os_str().as_bytes() {
-        hash ^= u64::from(*byte);
+    for byte in super::path_bytes::encode(&super::resolve(config_folder)) {
+        hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
@@ -230,8 +231,8 @@ pub fn ask(config_folder: &Path) -> bool {
 /// Reads the question from `talk` and writes the answer: `no` at once while the window is
 /// closing, else what the window's own thread answers; a window that did not answer gets none.
 #[cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, reason = "only the Linux socket is answered")
+    not(any(target_os = "linux", windows)),
+    expect(dead_code, reason = "only Linux and Windows answer")
 )]
 fn answer(mut talk: impl Read + Write, answering: &Answering) -> Option<()> {
     let line = read_line(&mut talk)?;
@@ -264,6 +265,11 @@ fn ask_front(config_folder: &Path, wait: Duration) -> Option<UnixStream> {
     let stream = UnixStream::connect_addr(&claim_address(config_folder).ok()?).ok()?;
     stream.set_read_timeout(Some(wait)).ok()?;
     same_user(&stream).then_some(stream)
+}
+
+#[cfg(windows)]
+fn ask_front(config_folder: &Path, wait: Duration) -> Option<Asker> {
+    windows::ask_front(&pipe_name(fingerprint(config_folder))?, wait)
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -533,8 +539,13 @@ fn data_folder_error(folder: &Path, source: io::Error) -> StartError {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     use std::sync::atomic::AtomicUsize;
+
+    #[cfg(windows)]
+    type Connection = Asker;
+    #[cfg(target_os = "linux")]
+    type Connection = UnixStream;
 
     /// A folder of the tests' own: under the build's temporary folder when cargo names one, else
     /// the system's, neither of which is a person's path.
@@ -670,7 +681,7 @@ mod tests {
     }
 
     /// A claim on `folder` whose window is on `front`, and the flag that says it is closing.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn answering(
         folder: &Path,
         front: impl Fn(Option<&str>) -> Option<bool> + Send + Sync + 'static,
@@ -684,7 +695,14 @@ mod tests {
         (claim, closing)
     }
 
-    /// A connection to the claim's socket. The five seconds only keep a broken test short.
+    /// Lets go of `claim` and of what it left in `folder`: on Windows its lock file.
+    #[cfg(any(target_os = "linux", windows))]
+    fn end(claim: ConfigClaim, folder: &Path) {
+        drop(claim);
+        drop(fs::remove_dir_all(folder));
+    }
+
+    /// A connection to the claim. The five seconds only keep a broken test short.
     #[cfg(target_os = "linux")]
     fn connect(folder: &Path) -> UnixStream {
         let address = claim_address(folder).expect("the address");
@@ -695,30 +713,50 @@ mod tests {
         stream
     }
 
+    #[cfg(windows)]
+    fn connect(folder: &Path) -> Asker {
+        ask_front(folder, Duration::from_secs(5)).expect("connect")
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reads_wait(stream: &mut UnixStream, wait: bool) {
+        stream.set_nonblocking(!wait).expect("set the wait");
+    }
+
+    /// Without a wait a read gets what has come already, which Windows hands over in a moment.
+    #[cfg(windows)]
+    fn reads_wait(asker: &mut Asker, wait: bool) {
+        asker.wait = Duration::from_millis(if wait { 5000 } else { 5 });
+    }
+
     /// A connection that says nothing: whether it still has its place is asked without waiting.
-    #[cfg(target_os = "linux")]
-    fn silent(folder: &Path) -> UnixStream {
-        let stream = connect(folder);
-        stream.set_nonblocking(true).expect("reads do not wait");
-        stream
+    #[cfg(any(target_os = "linux", windows))]
+    fn silent(folder: &Path) -> Connection {
+        let mut silent = connect(folder);
+        reads_wait(&mut silent, false);
+        silent
     }
 
-    #[cfg(target_os = "linux")]
-    fn has_its_place(mut silent: &UnixStream) -> bool {
-        let read = silent.read(&mut [0]);
-        read.is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+    #[cfg(any(target_os = "linux", windows))]
+    fn has_its_place(silent: &mut Connection) -> bool {
+        silent.read(&mut [0]).is_err_and(|error| {
+            matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            )
+        })
     }
 
-    /// What the other end answered on `stream`; `None` when it closed it without a word.
-    #[cfg(target_os = "linux")]
-    fn heard_on(mut stream: UnixStream) -> Option<String> {
-        let mut answer = String::new();
-        drop(stream.read_to_string(&mut answer));
-        (!answer.is_empty()).then_some(answer)
+    /// What the other end answered on `talk`; `None` when it closed it without a word.
+    #[cfg(any(target_os = "linux", windows))]
+    fn heard_on(mut talk: Connection) -> Option<String> {
+        let mut answer = [0; 16];
+        let read = talk.read(&mut answer).ok()?;
+        (read > 0).then(|| String::from_utf8_lossy(&answer[..read]).into_owned())
     }
 
-    /// One raw question on the claim's socket and its answer.
-    #[cfg(target_os = "linux")]
+    /// One raw question to the claim and its answer.
+    #[cfg(any(target_os = "linux", windows))]
     fn converse(folder: &Path, bytes: &[u8]) -> Option<String> {
         let mut stream = connect(folder);
         drop(stream.write_all(bytes));
@@ -727,7 +765,7 @@ mod tests {
 
     /// `front` reaches the window's own thread with its token, and is answered `yes`; once the
     /// window is closing, the answering thread alone answers `no` and the window is not asked.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn the_claim_answers_front_with_yes_and_no_by_its_flag() {
         let folder = test_folder("sixstar-answer");
@@ -750,22 +788,22 @@ mod tests {
         closing.store(true, Ordering::SeqCst);
         assert_eq!(converse(&folder, b"front\n").as_deref(), Some("no\n"));
         assert_eq!(heard.lock().expect("the calls").len(), 2);
-        drop(claim);
+        end(claim, &folder);
 
         let folder = test_folder("sixstar-answers-no");
         let (claim, _) = answering(&folder, |_| Some(false));
         assert_eq!(converse(&folder, b"front\n").as_deref(), Some("no\n"));
-        drop(claim);
+        end(claim, &folder);
         let folder = test_folder("sixstar-no-answer");
         let (claim, _) = answering(&folder, |_| None);
         assert_eq!(converse(&folder, b"front\n"), None);
-        drop(claim);
+        end(claim, &folder);
     }
 
     /// Anything but `front [token]` of at most 512 bytes, and a connection that says nothing for
     /// a second, gets no answer and the window is not asked. The test takes a second because the
     /// protocol's silence is one.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn a_malformed_long_or_silent_question_gets_no_answer() {
         let folder = test_folder("sixstar-questions");
@@ -799,24 +837,25 @@ mod tests {
         assert_eq!(heard.load(Ordering::SeqCst), 1);
 
         let started = Instant::now();
-        let silent = silent(&folder);
+        let mut silent = silent(&folder);
         assert_eq!(converse(&folder, b"front\n").as_deref(), Some("yes\n"));
         assert!(
-            has_its_place(&silent),
+            has_its_place(&mut silent),
             "a silent connection held up another"
         );
-        silent.set_nonblocking(false).expect("reads wait");
+        reads_wait(&mut silent, true);
         assert_eq!(heard_on(silent), None);
         assert!(started.elapsed() >= SECOND, "it had less than its second");
         assert!(started.elapsed() < Duration::from_secs(5), "it stayed");
         assert_eq!(heard.load(Ordering::SeqCst), 2);
-        drop(claim);
+        end(claim, &folder);
     }
 
     /// A hundred connections of 1 MB, closed at once and silent keep no second start from its
     /// answer: not one that comes last, and not one that asked among the silent ones while the
-    /// window's thread was busy. The newest silent ones keep the sixteen places.
-    #[cfg(target_os = "linux")]
+    /// window's thread was busy. The newest silent ones keep the sixteen places, and while they
+    /// hold their ends the next window answers in the place of a window that closed.
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn a_hundred_bad_connections_leave_the_window_answering() {
         let folder = test_folder("sixstar-flood");
@@ -836,24 +875,36 @@ mod tests {
             }
         });
 
-        busy.store(true, Ordering::SeqCst);
+        // On Windows one connection waits to be let in and the others come after it, so nobody
+        // could join the flood while the window's thread is busy.
+        busy.store(cfg!(target_os = "linux"), Ordering::SeqCst);
         let question = || {
-            let mut stream = connect(&folder);
-            stream.write_all(b"front\n").expect("ask");
-            stream
+            let mut talk = connect(&folder);
+            talk.write_all(b"front\n").expect("ask");
+            // An answer waits there only until sixteen newer connections came.
+            #[cfg(windows)]
+            let talk = heard_on(talk);
+            talk
         };
         let first = question();
-        let mut flood: Vec<UnixStream> = (0..17).map(|_| silent(&folder)).collect();
+        let mut flood: Vec<Connection> = (0..17).map(|_| silent(&folder)).collect();
         let among = question();
         flood.extend((0..17).map(|_| silent(&folder)));
         busy.store(false, Ordering::SeqCst);
         assert!(ask(&folder), "the second start was not answered");
         // The second start took the sixteenth place and left it with its answer.
-        let kept: Vec<bool> = flood.iter().map(has_its_place).collect();
+        let kept: Vec<bool> = flood.iter_mut().map(has_its_place).collect();
         let newest: Vec<bool> = (0..34).map(|at| at >= 19).collect();
         assert_eq!(kept, newest);
-        assert_eq!(heard_on(first).as_deref(), Some("yes\n"));
-        assert_eq!(heard_on(among).as_deref(), Some("yes\n"));
+        #[cfg(target_os = "linux")]
+        let (first, among) = (heard_on(first), heard_on(among));
+        assert_eq!(first.as_deref(), Some("yes\n"));
+        assert_eq!(among.as_deref(), Some("yes\n"));
+
         drop(claim);
+        let (next, _) = answering(&folder, |_| Some(true));
+        assert!(ask(&folder), "the next window did not answer");
+        end(next, &folder);
+        drop(flood);
     }
 }

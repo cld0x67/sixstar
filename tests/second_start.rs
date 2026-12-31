@@ -1,7 +1,7 @@
 //! A second start: it asks the window that holds the claim on the settings folder to come to the
 //! front, or goes on as a window of its own.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 #[path = "common/mod.rs"]
 mod common;
@@ -16,7 +16,7 @@ mod opened;
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
@@ -51,9 +51,10 @@ fn open_answering(folders: Folders, window: &Answering) -> Result<State, StartEr
 }
 
 /// Runs the program with the folders under `root` and `token` in the environment, and returns its
-/// exit code and what it wrote to the terminal.
+/// exit code and what it wrote to the terminal. One that opens a window is stopped.
 fn run_program(root: &Path, token: Option<&str>) -> (Option<i32>, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_sixstar"));
+    #[cfg(target_os = "linux")]
     command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
@@ -61,17 +62,32 @@ fn run_program(root: &Path, token: Option<&str>) -> (Option<i32>, String) {
         .env("XDG_CONFIG_HOME", root.join("config-home"))
         .env("XDG_DATA_HOME", root.join("data-home"))
         .env("XDG_CACHE_HOME", root.join("cache-home"));
+    #[cfg(windows)]
+    command
+        .env("APPDATA", root.join("config-home"))
+        .env("LOCALAPPDATA", root.join("data-home"))
+        .env("USERPROFILE", root.join("home"));
     if let Some(token) = token {
         command.env("XDG_ACTIVATION_TOKEN", token);
     }
-    let output = command.output().expect("start the program");
+    let mut program = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the program");
+    let end = Instant::now() + Duration::from_secs(20);
+    while program.try_wait().expect("ask for its end").is_none() && Instant::now() < end {
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(program.kill());
+    let output = program.wait_with_output().expect("wait for its end");
     (
         output.status.code(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     )
 }
 
-/// A second start prints the sentence and ends with 0 before making a window, carrying a valid
+/// A second start ends with 0 before making a window, carrying a valid
 /// `XDG_ACTIVATION_TOKEN` along; a token with a space or over 400 bytes goes without one.
 #[test]
 fn a_second_start_ends_with_zero_and_carries_its_token() {
@@ -85,7 +101,6 @@ fn a_second_start_ends_with_zero_and_carries_its_token() {
 
     let (code, stderr) = run_program(root.path(), None);
     assert_eq!(code, Some(0), "{stderr}");
-    assert!(stderr.contains("SixStar is already open."), "{stderr}");
     assert_eq!(*heard.lock().expect("the calls"), [None]);
 
     let (code, stderr) = run_program(root.path(), Some("activation-token"));
@@ -172,8 +187,8 @@ fn a_window_refused_its_data_folder_still_answers() {
     assert!(!ask(&folders.config));
 }
 
-/// A claim held by a start without a window (`--play`) answers nobody: the second start waits out
-/// its second and opens the refused window as today.
+/// A claim held by a start without a window (`--play`) answers nobody: the second start opens the
+/// refused window as today. On Linux the claim is what it asks, so it waits out its second first.
 #[test]
 fn a_holder_without_a_window_answers_nobody() {
     let home = Home::new("play-holder");
@@ -181,11 +196,8 @@ fn a_holder_without_a_window_answers_nobody() {
     let _holder = State::open(folders.clone()).expect("the claim of a start without a window");
     let started = Instant::now();
     assert!(!ask(&folders.config));
-    assert!(
-        started.elapsed() >= Duration::from_millis(900),
-        "nobody answered and the second did not wait: {:?}",
-        started.elapsed()
-    );
+    let waited = started.elapsed() >= Duration::from_millis(900);
+    assert_eq!(waited, cfg!(target_os = "linux"), "{:?}", started.elapsed());
     let (window, _) = answering();
     let mut run =
         Run::start_with_answering(&home, &FakeCheck::default(), Setup::default(), Some(window));
@@ -206,7 +218,10 @@ fn one_settings_folder_has_one_claim_and_two_folders_two() {
     let real = root.path().join("real");
     fs::create_dir_all(&real).expect("the real folder");
     let link = root.path().join("link");
+    #[cfg(target_os = "linux")]
     std::os::unix::fs::symlink(&real, &link).expect("the link");
+    #[cfg(windows)]
+    junction::create(&real, &link).expect("the link");
     let (first, heard) = answering();
     let folders = Folders {
         config: link.join("missing/sixstar"),

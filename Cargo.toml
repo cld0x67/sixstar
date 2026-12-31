@@ -41,6 +41,8 @@ tar = { version = "0.4.46", default-features = false }
 thiserror = "2.0"
 tokio = { version = "1.54", default-features = false, features = [
   "macros",
+  # The named pipe a second start asks through on Windows.
+  "net",
   "rt",
   "signal",
   "sync",
@@ -90,8 +92,8 @@ junction = { version = "2.1", default-features = false }
 same-file = "1.0"
 # `src/windows.rs` alone calls it: the graphics cards' answers through DXGI and Direct3D 12, the
 # game in a job that ends with the launcher, the elevated shader-heap fix, the monitor's work
-# area, a few registry values and whether Steam runs. The version the window's own crates
-# already bring.
+# area, a few registry values, whether Steam runs and a second start's pipe. The version the
+# window's own crates already bring.
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Graphics_Direct3D",
@@ -105,10 +107,13 @@ windows = { version = "0.62", features = [
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_IO",
   "Win32_System_JobObjects",
+  "Win32_System_Pipes",
   "Win32_System_Registry",
+  "Win32_System_RemoteDesktop",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 winapi-util = "0.1.11"
 

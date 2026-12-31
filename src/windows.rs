@@ -1,29 +1,42 @@
 //! The Windows calls the engine needs and std does not make: the graphics cards' answers through
 //! DXGI and Direct3D 12, a process created inside a job that ends with the launcher, a program run
 //! with administrator rights, whether Steam runs, when a file came to its name, a move that never
-//! replaces, opening an address in the browser, and a few of Windows' own settings. Everything
-//! here sits behind safe functions; each `unsafe` block holds one call, with what keeps it sound
-//! beside it.
+//! replaces, opening an address in the browser, the pipe a second start asks through, and a few of
+//! Windows' own settings. Everything here sits behind safe functions; each `unsafe` block holds one
+//! call, with what keeps it sound beside it.
 
 #![expect(
     unsafe_code,
     reason = "the one module of the crate that calls Windows directly; each block says why it is sound"
 )]
 
+use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString, c_void};
-use std::io;
+use std::future::poll_fn;
+use std::io::{self, Cursor, Read, Write};
 use std::iter;
 use std::marker::PhantomData;
-use std::mem::{size_of, size_of_val};
+use std::mem::{self, size_of, size_of_val};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::pin::Pin;
+use std::process;
 use std::ptr;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::windows::named_pipe::{
+    ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+};
+use tokio::runtime::{self, Runtime};
+use tokio::task::{AbortHandle, JoinHandle, yield_now};
+use tokio::time::timeout;
 use windows::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA,
-    ERROR_NO_MORE_FILES, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FILETIME, HANDLE,
+    ERROR_NO_MORE_FILES, ERROR_NO_MORE_ITEMS, ERROR_PIPE_BUSY, ERROR_SUCCESS, FILETIME, HANDLE,
     INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
 };
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
@@ -41,12 +54,15 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
 use windows::Win32::Security::{
-    EqualSid, GetFileSecurityW, GetLengthSid, GetSecurityDescriptorOwner, GetTokenInformation,
-    IsValidSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_INFORMATION_CLASS,
-    TOKEN_QUERY, TokenOwner, TokenUser,
+    ACL, ACL_REVISION, AddAccessAllowedAce, EqualSid, GetFileSecurityW, GetLengthSid,
+    GetSecurityDescriptorOwner, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor,
+    IsValidSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    SECURITY_DESCRIPTOR, SetSecurityDescriptorDacl, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
+    TokenOwner, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx, MOVE_FILE_FLAGS, MoveFileExW,
+    FILE_ALL_ACCESS, FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx, MOVE_FILE_FLAGS,
+    MoveFileExW,
 };
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -62,11 +78,13 @@ use windows::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
     TerminateJobObject,
 };
+use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_ROUTINE_FLAGS, RRF_RT_REG_BINARY,
     RRF_RT_REG_DWORD, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
     RegOpenKeyExW,
 };
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::SystemInformation::{
     GetLogicalProcessorInformation, GetSystemDirectoryW, GlobalMemoryStatusEx, MEMORYSTATUSEX,
     RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION,
@@ -84,6 +102,7 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     ShellExecuteExW,
 };
+use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows::core::{BOOL, HRESULT, Interface, PCWSTR, PWSTR};
 
 /// The messages a job posts to its completion port (`winnt.h`), of which the engine reads these.
@@ -988,7 +1007,7 @@ impl Drop for Key {
 pub(crate) fn file_owner_is_self(path: &Path) -> Option<bool> {
     let name = wide(path.as_os_str()).ok()?;
     let owner = file_owner_sid(&name)?;
-    let (user, default_owner) = token_sids()?;
+    let (user, default_owner) = token_sids(process::id())?;
     Some(sid_matches(&owner, &user) || sid_matches(&owner, &default_owner))
 }
 
@@ -1033,13 +1052,12 @@ fn file_owner_sid(name: &[u16]) -> Option<Vec<u64>> {
     sid_copy(owner)
 }
 
-/// The user and default-owner SIDs of this process's token, copied out as they came.
-fn token_sids() -> Option<(Vec<u64>, Vec<u64>)> {
+/// The user and default-owner SIDs of the token of the process `id`, copied out as they came.
+fn token_sids(id: u32) -> Option<(Vec<u64>, Vec<u64>)> {
     let mut token = HANDLE::default();
-    // SAFETY: no argument; a pseudo handle of this process, which needs no closing.
-    let process = unsafe { GetCurrentProcess() };
-    // SAFETY: `token` receives a new handle to this process's token, opened for query.
-    unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) }.ok()?;
+    let process = Process::open(id).ok()?;
+    // SAFETY: `token` receives a new handle to the token of `process`, opened for query.
+    unsafe { OpenProcessToken(handle(&process.handle), TOKEN_QUERY, &raw mut token) }.ok()?;
     // SAFETY: the token handle was just opened and nothing else closes it.
     let token = unsafe { own(token) };
     let token = handle(&token);
@@ -1657,31 +1675,224 @@ pub fn attach_parent_console() {
     }
 }
 
-/// Runs the answering end of the claim on `config_folder`: a named pipe of this user's, named from
-/// the session and the canonical path (`engine::state::resolve`), each connection answered by
-/// `engine::state::instance::answer`. Nothing answers today: a second start opens a window.
-pub(crate) fn serve_front(_: &Path, _: &crate::engine::state::Answering) -> Option<Answerer> {
-    None
+/// The asking end of a pipe; a read or a write that takes longer than `wait` fails.
+pub(crate) struct Asker {
+    pipe: NamedPipeClient,
+    runtime: Runtime,
+    pub(crate) wait: Duration,
 }
 
-/// The connection to the pipe of the window holding the claim on `config_folder`, whose answer is
-/// waited for no longer than `wait`; `None` when nobody listens.
-pub(crate) fn ask_front(_: &Path, _: std::time::Duration) -> Option<io::Empty> {
-    None
+impl Read for Asker {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let (wait, heard) = (self.wait, hear(&mut self.pipe, buf));
+        self.runtime.block_on(async { timeout(wait, heard).await? })
+    }
 }
 
-/// What stops the pipe's answering end: on drop the serving threads end and are joined, and the
-/// pipe name is released before the claim's lock file goes.
+impl Write for Asker {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let (wait, told) = (self.wait, tell(&mut self.pipe, buf));
+        self.runtime.block_on(async { timeout(wait, told).await? })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+async fn hear(pipe: &mut (impl AsyncRead + Unpin), bytes: &mut [u8]) -> io::Result<usize> {
+    let mut room = ReadBuf::new(bytes);
+    poll_fn(|cx| Pin::new(&mut *pipe).poll_read(cx, &mut room)).await?;
+    Ok(room.filled().len())
+}
+
+async fn tell(pipe: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<usize> {
+    poll_fn(|cx| Pin::new(&mut *pipe).poll_write(cx, bytes)).await
+}
+
+/// Reads the question of a connection and writes the answer behind it.
+pub(crate) type Answer = dyn Fn(&mut Cursor<Vec<u8>>) -> Option<()> + Send + Sync;
+
+/// A serving end. A program that keeps the other end open would keep the pipe's name taken, so it
+/// is cut off when this one goes.
+struct Served(NamedPipeServer);
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        drop(self.0.disconnect());
+    }
+}
+
+/// The pipe a window answers on; its drop ends the answering and lets the pipe's name go.
 #[derive(Debug)]
-pub(crate) struct Answerer;
+pub(crate) struct Answerer {
+    stop: AbortHandle,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for Answerer {
+    fn drop(&mut self) {
+        self.stop.abort();
+        if let Some(thread) = self.thread.take() {
+            drop(thread.join());
+        }
+    }
+}
+
+/// Answers on the pipe `name`; `None` where somebody else holds that name. A connection has a
+/// place only until it is answered, its `wait` is over, or sixteen newer ones came, so silent ones
+/// never keep one out that asks.
+pub(crate) fn serve_front(name: String, wait: Duration, answer: Arc<Answer>) -> Option<Answerer> {
+    let runtime = new_runtime()?;
+    let inside = runtime.enter();
+    let mut next = new_instance(&name, true)?;
+    drop(inside);
+    let let_in = runtime.spawn(async move {
+        let mut places = VecDeque::<JoinHandle<io::Result<usize>>>::new();
+        while next.0.connect().await.is_ok() {
+            // Made before the one that came can go: the name is never free in between.
+            let came = mem::replace(&mut next, new_instance(&name, false)?);
+            // Whoever has asked by now is answered first.
+            yield_now().await;
+            places.retain(|place| !place.is_finished());
+            if places.len() >= 16 {
+                places.pop_front()?.abort();
+            }
+            places.push_back(tokio::spawn(converse(came, wait, Arc::clone(&answer))));
+        }
+        None::<()>
+    });
+    let stop = let_in.abort_handle();
+    let named = thread::Builder::new().name("front".into());
+    let thread = Some(named.spawn(move || drop(runtime.block_on(let_in))).ok()?);
+    Some(Answerer { stop, thread })
+}
+
+/// The window's thread answers one question at a time, so `answer` may hold up this one.
+async fn converse(mut pipe: Served, wait: Duration, answer: Arc<Answer>) -> io::Result<usize> {
+    let mut question = vec![0; 512];
+    let length = timeout(wait, hear(&mut pipe.0, &mut question)).await??;
+    question.truncate(length);
+    let mut talk = Cursor::new(question);
+    answer(&mut talk).ok_or(io::ErrorKind::InvalidData)?;
+    tell(&mut pipe.0, &talk.get_ref()[length..]).await?;
+    // Cut off at once, the other side could lose its answer: it goes first.
+    timeout(wait, hear(&mut pipe.0, &mut [0])).await?
+}
+
+/// The connection to the window that answers on the pipe `name`, which may then come to the front;
+/// `None` where nobody of this user lets it in within `wait`.
+pub(crate) fn ask_front(name: &str, wait: Duration) -> Option<Asker> {
+    let until = Instant::now() + wait;
+    let busy = win32_error(ERROR_PIPE_BUSY).raw_os_error();
+    let runtime = new_runtime()?;
+    let pipe = loop {
+        let _inside = runtime.enter();
+        match ClientOptions::new().open(name) {
+            Err(error) if error.raw_os_error() == busy && Instant::now() < until => {
+                thread::sleep(Duration::from_millis(1));
+            }
+            opened => break opened.ok()?,
+        }
+    };
+    let mut id = 0_u32;
+    // SAFETY: the pipe is open for the call; `id` is a local.
+    unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &raw mut id) }.ok()?;
+    if !sid_matches(&token_sids(id)?.0, &token_sids(process::id())?.0) {
+        return None;
+    }
+    // SAFETY: takes a process id and no pointer. Refused, the window only blinks in the taskbar.
+    drop(unsafe { AllowSetForegroundWindow(id) });
+    Some(Asker {
+        pipe,
+        runtime,
+        wait: until.saturating_duration_since(Instant::now()),
+    })
+}
+
+fn new_runtime() -> Option<Runtime> {
+    let mut builder = runtime::Builder::new_current_thread();
+    builder.enable_all().build().ok()
+}
+
+/// The pipe of the settings folder with this fingerprint, in this session.
+pub(crate) fn pipe_name(fingerprint: u64) -> Option<String> {
+    let mut session = 0_u32;
+    // SAFETY: `session` is a local.
+    unsafe { ProcessIdToSessionId(process::id(), &raw mut session) }.ok()?;
+    Some(format!(r"\\.\pipe\sixstar-{session}-{fingerprint:016x}"))
+}
+
+/// A serving end of the pipe `name`, open to this user alone and to no other computer. The `first`
+/// one is refused while anybody holds that name.
+fn new_instance(name: &str, first: bool) -> Option<Served> {
+    let (user, _) = token_sids(process::id())?;
+    // The list's header and its one entry's take 16 bytes, and the SID follows.
+    let mut room = vec![0_u64; user.len().saturating_add(2)];
+    let size = u32::try_from(size_of_val(room.as_slice())).ok()?;
+    let list = room.as_mut_ptr().cast::<ACL>();
+    // SAFETY: `room` holds `size` bytes, aligned by `u64`.
+    unsafe { InitializeAcl(list, size, ACL_REVISION) }.ok()?;
+    let user = PSID(user.as_ptr().cast_mut().cast());
+    // SAFETY: the list was just made with room for this valid SID, which lives for the call.
+    unsafe { AddAccessAllowedAce(list, ACL_REVISION, FILE_ALL_ACCESS.0, user) }.ok()?;
+    let mut descriptor = SECURITY_DESCRIPTOR::default();
+    let descriptor = PSECURITY_DESCRIPTOR((&raw mut descriptor).cast());
+    // SAFETY: room for one descriptor, of the only revision there is.
+    unsafe { InitializeSecurityDescriptor(descriptor, 1) }.ok()?;
+    // SAFETY: the descriptor was just made; it keeps the list's address, and both live to the end.
+    unsafe { SetSecurityDescriptorDacl(descriptor, true, Some(list), false) }.ok()?;
+    let mut attributes = SECURITY_ATTRIBUTES {
+        nLength: size_u32::<SECURITY_ATTRIBUTES>(),
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: BOOL(0),
+    };
+    let attributes = (&raw mut attributes).cast();
+    let mut options = ServerOptions::new();
+    options
+        .first_pipe_instance(first)
+        .reject_remote_clients(true);
+    // SAFETY: the attributes are valid, and they and what they point at live for the call.
+    let made = unsafe { options.create_with_security_attributes_raw(name, attributes) };
+    made.ok().map(Served)
+}
 
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    use std::fs::OpenOptions;
     use std::os::windows::ffi::OsStringExt;
     use std::path::Path;
+    use std::process;
+    use std::sync::Arc;
+    use std::time::Duration;
 
-    use super::wide_path;
+    use super::{ask_front, new_instance, new_runtime, pipe_name, serve_front, wide_path};
+
+    /// The pipe of the system's own logon service, which lets everybody in and runs as another
+    /// user: its answer could end every second start without a window.
+    #[test]
+    fn a_pipe_of_another_users_program_is_asked_nothing() {
+        let pipe = r"\\.\pipe\lsass";
+        let opened = OpenOptions::new().read(true).write(true).open(pipe);
+        drop(opened.expect("the system's pipe lets this user in"));
+        assert!(ask_front(pipe, Duration::from_secs(1)).is_none());
+    }
+
+    /// Whoever made the pipe first would hear the questions meant for the window.
+    #[test]
+    fn a_window_answers_nobody_while_somebody_else_holds_its_pipes_name() {
+        let name = pipe_name(u64::from(process::id())).expect("a name");
+        let serve = || serve_front(name.clone(), Duration::from_secs(1), Arc::new(|_| None));
+        let runtime = new_runtime().expect("a runtime");
+        let inside = runtime.enter();
+        let theirs = new_instance(&name, true).expect("make the pipe first");
+        assert!(serve().is_none());
+        drop(theirs);
+        drop(inside);
+        drop(runtime);
+        assert!(serve().is_some());
+    }
 
     /// The path `wide_path` returns, without its NUL.
     fn text(path: &str) -> String {
