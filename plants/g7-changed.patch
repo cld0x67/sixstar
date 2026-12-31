@@ -1,0 +1,19 @@
+# red: engine::saves::switch::tests::safety::a_file_changed_during_the_copy_before_a_start_is_changed_and_the_next_press_starts
+diff --git a/src/engine/saves/tree.rs b/src/engine/saves/tree.rs
+index 6b617ce..d7de3bc 100644
+--- a/src/engine/saves/tree.rs
++++ b/src/engine/saves/tree.rs
+@@ -809,11 +809,8 @@ impl Disk {
+             }
+             error => matches!(error, Error::Integrity),
+         };
+-        if changing && Set::is_played(&self.path, root) {
+-            Error::Changed
+-        } else {
+-            error
+-        }
++        let _ = changing && Set::is_played(&self.path, root);
++        error
+     }
+ 
+     /// Why the tree at `root` is refused when it is not the one it has to be.

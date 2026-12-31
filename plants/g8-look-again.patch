@@ -1,0 +1,19 @@
+# red: play::saves::a_look_changed_by_another_program_leaves_play_usable_and_is_made_again
+diff --git a/src/ui/launcher/saves.rs b/src/ui/launcher/saves.rs
+index 8b73fef..56afda6 100644
+--- a/src/ui/launcher/saves.rs
++++ b/src/ui/launcher/saves.rs
+@@ -1132,13 +1132,6 @@ impl Worker {
+                     }
+                     self.saves.notice = Some(reason);
+                     self.refresh_saves();
+-                } else if matches!(error_ref, Some(Error::Changed)) {
+-                    // The sentence of the act before it stays, however often the look is made again.
+-                    self.saves.retry = true;
+-                    self.saves.blocked = None;
+-                    self.saves.notice.clone_from(&self.saves.unlooked);
+-                    self.screen.saves.state = SaveState::Failed;
+-                    self.screen.saves.notice = self.saves.notice.clone().or(Some(reason));
+                 } else {
+                     self.saves_failed(reason);
+                     // Nothing tells the window when that lock is free, and Play asks for it anew.

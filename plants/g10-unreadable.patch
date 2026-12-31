@@ -1,0 +1,19 @@
+# red: play::saves::an_unreadable_game_folder_keeps_todays_sentence
+diff --git a/src/engine/find.rs b/src/engine/find.rs
+index 2f15bf0..1232155 100644
+--- a/src/engine/find.rs
++++ b/src/engine/find.rs
+@@ -69,12 +69,7 @@ impl Gone {
+     pub fn look(folder: &Path, exe: &Path) -> Option<Self> {
+         // std tells Windows' unknown drive (15) and unreached network place (53, 67) as `NotFound`
+         // too, but not a drive that is not ready (21).
+-        let is_gone = |path: &Path| {
+-            fs::metadata(path).is_err_and(|error| {
+-                error.kind() == io::ErrorKind::NotFound
+-                    || cfg!(windows) && error.raw_os_error() == Some(21)
+-            })
+-        };
++        let is_gone = |path: &Path| fs::metadata(path).is_err();
+         if is_gone(folder) {
+             Some(Self::Folder(folder.to_owned()))
+         } else {

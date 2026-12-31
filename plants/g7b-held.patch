@@ -1,0 +1,17 @@
+# red: engine::saves::switch::tests::safety::windows::a_windows_held_save_is_changing_and_a_held_backup_is_not
+diff --git a/src/engine/saves/tree.rs b/src/engine/saves/tree.rs
+index 6b617ce..a34aff9 100644
+--- a/src/engine/saves/tree.rs
++++ b/src/engine/saves/tree.rs
+@@ -803,10 +803,7 @@ impl Disk {
+     fn judged(&self, root: &Path, error: Error) -> Error {
+         let changing = match &error {
+             // Windows answers 32 for a file that is not shared, and 33 for a locked part of one.
+-            Error::File(error) => {
+-                error.kind() == io::ErrorKind::NotFound
+-                    || cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
+-            }
++            Error::File(error) => error.kind() == io::ErrorKind::NotFound,
+             error => matches!(error, Error::Integrity),
+         };
+         if changing && Set::is_played(&self.path, root) {
