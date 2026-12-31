@@ -1,0 +1,13 @@
+# red: engine::saves::switch::tests::safety::windows::a_windows_held_save_is_changing_and_a_held_backup_is_not
+diff --git a/src/engine/saves/tree/windows.rs b/src/engine/saves/tree/windows.rs
+index 3b88599..3c1b687 100644
+--- a/src/engine/saves/tree/windows.rs
++++ b/src/engine/saves/tree/windows.rs
+@@ -52,7 +52,6 @@ pub(crate) fn is_sharing_violation(error: &io::Error) -> bool {
+ /// opens or meets a sharing violation is a held file.
+ pub(crate) fn is_in_use(path: &Path, error: &io::Error) -> bool {
+     is_sharing_violation(error)
+-        || error.raw_os_error() == Some(LOCK_VIOLATION)
+         || (error.raw_os_error() == Some(ACCESS_DENIED) && can_delete(path))
+ }
+ 
