@@ -224,6 +224,14 @@ pub enum FilesError {
     BuildNotForSystem { name: String, systems: Vec<System> },
     #[error("the build {name} chosen to start is not for this computer's graphics card")]
     BuildNotForCard { name: String, cards: OtherCards },
+    /// The list calls the build, or its installed version, malware; `text` is its sentence.
+    // PLACEHOLDER(copy)
+    #[error("{name} is blocked: {text}")]
+    BuildBlocked { name: String, text: String },
+    /// The list calls the installed version broken, and the person has not agreed to play it.
+    // PLACEHOLDER(copy)
+    #[error("{text} To play {name} anyway, press Play in SixStar's window.")]
+    BuildBroken { name: String, text: String },
     #[error("the signed list names no larp for Windows")]
     NoLarpForWindows,
     /// The list's larps for Windows differ by card maker, and none is for this card's.
@@ -354,6 +362,8 @@ impl Files {
     /// [`FilesError::BuildNotForCard`] if the list keeps the choice for other cards,
     /// [`FilesError::BuildNotInstalled`] if it is unavailable or unconfirmed,
     /// [`FilesError::BuildIncomplete`] if files of it are missing or changed,
+    /// [`FilesError::BuildBlocked`] if the list calls it malware,
+    /// [`FilesError::BuildBroken`] if the list calls it broken and the person has not agreed,
     /// [`FilesError::InUse`] if another program keeps its record open.
     pub fn choose_build(
         mut self,
@@ -381,6 +391,12 @@ impl Files {
             }
             Err(builds::ChoiceError::NotForCard { name, cards }) => {
                 Err(FilesError::BuildNotForCard { name, cards })
+            }
+            Err(builds::ChoiceError::Blocked { name, text }) => {
+                Err(FilesError::BuildBlocked { name, text })
+            }
+            Err(builds::ChoiceError::Broken { name, text }) => {
+                Err(FilesError::BuildBroken { name, text })
             }
             Err(builds::ChoiceError::InUse { path }) => Err(FilesError::InUse { path }),
         }

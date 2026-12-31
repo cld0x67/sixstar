@@ -804,6 +804,70 @@ fn storage_measures_and_clears_while_the_chosen_build_is_damaged() {
     assert_eq!(part_bytes(&after, Part::DownloadedUpdates), 0);
 }
 
+/// Whatever the list says against the chosen build, Storage counts it as installed, by the name it
+/// was installed by once the list names it no more, and clears its older version alone.
+#[test]
+fn storage_measures_and_clears_while_the_list_drops_the_chosen_build() {
+    for (listed, reason, refused, name) in [
+        (true, Some("malware"), true, "Fast"),
+        (false, Some("malware"), true, "Quick"),
+        (false, Some("broken"), true, "Quick"),
+        (false, None, false, "Quick"),
+    ] {
+        let case = format!("{reason:?}, listed: {listed}");
+        let scratch = Scratch::new("chosen-dropped");
+        let data_folder = claim(&scratch);
+        let data = data_folder.path().to_owned();
+        let build = fast_build();
+        let mut value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+        if listed {
+            with_build(&mut value);
+        }
+        if let Some(reason) = reason {
+            value["dropped"] = json!([{
+                "kind": "build", "id": "fast", "repository": build.repository.as_str(),
+                "reason": reason, "text": "Saves can be lost.", "versions": ["v1"],
+            }]);
+        }
+        let updates = updates_for(&scratch.path().join("updates"), &value);
+        let mut settings = Settings::default();
+        settings.build = Some("fast".to_owned());
+        settings
+            .warned_sources
+            .insert("fast".into(), builds::Source::of(&build));
+        let context = context(Some(&updates), &settings);
+
+        let built = install_build(&data, &build, "v1", &[("bin/run.exe", 4)]);
+        let mut record: Value =
+            serde_json::from_slice(&fs::read(&built.marker).expect("read the installed record"))
+                .expect("the installed record as JSON");
+        record["name"] = "Quick".into();
+        fs::write(&built.marker, record.to_string()).expect("name the installed build");
+        let maker = maker_folder(&builds::Source::of(&build).key().to_string());
+        let old = version(&data, &maker, "v0", &[("bin/run.exe", 3)]);
+        let start = setup::Files::for_start_chosen(&updates, None, &settings, &data);
+        assert_eq!(start.is_err(), refused, "{case}");
+
+        let measured = measure_quiet(&data, &context);
+        let mut parts = measured.parts.iter();
+        let game = parts.find(|size| size.part == Part::GameData);
+        assert_eq!(
+            game.expect("game data").builds,
+            [storage::BuildSize {
+                id: "fast".to_owned(),
+                name: name.to_owned(),
+                version: "v1".to_owned(),
+                repository: None,
+                bytes: built.slot_bytes,
+            }],
+            "{case}"
+        );
+        let cleared = storage::clear(&data_folder, Clearable::DownloadedUpdates, &context);
+        assert_eq!(cleared.expect("the clear").freed, old.bytes(), "{case}");
+        assert!(built.slot.join("files/bin/run.exe").is_file(), "{case}");
+    }
+}
+
 /// A damaged larp from a repository link stays installed for Storage too: its row with its
 /// repository and size stays under Game data, old versions still clear, and its version is kept.
 #[cfg(target_os = "linux")]

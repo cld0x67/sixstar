@@ -12,6 +12,7 @@ use sixstar::engine::find::join::{self, Originals};
 use sixstar::engine::hardware::{self, Computer, Needs, Report, Sandbox};
 use sixstar::engine::launch::{self, Holder, Inputs, Start};
 use sixstar::engine::list::{CardMaker, Lists};
+use sixstar::engine::mods;
 use sixstar::engine::setup::{self, Files, Ready};
 use sixstar::engine::state::{DataFolder, Folders, RunLog, Settings, StartError, State, history};
 use sixstar::engine::update::{Event as UpdateEvent, Updates};
@@ -227,6 +228,7 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
     let saves = sixstar::engine::saves::Saves::open(data.clone(), &settings)
         .map_err(|error| error.to_string())?;
     saves.check().map_err(|error| error.to_string())?;
+    mods::switch_off_blocked(&data, &updates).map_err(|error| error.to_string())?;
     let mut ready = ready_without_downloads(&data, &files)?;
     ready.saves = saves.root();
     let release = sixstar::engine::saves::Build::chosen(&files, &updates);
@@ -593,6 +595,73 @@ mod tests {
             }
         );
         assert!(played.build);
+        drop(played);
+
+        // A listed mod of the person's is on; the list calls it malware from here on.
+        let downloaded = root.path().join("beam.asi");
+        fs::write(&downloaded, b"code").unwrap();
+        let claim = {
+            let mut state = State::open(folders.clone()).expect("open the state");
+            state.judge().expect("judge the data folder")
+        };
+        let chosen = mods::inspect(&downloaded).expect("inspect the mod");
+        chosen
+            .import(&claim, &Cancel::default())
+            .expect("add the mod");
+        drop(claim);
+        let index = folders.data.join("tools/.mods-windows/installed.json");
+        let mut records: serde_json::Value =
+            serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+        records["installed"][0]["origin"] =
+            serde_json::json!({ "Listed": { "id": "beam", "package": "00".repeat(32) } });
+        fs::write(&index, records.to_string()).unwrap();
+        let slot = records["installed"][0]["slot"].as_str().unwrap();
+        let package = folders.data.join("tools/.mods-windows").join(slot);
+
+        // The list names the build no more: both commands start it from its own record, or refuse
+        // it once the list calls it malware, or broken before the person's yes.
+        let under = |play: bool, reason: Option<&str>| -> Result<Planned, String> {
+            let mut dropped = serde_json::json!([{
+                "kind": "mod", "id": "beam", "reason": "malware", "text": "It reads your files.",
+            }]);
+            if let Some(reason) = reason {
+                dropped.as_array_mut().unwrap().push(serde_json::json!({
+                    "kind": "build", "id": "fast", "reason": reason,
+                    "repository": "https://forge.example/maker/fast", "text": "It reads your files.",
+                }));
+            }
+            let mut list = list.clone();
+            list["builds"] = serde_json::json!([]);
+            list["dropped"] = dropped;
+            let text = list.to_string();
+            let chosen = choose(
+                &folders,
+                play,
+                |config| Lists::open_from(config, &public, &text).expect("the test list"),
+                |_| report.clone(),
+                Updates::start_with_hosts,
+            )?;
+            finish(play, chosen)
+        };
+        for play in [false, true] {
+            let refused = under(play, Some("malware")).err();
+            let blocked = setup::FilesError::BuildBlocked {
+                name: "fast".to_owned(),
+                text: "It reads your files.".to_owned(),
+            };
+            assert_eq!(refused, Some(blocked.to_string()), "{play}");
+            let refused = under(play, Some("broken")).err().expect("no yes yet");
+            assert!(refused.starts_with("It reads your files. "), "{refused}");
+        }
+        fs::remove_file(package.join("beam.asi")).expect("take the mod's file away");
+        for (play, reason) in [(false, None), (true, None), (true, Some("discontinued"))] {
+            let planned = under(play, reason).unwrap_or_else(|error| panic!("{play}: {error}"));
+            assert_eq!(planned.start.program, expected, "{play}");
+            assert!(!folders.data.join("game/mods-windows/beam.asi").exists());
+        }
+        let records: serde_json::Value =
+            serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+        assert_eq!(records["installed"][0]["enabled"], false);
     }
 
     const PERSONAL_LARP: [&str; 2] = [

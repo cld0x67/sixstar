@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 
 use minisign_verify::PublicKey;
 use serde_json::{Value, json};
+use sixstar::engine::builds::{repository_link, same_repository};
 use sixstar::engine::list::{
-    ArchiveBudget, ArchiveFault, Date, Kind, List, Lists, Refused, archive_members,
+    ArchiveBudget, ArchiveFault, Build, Date, Dropped, DroppedKind, Kind, List, Lists, Refused,
+    archive_members,
 };
 
 use crate::remote::{Fetched, Http, Remote};
@@ -61,6 +63,10 @@ pub(crate) enum Failure {
     Refused(Refused),
     #[error("the launcher of today would leave entries out:\n{0}")]
     LeftOut(String),
+    #[error("dropped {id} names no versions, and the list still offers that build")]
+    DroppedListed { id: String },
+    #[error("dropped {first} and dropped {second} give the same version different texts")]
+    DroppedTwice { first: String, second: String },
     #[error("stale_after {stale} is not after date {date}")]
     Stale { date: String, stale: String },
     #[error("the list is {size} bytes, larger than the launcher's {limit} bytes")]
@@ -467,7 +473,51 @@ fn accepted(text: &str) -> Result<List, Failure> {
         let reasons: Vec<String> = list.left_out.iter().map(ToString::to_string).collect();
         return Err(Failure::LeftOut(reasons.join("\n")));
     }
+    check_dropped(&list)?;
     Ok(list)
+}
+
+/// Refuses what a launcher takes in `dropped` and the maker cannot have meant.
+fn check_dropped(list: &List) -> Result<(), Failure> {
+    let same = |one: Option<&str>, other: Option<&str>| {
+        one.zip(other)
+            .is_some_and(|(one, other)| same_repository(one, other))
+    };
+    for (index, entry) in list.dropped.iter().enumerate() {
+        let is_listed = |build: &Build| {
+            let repository = repository_link(&build.repository);
+            build.id == entry.id || same(repository.as_deref(), entry.repository.as_deref())
+        };
+        if entry.kind == DroppedKind::Build
+            && entry.versions.is_empty()
+            && list.builds.iter().any(is_listed)
+        {
+            return Err(Failure::DroppedListed {
+                id: entry.id.clone(),
+            });
+        }
+        let is_rival = |other: &&Dropped| {
+            let shared = |tag: &String| other.versions.contains(tag);
+            let meets = entry.versions.is_empty()
+                || other.versions.is_empty()
+                || entry.versions.iter().any(shared);
+            let equal =
+                entry.versions.len() == other.versions.len() && entry.versions.iter().all(shared);
+            entry.kind == other.kind
+                && (entry.id == other.id
+                    || same(entry.repository.as_deref(), other.repository.as_deref()))
+                && entry.text != other.text
+                // A stricter reason for some of the versions decides which text counts there.
+                && (equal || (meets && entry.reason == other.reason))
+        };
+        if let Some(other) = list.dropped.iter().skip(index + 1).find(is_rival) {
+            return Err(Failure::DroppedTwice {
+                first: entry.id.clone(),
+                second: other.id.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn read_list(text: &str) -> Result<List, Refused> {

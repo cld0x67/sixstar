@@ -289,7 +289,7 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
             folder: folder.clone(),
             slot: slot.clone(),
             id: found.id.clone(),
-            name: found.id.clone(),
+            name: builds::installed_name(&found).unwrap_or_else(|| found.id.clone()),
             version: found.version.clone(),
             repository,
         });
@@ -393,14 +393,17 @@ fn recommended_choices(settings: &Settings) -> Settings {
     recommended
 }
 
-/// Whether `error` is a chosen build that cannot give a start: its files are damaged, or it is an
-/// own build whose entry lacks the person's yes, its program or its installation. Storage still
-/// counts what does not depend on it and clears the rest, and the own build's own files count as
-/// its own.
+/// Whether `error` is a chosen build that cannot give a start: its files are damaged, the list calls
+/// it malware, or broken before the person's yes, or it is an own build whose entry lacks the
+/// person's yes, its program or its installation. Storage still counts what does not depend on it
+/// and clears the rest, and the build's own files count as its own.
 fn build_unusable(error: &builds::StartError) -> bool {
     match error {
         builds::StartError::Files(
-            setup::FilesError::BuildIncomplete { .. } | setup::FilesError::BuildNotConfirmed { .. },
+            setup::FilesError::BuildIncomplete { .. }
+            | setup::FilesError::BuildNotConfirmed { .. }
+            | setup::FilesError::BuildBlocked { .. }
+            | setup::FilesError::BuildBroken { .. },
         ) => true,
         builds::StartError::Files(setup::FilesError::BuildNotInstalled { id, .. }) => {
             builds::is_own_id(id)
@@ -409,7 +412,7 @@ fn build_unusable(error: &builds::StartError) -> bool {
     }
 }
 
-/// `settings` without the chosen build, for what does not depend on the damaged build's files.
+/// `settings` without the chosen build, for what does not depend on the unusable build's files.
 fn without_build(settings: &Settings) -> Settings {
     let mut without = settings.clone();
     without.build = None;

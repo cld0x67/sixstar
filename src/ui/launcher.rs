@@ -3385,7 +3385,13 @@ impl Worker {
                 "Getting everything ready...".to_owned()
             });
         }
-        match self.stage_before_play() {
+        let before = match kind {
+            Kind::Game => self.stage_before_play(),
+            // The tools go on with larp's official release whatever build is chosen.
+            #[cfg(target_os = "linux")]
+            Kind::Reset | Kind::Winecfg => self.stage_before_job(),
+        };
+        match before {
             Some(Stage::Blocked(sentence)) => return Some(sentence),
             Some(Stage::Checking) => return Some("Checking your system.".to_owned()),
             Some(Stage::CheckingSaves) => return Some(saves::CHECKING.to_owned()),
@@ -5176,9 +5182,18 @@ impl Worker {
         self.data_held.clone()
     }
 
-    /// What keeps Play from starting anything: the settings, then the system check and what it
-    /// stands for.
+    /// What keeps Play from starting anything: what keeps every job from it, then a chosen build
+    /// that the list calls malware.
     fn stage_before_play(&self) -> Option<Stage> {
+        let before = self.stage_before_job();
+        #[cfg(any(target_os = "linux", windows))]
+        let before = before.or_else(|| self.blocked_build());
+        before
+    }
+
+    /// What keeps every job, Play's and the tools', from starting: the settings, then the system
+    /// check and what it stands for.
+    fn stage_before_job(&self) -> Option<Stage> {
         if let Some(Unopened::DataFolder(sentence) | Unopened::Other(sentence)) =
             &self.state_problem
         {

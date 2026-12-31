@@ -1863,6 +1863,79 @@ fn the_keyboard_reaches_the_gray_cards_controls_in_order() {
     assert_eq!(opened.focused().as_deref(), Some("Try Gimzzy Larp anyway"));
 }
 
+/// What the list drops, on Play, in the build sheet, on Builds and on Mods, with sentences of 300
+/// characters, where CI keeps the window's pictures.
+#[cfg(target_os = "linux")]
+#[test]
+fn pictures_of_what_the_list_drops() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    let states = crate::tour::play().into_iter().chain(crate::tour::places());
+    let mut drawn = 0;
+    for (name, screen) in states {
+        if !(name.contains("drop") || name.starts_with("build-") || name.ends_with("-blocked")) {
+            continue;
+        }
+        for (width, height) in [(1000, 680), (760, 560)] {
+            opened.display(&screen);
+            opened.headless.resize(width, height);
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+            let what = format!("{name}-{width}x{height}");
+            let picture = opened.headless.picture(width, height);
+            picture.write(&pictures("dropped").join(format!("{what}.ppm")));
+            opened.assert_tidy_in_view(&what);
+            drawn += 1;
+        }
+    }
+    assert!(drawn >= 14, "only {drawn} pictures of what the list drops");
+}
+
+/// Each press of Play that waits for the yes to a broken version opens one question over Play, with
+/// the list's sentence; the safe answer starts nothing, and the other one hands the yes over.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_press_of_play_asks_once_about_a_broken_version() {
+    let mut screen = two_installed();
+    screen.builds.cards[1].reason = "Saves can be lost.".to_owned();
+    let opened = Opened::new(&screen, SIZES[0]);
+    let asks = || opened.words().iter().any(|text| text == "Try Fast anyway?");
+    assert!(!asks(), "nobody pressed Play");
+    screen.builds.broken_asked = 1;
+    opened.display(&screen);
+    assert!(asks());
+    let sentence = |text: &String| text == "Saves can be lost.";
+    assert!(opened.words().iter().any(sentence));
+    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    for (width, height) in [(1000, 680), (760, 560)] {
+        opened.headless.resize(width, height);
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("questions").join(format!("question-broken-{width}x{height}.ppm")));
+    }
+    opened
+        .headless
+        .click(opened.control("Cancel").edges.centre());
+    assert_eq!(opened.events(), []);
+    // The next screen of the same press asks nothing again.
+    screen.builds.checking = true;
+    opened.display(&screen);
+    assert!(!asks());
+
+    screen.builds.broken_asked = 2;
+    opened.display(&screen);
+    opened.settle();
+    opened
+        .headless
+        .click(opened.control("Play anyway").edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::TryBuild(
+            BuildRef::Id("fast".to_owned()),
+            consent_of("fast")
+        )]
+    );
+}
+
 /// With the keyboard, TRY on an installed gray card whose build becomes ordinary hands the
 /// keyboard on to what the card then offers: its own pick, when no install or update stands.
 #[cfg(target_os = "linux")]
