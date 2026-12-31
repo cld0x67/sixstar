@@ -360,6 +360,41 @@ fn the_first_install_asks_once_and_the_yes_is_remembered() {
     restarted.quit();
 }
 
+/// A mod the list calls malware goes off by itself once that list is taken, says why, and its
+/// switch cannot be turned on again.
+#[test]
+fn a_mod_the_list_blocks_goes_off_and_stays_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let config = root.join("config");
+    let list = list_of(&config, &[mod_entry("light", "Lamp", b"listed", &[])], &[]);
+    let (mut worker, rx) = open_worker(&root, list, Portal::with_folder_opener(no_choice, no_open));
+    worker.more.mods_agreed = true;
+    let server = Server::of(b"listed");
+    worker.library.server = Some(server.door);
+    let key = worker.screen.mods.cards[0].key.clone();
+    worker.event(Event::Mod(ModAction::Install(key)));
+    finish(&mut worker, &rx);
+    assert_eq!(worker.screen.mods.cards[0].enabled, Some(true));
+
+    let mut list: Value = serde_json::from_str(LIST).expect("the built-in list");
+    list["dropped"] = json!([{
+        "kind": "mod", "id": "light", "reason": "malware", "text": "It reads your files.",
+    }]);
+    let lists = Lists::open_from(&config, KEY, &list.to_string()).expect("the test's list");
+    let updates = Updates::start(lists, &config, None, false, |_| {}).expect("the update thread");
+    worker.updates = Some(Arc::new(updates));
+    worker.show();
+    finish(&mut worker, &rx);
+    toggle(&mut worker, &rx, 0, true);
+    let card = &worker.screen.mods.cards[0];
+    assert_eq!(card.enabled, Some(false));
+    assert_eq!(card.problem, Some(words::blocked("It reads your files.")));
+    let store = Store::read(&root.join("data")).unwrap();
+    assert!(!store.installed()[0].enabled());
+    worker.quit();
+}
+
 /// An older settings file without the yes reads as not asked yet, and the first INSTALL asks.
 #[test]
 fn an_older_settings_file_without_the_yes_asks_before_the_first_install() {

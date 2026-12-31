@@ -156,6 +156,50 @@ fn fields_that_did_not_change_are_not_reported() {
 }
 
 #[test]
+fn each_new_changed_and_gone_dropped_entry_is_named() {
+    let entry = |kind: &str, id: &str, reason: &str| {
+        json!({
+            "kind": kind, "id": id, "repository": format!("https://forge.example/maker/{id}"),
+            "reason": reason, "text": "Why.",
+        })
+    };
+    let mut limited = entry("build", "fast", "malware");
+    limited["versions"] = json!(["v1.2"]);
+    let mut old = measured_before();
+    old["dropped"] = json!([
+        entry("build", "fast", "broken"),
+        entry("build", "wide", "broken")
+    ]);
+    let mut new = old.clone();
+    new["dropped"] = json!([entry("build", "fast", "discontinued"), limited]);
+    let lines = crate::report::changes(&parsed(&old), "", &parsed(&new), "");
+    let named = |start: &str| lines.iter().any(|line| line.starts_with(start));
+    assert!(
+        named("dropped build fast reason: broken -> discontinued"),
+        "{lines:?}"
+    );
+    assert!(named("dropped build wide: removed ("), "{lines:?}");
+    assert!(named("dropped build fast [v1.2]: added ("), "{lines:?}");
+
+    // Two about the same versions, one of which changes.
+    old["dropped"] = json!([
+        entry("build", "fast", "malware"),
+        entry("build", "fast", "broken")
+    ]);
+    new["dropped"] = json!([
+        entry("build", "fast", "malware"),
+        entry("build", "fast", "discontinued")
+    ]);
+    let lines = crate::report::changes(&parsed(&old), "", &parsed(&new), "");
+    let mut entries = lines.iter().filter(|line| line.starts_with("dropped "));
+    let (Some(gone), Some(added), None) = (entries.next(), entries.next(), entries.next()) else {
+        panic!("the one changed entry: {lines:?}");
+    };
+    assert!(gone.starts_with("dropped build fast Broken: removed ("));
+    assert!(added.starts_with("dropped build fast Discontinued: added ("));
+}
+
+#[test]
 fn added_and_removed_entries_print_their_fields() {
     let old = measured_before();
     let mut new = old.clone();

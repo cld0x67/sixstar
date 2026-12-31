@@ -289,7 +289,7 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
             folder: folder.clone(),
             slot: slot.clone(),
             id: found.id.clone(),
-            name: found.id.clone(),
+            name: builds::installed_name(&found).unwrap_or_else(|| found.id.clone()),
             version: found.version.clone(),
             repository,
         });
@@ -393,23 +393,27 @@ fn recommended_choices(settings: &Settings) -> Settings {
     recommended
 }
 
-/// Whether `error` is a chosen build that cannot give a start: its files are damaged, or it is an
-/// own build whose entry lacks the person's yes, its program or its installation. Storage still
-/// counts what does not depend on it and clears the rest, and the own build's own files count as
-/// its own.
-fn build_unusable(error: &builds::StartError) -> bool {
+/// Whether `error` is a chosen build that cannot give a start: its files are damaged, the list calls
+/// it malware, or broken before the person's yes, or it is an own build whose entry lacks the
+/// person's yes, its program or its installation. Storage still counts what does not depend on it
+/// and clears the rest, and the build's own files count as its own. One that is not installed tells
+/// which folder is its own by the source the person confirmed.
+fn build_unusable(error: &builds::StartError, settings: &Settings) -> bool {
     match error {
         builds::StartError::Files(
-            setup::FilesError::BuildIncomplete { .. } | setup::FilesError::BuildNotConfirmed { .. },
+            setup::FilesError::BuildIncomplete { .. }
+            | setup::FilesError::BuildNotConfirmed { .. }
+            | setup::FilesError::BuildBlocked { .. }
+            | setup::FilesError::BuildBroken { .. },
         ) => true,
         builds::StartError::Files(setup::FilesError::BuildNotInstalled { id, .. }) => {
-            builds::is_own_id(id)
+            builds::is_own_id(id) || settings.warned_sources.contains_key(id)
         }
         builds::StartError::Files(_) => false,
     }
 }
 
-/// `settings` without the chosen build, for what does not depend on the damaged build's files.
+/// `settings` without the chosen build, for what does not depend on the unusable build's files.
 fn without_build(settings: &Settings) -> Settings {
     let mut without = settings.clone();
     without.build = None;
@@ -423,7 +427,7 @@ fn current_files(
     data_folder: &Path,
 ) -> Result<setup::Files, builds::StartError> {
     match builds::start_files(updates, card, settings, data_folder) {
-        Err(error) if build_unusable(&error) => {
+        Err(error) if build_unusable(&error, settings) => {
             builds::start_files(updates, card, &without_build(settings), data_folder)
         }
         other => other,
@@ -447,7 +451,7 @@ fn before_files(
         Some(Err(error)) => Err(error),
     };
     match builds::start_files_before(updates, card, settings, data_folder) {
-        Some(Err(error)) if build_unusable(&error) => retry(&without_build(settings)),
+        Some(Err(error)) if build_unusable(&error, settings) => retry(&without_build(settings)),
         None => Ok(None),
         Some(Ok(files)) => Ok(Some(files)),
         Some(Err(error)) => Err(error),

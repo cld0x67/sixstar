@@ -759,6 +759,225 @@ fn a_helper_gets_no_card_and_a_listed_mod_keeps_its_group_and_maker() {
     );
 }
 
+/// Takes the built-in list with these mods, the helper "hook" and one entry in `dropped` against
+/// the mod "light", as a check that accepted it does. Nothing is shown yet.
+fn drop_light(worker: &mut Worker, root: &Path, offers: &[Value], reason: &str) {
+    let mut list: Value = serde_json::from_str(LIST).unwrap();
+    let mut hook = entry("hook", b"listed");
+    hook.as_object_mut().unwrap().remove("line");
+    hook["files"][0]["installed"] = json!(["hook.dll"]);
+    list["helpers"] = json!([hook]);
+    list["mods"] = Value::Array(offers.to_vec());
+    list["dropped"] = json!([{
+        "kind": "mod", "id": "light", "reason": reason, "text": "It reads your files.",
+    }]);
+    let config = root.join("config");
+    let key = Lists::open(&config).trusted_key().to_owned();
+    let lists = Lists::open_from(&config, &key, &list.to_string()).unwrap();
+    let updates = Updates::start(lists, &config, None, false, |_| {}).unwrap();
+    worker.updates = Some(Arc::new(updates));
+}
+
+/// The system check's answer, which Play waits for.
+fn nothing_found() -> Report {
+    Report {
+        cards: Vec::new(),
+        card: None,
+        wayland: None,
+        memory: None,
+        threads: None,
+        display: None,
+        system: SystemFacts::default(),
+        problems: Vec::new(),
+    }
+}
+
+/// A window with the listed mod "light" and the added mod "lamp.asi" on, which bring no file of
+/// the same name.
+fn light_and_lamp(root: &Path) -> (Worker, mpsc::Receiver<Message>) {
+    let (mut worker, rx) = worker(root, Lists::open(&root.join("config")));
+    worker.report = Some(nothing_found());
+    let server = Server::of(b"listed");
+    worker.library.server = Some(server.door);
+    drop_light(&mut worker, root, &[entry("light", b"listed")], "broken");
+    worker.show();
+    let install = worker.screen.mods.cards[0].key.clone();
+    worker.event(Event::Mod(ModAction::Install(install)));
+    finish(&mut worker, &rx);
+    let lamp = root.join("lamp.asi");
+    fs::write(&lamp, b"lamp").unwrap();
+    add(&mut worker, &rx, 1, &lamp);
+    assert_eq!(
+        switches(root),
+        [("light".into(), true), ("lamp.asi".into(), true)]
+    );
+    (worker, rx)
+}
+
+/// Each installed mod's name and switch, as the disk has them.
+fn switches(root: &Path) -> Vec<(String, bool)> {
+    let store = Store::read(&root.join("data")).unwrap();
+    let installed = store.installed().iter();
+    let switches = installed.map(|item| (item.name().to_owned(), item.enabled()));
+    switches.collect()
+}
+
+/// A mod the list calls malware goes off by itself once the list is taken and stays off, with why
+/// on its card; the others work on, and its maker's next package can be installed and turned on.
+#[test]
+fn a_mod_the_list_blocks_goes_off_and_only_another_package_of_it_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut worker, rx) = light_and_lamp(&root);
+    let light_off = [("light".to_owned(), false), ("lamp.asi".to_owned(), true)];
+
+    for reason in ["broken", "discontinued"] {
+        drop_light(&mut worker, &root, &[], reason);
+        worker.show();
+        assert!(!worker.changing_mod(), "{reason} changes no switch");
+        let card = &worker.screen.mods.cards[0];
+        assert_eq!(card.line, "It reads your files.");
+        assert_eq!((card.enabled, &card.problem), (Some(true), &None));
+    }
+
+    drop_light(&mut worker, &root, &[], "malware");
+    worker.show();
+    finish(&mut worker, &rx);
+    assert_eq!(switches(&root), light_off);
+    let card = worker.screen.mods.cards[0].clone();
+    let blocked = Some(crate::ui::words::blocked("It reads your files."));
+    assert_eq!((card.enabled, &card.problem), (Some(false), &blocked));
+    worker.event(Event::Mod(ModAction::Enable(card.key, true)));
+    assert!(!worker.changing_mod(), "its switch cannot be turned on");
+    assert_eq!(switches(&root), light_off);
+
+    let server = Server::of(b"mended");
+    worker.library.server = Some(server.door);
+    drop_light(&mut worker, &root, &[entry("light", b"mended")], "malware");
+    worker.show();
+    let card = worker.screen.mods.cards[0].clone();
+    assert_eq!((card.update, card.problem), (true, blocked));
+    worker.event(Event::Mod(ModAction::Update(card.key)));
+    finish(&mut worker, &rx);
+    let card = worker.screen.mods.cards[0].clone();
+    assert_eq!((card.enabled, &card.problem), (Some(false), &None));
+    worker.event(Event::Mod(ModAction::Enable(card.key, true)));
+    finish(&mut worker, &rx);
+    assert_eq!(worker.screen.mods.cards[0].enabled, Some(true));
+}
+
+/// A blocked mod goes off alone: a helper's file it shares stays loaded for the mod that needs it
+/// too, and the mod it held off by a file both bring can go on.
+#[test]
+fn a_blocked_mod_leaves_the_files_it_shares_to_the_other_mods() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut worker, rx) = worker(&root, Lists::open(&root.join("config")));
+    let server = Server::of(b"listed");
+    worker.library.server = Some(server.door);
+    let hooked = |id: &str, file: &str| {
+        let mut offer = entry(id, b"listed");
+        offer["needs"] = json!(["hook"]);
+        offer["files"][0]["installed"] = json!([file]);
+        offer
+    };
+    let shade = hooked("shade", "shade.asi");
+    let offers = [hooked("light", "beam.asi"), shade.clone()];
+    drop_light(&mut worker, &root, &offers, "malware");
+    worker.show();
+    for at in 0..offers.len() {
+        let install = worker.screen.mods.cards[at].key.clone();
+        worker.event(Event::Mod(ModAction::Install(install)));
+        finish(&mut worker, &rx);
+    }
+    let beam = root.join("beam.asi");
+    fs::write(&beam, b"mine").unwrap();
+    add(&mut worker, &rx, 1, &beam);
+    let states = |light, shade, beam| {
+        [("light", light), ("shade", shade), ("beam.asi", beam)]
+            .map(|(name, on)| (name.to_owned(), on))
+    };
+    assert_eq!(switches(&root), states(true, true, false));
+    let loads = |name: &str| {
+        let view = root.join("data/tools/.mods/current/active");
+        fs::read(view.join(name)).ok()
+    };
+    assert_eq!(loads("beam.asi").as_deref(), Some(&b"listed"[..]));
+
+    drop_light(&mut worker, &root, &[shade], "malware");
+    worker.show();
+    finish(&mut worker, &rx);
+    assert_eq!(switches(&root), states(false, true, false));
+    assert_eq!(loads("beam.asi"), None);
+    for name in ["shade.asi", "hook.dll"] {
+        assert_eq!(loads(name).as_deref(), Some(&b"listed"[..]), "{name}");
+    }
+
+    let mut cards = worker.screen.mods.cards.iter();
+    let card = cards.find(|card| card.name == "beam.asi").unwrap();
+    assert_eq!(card.problem, None);
+    let key = card.key.clone();
+    worker.event(Event::Mod(ModAction::Enable(key, true)));
+    finish(&mut worker, &rx);
+    assert_eq!(switches(&root), states(false, true, true));
+    assert_eq!(loads("beam.asi").as_deref(), Some(&b"mine"[..]));
+}
+
+/// Play turns a blocked mod off itself where the window has not got to it, its file gone or not.
+#[test]
+fn play_turns_a_blocked_mod_off_before_its_setup() {
+    for gone in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (mut worker, rx) = light_and_lamp(&root);
+        if gone {
+            let package = root.join("data/tools/.mods/current/active/beam.asi");
+            fs::remove_file(package.canonicalize().unwrap()).unwrap();
+        }
+        drop_light(&mut worker, &root, &[], "malware");
+        play(&mut worker, &rx);
+        assert_eq!(
+            switches(&root),
+            [("light".to_owned(), false), ("lamp.asi".to_owned(), true)],
+            "gone: {gone}"
+        );
+    }
+}
+
+/// Another window took a list while this one kept the focus: a press of Play turns off what the
+/// list calls malware before the start.
+#[test]
+fn play_turns_a_mod_off_by_the_list_another_window_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let config = root.join("config");
+    let key = crate::engine::update::tests::Key::new();
+    let mut list: Value = serde_json::from_str(LIST).unwrap();
+    list["serial"] = 1.into();
+    list["mods"] = json!([entry("light", b"listed")]);
+    let older = list.to_string();
+    let open = || Lists::open_from(&config, &key.public, &older).unwrap();
+    let (mut worker, rx) = worker(&root, open());
+    worker.report = Some(nothing_found());
+    let server = Server::of(b"listed");
+    worker.library.server = Some(server.door);
+    let install = worker.screen.mods.cards[0].key.clone();
+    worker.event(Event::Mod(ModAction::Install(install)));
+    finish(&mut worker, &rx);
+    assert_eq!(switches(&root), [("light".to_owned(), true)]);
+
+    list["serial"] = 2.into();
+    list["mods"] = json!([]);
+    list["dropped"] = json!([{
+        "kind": "mod", "id": "light", "reason": "malware", "text": "It reads your files.",
+    }]);
+    let newer = serde_json::to_vec(&list).unwrap();
+    let taken = open().accept(&newer, &key.sign(&newer));
+    assert_eq!(taken.unwrap(), Accepted::New);
+    play(&mut worker, &rx);
+    assert_eq!(switches(&root), [("light".to_owned(), false)]);
+}
+
 /// An old record with two listed items of one id: the leftover card shows the listed name and
 /// maker and offers no UPDATE.
 #[test]

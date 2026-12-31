@@ -45,8 +45,9 @@ use serde::{Deserialize, Serialize};
 
 use super::fetch::{self, Cancel, Conduct, Progress, Sha256};
 use super::launch::lock::GameLock;
-use super::list;
+use super::list::{self, Dropped, List, Reason};
 use super::state::{DataFolder, resolve};
+use super::update::Updates;
 use rules::{Contents, validate};
 pub use tools::Tools;
 use transaction::{Staged, Transaction};
@@ -970,6 +971,40 @@ pub(crate) fn install_with(
 /// while a file of an enabled mod is gone or a listed one was changed.
 pub fn set_enabled(data: &DataFolder, item: &Installed, enabled: bool) -> Result<Store, Error> {
     Transaction::new(data, Tools::judged(data)?)?.toggle(item, enabled)
+}
+
+/// What `list` says against `item`: its strictest entry about the mod. The package the list names
+/// for that mod now is never meant, and neither is a mod the person added.
+pub fn dropped<'a>(list: &'a List, item: &Installed) -> Option<&'a Dropped> {
+    let id = item.id()?;
+    let named = list.mods.iter().any(|entry| item.matches(entry));
+    if named { None } else { list.dropped_mod(id) }
+}
+
+/// The first mod that is on and that `list` calls malware.
+pub(crate) fn blocked<'a>(list: &List, store: &'a Store) -> Option<&'a Installed> {
+    let mut on = store.installed.iter().filter(|item| item.enabled);
+    on.find(|item| dropped(list, item).is_some_and(|entry| entry.reason == Reason::Malware))
+}
+
+/// Turns off every mod that the list in use calls malware, as the person's own switch does: its
+/// files are not looked at, so one that is damaged or gone goes off too. Every start asks this
+/// before its setup looks at the mods.
+///
+/// # Errors
+/// Refuses damaged records, a busy folder or a failed publication.
+pub fn switch_off_blocked(data: &DataFolder, updates: &Updates) -> Result<(), Error> {
+    if Store::read(data.path()).is_err() {
+        // A change that was cut off is undone or finished before its records can be read.
+        drop(Transaction::new(data, Tools::judged(data)?)?);
+    }
+    loop {
+        let store = Store::read(data.path())?;
+        let Some(item) = updates.with_lists(|lists| blocked(lists.current(), &store)) else {
+            return Ok(());
+        };
+        set_enabled(data, item, false)?;
+    }
 }
 
 /// Removes just this installation, whether enabled or disabled, with the edits a person made to it.
