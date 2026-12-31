@@ -226,6 +226,8 @@ fn table_is_the_one_that_was_checked_against_the_programs() {
         "LARP_PIPELINE_BLOBS",
         "LARP_KEPT_MIPS_MB",
         "LARP_AMD_GLASS_PREPASS",
+        "LARP_FAST_DEFAULTS",
+        "LARP_KILLS_BY_DEPTH",
         "LARP_GUARD_HOT",
         "LARP_WAIT_SPIN_US",
         "LARP_TITLE_WATCHDOG",

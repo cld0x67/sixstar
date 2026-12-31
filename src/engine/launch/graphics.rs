@@ -373,7 +373,9 @@ impl<'a> Target<'a> {
         for state in classify(&files, &record, self.settings, &given, &own) {
             let name = state.allowed.name;
             if answered.contains(name) {
-                marks.insert(name.to_owned(), Mark::kept(self.settings, state));
+                let mut mark = Mark::kept(self.settings, state);
+                mark.sixstar = true;
+                marks.insert(name.to_owned(), mark);
             } else if !state.keep_record {
                 hold(&mut marks, name, state.file_value);
             }
@@ -391,6 +393,7 @@ impl<'a> Target<'a> {
                     free: false,
                     original: Some(held.raw),
                     decision: None,
+                    sixstar: false,
                 };
                 marks.insert(state.name, mark);
             }
@@ -480,6 +483,7 @@ impl<'a> Target<'a> {
                 } else {
                     Decision::behind(&value, &state.default, self.settings, name)
                 },
+                sixstar: true,
                 value,
             };
             marks.insert(name.to_owned(), mark);
@@ -672,6 +676,7 @@ fn prepare_inner(
                     } else {
                         Decision::behind(&written, &state.default, settings, name)
                     },
+                    sixstar: true,
                     value: if state.keep_record {
                         UNANSWERED.to_owned()
                     } else {
@@ -755,6 +760,7 @@ fn prepare_inner(
                     free: false,
                     original,
                     decision: None,
+                    sixstar: false,
                 };
                 marks.insert(name.clone(), mark);
                 listed.push((state.key.clone(), value));
@@ -1388,6 +1394,8 @@ struct Mark {
     /// The decision the value stands by, for one SixStar gave or the person kept; `None` for one
     /// larp wrote on its own, larp's default, and one an older launcher recorded.
     decision: Option<Decision>,
+    /// SixStar gave the value for a preset or a change; without it a line is larp's own.
+    sixstar: bool,
 }
 
 impl Mark {
@@ -1398,6 +1406,7 @@ impl Mark {
             free: false,
             original: None,
             decision: None,
+            sixstar: false,
         }
     }
 
@@ -1420,6 +1429,7 @@ fn hold<'a>(marks: &'a mut BTreeMap<String, Mark>, name: &str, value: String) ->
     if mark.value != value {
         mark.value = value;
         mark.decision = None;
+        mark.sixstar = false;
     }
     mark
 }
@@ -1469,6 +1479,9 @@ impl Pending {
             if let Some(decision) = &mark.decision {
                 map.insert("decision".to_owned(), decision.to_json(&mark.value));
             }
+            if mark.sixstar {
+                map.insert("sixstar".to_owned(), Value::Bool(true));
+            }
         }
         Value::Object(map)
     }
@@ -1487,6 +1500,7 @@ impl Pending {
                 decision: map
                     .get("decision")
                     .and_then(|held| Decision::from_json(held, value)),
+                sixstar: map.get("sixstar").and_then(Value::as_bool).unwrap_or(false),
             }),
         })
     }
@@ -1522,6 +1536,17 @@ impl Record {
         for name in free.filter_map(Value::as_str) {
             if let Some(mark) = marks.get_mut(name) {
                 mark.free = true;
+            }
+        }
+        for name in folder("sixstar")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = name.as_str()
+                && let Some(mark) = marks.get_mut(name)
+            {
+                mark.sixstar = true;
             }
         }
         for (name, held) in names("decisions") {
@@ -1579,6 +1604,15 @@ impl Record {
             .map(|(name, _)| Value::String(name.clone()))
             .collect();
         put("free", (!free.is_empty()).then_some(Value::Array(free)));
+        let sixstar: Vec<Value> = marks
+            .iter()
+            .filter(|(_, mark)| mark.sixstar)
+            .map(|(name, _)| Value::String(name.clone()))
+            .collect();
+        put(
+            "sixstar",
+            (!sixstar.is_empty()).then_some(Value::Array(sixstar)),
+        );
         let decisions: Map<String, Value> = marks
             .iter()
             .filter_map(|(name, mark)| {
@@ -1773,11 +1807,8 @@ fn classify(
                     }
                 }
                 Some(_) => Action::Write(DEFAULT.to_owned()),
-                // `keyboard_driving`'s default follows `profile`, which larp keeps in sync with the
-                // line it writes itself: a line larp wrote on its own, which stands by no decision,
-                // stays, while one SixStar or a change of the person's set goes back to larp's
-                // default.
-                None if f10.key == "keyboard_driving" && decision.is_none() => Action::Keep,
+                // A line SixStar did not write stays; one it gave goes back to larp's default.
+                None if !mark.is_some_and(|mark| mark.sixstar) => Action::Keep,
                 None => match &recorded_canonical {
                     Some(recorded) if *recorded != default => Action::Write(DEFAULT.to_owned()),
                     _ => Action::Keep,
@@ -2804,6 +2835,71 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&file).expect("settings.ini"),
             edited
+        );
+    }
+
+    /// A line nobody decided about in SixStar stays when the table's default for its row changes.
+    #[test]
+    fn a_larps_own_line_stays_when_the_tables_default_changes() {
+        let (_folder, data, saves) = fixture();
+        let title = saves.join("00000000");
+        std::fs::create_dir_all(&title).expect("the title's folder");
+        let file = title.join("menu_style.ini");
+        std::fs::write(&file, "mfg_unlocker = 0\nfg_backend = ngx\n").expect("menu_style.ini");
+        let record = data.join("save-store/00000000/graphics.json");
+        std::fs::create_dir_all(record.parent().expect("its folder")).expect("the record folder");
+        std::fs::write(
+            &record,
+            r#"{"version":1,"folders":{"game/data/00000000":{"mfg_unlocker":"0","fg_backend":"ngx"}}}"#,
+        )
+        .expect("the record");
+        let prepared = prepare(&data, &saves, 0, &Settings::default(), &[], &[]);
+        commit(&prepared.planned, &data).expect("the start");
+        let text = std::fs::read_to_string(&file).expect("menu_style.ini");
+        for line in ["mfg_unlocker = 0", "fg_backend = ngx"] {
+            assert!(text.lines().any(|own| own == line), "{line} lost: {text:?}");
+        }
+    }
+
+    /// A value of larp's that the table did not know when the person kept it stays once the table
+    /// knows it, while a value SixStar gives for a preset goes over it.
+    #[test]
+    fn a_kept_value_stays_when_the_table_knows_it_and_a_preset_goes_over_it() {
+        let (_folder, data, saves) = fixture();
+        let title = saves.join("00000000");
+        std::fs::create_dir_all(&title).expect("the title's folder");
+        let settings_file = title.join("settings.ini");
+        std::fs::write(&settings_file, "[picture]\nshadow_sharpness = 25%\n")
+            .expect("settings.ini");
+        let menu_file = title.join("menu_style.ini");
+        std::fs::write(&menu_file, "haptics_gain = 1\n").expect("menu_style.ini");
+        let record = data.join("save-store/00000000/graphics.json");
+        std::fs::create_dir_all(record.parent().expect("its folder")).expect("the record folder");
+        std::fs::write(
+            &record,
+            r#"{"version":1,"folders":{"game/data/00000000":{"shadow_sharpness":"25%","haptics_gain":"1"}},"decisions":{"game/data/00000000":{"shadow_sharpness":{"value":"25%","count":0},"haptics_gain":{"value":"1","count":0}}}}"#,
+        )
+        .expect("the record");
+        let settings = Settings::default();
+        let prepared = prepare(&data, &saves, 0, &settings, &[], &[]);
+        commit(&prepared.planned, &data).expect("the start");
+        let text = std::fs::read_to_string(&settings_file).expect("settings.ini");
+        assert!(
+            text.lines().any(|line| line == "shadow_sharpness = 25%"),
+            "{text:?}"
+        );
+        let text = std::fs::read_to_string(&menu_file).expect("menu_style.ini");
+        assert!(
+            text.lines().any(|line| line == "haptics_gain = 1"),
+            "{text:?}"
+        );
+        let preset = [Setting::new("shadow_sharpness", "50%").expect("on the table")];
+        let prepared = prepare(&data, &saves, 0, &settings, &preset, &[]);
+        commit(&prepared.planned, &data).expect("the preset's start");
+        let text = std::fs::read_to_string(&settings_file).expect("settings.ini");
+        assert!(
+            text.lines().any(|line| line == "shadow_sharpness = 50%"),
+            "{text:?}"
         );
     }
 

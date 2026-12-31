@@ -8,7 +8,7 @@
 //! own source), and `LARP_KEEP_GRAPHICS_PIPELINES` is for 64 GB of RAM and more (larp's docs) where
 //! the presets are made for 16 GB: none of them is here.
 //!
-//! The 157 F10 options of the table (larp v1.4.0, with v1.3.1's `first_person` row) are its F10
+//! The 159 F10 options of the table (larp v1.4.2, with v1.3.1's `first_person` row) are its F10
 //! rows. Those with a checked launch name keep it and its route; the others are saved in larp's
 //! own files and never become a variable or an argument of the start. An F10 option's `default`
 //! leaves larp its own value; a `default` another row takes is an ordinary value of that row.
@@ -755,9 +755,15 @@ const RESOLUTIONS: &[&str] = &[
     "1664x936",
     "1280x720",
 ];
-const STREAM_BUDGETS: &[&str] = &["default", "2000", "3000", "4000", "5000", "6000"];
+const STREAM_BUDGETS: &[&str] = &[
+    "default", "1500", "1750", "2000", "2250", "2500", "2750", "3000", "3250", "3500", "3750",
+    "4000", "4250", "4500", "4750", "5000", "5250", "5500", "5750", "6000", "6250", "6500", "6750",
+    "7000", "7250", "7500", "7750", "8000",
+];
 const CARD_BUDGETS: &[&str] = &["default", "4096", "6144", "8192", "10240", "12288"];
-const UPSCALERS: &[&str] = &["off", "dlss", "fsr"];
+const UPSCALERS: &[&str] = &["off", "dlss", "fsr", "xess"];
+/// larp's own number for each `upscaler` choice; `dittosr`, which larp numbers 3, is missing.
+const UPSCALER_VALUES: &[f64] = &[0.0, 1.0, 2.0, 4.0];
 const UPSCALER_MODES: &[&str] = &[
     "native",
     "ultra quality",
@@ -767,17 +773,49 @@ const UPSCALER_MODES: &[&str] = &[
     "ultra performance",
 ];
 const SHARPENING: &[&str] = &[
-    "off", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1",
+    "off", "0.05", "0.1", "0.15", "0.2", "0.25", "0.3", "0.35", "0.4", "0.45", "0.5", "0.55",
+    "0.6", "0.65", "0.7", "0.75", "0.8", "0.85", "0.9", "0.95", "1",
 ];
 const TEXTURE_DETAILS: &[&str] = &["full", "1 level down", "2 levels down"];
 const FRAME_GENERATIONS: &[&str] = &["off", "2x", "3x", "4x", "5x", "6x"];
-const FRAME_GENERATORS: &[&str] = &["dlss", "fsr", "mvfg"];
-const FRAME_RATES: &[&str] = &["15", "20", "25", "30", "40", "60"];
+const FRAME_GENERATORS: &[&str] = &["dlss", "fsr", "mvfg", "xess"];
+/// larp's own number for each `frame_generator` choice; `ditto`, which larp numbers 4, is missing.
+const FRAME_GENERATOR_VALUES: &[f64] = &[1.0, 2.0, 3.0, 5.0];
+const FRAME_RATES: &[&str] = &["15", "20", "25", "30", "35", "40", "45", "50", "55", "60"];
 const REFLEXES: &[&str] = &["off", "on", "boost"];
 const DISPLAY_MODES: &[&str] = &["windowed", "borderless"];
 const HDRS: &[&str] = &["off", "on"];
-const HDR_PEAK_NITS: &[&str] = &["400", "600", "800", "1000", "1500", "2000", "4000"];
-const HDR_PAPER_WHITES: &[&str] = &["80", "100", "120", "150", "203", "250", "300", "400", "500"];
+const HDR_PEAK_NITS: &[&str] = &[
+    "400", "500", "600", "700", "800", "900", "1000", "1100", "1200", "1300", "1400", "1500",
+    "1600", "1700", "1800", "1900", "2000", "2500", "3000", "4000", "5000", "10000",
+];
+const HDR_PAPER_WHITES: &[&str] = &[
+    "80", "90", "100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200", "203",
+    "210", "220", "230", "240", "250", "260", "270", "280", "290", "300", "310", "320", "330",
+    "340", "350", "360", "370", "380", "390", "400", "410", "420", "430", "440", "450", "460",
+    "470", "480", "490", "500",
+];
+const EXPOSURE_CHOICES: &[&str] = &[
+    "-2.0", "-1.95", "-1.9", "-1.85", "-1.8", "-1.75", "-1.7", "-1.65", "-1.6", "-1.55", "-1.5",
+    "-1.45", "-1.4", "-1.35", "-1.3", "-1.25", "-1.2", "-1.15", "-1.1", "-1.05", "-1.0", "-0.95",
+    "-0.9", "-0.85", "-0.8", "-0.75", "-0.7", "-0.65", "-0.6", "-0.55", "-0.5", "-0.45", "-0.4",
+    "-0.35", "-0.3", "-0.25", "-0.2", "-0.15", "-0.1", "-0.05", "0.0", "+0.05", "+0.1", "+0.15",
+    "+0.2", "+0.25", "+0.3", "+0.35", "+0.4", "+0.45", "+0.5", "+0.55", "+0.6", "+0.65", "+0.7",
+    "+0.75", "+0.8", "+0.85", "+0.9", "+0.95", "+1.0", "+1.05", "+1.1", "+1.15", "+1.2", "+1.25",
+    "+1.3", "+1.35", "+1.4", "+1.45", "+1.5", "+1.55", "+1.6", "+1.65", "+1.7", "+1.75", "+1.8",
+    "+1.85", "+1.9", "+1.95", "+2.0",
+];
+const FOV_DEGREES: &[&str] = &[
+    "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95",
+    "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109",
+    "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120",
+];
+const DISTANCE_SCALES: &[&str] = &[
+    "0.25", "0.3", "0.35", "0.4", "0.45", "0.5", "0.55", "0.6", "0.65", "0.7", "0.75", "0.8",
+    "0.85", "0.9", "0.95", "1", "1.05", "1.1", "1.15", "1.2", "1.25", "1.3", "1.35", "1.4", "1.45",
+    "1.5", "1.55", "1.6", "1.65", "1.7", "1.75", "1.8", "1.85", "1.9", "1.95", "2", "2.25", "2.5",
+    "2.75", "3", "3.25", "3.5", "3.75", "4",
+];
 /// larp's own number for each `resolution` choice: width times 65536 plus height.
 const RESOLUTION_VALUES: &[f64] = &[
     251_660_400.0,
@@ -796,9 +834,19 @@ const RESOLUTION_VALUES: &[f64] = &[
 /// larp's own number for each `upscaler_mode` choice: the render size's share of the output.
 const UPSCALER_MODE_VALUES: &[f64] = &[1.0, 0.77, 2.0 / 3.0, 0.58, 0.5, 1.0 / 3.0];
 /// larp's own number for each `upscaler_sharpening` choice: `off` is 0.
-const SHARPENING_VALUES: &[f64] = &[0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
+const SHARPENING_VALUES: &[f64] = &[
+    0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8,
+    0.85, 0.9, 0.95, 1.0,
+];
 /// larp's own number for each `shadow_sharpness` choice: the percent as it stands, `off` is 0.
 const SHADOW_SHARPNESS_VALUES: &[f64] = &[
+    0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 65.0, 70.0, 75.0,
+    80.0, 85.0, 90.0, 95.0, 100.0,
+];
+/// larp's own number for each `background_fps` choice: `off` is 0.
+const BACKGROUND_FPS_VALUES: &[f64] = &[0.0, 5.0, 10.0, 15.0, 20.0, 30.0, 60.0];
+/// larp's own number for each `color_filter` choice: `off` is 0, the percent as it stands.
+const COLOR_FILTER_VALUES: &[f64] = &[
     0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0,
 ];
 
@@ -835,6 +883,15 @@ pub static ALLOWED: &[Allowed] = &[
             numbers: Numbers::Text,
         }),
     },
+    option(
+        "tearing",
+        "Allow tearing",
+        Heading::DisplayOutput,
+        &["1", "0"],
+        DefaultValue::Choice("1"),
+        false,
+        Destination::MenuStyle,
+    ),
     Allowed {
         name: "LARP_RESOLUTION",
         place: Place::Variable,
@@ -870,6 +927,16 @@ pub static ALLOWED: &[Allowed] = &[
             numbers: Numbers::Text,
         }),
     },
+    option_with_numbers(
+        "background_fps",
+        "Background FPS",
+        Heading::DisplayOutput,
+        &["off", "5", "10", "15", "20", "30", "60"],
+        DefaultValue::Choice("off"),
+        false,
+        Destination::Picture,
+        Numbers::Values(BACKGROUND_FPS_VALUES),
+    ),
     option(
         "sync_interval",
         "Sync interval",
@@ -905,10 +972,7 @@ pub static ALLOWED: &[Allowed] = &[
         "exposure",
         "Exposure (EV)",
         Heading::DisplayPicture,
-        &[
-            "-2.0", "-1.5", "-1.0", "-0.75", "-0.5", "-0.25", "0.0", "+0.25", "+0.5", "+0.75",
-            "+1.0", "+1.5", "+2.0",
-        ],
+        EXPOSURE_CHOICES,
         DefaultValue::Choice("0.0"),
         false,
         Destination::Picture,
@@ -977,6 +1041,15 @@ pub static ALLOWED: &[Allowed] = &[
         Destination::Picture,
     ),
     option(
+        "screen_gradient",
+        "Screen gradient",
+        Heading::DisplayScreenEffects,
+        &["off", "on"],
+        DefaultValue::Choice("on"),
+        false,
+        Destination::Picture,
+    ),
+    option(
         "film_grain",
         "Film grain",
         Heading::DisplayScreenEffects,
@@ -994,6 +1067,18 @@ pub static ALLOWED: &[Allowed] = &[
         false,
         Destination::Picture,
     ),
+    option_with_numbers(
+        "color_filter",
+        "Color tint",
+        Heading::DisplayScreenEffects,
+        &[
+            "off", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%",
+        ],
+        DefaultValue::Choice("100%"),
+        false,
+        Destination::Picture,
+        Numbers::Values(COLOR_FILTER_VALUES),
+    ),
     option(
         "heat_haze",
         "Heat haze",
@@ -1004,10 +1089,19 @@ pub static ALLOWED: &[Allowed] = &[
         Destination::MenuStyle,
     ),
     option(
+        "depth_of_field",
+        "Depth of field",
+        Heading::DisplayScreenEffects,
+        &["1", "0"],
+        DefaultValue::Choice("1"),
+        true,
+        Destination::MenuStyle,
+    ),
+    option(
         "fov_third_on_foot",
         "FOV: third person, on foot",
         Heading::DisplayFieldOfView,
-        &["80", "85", "90", "95", "100", "105", "110", "115", "120"],
+        FOV_DEGREES,
         DefaultValue::Dynamic,
         false,
         Destination::Picture,
@@ -1016,7 +1110,7 @@ pub static ALLOWED: &[Allowed] = &[
         "fov_third_vehicle",
         "FOV: third person, vehicle",
         Heading::DisplayFieldOfView,
-        &["80", "85", "90", "95", "100", "105", "110", "115", "120"],
+        FOV_DEGREES,
         DefaultValue::Dynamic,
         false,
         Destination::Picture,
@@ -1025,7 +1119,7 @@ pub static ALLOWED: &[Allowed] = &[
         "fov_first_on_foot",
         "FOV: first person, on foot",
         Heading::DisplayFieldOfView,
-        &["80", "85", "90", "95", "100", "105", "110", "115", "120"],
+        FOV_DEGREES,
         DefaultValue::Dynamic,
         false,
         Destination::Picture,
@@ -1034,7 +1128,7 @@ pub static ALLOWED: &[Allowed] = &[
         "fov_first_vehicle",
         "FOV: first person, vehicle",
         Heading::DisplayFieldOfView,
-        &["80", "85", "90", "95", "100", "105", "110", "115", "120"],
+        FOV_DEGREES,
         DefaultValue::Dynamic,
         false,
         Destination::Picture,
@@ -1122,7 +1216,10 @@ pub static ALLOWED: &[Allowed] = &[
         "hud_scale",
         "HUD scale",
         Heading::DisplayOther,
-        &["50%", "75%", "100%", "125%", "150%"],
+        &[
+            "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%", "105%",
+            "110%", "115%", "120%", "125%", "130%", "135%", "140%", "145%", "150%",
+        ],
         DefaultValue::Choice("100%"),
         false,
         Destination::Picture,
@@ -1266,7 +1363,9 @@ pub static ALLOWED: &[Allowed] = &[
         "haptics_gain",
         "DualSense haptics gain",
         Heading::ControlsController,
-        &["0", "4", "6", "8", "10", "12", "14"],
+        &[
+            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14",
+        ],
         DefaultValue::Choice("8"),
         false,
         Destination::MenuStyle,
@@ -1322,7 +1421,8 @@ pub static ALLOWED: &[Allowed] = &[
         "Panels size",
         Heading::HudPanels,
         &[
-            "50", "60", "70", "80", "90", "100", "110", "120", "130", "140", "150",
+            "50", "55", "60", "65", "70", "75", "80", "85", "90", "95", "100", "105", "110", "115",
+            "120", "125", "130", "135", "140", "145", "150",
         ],
         DefaultValue::Choice("100"),
         false,
@@ -1332,7 +1432,10 @@ pub static ALLOWED: &[Allowed] = &[
         "panel_opacity",
         "Panel background",
         Heading::HudPanels,
-        &["0", "25", "50", "75", "100"],
+        &[
+            "0", "5", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "65", "70",
+            "75", "80", "85", "90", "95", "100",
+        ],
         DefaultValue::Choice("50"),
         false,
         Destination::MenuStyle,
@@ -1413,7 +1516,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Dynamic,
             next_start: false,
             saved: Destination::Picture,
-            numbers: Numbers::Series { first: 0.0 },
+            numbers: Numbers::Values(UPSCALER_VALUES),
         }),
     },
     Allowed {
@@ -1453,6 +1556,15 @@ pub static ALLOWED: &[Allowed] = &[
         false,
         Destination::Picture,
         0.0,
+    ),
+    option(
+        "dlss_preset",
+        "DLSS preset",
+        Heading::UpscalingUpscaler,
+        &["auto", "J", "K", "L", "M"],
+        DefaultValue::Choice("auto"),
+        true,
+        Destination::MenuStyle,
     ),
     Allowed {
         name: "LARP_SHARPENING",
@@ -1509,8 +1621,9 @@ pub static ALLOWED: &[Allowed] = &[
         "Draw distance",
         Heading::UpscalingDetail,
         &[
-            "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%", "110%", "120%", "130%",
-            "140%", "150%",
+            "20%", "25%", "30%", "35%", "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%",
+            "80%", "85%", "90%", "95%", "100%", "105%", "110%", "115%", "120%", "125%", "130%",
+            "135%", "140%", "145%", "150%",
         ],
         DefaultValue::Choice("100%"),
         false,
@@ -1521,7 +1634,8 @@ pub static ALLOWED: &[Allowed] = &[
         "Shadow sharpness",
         Heading::UpscalingDetail,
         &[
-            "off", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%",
+            "off", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%", "45%", "50%", "55%",
+            "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%",
         ],
         DefaultValue::Choice("off"),
         false,
@@ -1567,15 +1681,15 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Dynamic,
             next_start: false,
             saved: Destination::Picture,
-            numbers: Numbers::Series { first: 1.0 },
+            numbers: Numbers::Values(FRAME_GENERATOR_VALUES),
         }),
     },
     option(
         "fg_backend",
         "Frame generation pacing",
         Heading::FramesFrameGeneration,
-        &["ngx", "streamline"],
-        DefaultValue::Choice("ngx"),
+        &["auto", "ngx", "streamline"],
+        DefaultValue::Choice("auto"),
         true,
         Destination::MenuStyle,
     ),
@@ -1583,8 +1697,8 @@ pub static ALLOWED: &[Allowed] = &[
         "mfg_unlocker",
         "MFG Unlocker",
         Heading::FramesCompatibilityMods,
-        &["0", "1"],
-        DefaultValue::Choice("0"),
+        &["auto", "1", "0"],
+        DefaultValue::Choice("auto"),
         true,
         Destination::MenuStyle,
     ),
@@ -1626,7 +1740,9 @@ pub static ALLOWED: &[Allowed] = &[
         "motion_blur_limit",
         "Motion blur limit",
         Heading::FramesMotionBlur,
-        &["4", "8", "12", "16", "24", "32"],
+        &[
+            "4", "6", "8", "10", "12", "14", "16", "18", "20", "22", "24", "26", "28", "30", "32",
+        ],
         DefaultValue::Dynamic,
         false,
         Destination::Picture,
@@ -1635,34 +1751,21 @@ pub static ALLOWED: &[Allowed] = &[
         "motion_blur_scale",
         "Motion blur scale",
         Heading::FramesMotionBlur,
-        &["0.25", "0.5", "0.75", "1", "1.5", "2"],
+        &[
+            "0.05", "0.1", "0.15", "0.2", "0.25", "0.3", "0.35", "0.4", "0.45", "0.5", "0.55",
+            "0.6", "0.65", "0.7", "0.75", "0.8", "0.85", "0.9", "0.95", "1", "1.05", "1.1", "1.15",
+            "1.2", "1.25", "1.3", "1.35", "1.4", "1.45", "1.5", "1.55", "1.6", "1.65", "1.7",
+            "1.75", "1.8", "1.85", "1.9", "1.95", "2",
+        ],
         DefaultValue::Dynamic,
         false,
         Destination::Picture,
-    ),
-    option(
-        "desired_fps",
-        "Desired frame rate",
-        Heading::Quality,
-        &["30", "40", "60"],
-        DefaultValue::Dynamic,
-        false,
-        Destination::Untested,
     ),
     option(
         "global_illumination_quality",
         "Global illumination quality",
         Heading::Quality,
         &["low", "medium", "high", "ultra"],
-        DefaultValue::Dynamic,
-        false,
-        Destination::Untested,
-    ),
-    option(
-        "graphics_quality_preset",
-        "Graphics quality preset",
-        Heading::Quality,
-        &["0", "1", "2", "3"],
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
@@ -1722,15 +1825,6 @@ pub static ALLOWED: &[Allowed] = &[
         Destination::Untested,
     ),
     option(
-        "async_compute_enabled",
-        "Asynchronous compute",
-        Heading::Quality,
-        &["off", "on"],
-        DefaultValue::Dynamic,
-        false,
-        Destination::Untested,
-    ),
-    option(
         "alpha_transmission",
         "Light through thin surfaces",
         Heading::Quality,
@@ -1745,7 +1839,7 @@ pub static ALLOWED: &[Allowed] = &[
         Heading::Quality,
         &["low", "medium", "high", "ultra"],
         DefaultValue::Dynamic,
-        false,
+        true,
         Destination::Untested,
     ),
     option(
@@ -1821,15 +1915,6 @@ pub static ALLOWED: &[Allowed] = &[
         Destination::Untested,
     ),
     option(
-        "sharpen_intensity",
-        "Sharpening strength (adv.)",
-        Heading::Quality,
-        &["0", "0.25", "0.5", "0.75", "1", "1.25", "1.5", "2"],
-        DefaultValue::Dynamic,
-        false,
-        Destination::Untested,
-    ),
-    option(
         "ssro_sample_count",
         "Screen-space samples",
         Heading::Quality,
@@ -1878,7 +1963,7 @@ pub static ALLOWED: &[Allowed] = &[
         "vehicle_hd_count",
         "High-detail vehicles",
         Heading::Quality,
-        &["0", "1", "2", "3", "4", "6", "8"],
+        &["0", "1", "2", "3", "4", "5", "6", "7", "8"],
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
@@ -1927,6 +2012,15 @@ pub static ALLOWED: &[Allowed] = &[
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
+    ),
+    option(
+        "lamp_shadow_reach",
+        "Shadow reach of lamps",
+        Heading::Shadows,
+        &["1", "1.5", "2", "2.5"],
+        DefaultValue::Choice("1"),
+        true,
+        Destination::MenuStyle,
     ),
     option(
         "directional_screen_space_shadow_quality",
@@ -2037,15 +2131,6 @@ pub static ALLOWED: &[Allowed] = &[
         Destination::Untested,
     ),
     option(
-        "texture_quality",
-        "Texture quality",
-        Heading::Textures,
-        &["low", "medium", "high", "ultra"],
-        DefaultValue::Dynamic,
-        false,
-        Destination::Untested,
-    ),
-    option(
         "decoration_texture_shift",
         "Decoration texture shift",
         Heading::Textures,
@@ -2058,7 +2143,7 @@ pub static ALLOWED: &[Allowed] = &[
         "grass_lod",
         "Grass detail distance",
         Heading::Textures,
-        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DISTANCE_SCALES,
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
@@ -2067,7 +2152,7 @@ pub static ALLOWED: &[Allowed] = &[
         "object_detail_distance",
         "Object detail distance",
         Heading::Textures,
-        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DISTANCE_SCALES,
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
@@ -2076,7 +2161,7 @@ pub static ALLOWED: &[Allowed] = &[
         "texture_distance_all",
         "Texture distance, all",
         Heading::Textures,
-        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DISTANCE_SCALES,
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
@@ -2103,7 +2188,7 @@ pub static ALLOWED: &[Allowed] = &[
         "texture_distance_low_mat",
         "Texture distance, low mat.",
         Heading::Textures,
-        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DISTANCE_SCALES,
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
@@ -2112,7 +2197,7 @@ pub static ALLOWED: &[Allowed] = &[
         "texture_distance_buildings",
         "Texture distance, buildings",
         Heading::Textures,
-        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DISTANCE_SCALES,
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
@@ -2121,7 +2206,7 @@ pub static ALLOWED: &[Allowed] = &[
         "texture_distance_objects",
         "Texture distance, objects",
         Heading::Textures,
-        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DISTANCE_SCALES,
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
@@ -2130,7 +2215,7 @@ pub static ALLOWED: &[Allowed] = &[
         "texture_distance_hd_models",
         "Texture distance, HD models",
         Heading::Textures,
-        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DISTANCE_SCALES,
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
@@ -2139,7 +2224,7 @@ pub static ALLOWED: &[Allowed] = &[
         "texture_distance_lone_hd",
         "Texture distance, lone HD",
         Heading::Textures,
-        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DISTANCE_SCALES,
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
@@ -2193,7 +2278,10 @@ pub static ALLOWED: &[Allowed] = &[
         "small_cull_threshold",
         "Small object cull size",
         Heading::Textures,
-        &["0", "0.5", "1", "2", "4"],
+        &[
+            "0", "0.25", "0.5", "0.75", "1", "1.25", "1.5", "1.75", "2", "2.25", "2.5", "2.75",
+            "3", "3.25", "3.5", "3.75", "4",
+        ],
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
@@ -2202,7 +2290,9 @@ pub static ALLOWED: &[Allowed] = &[
         "texture_upgrades_a_frame",
         "Texture upgrades a frame",
         Heading::Textures,
-        &["1", "2", "5", "10", "20", "40"],
+        &[
+            "1", "2", "3", "4", "5", "10", "15", "20", "25", "30", "35", "40",
+        ],
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
@@ -2238,7 +2328,10 @@ pub static ALLOWED: &[Allowed] = &[
         "vehicle_lod_bias",
         "Vehicle detail bias",
         Heading::Textures,
-        &["-1", "-0.5", "0", "0.5", "1"],
+        &[
+            "-1", "-0.9", "-0.8", "-0.7", "-0.6", "-0.5", "-0.4", "-0.3", "-0.2", "-0.1", "0",
+            "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1",
+        ],
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
@@ -2265,7 +2358,11 @@ pub static ALLOWED: &[Allowed] = &[
         "texture_level_bias",
         "Texture level bias",
         Heading::Textures,
-        &["-2", "-1", "-0.5", "0", "0.5", "1"],
+        &[
+            "-2", "-1.9", "-1.8", "-1.7", "-1.6", "-1.5", "-1.4", "-1.3", "-1.2", "-1.1", "-1",
+            "-0.9", "-0.8", "-0.7", "-0.6", "-0.5", "-0.4", "-0.3", "-0.2", "-0.1", "0", "0.1",
+            "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1",
+        ],
         DefaultValue::Dynamic,
         false,
         Destination::Untested,
@@ -2407,6 +2504,11 @@ pub static ALLOWED: &[Allowed] = &[
         MEMORY,
     ),
     variable("LARP_AMD_GLASS_PREPASS", SWITCH, PICTURE),
+    // `0` leaves out the performance options that larp turns on by itself since v1.4.0: its own
+    // advice against wrong pictures.
+    variable("LARP_FAST_DEFAULTS", SWITCH, PICTURE),
+    // `1` is larp's own help for Radeon RX 7000 cards that hang under Windows.
+    variable("LARP_KILLS_BY_DEPTH", SWITCH, PICTURE),
     variable(
         "LARP_GUARD_HOT",
         Values::Whole {

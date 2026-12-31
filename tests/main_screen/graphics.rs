@@ -1,4 +1,4 @@
-//! The Graphics page: the preset card, the 156 rows in larp's order, their controls, and the
+//! The Graphics page: the preset card, the 158 rows in larp's order, their controls, and the
 //! keyboard and wheel that move through them.
 
 use std::collections::BTreeMap;
@@ -150,7 +150,7 @@ fn three_changes() -> Screen {
     ])
 }
 
-/// W7-b: the view for a fixture list holds all 156 options in larp's F10 order, under larp's
+/// W7-b: the view for a fixture list holds all 158 options in larp's F10 order, under larp's
 /// headings, with each row's control, source tip, next-start mark and changed value.
 #[test]
 fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
@@ -160,7 +160,7 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
         .iter()
         .filter(|row| row.kind == GraphicsKind::Option)
         .collect();
-    assert_eq!(options.len(), 156);
+    assert_eq!(options.len(), 158);
     assert!(
         options.iter().all(|row| row.name != "profile"),
         "the profile comes with the key bindings"
@@ -192,7 +192,7 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
         .filter(|row| row.next_start)
         .map(|row| row.label.as_str())
         .collect();
-    assert_eq!(next_start.len(), 25);
+    assert_eq!(next_start.len(), 29);
     assert!(next_start.contains(&"Console"));
     assert!(next_start.contains(&"HDR10 output"));
     assert!(next_start.contains(&"Tinted see-through shadows"));
@@ -317,7 +317,7 @@ fn with_no_preset_and_no_change_rows_show_larps_default_as_default() {
         rows.iter()
             .filter(|row| row.kind == GraphicsKind::Option)
             .count(),
-        156
+        158
     );
     assert!(
         rows.iter().all(|row| !row.undo),
@@ -726,7 +726,7 @@ fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
                 opened.events(),
                 [Event::SetGraphics(
                     "LARP_HDR_PAPER_WHITE".into(),
-                    "203".into()
+                    "160".into()
                 )]
             );
         }
@@ -1168,7 +1168,7 @@ fn an_undo_button_lights_up_and_puts_back_only_its_row() {
         opened.headless.press(Key::Tab);
         assert_eq!(
             opened.focused().as_deref(),
-            Some("Sync interval"),
+            Some("Background FPS"),
             "{what}: Tab after the undo button"
         );
         opened.headless.press(Key::Backtab);
@@ -1228,7 +1228,7 @@ fn an_undo_button_lights_up_and_puts_back_only_its_row() {
         opened.headless.press(Key::Tab);
         assert_eq!(
             opened.focused().as_deref(),
-            Some("Sync interval"),
+            Some("Background FPS"),
             "{what}: Tab over the locked undo button"
         );
         let locked_picture = opened.headless.picture(width, height);
@@ -1790,13 +1790,19 @@ fn a_sliders_stops_and_handle_stand_by_their_numbers() {
     let rate = option(rows, "Frame-rate cap");
     assert_eq!(rate.value, "60");
     assert_eq!(rate.source, Some(Source::Sixstar));
-    assert_eq!(rate.stops, ["15", "20", "25", "30", "40", "60"]);
-    assert_eq!(rate.stop_positions, [0, 111, 222, 333, 556, 1000]);
+    assert_eq!(
+        rate.stops,
+        ["15", "20", "25", "30", "35", "40", "45", "50", "55", "60"]
+    );
+    assert_eq!(
+        rate.stop_positions,
+        [0, 111, 222, 333, 444, 556, 667, 778, 889, 1000]
+    );
     assert_eq!(rate.handle_position, 1000, "SixStar's own 60 stands on 60");
     assert_eq!(rate.pick_table.len(), 101);
     assert_eq!(rate.pick_table[16], "20");
     assert_eq!(rate.pick_table[17], "25");
-    assert_eq!(rate.pick_table[50], "40");
+    assert_eq!(rate.pick_table[50], "35");
     assert_eq!(rate.pick_table[95], "60");
     // A default that is one of larp's own stops stands on it.
     let exposure = option(rows, "Exposure (EV)");
@@ -1814,24 +1820,36 @@ fn a_sliders_stops_and_handle_stand_by_their_numbers() {
     let between = without_preset(&[("LARP_FRAME_RATE", "50")]);
     let rate = option(&between.rows, "Frame-rate cap");
     assert_eq!(rate.value, "50");
-    assert_eq!(rate.stops, ["15", "20", "25", "30", "40", "60"]);
-    assert_eq!(rate.stop_positions, [0, 111, 222, 333, 556, 1000]);
+    assert_eq!(
+        rate.stops,
+        ["15", "20", "25", "30", "35", "40", "45", "50", "55", "60"]
+    );
+    assert_eq!(
+        rate.stop_positions,
+        [0, 111, 222, 333, 444, 556, 667, 778, 889, 1000]
+    );
     assert_eq!(rate.handle_position, 778);
     assert_eq!(rate.pick_table[10], "20");
     assert_eq!(rate.pick_table[20], "25");
     assert_eq!(rate.pick_table[60], "40");
-    assert_eq!(rate.pick_table[80], "60");
+    assert_eq!(rate.pick_table[80], "50");
 
     // 75 lies past larp's highest stop 60: the scale stretches to cover it, so the handle
     // stands beyond 60, not on it.
     let beyond = without_preset(&[("LARP_FRAME_RATE", "75")]);
     let rate = option(&beyond.rows, "Frame-rate cap");
-    assert_eq!(rate.stops, ["15", "20", "25", "30", "40", "60"]);
-    assert_eq!(rate.stop_positions, [0, 83, 167, 250, 417, 750]);
+    assert_eq!(
+        rate.stops,
+        ["15", "20", "25", "30", "35", "40", "45", "50", "55", "60"]
+    );
+    assert_eq!(
+        rate.stop_positions,
+        [0, 83, 167, 250, 333, 417, 500, 583, 667, 750]
+    );
     assert_eq!(rate.handle_position, 1000);
     assert_eq!(rate.pick_table[10], "20");
     assert_eq!(rate.pick_table[20], "25");
-    assert_eq!(rate.pick_table[60], "60");
+    assert_eq!(rate.pick_table[60], "50");
 }
 
 /// W7-c: a slider's Left and Right wrap between larp's default and its stops, and a click on

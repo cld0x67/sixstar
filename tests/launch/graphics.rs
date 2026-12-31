@@ -723,6 +723,81 @@ fn a_changed_new_row_reaches_larps_file_and_reads_back_as_larp_reads_it() {
     assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
 }
 
+/// The v1.4.2 rows and choices go into larp's own files under larp's keys with larp's choice
+/// text, and larp's own numbers for them read back as the same choices.
+#[test]
+fn a_changed_v142_row_reaches_larps_file_and_reads_back_as_larp_reads_it() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let title = fixture.path("data/game/data/00000000");
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let settings = quiet_settings();
+    let preset = [
+        Setting::new("background_fps", "30").expect("on the table"),
+        Setting::new("LARP_FRAME_RATE", "35").expect("on the table"),
+        Setting::new("color_filter", "off").expect("on the table"),
+        Setting::new("LARP_SHARPENING", "0.05").expect("on the table"),
+        Setting::new("shadow_sharpness", "5%").expect("on the table"),
+        Setting::new("draw_scale", "25%").expect("on the table"),
+        Setting::new("LARP_HDR_MAX_NITS", "500").expect("on the table"),
+        Setting::new("texture_upgrades_a_frame", "3").expect("on the table"),
+        Setting::new("texture_level_bias", "-1.9").expect("on the table"),
+        Setting::new("depth_of_field", "0").expect("on the table"),
+        Setting::new("lamp_shadow_reach", "2.5").expect("on the table"),
+        Setting::new("tearing", "0").expect("on the table"),
+        Setting::new("panel_opacity", "5").expect("on the table"),
+        Setting::new("haptics_gain", "1").expect("on the table"),
+        Setting::new("fg_backend", "auto").expect("on the table"),
+        Setting::new("mfg_unlocker", "auto").expect("on the table"),
+        Setting::new("LARP_UPSCALER", "xess").expect("on the table"),
+        Setting::new("LARP_FRAME_GENERATOR", "xess").expect("on the table"),
+    ];
+    let start = plan_from(&fixture, &saves, &preset);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let settings_file = title.join("settings.ini");
+    let settings_text = fs::read_to_string(&settings_file).expect("settings.ini");
+    for line in [
+        "background_fps = 30",
+        "color_filter = off",
+        "shadow_sharpness = 5%",
+        "draw_scale = 25%",
+        "texture_upgrades_a_frame = 3",
+        "texture_level_bias = -1.9",
+    ] {
+        assert!(
+            settings_text.lines().any(|own| own == line),
+            "{line:?} is not in {settings_text}"
+        );
+    }
+    let menu_text = fs::read_to_string(title.join("menu_style.ini")).expect("menu_style.ini");
+    for line in [
+        "depth_of_field = 0",
+        "lamp_shadow_reach = 2.5",
+        "tearing = 0",
+        "panel_opacity = 5",
+        "haptics_gain = 1",
+    ] {
+        assert!(
+            menu_text.lines().any(|own| own == line),
+            "{line:?} is not in {menu_text}"
+        );
+    }
+    let target = Target::new(&data, &saves, 0, &settings, &preset);
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+    let numbered = settings_text
+        .replace("color_filter = off", "color_filter = 0")
+        .replace("shadow_sharpness = 5%", "shadow_sharpness = 5")
+        .replace("draw_scale = 25%", "draw_scale = 0.25");
+    assert_ne!(
+        numbered, settings_text,
+        "a number of larp's was not written"
+    );
+    fs::write(&settings_file, numbered).expect("write larp's numbers");
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+}
+
 /// R1 F6: each key of `controls.ini` reads its truth words as larp's source reads them, so a kept
 /// value does not flip larp's effective value.
 #[test]

@@ -7,15 +7,20 @@ pub(crate) fn option(key: &str) -> &'static str {
         // Display.
         "resolution" => "Size of the finished picture.",
         "sync_interval" => "Screen refreshes each frame stays up.",
+        "background_fps" => "Fewer frames when inactive.",
         "stretch" => "Fills the window, whatever shape the picture has.",
+        "tearing" => "A shorter delay, but the picture can tear.",
         "exposure" => "How bright the whole picture is.",
         "hdr" => "Needs a screen in HDR mode.",
         "hdr_paper_white" => "Brightness of menus and HUD.",
         "hdr_peak_nits" => "The brightest your screen can show.",
         "vignette" => "Dark corners and edges of the picture.",
+        "screen_gradient" => "Tinted edges over the picture.",
         "film_grain" => "Noise over the picture.",
         "lens_flares" => "Flares that the sun and bright lights leave.",
+        "color_filter" => "How much of the game's warm tint stays.",
         "heat_haze" => "Shimmering air over hot ground.",
+        "depth_of_field" => "Blurs what the camera is not focused on.",
         "fov_third_on_foot" | "fov_third_vehicle" | "fov_first_on_foot" | "fov_first_vehicle" => {
             "How wide the view is, in degrees."
         }
@@ -39,6 +44,7 @@ pub(crate) fn option(key: &str) -> &'static str {
         "upscaler" => "Draws a smaller picture and enlarges it: more frames.",
         "upscaler_mode" => "How small the picture is before it is enlarged.",
         "upscaler_stabilise" => "Calms flicker in reflections and shadows.",
+        "dlss_preset" => "The model DLSS uses.",
         "upscaler_sharpening" => "Sharpens the enlarged picture.",
         "ray_reconstruction" => "Cleaner ray-traced light. RTX cards with DLSS only.",
         "scaling_mode" => "The game's own render size, unused while an upscaler runs.",
@@ -55,9 +61,6 @@ pub(crate) fn option(key: &str) -> &'static str {
         "motion_blur_limit" => "How long the blur may get.",
         "motion_blur_scale" => "How strong the blur is.",
         // Quality.
-        "desired_fps" | "graphics_quality_preset" | "sharpen_intensity" | "texture_quality" => {
-            "Nothing in the game seems to use it."
-        }
         "global_illumination_quality" => "Light that bounces off surfaces.",
         "subsurface_scatter_quality" => "Light passing through skin.",
         "tessellation" => "Finer shapes on surfaces.",
@@ -71,11 +74,10 @@ pub(crate) fn option(key: &str) -> &'static str {
         "ssro_sample_count" => "Finer reflections and soft shadows on screen.",
         "imposter_quality" => "Flat stand-ins for distant objects.",
         "vrs_enabled" => "Draws parts of the picture coarser to save work.",
-        "async_compute_enabled" | "transfer_queues_enabled" => {
-            "Lets the card do several jobs at once."
-        }
+        "transfer_queues_enabled" => "Lets the card do several jobs at once.",
         // Shadows.
         "local_shadow_quality" => "Shadows from lamps and headlights.",
+        "lamp_shadow_reach" => "How far away lamps keep their sharp shadows.",
         "directional_screen_space_shadow_quality" => "Fine sun shadows of small things.",
         "rt_lod_light_shadows" => "Ray-traced shadows of distant lights.",
         "rt_dynamic_shadows" => "Ray-traced shadows of things that move.",

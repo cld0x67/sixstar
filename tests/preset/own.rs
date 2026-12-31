@@ -572,19 +572,24 @@ fn unknown_and_bad_settings_in_an_own_preset_stay_untouched_through_a_save() {
                 "future_option": "kept",
                 "LARP_FRAME_RATE": "abc",
                 "LARP_DLSS_PATH": "C:\\x.dll",
-                "sandbox_off": "true"
+                "sandbox_off": "true",
+                "graphics_quality_preset": "3",
+                "texture_quality": "ultra",
+                "async_compute_enabled": "on"
             },
             "future_entry": "kept"
         }],
-        "profile": {"kind": "own", "name": "Mine"}
+        "profile": {"kind": "own", "name": "Mine"},
+        "profile_switches": {"desired_fps": "60", "sharpen_intensity": "1"}
     });
     let settings = settings_from(&raw);
-    assert_eq!(settings.own_presets[0].settings.len(), 5);
+    assert_eq!(settings.own_presets[0].settings.len(), 8);
     let saved = saved_json(&settings);
     assert_eq!(
         saved["own_presets"][0]["settings"],
         raw["own_presets"][0]["settings"]
     );
+    assert_eq!(saved["profile_switches"], raw["profile_switches"]);
     assert_eq!(saved["own_presets"][0]["future_entry"], "kept");
 
     let list = list_of();
@@ -598,6 +603,15 @@ fn unknown_and_bad_settings_in_an_own_preset_stay_untouched_through_a_save() {
     assert_eq!(launch.value("LARP_FRAME_RATE"), None);
     assert_eq!(launch.value("LARP_DLSS_PATH"), None);
     assert_eq!(launch.value("sandbox_off"), None);
+    for retired in [
+        "desired_fps",
+        "graphics_quality_preset",
+        "async_compute_enabled",
+        "sharpen_intensity",
+        "texture_quality",
+    ] {
+        assert_eq!(launch.value(retired), None, "{retired}");
+    }
 }
 
 #[test]

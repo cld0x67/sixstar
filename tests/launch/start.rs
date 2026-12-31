@@ -387,6 +387,8 @@ fn every_variable_of_the_table_of_settings_reaches_a_sandboxed_game() {
         "LARP_PIPELINE_BLOBS",
         "LARP_KEPT_MIPS_MB",
         "LARP_AMD_GLASS_PREPASS",
+        "LARP_FAST_DEFAULTS",
+        "LARP_KILLS_BY_DEPTH",
         "LARP_GUARD_HOT",
         "LARP_WAIT_SPIN_US",
         "LARP_TITLE_WATCHDOG",

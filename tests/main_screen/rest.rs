@@ -611,7 +611,7 @@ fn a_change_that_cannot_be_used_says_so_beside_its_row() {
     let undo = opened.control("Put back LARP_GONE").edges;
     opened.headless.click(undo.centre());
     assert_eq!(opened.events(), [Event::UndoGraphics("LARP_GONE".into())]);
-    assert_eq!(opened.focused().as_deref(), Some("Sync interval"));
+    assert_eq!(opened.focused().as_deref(), Some("Background FPS"));
 }
 
 /// Rest-copied: after COPY REPORT its confirmation stands wholly in view at both sizes, for the
