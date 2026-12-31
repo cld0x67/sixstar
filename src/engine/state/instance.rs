@@ -28,6 +28,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+#[cfg(target_os = "linux")]
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, socket_with};
 
 use super::{DataFolderError, StartError};
 #[cfg(windows)]
@@ -206,10 +208,18 @@ fn fingerprint(config_folder: &Path) -> u64 {
 /// until that second is over, because a relaunched version may be about to answer; when nobody
 /// listens it returns at once.
 pub fn ask(config_folder: &Path) -> bool {
-    let question = std::env::var("XDG_ACTIVATION_TOKEN")
+    let token = std::env::var("XDG_ACTIVATION_TOKEN")
         .ok()
-        .filter(|token| token.len() <= 400 && is_token(token))
-        .map_or_else(|| "front\n".to_owned(), |token| format!("front {token}\n"));
+        .filter(|token| token.len() <= 400 && is_token(token));
+    let var = |name: &str| std::env::var(name).ok().filter(|value| is_token(value));
+    let place = match (var("WAYLAND_DISPLAY"), var("DISPLAY")) {
+        (None, None) => String::new(),
+        (w, d) => format!("@ {} {}", w.unwrap_or_default(), d.unwrap_or_default()),
+    };
+    let question = match token {
+        Some(token) => format!("front{place} {token}\n"),
+        None => format!("front{place}\n"),
+    };
     let deadline = Instant::now() + SECOND;
     let mut heard = false;
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
@@ -236,9 +246,22 @@ pub fn ask(config_folder: &Path) -> bool {
 )]
 fn answer(mut talk: impl Read + Write, answering: &Answering) -> Option<()> {
     let line = read_line(&mut talk)?;
-    let token = match line.split_once(' ') {
-        None if line == "front" => None,
-        Some(("front", token)) if is_token(token) => Some(token),
+    // Missing on either side says nothing; only a differing variable both have refuses.
+    let same_place = |w: &str, d: &str| {
+        let valid = |v: &str| v.is_empty() || is_token(v);
+        let differs = |v: &str, name: &str| {
+            !v.is_empty() && std::env::var(name).is_ok_and(|mine| !mine.is_empty() && mine != v)
+        };
+        valid(w) && valid(d) && !differs(w, "WAYLAND_DISPLAY") && !differs(d, "DISPLAY")
+    };
+    let fields = line.split(' ').collect::<Vec<_>>();
+    let token = match fields.as_slice() {
+        ["front"] => None,
+        ["front", token] if is_token(token) => Some(*token),
+        ["front@", wayland, display] if same_place(wayland, display) => None,
+        ["front@", wayland, display, token] if same_place(wayland, display) && is_token(token) => {
+            Some(*token)
+        }
         _ => return None,
     };
     let yes = !answering.closing.load(Ordering::SeqCst) && (answering.front)(token)?;
@@ -262,7 +285,13 @@ fn read_line(talk: &mut impl Read) -> Option<String> {
 /// no longer than `wait`; `None` where nobody of this user listens.
 #[cfg(target_os = "linux")]
 fn ask_front(config_folder: &Path, wait: Duration) -> Option<UnixStream> {
-    let stream = UnixStream::connect_addr(&claim_address(config_folder).ok()?).ok()?;
+    let address = claim_address(config_folder).ok()?;
+    let name = SocketAddrUnix::new_abstract_name(address.as_abstract_name()?).ok()?;
+    let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
+    let socket = socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None).ok()?;
+    rustix::net::connect(&socket, &name).ok()?;
+    let stream = UnixStream::from(socket);
+    stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(wait)).ok()?;
     same_user(&stream).then_some(stream)
 }
@@ -763,6 +792,49 @@ mod tests {
         heard_on(stream)
     }
 
+    /// A claim whose queue is full because its window never answers does not hold the second
+    /// start: it counts as nobody listening and returns at once.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_queue_on_a_silent_claim_does_not_hold_the_second_start() {
+        let folder = test_folder("sixstar-full-queue");
+        let claim = ConfigClaim::acquire(&folder, None).expect("the claim");
+        let address = claim_address(&folder).expect("the address");
+        let name = rustix::net::SocketAddrUnix::new_abstract_name(
+            address.as_abstract_name().expect("an abstract name"),
+        )
+        .expect("the name");
+        let flags = rustix::net::SocketFlags::NONBLOCK | rustix::net::SocketFlags::CLOEXEC;
+        let mut queued = 0_usize;
+        loop {
+            let socket = rustix::net::socket_with(
+                rustix::net::AddressFamily::UNIX,
+                rustix::net::SocketType::STREAM,
+                flags,
+                None,
+            )
+            .expect("a socket");
+            match rustix::net::connect(&socket, &name) {
+                Ok(()) => queued += 1,
+                Err(rustix::io::Errno::AGAIN) => break,
+                Err(error) => panic!("a connection: {error:?}"),
+            }
+            // Measured 2026-12-31: a closed connection stays in the kernel's queue until accepted.
+            drop(UnixStream::from(socket));
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let asking = folder.clone();
+        thread::spawn(move || {
+            let _ = sender.send(ask(&asking));
+        });
+        let answered = receiver
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the second start was held by the full queue");
+        assert!(!answered, "a claim without an answer answered");
+        assert!(queued > 1, "the queue was not full");
+        end(claim, &folder);
+    }
+
     /// `front` reaches the window's own thread with its token, and is answered `yes`; once the
     /// window is closing, the answering thread alone answers `no` and the window is not asked.
     #[cfg(any(target_os = "linux", windows))]
@@ -815,7 +887,7 @@ mod tests {
         });
         let too_long = format!("front {}\n", "t".repeat(506));
         assert_eq!(too_long.len(), 513);
-        let bad: [&[u8]; 7] = [
+        let bad: [&[u8]; 10] = [
             b"fron\n",
             b"frontx\n",
             b"front \n",
@@ -823,6 +895,9 @@ mod tests {
             b"front a\tb\n",
             b"front\r\n",
             too_long.as_bytes(),
+            b"front@\n",
+            b"front@ a\tb :0\n",
+            b"front@ :0 x y z\n",
         ];
         for question in bad {
             assert_eq!(converse(&folder, question), None, "{question:?}");

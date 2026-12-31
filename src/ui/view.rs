@@ -10,6 +10,8 @@ use std::time::{Duration, SystemTime};
 
 use slint::private_unstable_api::re_exports::{ChangeTracker, WindowInner};
 use slint::winit_030::WinitWindowAccessor;
+#[cfg(target_os = "linux")]
+use slint::winit_030::winit::window::UserAttentionType;
 use slint::{
     CloseRequestResponse, ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc,
     PhysicalPosition, PhysicalSize, SharedString, Timer, VecModel,
@@ -364,6 +366,10 @@ impl AppWindow {
                     return;
                 }
                 shown.focus_window();
+                #[cfg(target_os = "linux")]
+                if !shown.has_focus() {
+                    shown.request_user_attention(Some(UserAttentionType::Informational));
+                }
             })
             .is_some()
     }

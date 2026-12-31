@@ -237,6 +237,8 @@ fn connect(window: &AppWindow, behind: &Behind) {
     let focused = {
         let behind = behind.clone();
         move |shown: &slint::Window| {
+            #[cfg(target_os = "linux")]
+            let _ = shown.with_winit_window(|window| window.request_user_attention(None));
             // The display the window is on now, the preset's fallback where the check reports none.
             let display = shown
                 .with_winit_window(|window| window.current_monitor().map(|monitor| monitor.size()))

@@ -16,6 +16,8 @@ mod opened;
 
 use std::fs;
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
@@ -122,6 +124,95 @@ fn a_second_start_ends_with_zero_and_carries_its_token() {
 
 fn folders_have_settings(root: &Path) -> bool {
     root.join("config-home/sixstar/settings.json").exists()
+}
+
+/// A second start on another display is not answered by the window on the first: it gets today's
+/// refused window instead of a silent end. Each side runs in its own child, where its `DISPLAY`
+/// is its own. It takes its second because a holder on another display gives no answer.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_start_on_another_display_is_not_answered() {
+    let root = tempfile::tempdir().expect("a test folder");
+    let folders = Folders {
+        config: root.path().join("config-home/sixstar"),
+        data: root.path().join("data-home/sixstar"),
+    };
+    let exe = std::env::current_exe().expect("this test program");
+    let ready = root.path().join("ready");
+    let mut holder = Command::new(&exe)
+        .args([
+            "--exact",
+            "--ignored",
+            "child_holds_the_claim_for_a_display",
+        ])
+        .env_clear()
+        .env("DISPLAY", ":0")
+        .env("SIXSTAR_CONFIG", &folders.config)
+        .env("SIXSTAR_DATA", &folders.data)
+        .env("SIXSTAR_READY", &ready)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("start the holder");
+    let end = Instant::now() + Duration::from_secs(10);
+    while !ready.exists() {
+        assert!(Instant::now() < end, "the holder did not hold the claim");
+        assert!(
+            holder.try_wait().expect("ask the holder").is_none(),
+            "the holder ended"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let run_asker = |display: &str, wayland: Option<&str>, answer: &str| {
+        let mut command = Command::new(&exe);
+        command
+            .args(["--exact", "--ignored", "child_asks_the_claim"])
+            .env_clear()
+            .env("DISPLAY", display)
+            .env("SIXSTAR_CONFIG", &folders.config)
+            .env("SIXSTAR_ANSWER", answer);
+        if let Some(wayland) = wayland {
+            command.env("WAYLAND_DISPLAY", wayland);
+        }
+        let out = command.output().expect("start the asker");
+        assert!(
+            out.status.success(),
+            "{display} {wayland:?}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_asker(":1", None, "no");
+    run_asker(":0", None, "yes");
+    run_asker(":0", Some("wayland-9"), "yes");
+    drop(holder.kill());
+    drop(holder.wait());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "started by another test with its own environment"]
+fn child_holds_the_claim_for_a_display() {
+    let folders = Folders {
+        config: PathBuf::from(std::env::var_os("SIXSTAR_CONFIG").expect("the test set the config")),
+        data: PathBuf::from(std::env::var_os("SIXSTAR_DATA").expect("the test set the data")),
+    };
+    let (window, _) = answering();
+    let _holder = open_answering(folders, &window).expect("the holder's claim");
+    let ready = PathBuf::from(std::env::var_os("SIXSTAR_READY").expect("the test set the ready"));
+    fs::write(ready, b"").expect("the ready mark");
+    let mut line = String::new();
+    drop(std::io::stdin().read_line(&mut line));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "started by another test with its own environment"]
+fn child_asks_the_claim() {
+    let config =
+        PathBuf::from(std::env::var_os("SIXSTAR_CONFIG").expect("the test set the config"));
+    let wanted = std::env::var("SIXSTAR_ANSWER").expect("the test set the answer") == "yes";
+    assert_eq!(ask(&config), wanted, "the second start's answer");
 }
 
 /// A window refused the claim asks the holder: at a `yes` it closes itself as a second start.
