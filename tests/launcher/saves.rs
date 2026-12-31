@@ -176,7 +176,7 @@ fn gone_exe(home: &Home, exe: &std::path::Path) -> String {
     )
 }
 
-/// G-1: a played home names the folder when it is gone and is ready again with its saves' list
+/// A played home names the folder when it is gone and is ready again with its saves' list
 /// once the folder returns while the window stands idle. The window looks every two seconds, which
 /// this and the tests below wait for.
 #[test]
@@ -211,7 +211,7 @@ fn a_played_home_names_a_gone_game_folder_and_is_ready_when_it_returns() {
     assert_eq!(back.saves.rows.len(), 1);
 }
 
-/// G-2: with only the exe gone the line names the exe.
+/// With only the exe gone the line names the exe.
 #[test]
 fn a_played_home_names_a_gone_exe() {
     let home = Home::new("gone-exe-played");
@@ -244,7 +244,7 @@ fn a_played_home_names_a_gone_exe() {
     assert_eq!(back.saves.rows.len(), 1);
 }
 
-/// G-3: the folder renamed while the window is open and ready says so within 5 seconds, and the
+/// The folder renamed while the window is open and ready says so within 5 seconds, and the
 /// settings keep both paths.
 #[test]
 fn a_folder_renamed_while_the_window_is_ready_says_so_without_changing_the_paths() {
@@ -297,7 +297,7 @@ impl Gate {
     }
 }
 
-/// G-4: a look that never answers holds neither pages nor closing, no second look starts while it
+/// A look that never answers holds neither pages nor closing, no second look starts while it
 /// waits, and another folder picked meanwhile shows no line about the first one.
 #[test]
 fn a_look_that_waits_holds_nothing_and_a_new_folder_hides_the_old_answers() {
@@ -442,7 +442,7 @@ fn churning(
     (stop, thread)
 }
 
-/// G-8: a look nobody asked for that meets another program changing the saves keeps Play usable
+/// A look nobody asked for that meets another program changing the saves keeps Play usable
 /// and is made again without a press, and the Saves page shows its list once changing ends.
 #[test]
 fn a_look_changed_by_another_program_leaves_play_usable_and_is_made_again() {
@@ -483,7 +483,7 @@ fn a_look_changed_by_another_program_leaves_play_usable_and_is_made_again() {
     assert_eq!(ready.saves.rows.len(), 1);
 }
 
-/// G-8: a restore that fails while another program changes the saves keeps its sentence through
+/// A restore that fails while another program changes the saves keeps its sentence through
 /// the looks that follow.
 #[test]
 fn a_restore_that_fails_while_the_saves_change_keeps_its_sentence() {
@@ -728,7 +728,7 @@ fn a_play_that_could_not_open_the_saves_leaves_the_saves_page_looking_again() {
     release_look(&gate);
 }
 
-/// G-10: a game folder without the right to read it is not gone. It takes the two seconds until the
+/// A game folder without the right to read it is not gone. It takes the two seconds until the
 /// second look.
 #[test]
 fn an_unreadable_game_folder_keeps_todays_sentence() {
@@ -1006,7 +1006,7 @@ fn a_failed_version_copy_stops_play_and_a_damaged_backup_does_not() {
     assert_eq!(fs::read(aside).unwrap(), b"broken");
 }
 
-/// G-7: another program changing the saves while the copy before a start reads them refuses the
+/// Another program changing the saves while the copy before a start reads them refuses the
 /// start with its own sentence, leaves the other program's saves in place, and lets Play start
 /// the game next time.
 #[cfg(unix)]

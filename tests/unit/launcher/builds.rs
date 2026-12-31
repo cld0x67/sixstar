@@ -1266,7 +1266,7 @@ fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
     assert_eq!(fs::read(&own).expect("the stored save"), b"a save");
 }
 
-/// G-5: a game folder gone while a build is being installed leaves the install's sentence
+/// A game folder gone while a build is being installed leaves the install's sentence
 /// beside Play, not the folder's line.
 #[test]
 fn a_gone_game_folder_does_not_hide_a_build_being_installed() {
