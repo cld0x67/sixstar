@@ -348,7 +348,7 @@ fn suspect_home(homes: &Homes) -> PathBuf {
 }
 
 /// `text` with its root expanded, and each `*` for the folders directly in the folder before it.
-fn expand(homes: &Homes, text: &str) -> Vec<PathBuf> {
+pub(super) fn expand(homes: &Homes, text: &str) -> Vec<PathBuf> {
     let (root, rest) = text.split_once(':').unwrap_or(("", text));
     let base = match root {
         "h" => &homes.home,
@@ -356,6 +356,8 @@ fn expand(homes: &Homes, text: &str) -> Vec<PathBuf> {
         #[cfg(windows)]
         "l" => &homes.local,
         "d" => homes.root_data(),
+        #[cfg(target_os = "linux")]
+        "x" => &homes.cache,
         "@" => return vec![suspect_home(homes).join(rest)],
         _ => return Vec::new(),
     };
@@ -494,6 +496,18 @@ fn config(row: &Row, homes: &Homes) -> Config {
         _ => {}
     }
     config
+}
+
+/// The folders the settings file of each port names as the ones it plays from.
+pub(super) fn named_folders(homes: &Homes) -> Vec<(Program, PathBuf)> {
+    let mut named = Vec::new();
+    for row in ROWS {
+        let config = config(row, homes);
+        let folders = config.ports.into_iter().chain(config.mods);
+        let folders = folders.chain(config.saves).chain(config.storage);
+        named.extend(folders.map(|folder| (row.0, folder)));
+    }
+    named
 }
 
 /// `path` resolved once, when it is a folder or a link to one.

@@ -408,7 +408,7 @@ impl Settings {
     }
 
     /// A folder left behind is still private even if an extra folder points back into it.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn other_data_folders(&self, current: &Path) -> Vec<PathBuf> {
         self.used_data_folder
             .iter()

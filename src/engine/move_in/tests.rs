@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 
+use super::clean::clean_watched;
 use super::copy::{Checkpoint, hook};
 use super::*;
 use crate::engine::fetch::Cancel;
@@ -108,7 +109,10 @@ fn touch_all(root: &Path, seconds: u64) {
     }
 }
 
+/// The folders and files below `root` with their bytes; of a file that SixStar holds locked, which
+/// Windows lets nobody read, only that it is locked.
 fn tree(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    const LOCK_VIOLATION: i32 = 33;
     let mut result = BTreeMap::new();
     let mut todo = vec![root.to_owned()];
     while let Some(folder) = todo.pop() {
@@ -118,7 +122,12 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
                 todo.push(path.clone());
                 None
             } else {
-                Some(fs::read(&path).unwrap())
+                Some(match fs::read(&path) {
+                    Err(error) if cfg!(windows) && error.raw_os_error() == Some(LOCK_VIOLATION) => {
+                        b"locked".to_vec()
+                    }
+                    read => read.unwrap(),
+                })
             };
             result.insert(path.strip_prefix(root).unwrap().to_owned(), bytes);
         }
@@ -1634,4 +1643,885 @@ fn m9_choose_a_folder_with_ports_unpacked_anywhere() {
     let empty = drive.base().join("Nothing");
     dir(&empty);
     assert!(look_with(&drive.homes, &drive.settings(), &[empty]).is_empty());
+}
+
+// ---- The clean-up: M-C1 to M-C3 and the four wrong forms ----
+
+#[cfg(target_os = "linux")]
+fn larp_paths(homes: &Homes) -> (PathBuf, PathBuf, PathBuf) {
+    (
+        homes.data.join("larp"),
+        homes.data.join("larp/data"),
+        homes.cache.join("larp"),
+    )
+}
+
+#[cfg(windows)]
+fn larp_paths(homes: &Homes) -> (PathBuf, PathBuf, PathBuf) {
+    (
+        homes.local.join("larp"),
+        homes.local.join("larp/data"),
+        homes.local.join("larp/cache"),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn larp_mods(homes: &Homes) -> Vec<PathBuf> {
+    vec![
+        homes
+            .data
+            .join("larp/pfx/drive_c/users/u/AppData/Local/larp/mods"),
+    ]
+}
+
+#[cfg(windows)]
+fn larp_mods(_homes: &Homes) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// A larp port in the fixed own folder, brought over into SixStar with its save (and its mod on
+/// Linux), its cache and a file of the rest.
+fn brought_larp() -> (Drive, Settings, DataFolder) {
+    let drive = Drive::new(true);
+    let (own, data_dir, cache) = larp_paths(&drive.homes);
+    let title = data_dir.join(TITLE_HEX);
+    slot_entries(&title);
+    write(&own.join("note.txt"), b"rest");
+    write(&cache.join("blob"), b"cache");
+    for mods in larp_mods(&drive.homes) {
+        write(&mods.join("mod.asi"), b"mod");
+    }
+    let list = look(&drive.homes, &drive.settings());
+    let mut settings = drive.settings();
+    let outcome = bring(&drive, &mut settings, &list);
+    assert!(outcome.brought(), "the fixture came over");
+    drive.save_settings(&settings);
+    let data = drive.data();
+    let settings = drive.settings();
+    (drive, settings, data)
+}
+
+fn part_of(leftover: &Leftover, kind: PartKind) -> &Part {
+    leftover
+        .parts
+        .iter()
+        .find(|part| part.kind == kind)
+        .unwrap_or_else(|| panic!("no part {kind:?}"))
+}
+
+fn joaat(seed: u32, data: &[u8]) -> u32 {
+    let mut hash = seed;
+    for &byte in data {
+        let signed = i32::from(byte as i8);
+        hash = hash.wrapping_add(signed.cast_unsigned());
+        hash = hash.wrapping_add(hash << 10);
+        hash ^= hash >> 6;
+    }
+    hash = hash.wrapping_add(hash << 3);
+    hash ^= hash >> 11;
+    hash.wrapping_add(hash << 15)
+}
+
+/// A second valid story slot `slot` under the title's saves, as larp names it.
+fn valid_slot(title: &Path, slot: &str) {
+    let mut name = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in slot.bytes() {
+        name ^= u64::from(byte);
+        name = name.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let folder = title
+        .join("saves/0009000000000001")
+        .join(SCID)
+        .join(format!("{slot}~{name:016x}"))
+        .join("v1");
+    let mut data = slot_data();
+    data[0x128..0x130].copy_from_slice(slot.as_bytes());
+    data[0x160..0x164].fill(0);
+    let checksum = joaat(0x4BF6_72ED, &data[..0x170]);
+    data[0x160..0x164].copy_from_slice(&checksum.to_le_bytes());
+    let hash = joaat(0, &data);
+    let mut header = slot_header();
+    header[8..12].copy_from_slice(&hash.to_le_bytes());
+    header[0x0c..0x10].fill(0);
+    let mut chain = 0_u32;
+    for (start, end) in [
+        (0x10, 0x18),
+        (0x24, 0x124),
+        (0x18, 0x1c),
+        (0x1c, 0x20),
+        (0x20, 0x24),
+        (0x08, 0x0c),
+    ] {
+        chain = joaat(chain, &header[start..end]);
+    }
+    header[0x0c..0x10].copy_from_slice(&chain.to_le_bytes());
+    let mut manifest = Vec::new();
+    for part in [slot, slot, "Save Game Data", "Save Game Header"] {
+        manifest.extend_from_slice(&(part.len() as u32).to_le_bytes());
+        manifest.extend_from_slice(part.as_bytes());
+    }
+    write(&folder.join("0"), &data);
+    write(&folder.join("1"), &header);
+    write(&folder.join("manifest"), &manifest);
+}
+
+fn end_of(report: &[Done], kind: PartKind) -> End {
+    report
+        .iter()
+        .find(|done| done.kind == kind)
+        .unwrap_or_else(|| panic!("no end {kind:?}"))
+        .end
+}
+
+#[cfg(target_os = "linux")]
+fn restore_trash(homes: &Homes) -> usize {
+    use std::os::unix::ffi::OsStringExt as _;
+    let trash = homes.data.join("Trash");
+    let mut infos: Vec<PathBuf> = fs::read_dir(trash.join("info"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    infos.sort();
+    let mut entries = Vec::new();
+    for info in infos {
+        let name = info.file_stem().unwrap().to_str().unwrap().to_owned();
+        let text = fs::read_to_string(&info).unwrap();
+        let encoded = text
+            .lines()
+            .find_map(|line| line.strip_prefix("Path="))
+            .unwrap();
+        let mut bytes = Vec::new();
+        let mut chars = encoded.bytes();
+        while let Some(byte) = chars.next() {
+            if byte == b'%' {
+                let hex = |c: u8| (c as char).to_digit(16).unwrap() as u8;
+                let hi = hex(chars.next().unwrap());
+                let lo = hex(chars.next().unwrap());
+                bytes.push(hi * 16 + lo);
+            } else {
+                bytes.push(byte);
+            }
+        }
+        entries.push((
+            PathBuf::from(std::ffi::OsString::from_vec(bytes)),
+            trash.join("files").join(name),
+            info,
+        ));
+    }
+    entries.sort_by_key(|(to, ..)| to.components().count());
+    let count = entries.len();
+    for (to, from, info) in entries {
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::rename(&from, &to).unwrap();
+        fs::remove_file(&info).unwrap();
+    }
+    count
+}
+
+#[test]
+fn mc1_own_folders_in_bin_cache_gone_and_each_box_alone() {
+    let (drive, settings, data) = brought_larp();
+    let (own, data_dir, cache) = larp_paths(&drive.homes);
+    let title = data_dir.join(TITLE_HEX);
+    let other = port(&drive, "Other", 1_600_000_000, true);
+    let plan = left_over(&drive.homes, &data, &settings);
+    assert_eq!(plan.len(), 1);
+    let larp = &plan[0];
+    assert_eq!(larp.name, "larp");
+    assert!(larp.port.is_none());
+    assert_eq!(larp.parts.len(), 3);
+    for part in &larp.parts {
+        assert_eq!(part.gray, None, "{:?}", part.kind);
+        assert!(part.checked, "{:?}", part.kind);
+    }
+    assert!(part_of(larp, PartKind::ShaderCache).paths.contains(&cache));
+    let saves = part_of(larp, PartKind::SavesAndMods);
+    assert!(saves.paths.contains(&title.join("saves")));
+    assert!(saves.paths.contains(&title.join("storage")));
+    for mods in larp_mods(&drive.homes) {
+        assert!(saves.paths.contains(&mods));
+    }
+    #[cfg(target_os = "linux")]
+    let before_own = tree(&own);
+    #[cfg(target_os = "linux")]
+    let before_title = tree(&title);
+    let before_game = tree(&drive.game);
+    let before_data = tree(&drive.folders.data);
+    let before_other = tree(&other);
+    let report = clean(&drive.homes, &data, &settings, &plan);
+    assert_eq!(report.len(), 3);
+    assert_eq!(end_of(&report, PartKind::ShaderCache), End::Deleted);
+    assert_eq!(end_of(&report, PartKind::Rest), End::Binned);
+    assert_eq!(end_of(&report, PartKind::SavesAndMods), End::Binned);
+    for (done, part) in report.iter().zip([1, 2, 0]) {
+        assert_eq!(done.bytes, larp.parts[part].bytes, "{:?}", done.kind);
+    }
+    assert!(fs::symlink_metadata(&cache).is_err(), "the cache is gone");
+    assert!(
+        fs::symlink_metadata(&own).is_err(),
+        "the own folder is gone"
+    );
+    assert!(
+        tree(&drive.game) == before_game,
+        "the game's folder changed"
+    );
+    assert!(
+        tree(&drive.folders.data) == before_data,
+        "SixStar's data changed"
+    );
+    assert!(tree(&other) == before_other, "another source changed");
+    #[cfg(target_os = "linux")]
+    {
+        assert!(restore_trash(&drive.homes) >= 3);
+        assert!(
+            tree(&own) == before_own,
+            "the own folder did not come back whole"
+        );
+        assert!(
+            tree(&title) == before_title,
+            "the title did not come back whole"
+        );
+    }
+    #[cfg(windows)]
+    {
+        fs::symlink_metadata(&title).unwrap_err();
+    }
+
+    // Each box alone: only its part goes.
+    for kind in [
+        PartKind::ShaderCache,
+        PartKind::Rest,
+        PartKind::SavesAndMods,
+    ] {
+        let (drive, settings, data) = brought_larp();
+        let (own, data_dir, cache) = larp_paths(&drive.homes);
+        let title = data_dir.join(TITLE_HEX);
+        let plan = left_over(&drive.homes, &data, &settings);
+        let mut chosen = plan.clone();
+        for part in &mut chosen[0].parts {
+            part.checked = part.kind == kind;
+        }
+        let report = clean(&drive.homes, &data, &settings, &chosen);
+        let want = if kind == PartKind::ShaderCache {
+            End::Deleted
+        } else {
+            End::Binned
+        };
+        assert_eq!(end_of(&report, kind), want, "{kind:?}");
+        assert_eq!(report.len(), 1, "{kind:?}");
+        for part in &plan[0].parts {
+            if part.kind == kind {
+                continue;
+            }
+            for path in &part.paths {
+                assert!(
+                    fs::symlink_metadata(path).is_ok(),
+                    "{:?} path {} went",
+                    part.kind,
+                    path.display()
+                );
+            }
+        }
+        match kind {
+            PartKind::ShaderCache => {
+                fs::symlink_metadata(&cache).unwrap_err();
+                fs::symlink_metadata(title.join("saves")).unwrap();
+                assert_eq!(fs::read(own.join("note.txt")).unwrap(), b"rest");
+            }
+            PartKind::Rest => {
+                fs::symlink_metadata(own.join("note.txt")).unwrap_err();
+                fs::symlink_metadata(&cache).unwrap();
+                fs::symlink_metadata(title.join("saves")).unwrap();
+            }
+            PartKind::SavesAndMods => {
+                fs::symlink_metadata(title.join("saves")).unwrap_err();
+                fs::symlink_metadata(title.join("storage")).unwrap_err();
+                fs::symlink_metadata(&cache).unwrap();
+                assert_eq!(fs::read(own.join("note.txt")).unwrap(), b"rest");
+                for mods in larp_mods(&drive.homes) {
+                    fs::symlink_metadata(&mods).unwrap_err();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn mc2_unheld_saves_keep_saves_and_mods_and_bring_over_again_takes_them() {
+    // A save the port wrote after the import.
+    let (drive, settings, data) = brought_larp();
+    let data_dir = larp_paths(&drive.homes).1;
+    let title = data_dir.join(TITLE_HEX);
+    valid_slot(&title, "SARC0004");
+    let plan = left_over(&drive.homes, &data, &settings);
+    let saves = part_of(&plan[0], PartKind::SavesAndMods);
+    assert_eq!(saves.gray, Some(Refusal::SaveNotHeld));
+    assert!(!saves.checked);
+    let before_saves = tree(&title.join("saves"));
+    let before_storage = tree(&title.join("storage"));
+    let report = clean(&drive.homes, &data, &settings, &plan);
+    assert!(
+        report
+            .iter()
+            .all(|done| done.kind != PartKind::SavesAndMods),
+        "a gray part is no chosen part"
+    );
+    assert_eq!(tree(&title.join("saves")), before_saves);
+    assert_eq!(tree(&title.join("storage")), before_storage);
+    drop(data);
+    // BRING OVER again takes the newer save into a new set.
+    let list = look(&drive.homes, &drive.settings());
+    let mut again = drive.settings();
+    let outcome = bring(&drive, &mut again, &list);
+    assert_eq!(outcome.saves[0].set.as_deref(), Some("From larp"));
+    assert_eq!(
+        outcome.saves[0].result.as_ref().unwrap(),
+        &SaveState::OnPage
+    );
+    drive.save_settings(&again);
+    let data = drive.data();
+    let settings = drive.settings();
+    let plan = left_over(&drive.homes, &data, &settings);
+    let saves = part_of(&plan[0], PartKind::SavesAndMods);
+    assert_eq!(saves.gray, None);
+    assert!(saves.checked);
+
+    // A save in a player's folder that SixStar does not hold.
+    let (drive, settings, data) = brought_larp();
+    let title = larp_paths(&drive.homes).1.join(TITLE_HEX);
+    let player = title.join("profiles/p2");
+    let v1 = player
+        .join("saves/0009000000000001")
+        .join(SCID)
+        .join("SARC0005~0123456789abcdef")
+        .join("v1");
+    write(&v1.join("0"), b"player save");
+    write(&player.join("storage/extra"), b"player storage");
+    let plan = left_over(&drive.homes, &data, &settings);
+    assert_eq!(
+        part_of(&plan[0], PartKind::SavesAndMods).gray,
+        Some(Refusal::SaveNotHeld)
+    );
+
+    // One byte changed in a save.
+    let (drive, settings, data) = brought_larp();
+    let title = larp_paths(&drive.homes).1.join(TITLE_HEX);
+    let slot = title
+        .join("saves/0009000000000001")
+        .join(SCID)
+        .join(SLOT)
+        .join("v1/0");
+    let mut bytes = fs::read(&slot).unwrap();
+    bytes[0] ^= 0xff;
+    write(&slot, &bytes);
+    let plan = left_over(&drive.homes, &data, &settings);
+    assert_eq!(
+        part_of(&plan[0], PartKind::SavesAndMods).gray,
+        Some(Refusal::SaveNotHeld)
+    );
+
+    // A file that changes between the question and the click.
+    let (drive, settings, data) = brought_larp();
+    let title = larp_paths(&drive.homes).1.join(TITLE_HEX);
+    let plan = left_over(&drive.homes, &data, &settings);
+    assert_eq!(part_of(&plan[0], PartKind::SavesAndMods).gray, None);
+    let slot = title
+        .join("saves/0009000000000001")
+        .join(SCID)
+        .join(SLOT)
+        .join("v1/0");
+    let mut bytes = fs::read(&slot).unwrap();
+    bytes[0] ^= 0xff;
+    write(&slot, &bytes);
+    let before_saves = tree(&title.join("saves"));
+    let before_storage = tree(&title.join("storage"));
+    let report = clean(&drive.homes, &data, &settings, &plan);
+    assert_eq!(
+        end_of(&report, PartKind::SavesAndMods),
+        End::Refused(Refusal::SaveNotHeld)
+    );
+    assert_eq!(tree(&title.join("saves")), before_saves);
+    assert_eq!(tree(&title.join("storage")), before_storage);
+
+    // A mod that SixStar does not hold is named, and goes to the bin with the others.
+    let (drive, settings, data) = brought_larp();
+    let data_dir = larp_paths(&drive.homes).1;
+    write(&data_dir.join("more-mods/mods/newmod.asi"), b"new mod");
+    let plan = left_over(&drive.homes, &data, &settings);
+    let saves = part_of(&plan[0], PartKind::SavesAndMods);
+    assert_eq!(saves.gray, None);
+    assert_eq!(saves.unheld_mods, ["newmod.asi"]);
+}
+
+/// A story slot counts wherever it lies; the port's older copies and the old folder that the game
+/// no longer reads do not.
+#[test]
+fn a_slot_that_sixstar_lacks_keeps_its_part_wherever_it_lies() {
+    let slot = "SARC0007~0123456789abcdef/v1/0";
+    let saves = format!("data/{TITLE_HEX}/saves");
+    let zero = "0009000000000001/00000000-0000-0000-0000-000000000000";
+    for (place, keeps) in [
+        (
+            format!("{saves}/000900000000beef/{SCID}/{slot}"),
+            Some(PartKind::SavesAndMods),
+        ),
+        (format!("somewhere/else/{slot}"), Some(PartKind::Rest)),
+        (format!("cache/{slot}"), Some(PartKind::ShaderCache)),
+        (format!("{saves}/{zero}/{slot}"), None),
+        (format!("saves-backup-1/{slot}"), None),
+    ] {
+        let (drive, settings, data) = brought_larp();
+        let (own, _data_dir, cache) = larp_paths(&drive.homes);
+        let at = match place.strip_prefix("cache/") {
+            Some(below) => cache.join(below),
+            None => own.join(&place),
+        };
+        write(&at, b"a save");
+        let plan = left_over(&drive.homes, &data, &settings);
+        for part in &plan[0].parts {
+            let want = (Some(part.kind) == keeps).then_some(Refusal::SaveNotHeld);
+            assert_eq!(part.gray, want, "{place}: {:?}", part.kind);
+        }
+        let older = usize::from(place.starts_with("saves-backup-"));
+        assert_eq!(part_of(&plan[0], PartKind::SavesAndMods).older, older);
+    }
+}
+
+/// The port writes between the look that compared its saves and their move.
+#[test]
+fn a_save_written_during_the_move_comes_back() {
+    let (drive, settings, data) = brought_larp();
+    let title = larp_paths(&drive.homes).1.join(TITLE_HEX);
+    let storage = title.join("storage");
+    let mut want = tree(&title);
+    want.insert("storage/extra".into(), Some(b"played on".to_vec()));
+    let plan = left_over(&drive.homes, &data, &settings);
+    let report = clean_watched(&drive.homes, &data, &settings, &plan, &mut |path| {
+        if path == storage {
+            fs::symlink_metadata(title.join("saves")).unwrap_err();
+            write(&storage.join("extra"), b"played on");
+        }
+    });
+    assert_eq!(
+        end_of(&report, PartKind::SavesAndMods),
+        End::Refused(Refusal::SaveNotHeld)
+    );
+    assert_eq!(tree(&title), want);
+}
+
+/// Another port plays from this port's folder: through a link, or because its settings say so.
+#[test]
+fn what_another_port_plays_from_stays() {
+    let vodka = if cfg!(windows) {
+        "app.skuza.vodka"
+    } else {
+        "vodka"
+    };
+    for (how, want) in [
+        ("link", Some(Refusal::Shared)),
+        ("settings", Some(Refusal::Shared)),
+        ("settings elsewhere", None),
+    ] {
+        let (drive, settings, data) = brought_larp();
+        let (own, data_dir, _cache) = larp_paths(&drive.homes);
+        if how == "link" {
+            let other = own.with_file_name("VIctoryBogdy/data").join(TITLE_HEX);
+            dir(&other);
+            let saves = data_dir.join(TITLE_HEX).join("saves");
+            link_dir(&saves, &other.join("saves"));
+        } else {
+            let elsewhere = drive.base().join("Elsewhere");
+            dir(&elsewhere);
+            let named = if how == "settings" {
+                &data_dir
+            } else {
+                &elsewhere
+            };
+            json_file(
+                &drive.homes.config.join(vodka).join("launcher-config.json"),
+                json!({"paths": {"dataDir": text(named)}}),
+            );
+        }
+        let plan = left_over(&drive.homes, &data, &settings);
+        for part in &plan[0].parts {
+            assert_eq!(part.gray, want, "{how}: {:?}", part.kind);
+        }
+    }
+}
+
+/// A folder of the person's shows in the port's own folder without a link, and would be emptied
+/// with the trash.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mounted_folder_keeps_the_port_whole() {
+    let mut inside = std::process::Command::new("unshare");
+    inside.args(["--user", "--map-root-user", "--mount"]);
+    inside.arg(std::env::current_exe().unwrap());
+    inside.args([
+        "engine::move_in::tests::in_a_mount_namespace",
+        "--exact",
+        "--ignored",
+    ]);
+    let out = inside.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+        "{out:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "mounts a folder: a_mounted_folder_keeps_the_port_whole runs it in a namespace"]
+fn in_a_mount_namespace() {
+    let (drive, settings, data) = brought_larp();
+    let at = larp_paths(&drive.homes).0.join("my games");
+    dir(&at);
+    let gray = || -> Vec<Option<Refusal>> {
+        let plan = left_over(&drive.homes, &data, &settings);
+        plan[0].parts.iter().map(|part| part.gray).collect()
+    };
+    assert_eq!(gray(), [None; 3]);
+    let mut mount = std::process::Command::new("mount");
+    mount.arg("--bind").arg(&drive.game).arg(&at);
+    assert!(mount.status().unwrap().success());
+    assert_eq!(gray(), [Some(Refusal::Shared); 3]);
+    assert!(
+        std::process::Command::new("umount")
+            .arg(&at)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+fn nothing_goes_while_the_port_runs() {
+    let (drive, settings, data) = brought_larp();
+    let own = larp_paths(&drive.homes).0;
+    // In Wine only the open files name the port; on Windows the program's own path does.
+    #[cfg(target_os = "linux")]
+    let running = fs::File::open(own.join("note.txt")).unwrap();
+    #[cfg(windows)]
+    let mut running = {
+        let program = own.join("port.exe");
+        fs::copy(r"C:\Windows\System32\sort.exe", &program).unwrap();
+        // It waits for its input, which never comes.
+        std::process::Command::new(program)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let gray = || -> Vec<Option<Refusal>> {
+        let plan = left_over(&drive.homes, &data, &settings);
+        plan[0].parts.iter().map(|part| part.gray).collect()
+    };
+    assert_eq!(gray(), [Some(Refusal::Running); 3]);
+    #[cfg(target_os = "linux")]
+    drop(running);
+    #[cfg(windows)]
+    {
+        running.kill().unwrap();
+        running.wait().unwrap();
+    }
+    assert_eq!(gray(), [None; 3]);
+}
+
+#[test]
+fn mc3_protected_links_port_folder_and_refusing_bin_keep_everything() {
+    // The game's folder inside the port's own folder.
+    let drive = Drive::new(true);
+    let (own, data_dir, cache) = larp_paths(&drive.homes);
+    let title = data_dir.join(TITLE_HEX);
+    slot_entries(&title);
+    write(&own.join("note.txt"), b"rest");
+    write(&cache.join("blob"), b"cache");
+    let game = own.join("game");
+    write(
+        &game.join(CONFIG_FILE),
+        format!(
+            "<Game><TitleId>{TITLE_HEX}</TitleId><ExecutableList><Executable Name=\"game.exe\"/></ExecutableList></Game>"
+        )
+        .as_bytes(),
+    );
+    write(&game.join("game.exe"), b"MZ");
+    let mut settings = drive.settings();
+    settings.game_folder = Some(game.clone());
+    settings.game_exe = Some(game.join("game.exe"));
+    settings.brought_over.push(Kept {
+        name: "larp".to_owned(),
+        program: Program::Larp,
+        data: data_dir,
+        port: None,
+    });
+    drive.save_settings(&settings);
+    let data = drive.data();
+    let settings = drive.settings();
+    let plan = left_over(&drive.homes, &data, &settings);
+    assert_eq!(plan.len(), 1);
+    for part in &plan[0].parts {
+        assert_eq!(part.gray, Some(Refusal::Protected), "{:?}", part.kind);
+    }
+    let before = tree(&own);
+    let report = clean(&drive.homes, &data, &settings, &plan);
+    assert_eq!(report, []);
+    assert!(tree(&own) == before, "the protected folder changed");
+
+    // SixStar's data folder inside the port's own folder.
+    let drive = Drive::new(true);
+    let (own, data_dir, cache) = larp_paths(&drive.homes);
+    slot_entries(&data_dir.join(TITLE_HEX));
+    write(&own.join("note.txt"), b"rest");
+    write(&cache.join("blob"), b"cache");
+    let inside = own.join("sixstar-data");
+    dir(&inside);
+    let mut settings = drive.settings();
+    settings.data_folder = Some(inside);
+    settings.brought_over.push(Kept {
+        name: "larp".to_owned(),
+        program: Program::Larp,
+        data: data_dir,
+        port: None,
+    });
+    drive.save_settings(&settings);
+    let data = drive.data();
+    let settings = drive.settings();
+    let plan = left_over(&drive.homes, &data, &settings);
+    for part in &plan[0].parts {
+        assert_eq!(part.gray, Some(Refusal::Protected), "{:?}", part.kind);
+    }
+    let before = tree(&own);
+    drop(clean(&drive.homes, &data, &settings, &plan));
+    assert!(tree(&own) == before, "SixStar's folder inside was touched");
+
+    // The port's own folder as a link.
+    let drive = Drive::new(true);
+    let (own, _data_dir, _cache) = larp_paths(&drive.homes);
+    let real = drive.base().join("RealLarp");
+    slot_entries(&real.join("data").join(TITLE_HEX));
+    write(&real.join("note.txt"), b"rest");
+    dir(own.parent().unwrap());
+    link_dir(&real, &own);
+    let mut settings = drive.settings();
+    settings.brought_over.push(Kept {
+        name: "larp".to_owned(),
+        program: Program::Larp,
+        data: real.join("data"),
+        port: None,
+    });
+    drive.save_settings(&settings);
+    let data = drive.data();
+    let settings = drive.settings();
+    let before = tree(&real);
+    let plan = left_over(&drive.homes, &data, &settings);
+    assert_eq!(plan.len(), 1);
+    for part in &plan[0].parts {
+        assert_eq!(part.gray, Some(Refusal::Shared), "{:?}", part.kind);
+    }
+    let report = clean(&drive.homes, &data, &settings, &plan);
+    assert_eq!(report, []);
+    assert!(tree(&real) == before, "the link's target changed");
+    assert!(fs::symlink_metadata(&own).is_ok(), "the link stays");
+
+    // `saves` as a junction or link.
+    let drive = Drive::new(true);
+    let (own, data_dir, cache) = larp_paths(&drive.homes);
+    let title = data_dir.join(TITLE_HEX);
+    dir(&title);
+    write(&own.join("note.txt"), b"rest");
+    write(&cache.join("blob"), b"cache");
+    let real = drive.base().join("RealSaves");
+    slot_entries(&real);
+    link_dir(&real.join("saves"), &title.join("saves"));
+    let mut settings = drive.settings();
+    settings.brought_over.push(Kept {
+        name: "larp".to_owned(),
+        program: Program::Larp,
+        data: data_dir,
+        port: None,
+    });
+    drive.save_settings(&settings);
+    let data = drive.data();
+    let settings = drive.settings();
+    let plan = left_over(&drive.homes, &data, &settings);
+    for part in &plan[0].parts {
+        assert_eq!(part.gray, Some(Refusal::Shared), "{:?}", part.kind);
+    }
+    let before = tree(&real);
+    drop(clean(&drive.homes, &data, &settings, &plan));
+    assert_eq!(tree(&real), before);
+    fs::symlink_metadata(title.join("saves")).unwrap();
+
+    // A data folder elsewhere named by the settings file is a port folder: OPEN FOLDER alone.
+    let drive = Drive::new(true);
+    let port_dir = drive.base().join("Somewhere").join("MyPort");
+    slot_entries(&port_dir.join("data").join(TITLE_HEX));
+    let mut settings = drive.settings();
+    settings.brought_over.push(Kept {
+        name: "larp".to_owned(),
+        program: Program::Larp,
+        data: port_dir.join("data"),
+        port: Some(port_dir.clone()),
+    });
+    drive.save_settings(&settings);
+    let data = drive.data();
+    let settings = drive.settings();
+    let before = tree(&port_dir);
+    let plan = left_over(&drive.homes, &data, &settings);
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].port.as_deref(), Some(port_dir.as_path()));
+    assert_eq!(plan[0].parts.len(), 0);
+    assert!(plan[0].bytes > 0);
+    let report = clean(&drive.homes, &data, &settings, &plan);
+    assert_eq!(report, []);
+    assert_eq!(tree(&port_dir), before);
+
+    // A bin that refuses.
+    #[cfg(target_os = "linux")]
+    {
+        let (drive, settings, data) = brought_larp();
+        let (own, _data_dir, cache) = larp_paths(&drive.homes);
+        write(
+            &drive.homes.data.join("Trash"),
+            b"a file where the trash goes",
+        );
+        let plan = left_over(&drive.homes, &data, &settings);
+        assert_eq!(
+            part_of(&plan[0], PartKind::SavesAndMods).gray,
+            Some(Refusal::NoBin)
+        );
+        assert_eq!(part_of(&plan[0], PartKind::Rest).gray, Some(Refusal::NoBin));
+        let before = tree(&own);
+        let report = clean(&drive.homes, &data, &settings, &plan);
+        assert_eq!(end_of(&report, PartKind::ShaderCache), End::Deleted);
+        assert_eq!(report.len(), 1, "the bin refused and the gray parts stay");
+        assert!(tree(&own) == before, "the bin refused and nothing went");
+        fs::symlink_metadata(&cache).unwrap_err();
+    }
+
+    // More than the bin takes: refused in the question, and after a click that came all the same.
+    #[cfg(windows)]
+    {
+        let (drive, settings, data) = brought_larp();
+        let own = larp_paths(&drive.homes).0;
+        let large = own.join("large.bin");
+        crate::windows::sparse_file(&large, 1 << 40);
+        let mut plan = left_over(&drive.homes, &data, &settings);
+        assert_eq!(part_of(&plan[0], PartKind::SavesAndMods).gray, None);
+        assert_eq!(part_of(&plan[0], PartKind::Rest).gray, Some(Refusal::NoBin));
+        for part in &mut plan[0].parts {
+            part.checked = part.kind == PartKind::Rest;
+            part.gray = None;
+        }
+        let report = clean(&drive.homes, &data, &settings, &plan);
+        assert_eq!(
+            end_of(&report, PartKind::Rest),
+            End::Refused(Refusal::NoBin)
+        );
+        assert_eq!(fs::metadata(&large).unwrap().len(), 1 << 40);
+        assert_eq!(fs::read(own.join("note.txt")).unwrap(), b"rest");
+    }
+}
+
+#[test]
+fn parts_are_lists_what_appeared_meanwhile_stays() {
+    let (drive, settings, data) = brought_larp();
+    let (own, _data_dir, _cache) = larp_paths(&drive.homes);
+    let plan = left_over(&drive.homes, &data, &settings);
+    assert!(plan[0].parts.iter().all(|part| part.gray.is_none()));
+    // What appeared after the question was drawn stays.
+    let fresh = own.join("fresh");
+    write(&fresh.join("later.txt"), b"later");
+    write(&own.join("also-new.txt"), b"new");
+    let report = clean(&drive.homes, &data, &settings, &plan);
+    assert_eq!(end_of(&report, PartKind::SavesAndMods), End::Binned);
+    assert_eq!(fs::read(fresh.join("later.txt")).unwrap(), b"later");
+    assert_eq!(fs::read(own.join("also-new.txt")).unwrap(), b"new");
+    assert!(own.is_dir(), "the own folder stays with the new entries");
+}
+
+#[test]
+fn larp_mods_folder_is_in_no_part() {
+    let (drive, settings, data) = brought_larp();
+    let (own, _data_dir, _cache) = larp_paths(&drive.homes);
+    let keep = own.join("mods");
+    write(&keep.join("keep.asi"), b"precious");
+    let plan = left_over(&drive.homes, &data, &settings);
+    for part in &plan[0].parts {
+        for path in &part.paths {
+            assert!(
+                !path.starts_with(&keep),
+                "{:?} holds {}",
+                part.kind,
+                path.display()
+            );
+        }
+    }
+    drop(clean(&drive.homes, &data, &settings, &plan));
+    assert_eq!(fs::read(keep.join("keep.asi")).unwrap(), b"precious");
+    fs::symlink_metadata(own.join("note.txt")).unwrap_err();
+    assert!(own.is_dir(), "the own folder stays with its mods");
+}
+
+#[test]
+fn comparison_ignores_profile_settings_file() {
+    let (drive, settings, data) = brought_larp();
+    let data_dir = larp_paths(&drive.homes).1;
+    let title = data_dir.join(TITLE_HEX);
+    // The port rewrites its own small profile file, which SixStar's set does not hold.
+    let profile = title
+        .join("saves/0009000000000001")
+        .join(SCID)
+        .join("SettingsProfileSettings~333dc56ddffd8ea0");
+    write(&profile, b"changed by the port");
+    let plan = left_over(&drive.homes, &data, &settings);
+    let saves = part_of(&plan[0], PartKind::SavesAndMods);
+    assert_eq!(
+        saves.gray, None,
+        "only story slots and storage are compared"
+    );
+    assert!(saves.checked);
+    let report = clean(&drive.homes, &data, &settings, &plan);
+    assert_eq!(end_of(&report, PartKind::SavesAndMods), End::Binned);
+    fs::symlink_metadata(title.join("saves")).unwrap_err();
+}
+
+#[test]
+fn cache_link_is_removed_as_a_link() {
+    let drive = Drive::new(true);
+    let (own, data_dir, cache) = larp_paths(&drive.homes);
+    slot_entries(&data_dir.join(TITLE_HEX));
+    write(&own.join("note.txt"), b"rest");
+    let target = drive.base().join("SomeonesFolder");
+    write(&target.join("keep.txt"), b"precious");
+    if let Some(parent) = cache.parent() {
+        dir(parent);
+    }
+    link_dir(&target, &cache);
+    let mut settings = drive.settings();
+    settings.brought_over.push(Kept {
+        name: "larp".to_owned(),
+        program: Program::Larp,
+        data: data_dir,
+        port: None,
+    });
+    drive.save_settings(&settings);
+    let data = drive.data();
+    let settings = drive.settings();
+    let before = tree(&target);
+    let plan = left_over(&drive.homes, &data, &settings);
+    let cache_part = part_of(&plan[0], PartKind::ShaderCache);
+    assert_eq!(cache_part.gray, None);
+    assert!(cache_part.paths.contains(&cache));
+    let mut chosen = plan.clone();
+    for part in &mut chosen[0].parts {
+        part.checked = part.kind == PartKind::ShaderCache;
+    }
+    let report = clean(&drive.homes, &data, &settings, &chosen);
+    assert_eq!(end_of(&report, PartKind::ShaderCache), End::Deleted);
+    assert!(fs::symlink_metadata(&cache).is_err(), "the link is gone");
+    assert!(tree(&target) == before, "the link's target was emptied");
 }

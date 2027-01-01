@@ -62,10 +62,11 @@ use windows::Win32::Security::{
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_ALL_ACCESS, FILE_BASIC_INFO, FileBasicInfo, GetDriveTypeW, GetFileInformationByHandleEx,
-    MOVE_FILE_FLAGS, MoveFileExW,
+    GetVolumeNameForVolumeMountPointW, MOVE_FILE_FLAGS, MoveFileExW,
 };
 use windows::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize, IBindCtx,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -99,8 +100,10 @@ use windows::Win32::System::Threading::{
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
-    ShellExecuteExW,
+    BHID_Transfer, FOLDERID_RecycleBinFolder, IShellItem, ITransferSource, KF_FLAG_DEFAULT,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHCreateItemFromParsingName,
+    SHELLEXECUTEINFOW, SHGetKnownFolderItem, SHQUERYRBINFO, SHQueryRecycleBinW, SIGDN_FILESYSPATH,
+    ShellExecuteExW, TSF_NORMAL,
 };
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows::core::{BOOL, HRESULT, Interface, PCWSTR, PWSTR};
@@ -704,6 +707,24 @@ pub(crate) fn steam_folders() -> Vec<PathBuf> {
 ///
 /// When Windows cannot take a snapshot of its processes or read it.
 pub(crate) fn steam_running() -> io::Result<bool> {
+    let mut processes = processes()?.into_iter();
+    Ok(processes.any(|(_, name)| name.eq_ignore_ascii_case("steam.exe")))
+}
+
+/// The file of every running program that Windows names to this user.
+///
+/// # Errors
+///
+/// When Windows cannot take a snapshot of its processes or read it.
+pub(crate) fn programs() -> io::Result<Vec<PathBuf>> {
+    let processes = processes()?.into_iter();
+    Ok(processes
+        .filter_map(|(id, _)| Process::open(id).ok()?.image().ok())
+        .collect())
+}
+
+/// Every running process: its id and its program's file name.
+fn processes() -> io::Result<Vec<(u32, OsString)>> {
     // SAFETY: asks for a snapshot of every process; no handle is borrowed.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }?;
     // SAFETY: the snapshot is new and nothing else holds it.
@@ -712,35 +733,23 @@ pub(crate) fn steam_running() -> io::Result<bool> {
         dwSize: size_u32::<PROCESSENTRY32W>(),
         ..PROCESSENTRY32W::default()
     };
+    let mut found = Vec::new();
     // SAFETY: `entry` holds its own size and lives for the call.
-    match unsafe { Process32FirstW(handle(&snapshot), &raw mut entry) } {
-        Ok(()) => {}
-        Err(error) if no_more_processes(&error) => return Ok(false),
-        Err(error) => return Err(error.into()),
-    }
+    let mut next = unsafe { Process32FirstW(handle(&snapshot), &raw mut entry) };
     loop {
-        let name = entry
-            .szExeFile
-            .split(|&unit| unit == 0)
-            .next()
-            .unwrap_or(&[]);
-        if OsString::from_wide(name)
-            .to_str()
-            .is_some_and(|name| name.eq_ignore_ascii_case("steam.exe"))
-        {
-            return Ok(true);
-        }
-        // SAFETY: as for the first entry; the snapshot and `entry` live for the call.
-        match unsafe { Process32NextW(handle(&snapshot), &raw mut entry) } {
+        match next {
             Ok(()) => {}
-            Err(error) if no_more_processes(&error) => return Ok(false),
+            Err(error) if error.code() == HRESULT::from_win32(ERROR_NO_MORE_FILES.0) => {
+                return Ok(found);
+            }
             Err(error) => return Err(error.into()),
         }
+        let name = entry.szExeFile.split(|&unit| unit == 0).next();
+        let name = OsString::from_wide(name.unwrap_or_default());
+        found.push((entry.th32ProcessID, name));
+        // SAFETY: as for the first entry; the snapshot and `entry` live for the call.
+        next = unsafe { Process32NextW(handle(&snapshot), &raw mut entry) };
     }
-}
-
-fn no_more_processes(error: &windows::core::Error) -> bool {
-    error.code() == HRESULT::from_win32(ERROR_NO_MORE_FILES.0)
 }
 
 /// A number of the registry; `None` where the key or the value is not there.
@@ -1166,6 +1175,91 @@ pub(crate) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
     })
 }
 
+/// Moves `path` into the Recycle Bin and answers where it lies there.
+///
+/// Never through the shell's own delete, `IFileOperation`: what is too large for the bin it deletes
+/// for good and calls that a success, or asks about in a window. `RecycleItem` leaves such an item
+/// where it is (<https://github.com/Byron/trash-rs/pull/168> measured both).
+///
+/// # Errors
+///
+/// When the bin is off or too small for the item, and whatever else Windows refuses.
+pub(crate) fn recycle(path: &Path) -> io::Result<PathBuf> {
+    let _com = Com::enter();
+    let units = wide_path(path)?;
+    // SAFETY: `units` is NUL-terminated and lives for the call.
+    let item: IShellItem =
+        unsafe { SHCreateItemFromParsingName(PCWSTR(units.as_ptr()), None::<&IBindCtx>) }?;
+    // SAFETY: the id is a constant; no token asks for the calling user's bin.
+    let bin: IShellItem =
+        unsafe { SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None) }?;
+    // SAFETY: the item is live.
+    let folder = unsafe { item.GetParent() }?;
+    // SAFETY: the folder is live, and the handler's id is a constant.
+    let source: ITransferSource =
+        unsafe { folder.BindToHandler(None::<&IBindCtx>, &BHID_Transfer) }?;
+    // SAFETY: the source, the item and the bin are live.
+    let recycled = unsafe { source.RecycleItem(&item, &bin, TSF_NORMAL.0.cast_unsigned()) }?;
+    // SAFETY: the recycled item is live.
+    let name = unsafe { recycled.GetDisplayName(SIGDN_FILESYSPATH) }?;
+    // SAFETY: Windows answered a NUL-terminated string, which is freed only below.
+    let place = PathBuf::from(OsString::from_wide(unsafe { name.as_wide() }));
+    // SAFETY: the string is this call's to free, and nothing borrows it any more.
+    unsafe { CoTaskMemFree(Some(name.as_ptr().cast::<c_void>())) };
+    Ok(place)
+}
+
+/// How many bytes the Recycle Bin of the drive of `path` takes before it deletes its oldest items
+/// for good to make room: none where it is off or where the drive is no fixed one.
+pub(crate) fn recycle_room(path: &Path) -> u64 {
+    let (Some(root), Some(key)) = (drive_root(path), bin_key(path)) else {
+        return 0;
+    };
+    let number = |name: &str| registry_number(Hive::CurrentUser, &key, OsStr::new(name));
+    let off = !matches!(number("NukeOnDelete"), Ok(None | Some(0)));
+    // `GetDriveTypeW` answers 3 for a fixed drive.
+    if off || drive_kind(path) != 3 {
+        return 0;
+    }
+    let most = match number("MaxCapacity") {
+        Ok(Some(megabytes)) => u64::from(megabytes) << 20,
+        // Nobody set it yet: a cautious guess at the share of the drive Windows gives by itself.
+        _ => fs4::total_space(OsString::from_wide(&root[..3])).unwrap_or(0) / 20,
+    };
+    let mut held = SHQUERYRBINFO {
+        cbSize: size_u32::<SHQUERYRBINFO>(),
+        ..SHQUERYRBINFO::default()
+    };
+    // SAFETY: `root` is NUL-terminated, and `held` holds its own size; both live for the call. A
+    // drive without a bin yet is an error that leaves `held` empty.
+    drop(unsafe { SHQueryRecycleBinW(PCWSTR(root.as_ptr()), &raw mut held) });
+    most.saturating_sub(u64::try_from(held.i64Size).unwrap_or(u64::MAX))
+}
+
+/// The registry key that the bin's own dialog writes the settings for the drive of `path` into.
+fn bin_key(path: &Path) -> Option<String> {
+    let root = drive_root(path)?;
+    // `\\?\Volume{<36 characters>}\` and its NUL.
+    let mut volume = [0_u16; 50];
+    // SAFETY: `root` is NUL-terminated; Windows writes at most the length of `volume`.
+    unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut volume) }.ok()?;
+    let volume = String::from_utf16_lossy(&volume);
+    let id = volume.split(['{', '}']).nth(1)?;
+    Some(format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{{{id}}}"
+    ))
+}
+
+/// Makes a file of `bytes` at `path` that takes next to nothing of the drive.
+#[cfg(test)]
+pub(crate) fn sparse_file(path: &Path, bytes: u64) {
+    let file = std::fs::File::create(path).expect("the file");
+    let mut mark = process::Command::new("fsutil");
+    mark.args(["sparse", "setflag"]).arg(path);
+    assert!(mark.status().expect("run fsutil").success());
+    file.set_len(bytes).expect("its length");
+}
+
 /// `path` made absolute and given a NUL, behind `\\?\` (or `\\?\UNC\`) when it reaches
 /// `LONG_PATH` units, as std's own calls get: without it Windows refuses paths past 260 units
 /// while its long paths are off.
@@ -1379,16 +1473,26 @@ pub(crate) fn system_folder() -> Option<PathBuf> {
 /// share. `GetDriveTypeW` answers 0 for an unknown kind, 1 for a drive without a root folder and
 /// 4 for a remote one.
 pub(crate) fn local_drive(path: &Path) -> bool {
+    !matches!(drive_kind(path), 0 | 1 | 4)
+}
+
+fn drive_kind(path: &Path) -> u32 {
+    let Some(root) = drive_root(path) else {
+        return 0;
+    };
+    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
+    unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) }
+}
+
+/// The root of the drive `path` lies on, `C:\` and a NUL; `None` for a path without a drive.
+fn drive_root(path: &Path) -> Option<[u16; 4]> {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
-        return false;
+        return None;
     };
     let Prefix::Disk(letter) = prefix.kind() else {
-        return false;
+        return None;
     };
-    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
-    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
-    let kind = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
-    !matches!(kind, 0 | 1 | 4)
+    Some([u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0])
 }
 
 /// COM on the calling thread for as long as it lives, where this call started it; a thread that
@@ -1878,12 +1982,98 @@ mod tests {
     use std::ffi::OsString;
     use std::fs::OpenOptions;
     use std::os::windows::ffi::OsStringExt;
-    use std::path::Path;
-    use std::process;
+    use std::path::{Path, PathBuf};
+    use std::process::{self, Command};
     use std::sync::Arc;
     use std::time::Duration;
+    use std::{env, fs};
 
-    use super::{ask_front, new_instance, new_runtime, pipe_name, serve_front, wide_path};
+    use windows::Win32::UI::Shell::COPYENGINE_E_RECYCLE_SIZE_TOO_BIG;
+
+    use super::{
+        ask_front, bin_key, move_new, new_instance, new_runtime, pipe_name, recycle, recycle_room,
+        serve_front, sparse_file, wide_path,
+    };
+
+    #[test]
+    fn the_bin_takes_a_folder_whole_and_leaves_what_is_too_large_for_it() {
+        let home = tempfile::tempdir().expect("a folder");
+        let folder = home.path().join("saves");
+        let file = folder.join("slot");
+        fs::create_dir_all(&folder).expect("make the folder");
+        fs::write(&file, b"a save").expect("write the save");
+        let place = recycle(&folder).expect("the bin takes it");
+        fs::symlink_metadata(&folder).expect_err("it went");
+        assert_eq!(fs::read(place.join("slot")).expect("in the bin"), b"a save");
+        move_new(&place, &folder).expect("it comes back");
+        assert_eq!(fs::read(&file).expect("back in place"), b"a save");
+
+        let large = home.path().join("large");
+        sparse_file(&large, 1 << 40);
+        assert!(recycle_room(&large) < 1 << 40);
+        let refused = recycle(&large).expect_err("too large for the bin");
+        let too_large = COPYENGINE_E_RECYCLE_SIZE_TOO_BIG.0;
+        assert_eq!(refused.raw_os_error(), Some(too_large));
+        assert_eq!(fs::metadata(&large).expect("it stays").len(), 1 << 40);
+    }
+
+    /// Runs `lines` in diskpart.
+    fn diskpart(home: &Path, lines: &str) {
+        let script = home.join("diskpart.txt");
+        fs::write(&script, lines).expect("write the script");
+        let status = Command::new("diskpart").arg("/s").arg(&script).status();
+        assert!(status.expect("run diskpart").success(), "{lines}");
+    }
+
+    /// A drive in a file, attached for as long as this lives.
+    struct Drive {
+        home: tempfile::TempDir,
+        file: PathBuf,
+    }
+
+    impl Drop for Drive {
+        fn drop(&mut self) {
+            let select = format!("select vdisk file=\"{}\"", self.file.display());
+            diskpart(self.home.path(), &format!("{select}\ndetach vdisk\n"));
+        }
+    }
+
+    /// The bin is switched off on a drive of the test's own, as the setting is the drive's. To
+    /// attach one takes an administrator: GitHub's machines run the test, others pass it by.
+    #[test]
+    fn a_bin_that_is_off_deletes_nothing() {
+        if env::var_os("GITHUB_ACTIONS").is_none() {
+            return;
+        }
+        let home = tempfile::tempdir().expect("a folder");
+        let file = home.path().join("drive.vhdx");
+        let drive = Drive { home, file };
+        diskpart(
+            drive.home.path(),
+            &format!(
+                "create vdisk file=\"{}\" maximum=256 type=expandable\nattach vdisk\n\
+                 create partition primary\nformat fs=ntfs quick\nassign letter=R\n",
+                drive.file.display()
+            ),
+        );
+        let save = Path::new(r"R:\save");
+        fs::write(save, b"a save").expect("write the save");
+        assert!(recycle_room(save) > 0, "the bin is on at first");
+        let key = format!(r"HKCU\{}", bin_key(save).expect("the drive's key"));
+        for (name, number) in [("MaxCapacity", "100"), ("NukeOnDelete", "1")] {
+            let mut set = Command::new("reg");
+            set.args(["add", &key, "/v", name, "/t", "REG_DWORD", "/d", number]);
+            assert!(set.arg("/f").status().expect("run reg").success());
+        }
+
+        assert_eq!(recycle_room(save), 0);
+        let place = recycle(save).unwrap_or_else(|_refused| save.to_owned());
+        let kept = fs::read(&place).expect("the save is there or in the bin");
+
+        let removed = Command::new("reg").args(["delete", &key, "/f"]).status();
+        assert!(removed.expect("run reg").success());
+        assert_eq!(kept, b"a save");
+    }
 
     /// The pipe of the system's own logon service, which lets everybody in and runs as another
     /// user: its answer could end every second start without a window.

@@ -126,7 +126,7 @@ impl ModsFolder {
 }
 
 /// The title's old configuration folder, which the game no longer reads.
-const ZERO_CONFIG: &str = "00000000-0000-0000-0000-000000000000";
+pub(super) const ZERO_CONFIG: &str = "00000000-0000-0000-0000-000000000000";
 /// VISE's own files, left out of the mods.
 const VISE: [&str; 3] = ["xinput1_4.dll", "vise_core.dll", "winmm.dll"];
 /// The largest file and the most entries a mod may hold.
@@ -363,7 +363,7 @@ fn entries(folder: &Path) -> Vec<Entry> {
 }
 
 /// The mods of one place's mods folders, and the files left out of them.
-fn scan_mods(
+pub(super) fn scan_mods(
     place: usize,
     source: &str,
     folders: &[ModsFolder],

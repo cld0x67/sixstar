@@ -4,6 +4,8 @@
 mod archive;
 #[cfg(test)]
 mod harness;
+#[cfg(any(target_os = "linux", windows))]
+mod held;
 mod named;
 mod store;
 mod switch;
@@ -28,6 +30,8 @@ use super::state::{DataFolder, Settings};
 use super::update::Updates;
 pub use archive::ArchiveError;
 pub(crate) use archive::{MAX_ENTRIES, MAX_FOLDERS, MAX_UNPACKED, save_file};
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) use held::Held;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use named::end_deleted_private_saves;
 pub(crate) use named::has_visible_name;

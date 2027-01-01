@@ -1,8 +1,10 @@
 //! Bringing over what a person already has from another port: the look at the places where other
 //! launchers keep their files, the list of what can come over, and the copy into SixStar.
 
+mod clean;
 mod copy;
 mod places;
+mod recycle;
 mod sources;
 #[cfg(test)]
 mod tests;
@@ -14,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::mods::Store;
 use super::state::Settings;
 
+pub use clean::{Done, End, Leftover, Part, PartKind, Refusal, clean, left_over};
 pub use copy::{Failure, ModResult, Outcome, SaveResult, SaveState, SettingsResult, bring_over};
 pub use places::{Homes, Place, Program};
 pub use sources::{GameRow, Gray, ModRow, SaveRow, SettingsRow};
