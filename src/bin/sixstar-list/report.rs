@@ -128,6 +128,12 @@ pub(crate) fn changes(
         &after.d3dcompiler,
         &mut out,
     );
+    let version =
+        |component: Option<&Component>| component.map_or_else(String::new, |c| quote(&c.version));
+    match (before.direct3d.as_ref(), after.direct3d.as_ref()) {
+        (Some(old), Some(new)) => component_changes("direct3d", old, new, &mut out),
+        (old, new) => push(&mut out, "direct3d version", &version(old), &version(new)),
+    }
     diff_presets(&before.presets, &after.presets, &mut out);
     diff_fixes(&before.fixes, &after.fixes, &mut out);
     diff_by_id(

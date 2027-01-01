@@ -347,6 +347,13 @@ pub(crate) fn fits_record(version: &Path) -> bool {
     record::fits_record(version)
 }
 
+/// The files folder of the version of `name` that lies complete in `data_folder`.
+#[cfg(windows)]
+pub(crate) fn unpacked(data_folder: &Path, name: &str, version: &str) -> Option<PathBuf> {
+    let folder = data_folder.join(TOOLS_FOLDER).join(name).join(version);
+    record::fits_record(&folder).then(|| folder.join(record::FILES_FOLDER))
+}
+
 /// An explicit reinstall still downloads the archive. Keep the previous path only if the
 /// download agrees and every file it would place is already there unchanged.
 pub(crate) fn same_build(

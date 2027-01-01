@@ -3457,10 +3457,11 @@ pub(crate) fn graphics_default_value() -> &'static str {
     "Default"
 }
 
-/// What a row's tip says of a build that does not use the setting.
+/// What a row's tip says of a build that takes the setting from no place SixStar writes to. The
+/// build's own menu may still have it.
 // PLACEHOLDER(copy)
 pub(crate) fn build_does_not_use(build: &str) -> String {
-    format!("{build} doesn't use this setting.")
+    format!("SixStar can't set this for {build}.")
 }
 
 /// What a row's tip says of a value the build gets in place of the person's.

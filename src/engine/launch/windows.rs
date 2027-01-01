@@ -82,8 +82,8 @@ pub struct Start {
     pub let_through: LetThrough,
     /// Saved entries the lists refuse: left out of the start and named.
     pub left_out: Vec<LeftOut>,
-    /// The folders that hold what the setup found in the place of the build's program or of its
-    /// `SDL3.dll`.
+    /// The folders that hold what the setup found in the place of the build's program, of its
+    /// `SDL3.dll` or of its Direct3D files.
     pub set_aside: BTreeSet<PathBuf>,
     /// The files of the build the setup put back, by their places in its folder.
     pub put_back: BTreeSet<PathBuf>,

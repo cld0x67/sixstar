@@ -142,6 +142,7 @@ fn installed_at(version: &str, published: u64) -> Installed {
         executable: PathBuf::from("fast.exe"),
         damaged: false,
         rules: crate::engine::list::Rules::default(),
+        direct3d: None,
     }
 }
 

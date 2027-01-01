@@ -77,6 +77,7 @@ fn follow_every_change(fixture: &Fixture) {
             fraction: String::new(),
             damaged: false,
             rules: sixstar::engine::list::Rules::default(),
+            direct3d: None,
         };
         let path = setup::prepare_build(&data, &build, &root).unwrap();
         assert_inside(fixture, &path, true);

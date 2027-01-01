@@ -247,6 +247,17 @@ pub(crate) fn run_with(options: &Options, remote: &dyn Remote) -> Result<String,
     }
     check_build_rules(&root)?;
     let list = accepted(&provisional)?;
+    let held = list.direct3d.as_ref().map(|c| c.version.as_str());
+    for build in &list.builds {
+        if let Some(version) = &build.direct3d
+            && held != Some(version.as_str())
+        {
+            return Err(Failure::Draft(format!(
+                "build {}: the list holds no direct3d {version:?}",
+                build.id
+            )));
+        }
+    }
     if list.stale_after <= list.date {
         return Err(Failure::Stale {
             date: date_text(list.date),

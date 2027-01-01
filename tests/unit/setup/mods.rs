@@ -254,6 +254,7 @@ fn plane(root: &Path) -> Installed {
         fraction: String::new(),
         damaged: false,
         rules: crate::engine::list::Rules::default(),
+        direct3d: None,
     }
 }
 

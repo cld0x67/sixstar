@@ -23,6 +23,7 @@ fn installed(id: &str, version: &str, root: &Path, executable: &str) -> Build {
         executable: PathBuf::from(executable),
         damaged: false,
         rules: crate::engine::list::Rules::default(),
+        direct3d: None,
     }
 }
 

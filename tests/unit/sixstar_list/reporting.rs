@@ -1204,3 +1204,53 @@ fn a_builds_direct3d_change_is_named() {
         ]
     );
 }
+
+/// K-5: the report names the adding, changing and removing of the `direct3d` component.
+#[test]
+fn a_direct3d_component_change_is_named() {
+    let component = |version: &str, sha: &str| {
+        json!({
+            "version": version,
+            "files": [file_value("https://files.example/direct3d.zip", 70, sha, "zip")],
+        })
+    };
+    let first = "77".repeat(32);
+    let second = "88".repeat(32);
+    let mut old = measured_before();
+    let mut added = old.clone();
+    added["serial"] = json!(5);
+    added["direct3d"] = component("620", &first);
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&added), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "direct3d version:  -> \"620\"".to_owned(),
+        ]
+    );
+    old["direct3d"] = component("620", &first);
+    let mut changed = old.clone();
+    changed["serial"] = json!(5);
+    changed["direct3d"] = component("621", &second);
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&changed), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "direct3d version: \"620\" -> \"621\"".to_owned(),
+            format!(
+                "direct3d file 1: {} -> {}",
+                file_text("https://files.example/direct3d.zip", 70, &first, "zip"),
+                file_text("https://files.example/direct3d.zip", 70, &second, "zip")
+            ),
+        ]
+    );
+    let mut gone = old.clone();
+    gone["serial"] = json!(5);
+    gone.as_object_mut().unwrap().remove("direct3d");
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&gone), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "direct3d version: \"620\" -> ".to_owned(),
+        ]
+    );
+}

@@ -809,3 +809,64 @@ fn a_build_with_an_unknown_rule_a_bad_swap_or_a_name_twice_is_refused() {
         assert_eq!(server.requests(), Vec::<(String, String)>::new(), "{label}");
     }
 }
+
+/// K-5: a build whose `direct3d` the list does not hold in exactly that version is refused before
+/// any download; one the list holds in that version is written.
+#[test]
+fn a_build_whose_direct3d_the_list_does_not_hold_is_refused() {
+    let component = |version: &str| {
+        json!({
+            "version": version,
+            "files": [{
+                "addresses": ["https://files.example/direct3d.zip"],
+                "kind": "zip",
+            }],
+        })
+    };
+    let build = json!({
+        "id": "fast",
+        "name": "Fast build",
+        "line": "A larp fork made for speed.",
+        "repository": "https://github.com/maker/fast",
+        "executable": "bin/fast.exe",
+        "systems": ["windows"],
+        "direct3d": "620",
+    });
+    let refusal = "the draft cannot be used: build fast: the list holds no direct3d \"620\"";
+    for (label, held) in [
+        ("no component", None),
+        ("another version", Some(component("621"))),
+    ] {
+        let home = Scratch::new("build-direct3d");
+        let server = Server::new();
+        serve(&server);
+        let mut draft_value = draft();
+        draft_value["builds"] = json!([build.clone()]);
+        if let Some(held) = held {
+            draft_value["direct3d"] = held;
+        }
+        let draft_path = write_json(home.path(), "draft.json", &draft_value);
+        let out = home.path().join("out");
+        let local = Local::new(&server);
+        let failure = run_with(&options(&draft_path, &out), &local)
+            .expect_err(label)
+            .to_string();
+        assert_eq!(failure, refusal, "{label}");
+        assert_eq!(server.requests(), Vec::<(String, String)>::new(), "{label}");
+    }
+    let home = Scratch::new("build-direct3d-held");
+    let server = Server::new();
+    serve(&server);
+    server.put("/direct3d.zip", b"PK zip");
+    let mut draft_value = draft();
+    draft_value["builds"] = json!([build]);
+    draft_value["direct3d"] = component("620");
+    let draft_path = write_json(home.path(), "draft.json", &draft_value);
+    let out = home.path().join("out");
+    let local = Local::new(&server);
+    run_with(&options(&draft_path, &out), &local).expect("the list holds direct3d 620");
+    assert_eq!(
+        read_json(&out.join("sixstar.json"))["direct3d"]["version"],
+        "620"
+    );
+}

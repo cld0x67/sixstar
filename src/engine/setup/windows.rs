@@ -500,11 +500,10 @@ fn direct3d_for(updates: &Updates, build: &builds::Installed) -> Option<Package>
     if build.root.join(parent).join("D3D12").is_dir() {
         return None;
     }
+    let version = build.direct3d.as_deref()?;
     let component = updates.with_lists(|lists| {
-        let list = lists.current();
-        let entry = list.builds.iter().find(|entry| entry.id == build.id)?;
-        let component = list.direct3d.as_ref()?;
-        (entry.direct3d.as_deref() == Some(component.version.as_str())).then_some(component.clone())
+        let component = lists.current().direct3d.as_ref()?;
+        (component.version == version).then(|| component.clone())
     })?;
     let file = component.files.first()?;
     Some(Package {
@@ -849,7 +848,11 @@ pub(crate) fn prepare_with(
                 });
             }
             let larp;
-            let d3d12 = files.direct3d.as_ref().zip(d3d12_files.as_deref());
+            let version = build.direct3d.as_deref();
+            let before = start_folder(data_folder, files).unwrap_or_default();
+            let kept = version.and_then(|version| fetch::unpacked(data_folder, DIRECT3D, version));
+            let files12 = d3d12_files.as_deref().or(kept.as_deref());
+            let d3d12 = version.map(|version| (version, files12, before.as_path()));
             (larp, mended) = prepare_build(data_folder, build, &sdl3, d3d12, cancel, any_on)?;
             let exe = larp.join(&build.executable);
             report(Event::Done { part: Part::Build });
@@ -927,7 +930,7 @@ fn prepare_build(
     data_folder: &Path,
     build: &builds::Installed,
     sdl3: &Path,
-    direct3d: Option<(&Package, &Path)>,
+    direct3d: Option<(&str, Option<&Path>, &Path)>,
     cancel: &Cancel,
     any_on: bool,
 ) -> Result<(PathBuf, Mended), SetupError> {
@@ -952,17 +955,23 @@ fn prepare_build(
     {
         return Err(no_program());
     }
-    let d3d12 = match direct3d {
-        Some((package, files)) => {
+    let d3d12 = match direct3d.filter(|_| !build.root.join(parent).join("D3D12").is_dir()) {
+        Some((version, files, before)) => {
             let folder = parent.join("D3D12");
             let mut hashes = Vec::new();
             for (from, name) in [D3D12_CORE, D3D12_LICENSE] {
-                let source = files.join(from);
+                let place = folder.join(name);
+                let source = files.map_or_else(|| before.join(&place), |files| files.join(from));
+                if files.is_none() && !source.is_file() {
+                    continue;
+                }
                 hashes.push(sha256_of(&source).map_err(|error| on_disk(&source, error))?);
-                entries.insert(folder.join(name), Shape::File);
+                entries.insert(place, Shape::File);
             }
-            entries.insert(folder, Shape::Dir);
-            Some((package.version.clone(), files, parent, hashes))
+            if !hashes.is_empty() {
+                entries.insert(folder, Shape::Dir);
+            }
+            Some((version.to_owned(), files.or(Some(before)), parent, hashes))
         }
         None => None,
     };
@@ -1010,7 +1019,7 @@ struct ReleaseFiles<'a> {
     d3d12: Option<D3d12Files<'a>>,
 }
 
-type D3d12Files<'a> = (String, &'a Path, &'a Path, Vec<Sha256>);
+type D3d12Files<'a> = (String, Option<&'a Path>, &'a Path, Vec<Sha256>);
 
 /// What a prepared folder holds at a place: a file or a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1059,8 +1068,9 @@ fn same_place(one: &Path, other: &Path) -> bool {
             .all(|(one, other)| same_name(one.as_os_str(), other.as_os_str()))
 }
 
-/// The mark of a prepared folder: the checksums of the build's archive and of `SDL3.dll` itself and
-/// the release's place below `tools/`, then every place of the build's files and folders, where a
+/// The mark of a prepared folder: the checksums of the build's archive and of `SDL3.dll` itself,
+/// with Direct3D's version and its two files' checksums where the build has them, and the
+/// release's place below `tools/`, then every place of the build's files and folders, where a
 /// later start or removal looks for what SixStar placed. A damaged release installed anew has the
 /// same checksum and lies at another place: the links into the damaged one no longer fit the mark.
 fn mark_text(
@@ -1272,10 +1282,12 @@ impl ReleaseFiles<'_> {
     fn d3d12_source(&self, place: &Path) -> Option<PathBuf> {
         let (_, files, parent, _) = self.d3d12.as_ref()?;
         let folder = parent.join("D3D12");
-        let found = [D3D12_CORE, D3D12_LICENSE]
+        let (from, _) = [D3D12_CORE, D3D12_LICENSE]
             .into_iter()
             .find(|(_, name)| folder.join(name) == place)?;
-        Some(files.join(found.0))
+        let files = files.as_ref()?;
+        let kept = files.join(place).is_file();
+        Some(files.join(if kept { place } else { Path::new(from) }))
     }
 
     /// Whether every start needs the installed file at `place`: the program, the signed list's
@@ -1324,7 +1336,8 @@ impl ReleaseFiles<'_> {
     }
 }
 
-/// Whether two marks tell of the same release, whatever `SDL3.dll` each names in its second line.
+/// Whether two marks tell of the same release, whatever `SDL3.dll` and Direct3D files each names in
+/// its second line.
 fn same_release(one: &[u8], other: &[u8]) -> bool {
     fn lines(mark: &[u8]) -> impl Iterator<Item = &[u8]> {
         let lines = mark.split(|byte| *byte == b'\n').enumerate();

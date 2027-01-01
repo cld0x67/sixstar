@@ -27,6 +27,7 @@ fn build(fixture: &Fixture, id: &str, exe: &str) -> Installed {
         executable: exe.into(),
         damaged: false,
         rules: sixstar::engine::list::Rules::default(),
+        direct3d: None,
     }
 }
 

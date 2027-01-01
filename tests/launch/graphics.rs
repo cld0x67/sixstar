@@ -77,6 +77,7 @@ fn build_with(rules: Rules) -> builds::Installed {
         executable: PathBuf::from("larp.exe"),
         damaged: false,
         rules,
+        direct3d: None,
     }
 }
 

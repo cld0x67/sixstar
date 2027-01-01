@@ -1353,6 +1353,7 @@ fn a_chosen_build_takes_larps_place_only_where_it_is_installed() {
                 executable: PathBuf::from("bin/run.exe"),
                 damaged: false,
                 rules: crate::engine::list::Rules::default(),
+                direct3d: None,
             }),
             ..official.clone()
         }
@@ -1645,6 +1646,7 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
             executable: PathBuf::from("bin/run.exe"),
             damaged: false,
             rules: crate::engine::list::Rules::default(),
+            direct3d: None,
         })
     );
 

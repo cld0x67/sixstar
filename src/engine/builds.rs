@@ -499,6 +499,8 @@ pub(crate) fn chosen(
     };
     if let Some(listed) = &listed {
         installed.rules.clone_from(&listed.rules);
+        #[cfg(windows)]
+        installed.direct3d.clone_from(&listed.direct3d);
     }
     match entry {
         Some(entry)
@@ -553,8 +555,7 @@ pub(crate) fn chosen_rules(
     Some((left.build.name, left.installed.rules))
 }
 
-/// Writes the chosen build's rows and swaps into its installed record where they differ from
-/// what it holds.
+/// Writes the chosen build's rows, swaps and Direct3D version into its record where they differ.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn keep_rules(data_folder: &Path, build: &Installed) -> Result<(), InstallError> {
     let folder = data_folder
@@ -565,11 +566,15 @@ pub(crate) fn keep_rules(data_folder: &Path, build: &Installed) -> Result<(), In
     else {
         return Ok(());
     };
-    if record.unread == build.rules.unread && record.swaps == build.rules.swaps {
+    if record.unread == build.rules.unread
+        && record.swaps == build.rules.swaps
+        && record.direct3d == build.direct3d
+    {
         return Ok(());
     }
     record.unread.clone_from(&build.rules.unread);
     record.swaps.clone_from(&build.rules.swaps);
+    record.direct3d.clone_from(&build.direct3d);
     write_record(&folder, &record, &Cancel::default())
 }
 
@@ -735,6 +740,8 @@ pub struct Installed {
     /// The rows the build does not take from larp's files and what it gets for a value it
     /// refuses, as the list names it or as its record keeps them.
     pub rules: Rules,
+    /// The version of Microsoft's Direct3D 12 runtime the build asks for.
+    pub direct3d: Option<String>,
 }
 
 /// What a build's card offers to install.
@@ -1334,6 +1341,7 @@ fn install_inner(
         file: None,
         unread: build.rules.unread.clone(),
         swaps: build.rules.swaps.clone(),
+        direct3d: build.direct3d.clone(),
     };
     let slot = record.slot();
     let candidate = folder.join(&slot);
@@ -1555,6 +1563,7 @@ pub(crate) fn pick_own_program_in(
         file: Some(pending.file),
         unread: Vec::new(),
         swaps: BTreeMap::new(),
+        direct3d: None,
     };
     let slot = record.slot();
     place.check()?;
@@ -2449,6 +2458,8 @@ struct Record {
     unread: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     swaps: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    direct3d: Option<String>,
 }
 
 /// The record of an own build's version that is unpacked and waits for its program pick.
@@ -2592,6 +2603,7 @@ impl Record {
                 unread: self.unread.clone(),
                 swaps: self.swaps.clone(),
             },
+            direct3d: self.direct3d.clone(),
         }
     }
 }
@@ -2985,6 +2997,7 @@ mod windows_tests {
             file: Some("fast.zip".to_owned()),
             unread: Vec::new(),
             swaps: BTreeMap::new(),
+            direct3d: None,
         };
         let (_, place) = prepared_for(&makers, &maker, &record)
             .expect("the prepared folder of the picked program");
@@ -3012,6 +3025,7 @@ mod windows_tests {
             file: Some("fast.zip".to_owned()),
             unread: Vec::new(),
             swaps: BTreeMap::new(),
+            direct3d: None,
         };
         let pending = Pending {
             source,

@@ -1072,6 +1072,7 @@ mod tests {
                 fraction: String::new(),
                 damaged: false,
                 rules: crate::engine::list::Rules::default(),
+                direct3d: None,
             };
             let start = setup::prepare_build(data, &build, &tools).unwrap();
             assert_eq!(fs::read_to_string(&start).unwrap(), id);

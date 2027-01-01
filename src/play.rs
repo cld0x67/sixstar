@@ -3089,6 +3089,7 @@ mod tests {
                 executable: PathBuf::from("bin/run.exe"),
                 damaged: false,
                 rules: sixstar::engine::list::Rules::default(),
+                direct3d: None,
             })
         );
         // No card, and so no graphics card: the saved build is still the one chosen.
