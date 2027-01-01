@@ -1645,6 +1645,7 @@ mod windows {
             makers: Vec::new(),
             not_makers: Vec::new(),
             rules: sixstar::engine::list::Rules::default(),
+            direct3d: None,
         }
     }
 

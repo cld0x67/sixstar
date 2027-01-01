@@ -1173,3 +1173,34 @@ fn a_builds_unread_and_swaps_changes_are_named() {
         ]
     );
 }
+
+/// K-5: the report names a change of a build's `direct3d`.
+#[test]
+fn a_builds_direct3d_change_is_named() {
+    let build = |direct3d: Option<&str>| {
+        let mut value = json!({
+            "id": "vodka-continued",
+            "name": "Vodka Continued",
+            "line": "1.1.5.",
+            "repository": "https://github.com/maker/vodka",
+            "executable": "bin/larp.exe",
+            "systems": ["windows"],
+        });
+        if let Some(direct3d) = direct3d {
+            value["direct3d"] = json!(direct3d);
+        }
+        value
+    };
+    let mut old = measured_before();
+    old["builds"] = json!([build(None)]);
+    let mut new = old.clone();
+    new["serial"] = json!(5);
+    new["builds"] = json!([build(Some("620"))]);
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "build vodka-continued direct3d:  -> 620".to_owned(),
+        ]
+    );
+}

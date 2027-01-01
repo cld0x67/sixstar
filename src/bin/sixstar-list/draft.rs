@@ -563,7 +563,7 @@ fn file_pointers(root: &Value) -> Vec<(String, Part)> {
             }
         }
     }
-    for name in ["proton", "umu", "sdl3", "d3dcompiler"] {
+    for name in ["proton", "umu", "sdl3", "d3dcompiler", "direct3d"] {
         if let Some(files) = object
             .get(name)
             .and_then(|part| part.get("files"))

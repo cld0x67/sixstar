@@ -77,6 +77,9 @@ const OWN_CACHE: &str = "-windows";
 const BIN: &str = "bin";
 const LARP_EXE: &str = "larp.exe";
 const SDL3: &str = "SDL3.dll";
+const DIRECT3D: &str = "direct3d";
+const D3D12_CORE: (&str, &str) = ("build/native/bin/x64/D3D12Core.dll", "D3D12Core.dll");
+const D3D12_LICENSE: (&str, &str) = ("LICENSE.txt", "LICENSE.txt");
 /// The folder below `game\` the game loads the mods that are on from; a junction named `mods`
 /// beside the program leads to it.
 const GAME_MODS: &str = "mods-windows";
@@ -116,6 +119,8 @@ pub struct Files {
     pub maker: Option<CardMaker>,
     /// `SDL3.dll`, through which larp reads controllers other than Xbox ones.
     pub sdl3: Package,
+    /// Microsoft's Direct3D 12 runtime package the chosen build's program loads, when it needs one.
+    pub direct3d: Option<Package>,
 }
 
 /// One row of the list the window shows.
@@ -125,6 +130,7 @@ pub enum Part {
     /// The build from its maker's release that starts in larp's place.
     Build,
     ControllerSupport,
+    Direct3d,
 }
 
 /// The part's name in the log and the terminal; the window has its own words.
@@ -134,6 +140,7 @@ impl fmt::Display for Part {
             Self::Larp => "larp",
             Self::Build => "the chosen build",
             Self::ControllerSupport => "SDL3.dll",
+            Self::Direct3d => "Direct3D",
         })
     }
 }
@@ -374,6 +381,7 @@ impl Files {
     ) -> Result<Self, FilesError> {
         match builds::chosen(updates, data_folder, card, settings) {
             Ok(build) => {
+                self.direct3d = build.as_ref().and_then(|b| direct3d_for(updates, b));
                 self.build = build;
                 Ok(self)
             }
@@ -482,8 +490,32 @@ impl Files {
                 SourcePart::Sdl3,
                 sources,
             )?,
+            direct3d: None,
         })
     }
+}
+
+fn direct3d_for(updates: &Updates, build: &builds::Installed) -> Option<Package> {
+    let parent = build.executable.parent().unwrap_or_else(|| Path::new(""));
+    if build.root.join(parent).join("D3D12").is_dir() {
+        return None;
+    }
+    let component = updates.with_lists(|lists| {
+        let list = lists.current();
+        let entry = list.builds.iter().find(|entry| entry.id == build.id)?;
+        let component = list.direct3d.as_ref()?;
+        (entry.direct3d.as_deref() == Some(component.version.as_str())).then_some(component.clone())
+    })?;
+    let file = component.files.first()?;
+    Some(Package {
+        name: DIRECT3D.to_owned(),
+        version: component.version.clone(),
+        addresses: file.addresses.clone(),
+        size: file.size,
+        sha256: Sha256::from(file.sha256),
+        kind: fetch::Kind::Zip,
+        unpacked_size: file.size.saturating_mul(UNPACKED_PER_DOWNLOADED),
+    })
 }
 
 /// Brings everything into place that is not there yet in the judged data folder, and gives where
@@ -798,6 +830,10 @@ pub(crate) fn prepare_with(
         }
     };
     let sdl3_files = fetcher.fetch(Part::ControllerSupport, &files.sdl3)?;
+    let d3d12_files = match &files.direct3d {
+        Some(package) => Some(fetcher.fetch(Part::Direct3d, package)?),
+        None => None,
+    };
     let report = fetcher.report;
     let sdl3 = sdl3_files.join(SDL3);
     let tools = Tools::find(data_folder)?;
@@ -813,7 +849,8 @@ pub(crate) fn prepare_with(
                 });
             }
             let larp;
-            (larp, mended) = prepare_build(data_folder, build, &sdl3, cancel, any_on)?;
+            let d3d12 = files.direct3d.as_ref().zip(d3d12_files.as_deref());
+            (larp, mended) = prepare_build(data_folder, build, &sdl3, d3d12, cancel, any_on)?;
             let exe = larp.join(&build.executable);
             report(Event::Done { part: Part::Build });
             (larp, exe, build.root.clone(), build.executable.clone())
@@ -852,6 +889,11 @@ pub(crate) fn prepare_with(
     report(Event::Done {
         part: Part::ControllerSupport,
     });
+    if d3d12_files.is_some() {
+        report(Event::Done {
+            part: Part::Direct3d,
+        });
+    }
     settle_mods(&tools, data_folder, &larp, &release, &executable, any_on)?;
 
     let game = data_folder.join(GAME);
@@ -885,6 +927,7 @@ fn prepare_build(
     data_folder: &Path,
     build: &builds::Installed,
     sdl3: &Path,
+    direct3d: Option<(&Package, &Path)>,
     cancel: &Cancel,
     any_on: bool,
 ) -> Result<(PathBuf, Mended), SetupError> {
@@ -901,7 +944,7 @@ fn prepare_build(
         return Err(no_program());
     }
     let beside = parent.join(SDL3);
-    let entries =
+    let mut entries =
         prepared_entries(&build.root, &beside).map_err(|source| on_disk(&build.root, source))?;
     if !entries
         .iter()
@@ -909,6 +952,20 @@ fn prepare_build(
     {
         return Err(no_program());
     }
+    let d3d12 = match direct3d {
+        Some((package, files)) => {
+            let folder = parent.join("D3D12");
+            let mut hashes = Vec::new();
+            for (from, name) in [D3D12_CORE, D3D12_LICENSE] {
+                let source = files.join(from);
+                hashes.push(sha256_of(&source).map_err(|error| on_disk(&source, error))?);
+                entries.insert(folder.join(name), Shape::File);
+            }
+            entries.insert(folder, Shape::Dir);
+            Some((package.version.clone(), files, parent, hashes))
+        }
+        None => None,
+    };
     let tools = data_folder.join(TOOLS);
     let maker = builds::maker_folder(&tools, build.source);
     let release = ReleaseFiles {
@@ -919,9 +976,10 @@ fn prepare_build(
         sdl3,
         sdl3_sha256: crate::engine::saves::while_in_use(sdl3, || sha256_of(sdl3))
             .map_err(|source| on_disk(sdl3, source))?,
+        d3d12,
     };
     let release_place = build.root.strip_prefix(&tools).unwrap_or(&build.root);
-    let mark = mark_text(&build.sha256, &release.sdl3_sha256, release_place, &entries);
+    let mark = mark_text(&build.sha256, &release, release_place, &entries);
     let makers = builds::prepared_folder(&tools, build.source);
     let longest = entries
         .keys()
@@ -949,7 +1007,10 @@ struct ReleaseFiles<'a> {
     beside: &'a Path,
     sdl3: &'a Path,
     sdl3_sha256: Sha256,
+    d3d12: Option<D3d12Files<'a>>,
 }
+
+type D3d12Files<'a> = (String, &'a Path, &'a Path, Vec<Sha256>);
 
 /// What a prepared folder holds at a place: a file or a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1004,14 +1065,18 @@ fn same_place(one: &Path, other: &Path) -> bool {
 /// same checksum and lies at another place: the links into the damaged one no longer fit the mark.
 fn mark_text(
     build_sha256: &Sha256,
-    sdl3_sha256: &Sha256,
+    release: &ReleaseFiles<'_>,
     release_place: &Path,
     entries: &BTreeMap<PathBuf, Shape>,
 ) -> String {
-    let mut text = format!(
-        "{build_sha256}\n{sdl3_sha256}\n{}\n",
-        release_place.display()
-    );
+    let mut second = release.sdl3_sha256.to_string();
+    if let Some((version, _, _, hashes)) = &release.d3d12 {
+        let _ = write!(second, " {version}");
+        for hash in hashes {
+            let _ = write!(second, " {hash}");
+        }
+    }
+    let mut text = format!("{build_sha256}\n{second}\n{}\n", release_place.display());
     for (path, shape) in entries {
         let tag = match shape {
             Shape::File => 'f',
@@ -1028,7 +1093,7 @@ fn mark_text(
 
 /// What [`mark_text`] wrote, but the checksum of the build's archive.
 struct Mark {
-    sdl3: Sha256,
+    copies: Vec<Sha256>,
     release: PathBuf,
     places: BTreeMap<PathBuf, Shape>,
 }
@@ -1037,7 +1102,11 @@ struct Mark {
 fn read_mark(bytes: &[u8]) -> Option<Mark> {
     let text = std::str::from_utf8(bytes).ok()?;
     let mut lines = text.split('\n').skip(1);
-    let sdl3 = lines.next()?.parse().ok()?;
+    let copies: Vec<Sha256> = lines
+        .next()?
+        .split(' ')
+        .filter_map(|token| token.parse().ok())
+        .collect();
     let release = PathBuf::from(lines.next()?);
     let mut places = BTreeMap::new();
     for line in lines {
@@ -1061,7 +1130,7 @@ fn read_mark(bytes: &[u8]) -> Option<Mark> {
         places.insert(path, shape);
     }
     (!places.is_empty()).then_some(Mark {
-        sdl3,
+        copies,
         release,
         places,
     })
@@ -1083,15 +1152,15 @@ fn matches_shape(path: &Path, shape: Shape) -> bool {
 /// Tells the files SixStar placed in a build's prepared folder from what a person put there.
 struct PlacedFiles {
     own: Own,
-    /// The checksums of the `SDL3.dll` copies that can lie there.
-    sdl3: Vec<Sha256>,
+    /// The checksums of the copies SixStar placed there: `SDL3.dll` and the two Direct3D 12 files.
+    copies: Vec<Sha256>,
 }
 
 impl PlacedFiles {
     /// Whether SixStar placed the file at `path`; never of a folder or a link.
     fn holds(&self, path: &Path, meta: &Metadata) -> bool {
         self.own.placed(path, meta)
-            || meta.is_file() && sha256_of(path).is_ok_and(|sum| self.sdl3.contains(&sum))
+            || meta.is_file() && sha256_of(path).is_ok_and(|sum| self.copies.contains(&sum))
     }
 
     /// Takes away what a mark names at `place` of `folder`, when SixStar placed it. A folder goes
@@ -1200,15 +1269,29 @@ impl Aside<'_> {
 }
 
 impl ReleaseFiles<'_> {
-    /// Whether every start needs the installed file at `place`: the program, and the signed list's
-    /// `SDL3.dll`. Any other file of the release somebody replaced is that person's.
+    fn d3d12_source(&self, place: &Path) -> Option<PathBuf> {
+        let (_, files, parent, _) = self.d3d12.as_ref()?;
+        let folder = parent.join("D3D12");
+        let found = [D3D12_CORE, D3D12_LICENSE]
+            .into_iter()
+            .find(|(_, name)| folder.join(name) == place)?;
+        Some(files.join(found.0))
+    }
+
+    /// Whether every start needs the installed file at `place`: the program, the signed list's
+    /// `SDL3.dll` and Microsoft's two Direct3D 12 files. Any other file is that person's.
     fn is_fixed(&self, place: &Path) -> bool {
-        place == self.beside || same_place(place, self.executable)
+        place == self.beside
+            || same_place(place, self.executable)
+            || self.d3d12_source(place).is_some()
     }
 
     /// Whether the file `target` is still the one that belongs at the [fixed](Self::is_fixed)
     /// `place`. A second name of the list's `SDL3.dll` is not.
     fn is_still(&self, place: &Path, target: &Path) -> io::Result<bool> {
+        if let Some(source) = self.d3d12_source(place) {
+            return same_bytes(target, &source);
+        }
         if place == self.beside {
             return Ok(identity(target)? != identity(self.sdl3)? && same_bytes(target, self.sdl3)?);
         }
@@ -1231,7 +1314,9 @@ impl ReleaseFiles<'_> {
     /// its folder, and `SDL3.dll` is the signed list's: a second name of it would change the
     /// package and the official larp's folder too.
     fn put(&self, place: &Path, target: &Path) -> Result<(), SetupError> {
-        if place == self.beside {
+        if let Some(source) = self.d3d12_source(place) {
+            copy(&source, target)
+        } else if place == self.beside {
             copy(self.sdl3, target)
         } else {
             self::place(&self.root.join(place), target)
@@ -1284,10 +1369,12 @@ fn fill_prepared(
     // This looks at every file of the versions: a start that finds all as it was does without.
     let placed = LazyCell::new(|| PlacedFiles {
         own: Own::of_build(release.maker),
-        sdl3: previous
+        copies: previous
             .iter()
-            .map(|previous| previous.sdl3)
-            .chain([release.sdl3_sha256])
+            .flat_map(|previous| previous.copies.iter())
+            .chain([&release.sdl3_sha256])
+            .chain(release.d3d12.iter().flat_map(|(_, _, _, hashes)| hashes))
+            .copied()
             .collect(),
     });
     let folder = release.executable.parent().unwrap_or_else(|| Path::new(""));
@@ -2005,7 +2092,7 @@ pub(crate) fn clear_prepared_folder(folder: &Path, maker: &Path) -> io::Result<(
     }
     let placed = PlacedFiles {
         own: Own::of_build(maker),
-        sdl3: vec![mark.sdl3],
+        copies: mark.copies.clone(),
     };
     for (place, shape) in mark.places.iter().rev() {
         placed.take_back(folder, place, *shape)?;
@@ -2110,8 +2197,10 @@ pub(crate) fn downloads(files: &Files) -> Vec<(Part, &Package)> {
         (None, Some(larp)) => Some((Part::Larp, larp)),
         _ => None,
     };
+    let direct3d = files.direct3d.as_ref().map(|p| (Part::Direct3d, p));
     larp.into_iter()
         .chain([(Part::ControllerSupport, &files.sdl3)])
+        .chain(direct3d)
         .collect()
 }
 

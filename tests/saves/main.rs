@@ -244,6 +244,7 @@ fn a_removed_build_keeps_its_own_save_set_and_reattaches() {
         makers: Vec::new(),
         not_makers: Vec::new(),
         rules: sixstar::engine::list::Rules::default(),
+        direct3d: None,
     };
     sixstar::engine::builds::remove(&data, &entry).unwrap();
     assert_eq!(private.inspect().unwrap().stored, ["fast"]);

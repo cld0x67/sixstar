@@ -252,6 +252,7 @@ const BUILD_FIELDS: &[Field<Build>] = &[
         }
     }),
     ("swaps", |build| swaps_text(&build.rules.swaps)),
+    ("direct3d", |b| b.direct3d.clone().unwrap_or_default()),
 ];
 
 /// A build's swaps, each row's values as `from -> to`, where `default` stands for the build's own

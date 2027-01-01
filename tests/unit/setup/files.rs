@@ -1793,3 +1793,124 @@ fn a_started_proton_the_list_refuses_with_the_lists_off_is_left_out_for_the_test
     let files = Files::for_start_chosen(&updates, None, &settings, &data).expect("the files");
     assert_eq!(files.proton, Proton::Installed(path));
 }
+
+/// K-3: on Linux a build whose entry names `direct3d` is offered with and without the list's
+/// component, and its files and downloads are what they were before.
+#[test]
+fn a_build_that_names_direct3d_is_offered_on_linux_with_or_without_the_component() {
+    use crate::engine::builds::{self, Release};
+    use crate::engine::fetch::{Archive, Conduct};
+    use crate::engine::test_server::Server;
+
+    let folder = Scratch::new("files-direct3d-linux");
+    let data = folder.0.join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let entry_of = |direct3d: Option<&str>| {
+        let mut entry = json!({
+            "id": "fast",
+            "name": "Fast",
+            "line": "A build of the test's own.",
+            "repository": "https://forge.example/maker/fast",
+            "executable": "bin/run.exe",
+            "systems": ["linux"],
+        });
+        if let Some(direct3d) = direct3d {
+            entry["direct3d"] = json!(direct3d);
+        }
+        entry
+    };
+    let list_text = |direct3d: Option<&str>, component: bool| {
+        let mut value: Value = serde_json::from_str(BUILT_IN).expect("the built-in list");
+        value["builds"] = json!([entry_of(direct3d)]);
+        if component {
+            value["direct3d"] = json!({
+                "version": "620",
+                "files": [{
+                    "addresses": ["https://files.example/direct3d.zip"],
+                    "size": 35_006_223_u64,
+                    "sha256": "70".repeat(32),
+                    "kind": "zip",
+                }],
+            });
+        }
+        value.to_string()
+    };
+    let updates_before = updates(
+        &folder.0.join("updates-install"),
+        &list_text(None, false),
+        Some(CardMaker::Nvidia),
+    );
+    let build = updates_before.with_lists(|lists| lists.current().builds[0].clone());
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    archive
+        .start_file("bin/run.exe", zip::write::SimpleFileOptions::default())
+        .expect("pack the executable");
+    archive.write_all(b"run").expect("write the executable");
+    let archive = archive.finish().expect("end the archive").into_inner();
+    let server = Server::of(&archive);
+    let release = Release {
+        version: "v1".to_owned(),
+        published: 100,
+        fraction: String::new(),
+        asset: "fast.zip".to_owned(),
+        size: archive.len() as u64,
+        source: builds::Source::of(&build).key(),
+        download: crate::engine::fetch::Download::Single(server.address("fast.zip")),
+        sums: None,
+        archive: Archive::Zip,
+    };
+    builds::install_with(
+        &Conduct::through(server.door),
+        &data,
+        &build,
+        &release,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("install Fast");
+    let mut expected: Option<Files> = None;
+    for (label, direct3d, component) in [
+        ("neither", None, false),
+        ("entry only", Some("620"), false),
+        ("entry and component", Some("620"), true),
+        ("component only", None, true),
+    ] {
+        let updates = updates(
+            &folder
+                .0
+                .join(format!("updates-{}", label.replace(' ', "-"))),
+            &list_text(direct3d, component),
+            Some(CardMaker::Nvidia),
+        );
+        let entry = updates.with_lists(|lists| lists.current().builds[0].clone());
+        assert_eq!(entry.direct3d.as_deref(), direct3d, "{label}");
+        let mut settings = state::Settings::default();
+        settings.build = Some("fast".to_owned());
+        settings
+            .warned_sources
+            .insert("fast".to_owned(), builds::Source::of(&entry));
+        let files = Files::for_start_chosen(&updates, Some(&card(Maker::Nvidia)), &settings, &data)
+            .unwrap_or_else(|error| panic!("{label}: the build is offered: {error:?}"));
+        assert_eq!(
+            files.build.as_ref().map(|build| build.id.as_str()),
+            Some("fast"),
+            "{label}"
+        );
+        let Proton::Download(proton) = &files.proton else {
+            unreachable!("the list's Proton is downloaded")
+        };
+        assert_eq!(
+            still_to_download(&data, &files),
+            proton.size
+                + files.umu.size
+                + files.sdl3.size
+                + files.shader_compiler.size
+                + files.runtime.size,
+            "{label}: the downloads are what they were"
+        );
+        match &expected {
+            None => expected = Some(files),
+            Some(first) => assert_eq!(&files, first, "{label}"),
+        }
+    }
+}

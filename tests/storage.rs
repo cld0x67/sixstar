@@ -369,6 +369,7 @@ fn fast_build() -> Build {
         makers: Vec::new(),
         not_makers: Vec::new(),
         rules: sixstar::engine::list::Rules::default(),
+        direct3d: None,
     }
 }
 
@@ -3497,5 +3498,58 @@ fn clearing_an_old_larp_folder_and_the_caches_with_a_mod_on_keeps_the_games_mods
     assert_eq!(
         fs::read(game_mods.join("m/settings.ini")).expect("the game's settings"),
         b"set"
+    );
+}
+
+/// K-1: the `direct3d` package of the chosen build counts as used game data and a clear keeps it.
+#[cfg(windows)]
+#[test]
+fn the_direct3d_package_of_the_chosen_build_counts_and_stays_while_clearing() {
+    let scratch = Scratch::new("direct3d");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let mut value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    value["builds"] = json!([{
+        "id": "fast",
+        "name": "Fast",
+        "line": "A build of the test's own.",
+        "repository": "https://forge.example/maker/fast",
+        "executable": "bin/run.exe",
+        "systems": [SYSTEM_NAME],
+        "direct3d": "620",
+    }]);
+    value["direct3d"] = json!({
+        "version": "620",
+        "files": [entry_file("d3d12.zip", "zip", 80)],
+    });
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let build = updates.with_lists(|lists| lists.current().builds[0].clone());
+    let mut settings = Settings::default();
+    settings.build = Some("fast".to_owned());
+    settings
+        .warned_sources
+        .insert("fast".to_owned(), builds::Source::of(&build));
+    install_build(&data, &build, "v1", &[("bin/run.exe", 90)]);
+    version(
+        &data,
+        "direct3d",
+        "620",
+        &[
+            ("build/native/bin/x64/D3D12Core.dll", 40),
+            ("LICENSE.txt", 4),
+        ],
+    );
+    let context = context(Some(&updates), &settings);
+    let before = part_bytes(&measure_quiet(&data, &context), Part::GameData);
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(cleared.freed, 0, "{:?}", cleared.stayed);
+    assert!(
+        data.join("tools/direct3d/620/files/build/native/bin/x64/D3D12Core.dll")
+            .is_file()
+    );
+    assert_eq!(
+        part_bytes(&measure_quiet(&data, &context), Part::GameData),
+        before
     );
 }

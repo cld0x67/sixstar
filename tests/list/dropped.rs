@@ -37,6 +37,7 @@ fn installed(id: &str, repository: &str) -> Build {
         makers: Vec::new(),
         not_makers: Vec::new(),
         rules: sixstar::engine::list::Rules::default(),
+        direct3d: None,
     }
 }
 

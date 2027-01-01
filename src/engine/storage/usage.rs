@@ -47,6 +47,9 @@ impl Failure {
 
 /// The package folder `name` is, when a start fetches a package under that name.
 pub(super) fn package(name: &str) -> Option<&'static str> {
+    if name == "direct3d" {
+        return Some("direct3d");
+    }
     PACKAGES.iter().copied().find(|known| *known == name)
 }
 
@@ -517,6 +520,9 @@ fn add_packages(
         add(used, larp);
     }
     add(used, sdl3);
+    if let Some(direct3d) = &files.direct3d {
+        add(used, direct3d);
+    }
 }
 
 fn add(used: &mut BTreeMap<String, BTreeSet<String>>, package: &Package) {

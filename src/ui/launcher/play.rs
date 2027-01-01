@@ -863,6 +863,7 @@ mod tests {
                 kind: fetch::Kind::Zip,
                 unpacked_size: 1 << 20,
             },
+            direct3d: None,
         }
     }
 

@@ -974,7 +974,7 @@ pub(crate) const WINECFG_OPEN: &str = "winecfg is open. Close it to play.";
 pub(crate) fn part_name(part: setup::Part, version: &str) -> String {
     match part {
         setup::Part::Larp => format!("larp {version}"),
-        setup::Part::Build | setup::Part::ControllerSupport => part_label(part).to_owned(),
+        _ => part_label(part).to_owned(),
     }
 }
 
@@ -986,6 +986,8 @@ fn part_label(part: setup::Part) -> &'static str {
         // For a build whose name nobody knows.
         setup::Part::Build => "Build",
         setup::Part::ControllerSupport => "Controller support",
+        // PLACEHOLDER(copy)
+        setup::Part::Direct3d => "Direct3D",
     }
 }
 

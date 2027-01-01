@@ -145,6 +145,7 @@ impl Source {
             makers: Vec::new(),
             not_makers: Vec::new(),
             rules: Rules::default(),
+            direct3d: None,
         })
     }
 }

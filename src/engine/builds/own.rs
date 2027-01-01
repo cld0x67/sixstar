@@ -182,6 +182,7 @@ pub fn build_of(repository: &str, program: Option<&str>) -> Option<Build> {
         makers: Vec::new(),
         not_makers: Vec::new(),
         rules: list::Rules::default(),
+        direct3d: None,
     })
 }
 

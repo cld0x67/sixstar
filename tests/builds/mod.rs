@@ -178,6 +178,7 @@ fn build(id: &str, repository: &str, executable: &str) -> Build {
         makers: vec![],
         not_makers: vec![],
         rules: crate::engine::list::Rules::default(),
+        direct3d: None,
     }
 }
 

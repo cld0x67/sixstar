@@ -1404,6 +1404,7 @@ fn builds_and_mods_come_back_as_written() {
                 makers: vec![],
                 not_makers: vec![CardMaker::Amd],
                 rules: sixstar::engine::list::Rules::default(),
+                direct3d: None,
             },
             Build {
                 id: text("fast-amd"),
@@ -1418,6 +1419,7 @@ fn builds_and_mods_come_back_as_written() {
                 makers: vec![CardMaker::Amd, CardMaker::Intel],
                 not_makers: vec![],
                 rules: sixstar::engine::list::Rules::default(),
+                direct3d: None,
             },
             Build {
                 id: text("everyone"),
@@ -1432,6 +1434,7 @@ fn builds_and_mods_come_back_as_written() {
                 makers: vec![],
                 not_makers: vec![],
                 rules: sixstar::engine::list::Rules::default(),
+                direct3d: None,
             },
         ]
     );
@@ -2784,4 +2787,52 @@ fn a_builds_unread_and_swaps_skip_what_the_table_lacks_and_count_a_name_once() {
             ),
         ])
     );
+}
+
+/// The list's `direct3d` component and a build's `direct3d` are read when the list holds them; a
+/// list without the component, or with one this launcher cannot read, reads as before.
+#[test]
+fn a_list_may_name_direct3d_and_a_build_that_asks_for_it() {
+    let mut full = list(12);
+    full["direct3d"] = json!({
+        "version": "620",
+        "files": [file("d3d12.zip", "zip")],
+    });
+    full["builds"] = json!([{
+        "id": "vodka",
+        "name": "Vodka",
+        "line": "A build.",
+        "repository": "https://forge.example/maker/vodka",
+        "executable": "vodka.exe",
+        "systems": ["windows"],
+        "direct3d": "620",
+    }]);
+    let read = Bench::read(&full);
+    assert_eq!(read.left_out, []);
+    assert_eq!(
+        read.direct3d.map(|component| component.version),
+        Some("620".to_owned())
+    );
+    assert_eq!(read.builds[0].direct3d.as_deref(), Some("620"));
+
+    let mut without = full.clone();
+    without.as_object_mut().unwrap().remove("direct3d");
+    let read = Bench::read(&without);
+    assert_eq!((read.direct3d, read.left_out), (None, vec![]));
+    assert_eq!(read.builds[0].direct3d.as_deref(), Some("620"));
+
+    let mut broken = full.clone();
+    broken["direct3d"] = json!({ "version": "620" });
+    let read = Bench::read(&broken);
+    assert_eq!((read.direct3d, read.left_out), (None, vec![]));
+    assert_eq!(read.builds[0].direct3d.as_deref(), Some("620"));
+
+    let mut odd = full;
+    odd["builds"][0]["direct3d"] = json!("not a word");
+    let read = Bench::read(&odd);
+    assert_eq!(read.builds, []);
+    let [left_out] = read.left_out.as_slice() else {
+        panic!("the build is left out: {:?}", read.left_out);
+    };
+    assert_eq!(left_out.part, "build");
 }

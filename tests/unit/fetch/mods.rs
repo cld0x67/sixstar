@@ -455,6 +455,7 @@ fn prepared(data: &DataFolder, root: &Path) -> Result<Vec<(String, Vec<u8>)>, Er
         build: Some(build),
         maker: Some(list::CardMaker::Nvidia),
         sdl3: sdl3_package(),
+        direct3d: None,
     };
     let ready = setup::prepare_with(
         &quick(sdl3_server().door),

@@ -66,6 +66,7 @@ pub struct List {
     pub umu: Component,
     pub sdl3: Component,
     pub d3dcompiler: Component,
+    pub direct3d: Option<Component>,
     pub presets: Vec<Preset>,
     pub fixes: Vec<Fix>,
     /// Empty in a list written before builds were offered.
@@ -223,6 +224,9 @@ impl List {
             |old, new| old.id == new.id,
         )
         .map_err(|why| Refused::Broken { part: "mod", why })?;
+        let direct3d = raw
+            .direct3d
+            .and_then(|entry| component("direct3d", entry).ok());
         let dropped = dropped(raw.dropped, &mut left_out);
         Ok(Self {
             serial: raw.serial,
@@ -234,6 +238,7 @@ impl List {
             umu: component("umu", raw.umu)?,
             sdl3: component("sdl3", raw.sdl3)?,
             d3dcompiler: component("d3dcompiler", raw.d3dcompiler)?,
+            direct3d,
             presets,
             fixes,
             builds,
@@ -627,6 +632,8 @@ pub struct Build {
     /// The rows this build does not take from larp's files and what it gets for a value it
     /// refuses.
     pub rules: Rules,
+    /// The version of Microsoft's Direct3D 12 runtime the entry names, when it names one.
+    pub direct3d: Option<String>,
 }
 
 impl Build {
@@ -905,6 +912,8 @@ struct RawList<'a> {
     sdl3: &'a RawValue,
     #[serde(borrow)]
     d3dcompiler: &'a RawValue,
+    #[serde(borrow, default, deserialize_with = "present")]
+    direct3d: Option<&'a RawValue>,
     #[serde(borrow)]
     presets: Vec<&'a RawValue>,
     #[serde(borrow)]
@@ -1031,6 +1040,8 @@ struct RawBuild {
     unread: Option<Value>,
     #[serde(default)]
     swaps: Option<Value>,
+    #[serde(default)]
+    direct3d: Option<String>,
 }
 
 /// A field this launcher does not know is ignored, since a soon entry can start nothing.
@@ -1716,6 +1727,10 @@ fn build(entry: &str) -> Result<Build, Fault> {
         makers: raw.makers,
         not_makers: raw.not_makers,
         rules: Rules::read(raw.unread.as_ref(), raw.swaps.as_ref()).0,
+        direct3d: raw
+            .direct3d
+            .map(|version| word("direct3d", version))
+            .transpose()?,
     })
 }
 

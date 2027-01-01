@@ -244,6 +244,7 @@ fn successive_setups_share_title_bytes_but_plan_distinct_writable_caches() {
                 makers: Vec::new(),
                 not_makers: Vec::new(),
                 rules: crate::engine::list::Rules::default(),
+                direct3d: None,
             });
             Build {
                 source: source.key(),

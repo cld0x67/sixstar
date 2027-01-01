@@ -123,6 +123,7 @@ impl Fixture {
             build: None,
             maker: Some(CardMaker::Nvidia),
             sdl3: self.package(SDL3_PACKAGE, "3", zip(&["SDL3.dll"])),
+            direct3d: None,
         }
     }
 
@@ -161,7 +162,9 @@ impl Fixture {
     fn repacked(&self, changed: Part, content: &str) -> Files {
         let name = match changed {
             Part::Larp => "Larp/bin/larp.exe",
-            Part::Build => unreachable!("a repacked build is not an official package"),
+            Part::Build | Part::Direct3d => {
+                unreachable!("a repacked build is not an official package")
+            }
             Part::ControllerSupport => "SDL3.dll",
         };
         let pack = |names: &[&str]| {
@@ -176,6 +179,7 @@ impl Fixture {
             build: None,
             maker: Some(CardMaker::Nvidia),
             sdl3: self.package(SDL3_PACKAGE, "3", pack(&["SDL3.dll"])),
+            direct3d: None,
         }
     }
 }
@@ -673,6 +677,7 @@ fn the_larp_folder_is_named_by_the_versions_and_both_checksums() {
         build: None,
         maker: Some(CardMaker::Nvidia),
         sdl3: package(SDL3_PACKAGE, "3.4.22", sdl3),
+        direct3d: None,
     };
     for (larp, sdl3, name) in [
         (
@@ -1192,6 +1197,74 @@ fn updates_with(folder: &Path, builds: Value) -> Updates {
     Updates::start(lists, folder, None, false, |_| {}).expect("the update thread")
 }
 
+/// The built-in list with a `direct3d` component serving `package`, when it names one, and these
+/// `builds`, asking no host.
+fn updates_with_direct3d(folder: &Path, package: Option<&Package>, builds: Value) -> Updates {
+    let mut list: Value = serde_json::from_str(BUILT_IN).expect("the built-in list");
+    if let Some(package) = package {
+        list["direct3d"] = json!({
+            "version": package.version,
+            "files": [{
+                "addresses": package.addresses,
+                "size": package.size,
+                "sha256": package.sha256.to_string(),
+                "kind": "zip",
+            }],
+        });
+    }
+    list["builds"] = builds;
+    let lists = Lists::open_from(folder, LIST_KEY, &list.to_string()).expect("the test list");
+    Updates::start(lists, folder, None, false, |_| {}).expect("the update thread")
+}
+
+/// A Direct3D 12 package as the list's zip holds it: the two files used and one more.
+fn direct3d_archive(core: &str, license: &str) -> Vec<u8> {
+    zip_of(&[
+        ("build/native/bin/x64/D3D12Core.dll", core),
+        ("LICENSE.txt", license),
+        ("build/native/bin/x64/other.dll", "other"),
+    ])
+}
+
+/// A build entry asking for Direct3D 12 whose program is `executable`.
+fn direct3d_build(executable: &str) -> Value {
+    let mut entry = build_json("fast", "Fast", FAST_REPO, executable, &["windows"], &[]);
+    entry["direct3d"] = json!("620");
+    entry
+}
+
+/// A build release like the probe's, with no `D3D12` folder of its own.
+fn no_d3d12_archive(executable: &str) -> Vec<(String, Vec<u8>)> {
+    let parent = Path::new(executable)
+        .parent()
+        .unwrap_or_else(|| Path::new(""));
+    let prefix = if parent.as_os_str().is_empty() {
+        String::new()
+    } else {
+        format!("{}/", parent.display())
+    };
+    vec![
+        (executable.to_owned(), probe()),
+        (format!("{prefix}shader-replace/a.bin"), b"shader".to_vec()),
+        (format!("{prefix}dlss/nvngx_dlss.dll"), b"dlss".to_vec()),
+        (
+            format!("{prefix}fsr/amd_fidelityfx_loader_dx12.dll"),
+            b"fsr".to_vec(),
+        ),
+        ("note.txt".to_owned(), b"read me".to_vec()),
+    ]
+}
+
+/// The settings that chose `build` after the warning's yes.
+fn chosen_settings(build: &crate::engine::list::Build) -> Settings {
+    let mut settings = Settings::default();
+    settings.build = Some(build.id.clone());
+    settings
+        .warned_sources
+        .insert(build.id.clone(), Source::of(build));
+    settings
+}
+
 fn listed(updates: &Updates, id: &str) -> crate::engine::list::Build {
     updates
         .with_lists(|lists| {
@@ -1326,6 +1399,7 @@ fn build_files(fixture: &Fixture, installed: Installed) -> Files {
         build: Some(installed),
         maker: Some(CardMaker::Nvidia),
         sdl3,
+        direct3d: None,
     }
 }
 
@@ -3222,6 +3296,7 @@ fn listed_build_with_executable(executable: &str) -> crate::engine::list::Build 
         makers: Vec::new(),
         not_makers: Vec::new(),
         rules: crate::engine::list::Rules::default(),
+        direct3d: None,
     }
 }
 
@@ -3339,6 +3414,7 @@ fn files_carrying(fixture: &Fixture, version: &str, extra: &[(&str, &str)]) -> F
         build: None,
         maker: Some(CardMaker::Nvidia),
         sdl3: fixture.package(SDL3_PACKAGE, "3", zip(&["SDL3.dll"])),
+        direct3d: None,
     }
 }
 
@@ -4789,4 +4865,355 @@ fn a_held_build_record_is_named_by_its_path() {
             record.display()
         )
     );
+}
+
+/// K-1: a build whose entry names `direct3d` starts with the package's two files in `D3D12`
+/// beside its program, at the top of the release and in `bin`; Play counts the package's bytes
+/// before the download.
+#[test]
+fn direct3d_files_of_the_listed_package_go_beside_the_program_at_the_top_and_in_bin() {
+    for executable in ["run.exe", "bin/run.exe"] {
+        let folder = TempDir::with_prefix("direct3d-").expect("a folder");
+        let data = folder.path().join("data");
+        fs::create_dir_all(&data).expect("make the data folder");
+        let fixture = Fixture::new();
+        let package = fixture.package(
+            "direct3d",
+            "620",
+            direct3d_archive("d3d12 core", "the license"),
+        );
+        let updates = updates_with_direct3d(
+            &folder.path().join("config"),
+            Some(&package),
+            json!([direct3d_build(executable)]),
+        );
+        let build = listed(&updates, "fast");
+        let installed = install_entries(&data, &build, "v1", 1, &no_d3d12_archive(executable));
+        let settings = chosen_settings(&build);
+        let mut files =
+            Files::for_start_chosen(&updates, None, &settings, &data).expect("the chosen build");
+        assert_eq!(files.build, Some(installed), "{executable}");
+        let held = files.direct3d.as_ref().expect("the Direct3D package");
+        assert_eq!(
+            (
+                held.name.as_str(),
+                held.version.as_str(),
+                held.size,
+                held.sha256
+            ),
+            ("direct3d", "620", package.size, package.sha256),
+            "{executable}"
+        );
+        assert_eq!(
+            still_to_download(&data, &files),
+            files.sdl3.size + package.size,
+            "{executable}"
+        );
+        assert_eq!(
+            downloads(&files)
+                .iter()
+                .map(|(part, _)| *part)
+                .collect::<Vec<_>>(),
+            [Part::ControllerSupport, Part::Direct3d],
+            "{executable}"
+        );
+        files.sdl3 = fixture.package(SDL3_PACKAGE, "3", zip(&["SDL3.dll"]));
+        let (ready, events) = fixture.prepare(&files);
+        let ready = ready.expect("prepare");
+        assert_eq!(ready.larp, prepared_of(&data, &build, "v1"));
+        let Event::Plan(plan) = &events[0] else {
+            panic!("the first event is the plan: {:?}", events[0]);
+        };
+        let planned = plan
+            .iter()
+            .find(|planned| planned.part == Part::Direct3d)
+            .expect("the plan names Direct3D");
+        assert_eq!(
+            (
+                planned.version.as_str(),
+                planned.is_here,
+                planned.download,
+                planned.size
+            ),
+            ("620", false, package.size, package.size),
+            "{executable}"
+        );
+        let parent = Path::new(executable).parent().expect("a parent");
+        let core = ready.larp.join(parent).join("D3D12/D3D12Core.dll");
+        let license = ready.larp.join(parent).join("D3D12/LICENSE.txt");
+        assert_eq!(
+            fs::read(&core).expect("the core"),
+            b"d3d12 core",
+            "{executable}"
+        );
+        assert_eq!(
+            fs::read(&license).expect("the license"),
+            b"the license",
+            "{executable}"
+        );
+        let mark = fs::read_to_string(ready.larp.join(PREPARED_MARK)).expect("the mark");
+        assert_eq!(
+            mark.lines().nth(1).expect("the mark's second line"),
+            format!(
+                "{} 620 {} {}",
+                files.sdl3.sha256,
+                sha256(b"d3d12 core"),
+                sha256(b"the license")
+            ),
+            "{executable}: the mark names the package's version and both files' own SHA-256"
+        );
+        let (again, events) = fixture.prepare(&files);
+        let again = again.expect("the second prepare");
+        assert_eq!(again.larp, ready.larp, "{executable}");
+        let Event::Plan(plan) = &events[0] else {
+            panic!("the first event is the plan: {:?}", events[0]);
+        };
+        let planned = plan
+            .iter()
+            .find(|planned| planned.part == Part::Direct3d)
+            .expect("the plan names Direct3D");
+        assert!(
+            planned.is_here && planned.download == 0,
+            "{executable}: the second plan finds it here"
+        );
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                Event::Fetching {
+                    part: Part::Direct3d,
+                    ..
+                }
+            )),
+            "{executable}: nothing is fetched again"
+        );
+    }
+}
+
+/// K-1: a release with a `D3D12` folder of its own keeps it, whatever the case of its name, and
+/// nothing of the package is fetched.
+#[test]
+fn direct3d_a_release_with_its_own_folder_keeps_it_and_fetches_nothing() {
+    for own in ["bin/D3D12", "bin/d3d12"] {
+        let folder = TempDir::with_prefix("direct3d-own-").expect("a folder");
+        let data = folder.path().join("data");
+        fs::create_dir_all(&data).expect("make the data folder");
+        let fixture = Fixture::new();
+        let package = fixture.package(
+            "direct3d",
+            "620",
+            direct3d_archive("the list's core", "the list's license"),
+        );
+        let updates = updates_with_direct3d(
+            &folder.path().join("config"),
+            Some(&package),
+            json!([direct3d_build("bin/run.exe")]),
+        );
+        let build = listed(&updates, "fast");
+        let mut entries = no_d3d12_archive("bin/run.exe");
+        entries.push((format!("{own}/D3D12Core.dll"), b"the maker's".to_vec()));
+        entries.push((
+            format!("{own}/LICENSE.txt"),
+            b"the maker's license".to_vec(),
+        ));
+        let installed = install_entries(&data, &build, "v1", 1, &entries);
+        let settings = chosen_settings(&build);
+        let mut files =
+            Files::for_start_chosen(&updates, None, &settings, &data).expect("the chosen build");
+        assert_eq!(files.build, Some(installed), "{own}");
+        assert!(files.direct3d.is_none(), "{own}: nothing is fetched");
+        assert!(
+            !downloads(&files)
+                .iter()
+                .any(|(part, _)| *part == Part::Direct3d),
+            "{own}: not planned"
+        );
+        files.sdl3 = fixture.package(SDL3_PACKAGE, "3", zip(&["SDL3.dll"]));
+        let (ready, events) = fixture.prepare(&files);
+        let ready = ready.expect("prepare");
+        assert_eq!(
+            fs::read(ready.larp.join(own).join("D3D12Core.dll")).expect("the maker's core"),
+            b"the maker's",
+            "{own}"
+        );
+        assert_eq!(
+            fs::read(ready.larp.join(own).join("LICENSE.txt")).expect("the maker's license"),
+            b"the maker's license",
+            "{own}"
+        );
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                Event::Fetching {
+                    part: Part::Direct3d,
+                    ..
+                }
+            )),
+            "{own}: nothing is fetched"
+        );
+    }
+}
+
+/// K-1: a missing or changed Direct3D 12 file is put back, and the changed one is kept aside.
+#[test]
+fn direct3d_a_missing_or_changed_file_is_put_back() {
+    let folder = TempDir::with_prefix("direct3d-mend-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let fixture = Fixture::new();
+    let package = fixture.package(
+        "direct3d",
+        "620",
+        direct3d_archive("first core", "first license"),
+    );
+    let updates = updates_with_direct3d(
+        &folder.path().join("config"),
+        Some(&package),
+        json!([direct3d_build("bin/run.exe")]),
+    );
+    let build = listed(&updates, "fast");
+    install_entries(&data, &build, "v1", 1, &no_d3d12_archive("bin/run.exe"));
+    let settings = chosen_settings(&build);
+    let mut files =
+        Files::for_start_chosen(&updates, None, &settings, &data).expect("the chosen build");
+    files.sdl3 = fixture.package(SDL3_PACKAGE, "3", zip(&["SDL3.dll"]));
+    let (ready, _) = fixture.prepare(&files);
+    let ready = ready.expect("prepare");
+    let core = ready.larp.join("bin/D3D12/D3D12Core.dll");
+    let license = ready.larp.join("bin/D3D12/LICENSE.txt");
+    assert_eq!(fs::read(&core).expect("the core"), b"first core");
+    replace_file(&core, b"changed");
+    fs::remove_file(&license).expect("take the license away");
+    let (mended, _) = fixture.prepare(&files);
+    let mended = mended.expect("the mending prepare");
+    assert_eq!(fs::read(&core).expect("the core back"), b"first core");
+    assert_eq!(
+        fs::read(&license).expect("the license back"),
+        b"first license"
+    );
+    assert!(mended.put_back.contains(Path::new("bin/D3D12/LICENSE.txt")));
+    let held = mended
+        .set_aside
+        .iter()
+        .next()
+        .expect("the changed file kept aside");
+    assert_eq!(
+        fs::read(held.join("bin/D3D12/D3D12Core.dll")).expect("the changed file"),
+        b"changed"
+    );
+}
+
+/// K-1: a new package under the same number replaces both files on the same build version, and
+/// REMOVE leaves nothing behind after the replacement too.
+#[test]
+fn direct3d_a_new_package_replaces_both_files_and_a_remove_leaves_nothing() {
+    let folder = TempDir::with_prefix("direct3d-replace-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let fixture = Fixture::new();
+    let first = fixture.package(
+        "direct3d",
+        "620",
+        direct3d_archive("first core", "first license"),
+    );
+    let updates = updates_with_direct3d(
+        &folder.path().join("config"),
+        Some(&first),
+        json!([direct3d_build("bin/run.exe")]),
+    );
+    let build = listed(&updates, "fast");
+    install_entries(&data, &build, "v1", 1, &no_d3d12_archive("bin/run.exe"));
+    let settings = chosen_settings(&build);
+    let mut files =
+        Files::for_start_chosen(&updates, None, &settings, &data).expect("the chosen build");
+    files.sdl3 = fixture.package(SDL3_PACKAGE, "3", zip(&["SDL3.dll"]));
+    let (ready, _) = fixture.prepare(&files);
+    let ready = ready.expect("first prepare");
+    let core = ready.larp.join("bin/D3D12/D3D12Core.dll");
+    let license = ready.larp.join("bin/D3D12/LICENSE.txt");
+    assert_eq!(fs::read(&core).expect("the core"), b"first core");
+
+    let second_fixture = Fixture::new();
+    let second = second_fixture.package(
+        "direct3d",
+        "620",
+        direct3d_archive("second core", "second license"),
+    );
+    let updated = updates_with_direct3d(
+        &folder.path().join("config2"),
+        Some(&second),
+        json!([direct3d_build("bin/run.exe")]),
+    );
+    let mut files2 =
+        Files::for_start_chosen(&updated, None, &settings, &data).expect("the chosen build again");
+    files2.sdl3 = second_fixture.package(SDL3_PACKAGE, "3", zip(&["SDL3.dll"]));
+    let (replaced, _) = second_fixture.prepare(&files2);
+    let replaced = replaced.expect("the replacement prepare");
+    assert_eq!(replaced.larp, ready.larp);
+    assert_eq!(fs::read(&core).expect("the new core"), b"second core");
+    assert_eq!(
+        fs::read(&license).expect("the new license"),
+        b"second license"
+    );
+    let mark = fs::read_to_string(replaced.larp.join(PREPARED_MARK)).expect("the mark");
+    assert_eq!(
+        mark.lines().nth(1).expect("the second line"),
+        format!(
+            "{} 620 {} {}",
+            files2.sdl3.sha256,
+            sha256(b"second core"),
+            sha256(b"second license")
+        )
+    );
+    builds::remove_in(&data, &build).expect("remove");
+    assert!(!replaced.larp.exists());
+    assert!(!replaced.larp.parent().expect("the maker folder").exists());
+}
+
+/// K-2: a wrong byte in the package ends the start like any wrong sum, and starts nothing.
+#[test]
+fn direct3d_a_wrong_byte_in_the_package_stops_the_start() {
+    let folder = TempDir::with_prefix("direct3d-wrong-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let fixture = Fixture::new();
+    let package = fixture.package(
+        "direct3d",
+        "620",
+        direct3d_archive("the core", "the license"),
+    );
+    let updates = updates_with_direct3d(
+        &folder.path().join("config"),
+        Some(&package),
+        json!([direct3d_build("bin/run.exe")]),
+    );
+    let build = listed(&updates, "fast");
+    install_entries(&data, &build, "v1", 1, &no_d3d12_archive("bin/run.exe"));
+    let settings = chosen_settings(&build);
+    let mut files =
+        Files::for_start_chosen(&updates, None, &settings, &data).expect("the chosen build");
+    files.sdl3 = fixture.package(SDL3_PACKAGE, "3", zip(&["SDL3.dll"]));
+    {
+        let mut served = fixture.served.lock().expect("the served files");
+        let bytes = served.get_mut("/direct3d-620").expect("the served package");
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+    }
+    let (result, _) = fixture.prepare(&files);
+    match result {
+        Err(SetupError::Fetch {
+            part,
+            version,
+            source,
+        }) => {
+            assert_eq!((part, version.as_str()), (Part::Direct3d, "620"));
+            assert!(
+                matches!(source, FetchError::WrongSha256 { .. }),
+                "a wrong sum: {source:?}"
+            );
+        }
+        other => panic!("a wrong byte must stop the start: {other:?}"),
+    }
+    let prepared = prepared_of(&data, &build, "v1");
+    assert!(!prepared.join("bin/D3D12/D3D12Core.dll").exists());
+    assert!(!prepared.join("bin/D3D12/LICENSE.txt").exists());
 }

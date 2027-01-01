@@ -599,6 +599,7 @@ fn a_confirmed_source_comes_back_and_a_newer_launchers_source_confirms_nothing()
         makers: vec![],
         not_makers: vec![],
         rules: sixstar::engine::list::Rules::default(),
+        direct3d: None,
     };
     let source = serde_json::json!({
         "id": "fast",
@@ -754,6 +755,7 @@ fn the_tried_yes_is_kept_for_one_source_and_a_damaged_entry_gives_none() {
         makers: vec![],
         not_makers: vec![],
         rules: sixstar::engine::list::Rules::default(),
+        direct3d: None,
     };
     let source = serde_json::json!({
         "id": "fast",
