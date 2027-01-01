@@ -13,6 +13,8 @@ pub mod launch;
 pub mod list;
 #[cfg(any(target_os = "linux", windows))]
 pub mod mods;
+#[cfg(any(target_os = "linux", windows))]
+pub mod move_in;
 pub mod preset;
 pub mod request;
 #[cfg(target_os = "linux")]

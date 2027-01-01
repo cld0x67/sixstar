@@ -7,8 +7,8 @@
 
 use std::io;
 
-pub(super) const USER_FOLDER: &str = "0009000000000001";
-pub(super) const SCID: &str = "00000000-0000-0000-0000-00007952987a";
+pub(crate) const USER_FOLDER: &str = "0009000000000001";
+pub(crate) const SCID: &str = "00000000-0000-0000-0000-00007952987a";
 pub(super) const DATA_BLOB: &str = "Save Game Data";
 pub(super) const HEADER_BLOB: &str = "Save Game Header";
 
@@ -24,7 +24,7 @@ const XBOX_VERSION: u32 = 2;
 
 /// A slot folder's `SARCnnnn` part and whether the folder carries larp's `~<hash>` suffix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SlotFolder<'a> {
+pub(crate) struct SlotFolder<'a> {
     pub(super) slot: &'a str,
     pub(super) larp: bool,
 }
@@ -37,7 +37,7 @@ pub(super) fn is_slot_name(name: &str) -> bool {
 
 /// `SARC0003` and `SARC0003~f3a9b3e1a0576ae3` as story slot folders; `None` for anything else.
 /// Larp's shape counts in any letter case, for the check against [`container_folder`] to refuse.
-pub(super) fn slot_folder(name: &str) -> Option<SlotFolder<'_>> {
+pub(crate) fn slot_folder(name: &str) -> Option<SlotFolder<'_>> {
     if is_slot_name(name) {
         return Some(SlotFolder {
             slot: name,
@@ -55,7 +55,7 @@ pub(super) fn slot_folder(name: &str) -> Option<SlotFolder<'_>> {
 }
 
 /// The version number of a `v<N>` folder, as the game reads it.
-pub(super) fn version_number(name: &str) -> Option<u64> {
+pub(crate) fn version_number(name: &str) -> Option<u64> {
     let digits = name.strip_prefix('v')?;
     if digits.is_empty()
         || digits.len() > 15

@@ -167,6 +167,15 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     retired_private_saves: Vec<PrivateSaves>,
     pub automatic_backups: bool,
+    /// The offer to bring another port over is answered: NO THANKS, or a finished BRING OVER.
+    #[cfg(any(target_os = "linux", windows))]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub move_in_done: bool,
+    /// The other ports BRING OVER took saves, mods or settings from, kept so that the clean-up
+    /// still knows them when the port's own settings file is gone.
+    #[cfg(any(target_os = "linux", windows))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brought_over: Vec<crate::engine::move_in::Kept>,
     /// The data folder a launcher claimed last: one the person chose that is gone later lay on a
     /// drive that is not there, and is not made anew in its place.
     #[serde(with = "optional_path_bytes", skip_serializing_if = "Option::is_none")]
@@ -219,6 +228,10 @@ impl Default for Settings {
             ended_private_saves: Vec::new(),
             retired_private_saves: Vec::new(),
             automatic_backups: true,
+            #[cfg(any(target_os = "linux", windows))]
+            move_in_done: false,
+            #[cfg(any(target_os = "linux", windows))]
+            brought_over: Vec::new(),
             used_data_folder: None,
             earlier_data_folders: Vec::new(),
             unknown: Map::new(),
@@ -537,6 +550,10 @@ impl Settings {
             broken_builds,
             own_builds,
             sources,
+            #[cfg(any(target_os = "linux", windows))]
+            move_in_done,
+            #[cfg(any(target_os = "linux", windows))]
+            brought_over,
         } = window;
         self.data_folder.clone_from(data_folder);
         self.extra_folders.clone_from(extra_folders);
@@ -563,6 +580,11 @@ impl Settings {
         self.broken_builds.clone_from(broken_builds);
         self.own_builds.clone_from(own_builds);
         self.sources.clone_from(sources);
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            self.move_in_done = *move_in_done;
+            self.brought_over.clone_from(brought_over);
+        }
     }
 
     /// Moves the repository link of 0.1.0 (`sources.larp_repository` and `confirmed_larp`) into an
@@ -696,6 +718,10 @@ impl Settings {
                 file.own_builds,
             ),
             sources: changed(self.sources, &read.sources, file.sources),
+            #[cfg(any(target_os = "linux", windows))]
+            move_in_done: changed(self.move_in_done, &read.move_in_done, file.move_in_done),
+            #[cfg(any(target_os = "linux", windows))]
+            brought_over: changed(self.brought_over, &read.brought_over, file.brought_over),
             private_saves: file.private_saves,
             ended_private_saves: file.ended_private_saves,
             retired_private_saves: file.retired_private_saves,
@@ -761,6 +787,16 @@ impl Settings {
 }
 
 /// `mine` where it differs from what was `read`, else what the `file` says.
+/// A switch at its default value is left out of the file.
+#[cfg(any(target_os = "linux", windows))]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes the field by reference"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 fn changed<T: PartialEq>(mine: T, read: &T, file: T) -> T {
     if mine == *read { file } else { mine }
 }

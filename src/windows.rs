@@ -61,8 +61,8 @@ use windows::Win32::Security::{
     TokenOwner, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_ALL_ACCESS, FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx, MOVE_FILE_FLAGS,
-    MoveFileExW,
+    FILE_ALL_ACCESS, FILE_BASIC_INFO, FileBasicInfo, GetDriveTypeW, GetFileInformationByHandleEx,
+    MOVE_FILE_FLAGS, MoveFileExW,
 };
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -1373,6 +1373,22 @@ pub(crate) fn system_folder() -> Option<PathBuf> {
             length => units.resize(length, 0),
         }
     }
+}
+
+/// Whether `path` lies on a local drive of this computer: a drive of its own and not a network
+/// share. `GetDriveTypeW` answers 0 for an unknown kind, 1 for a drive without a root folder and
+/// 4 for a remote one.
+pub(crate) fn local_drive(path: &Path) -> bool {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return false;
+    };
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
+    let kind = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
+    !matches!(kind, 0 | 1 | 4)
 }
 
 /// COM on the calling thread for as long as it lives, where this call started it; a thread that

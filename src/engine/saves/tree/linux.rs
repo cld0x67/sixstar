@@ -160,7 +160,7 @@ impl Folder {
         match renameat_with(&self.0, name, &parent.0, to, RenameFlags::NOREPLACE) {
             // Not every file system takes the flag. The lock on the data folder keeps the game
             // and other launchers away between the look and the rename.
-            Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => match parent.entry(to) {
+            Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => match parent.entry(to, false) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     Ok(renameat(&self.0, name, &parent.0, to)?)
                 }

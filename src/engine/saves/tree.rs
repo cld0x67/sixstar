@@ -33,7 +33,7 @@ pub(crate) use windows::{is_in_use, is_sharing_violation, while_in_use};
 
 #[cfg(test)]
 use super::switch::tests::safety::{Step, at};
-use super::{Error, Result, Set};
+use super::{Error, Result, Set, xbox};
 use crate::engine::fetch::Sha256;
 use crate::engine::state::DataFolder;
 
@@ -77,9 +77,11 @@ struct Entry {
 }
 
 impl Entry {
-    fn read(file: &File) -> io::Result<Self> {
+    /// A file with another name may be read when `hard_links` is set: a port's saves keep hard
+    /// links to saved space, and a copy of them reads each link as an ordinary file.
+    fn read(file: &File, hard_links: bool) -> io::Result<Self> {
         let entry = Self::lock(file)?;
-        if !entry.directory {
+        if !entry.directory && !hard_links {
             #[cfg(unix)]
             let links = file.metadata()?.nlink();
             #[cfg(windows)]
@@ -114,8 +116,8 @@ impl Entry {
 }
 
 impl Folder {
-    fn entry(&self, name: &OsStr) -> io::Result<Entry> {
-        Entry::read(&self.probe(name)?)
+    fn entry(&self, name: &OsStr, hard_links: bool) -> io::Result<Entry> {
+        Entry::read(&self.probe(name)?, hard_links)
     }
 
     /// As [`Self::entry`], for a lock file alone.
@@ -146,13 +148,15 @@ impl FileSeen {
 /// ran, but never between two uses of a directory in one look, except at our own renames and
 /// removals. [`Self::begin`] starts a look.
 #[derive(Debug)]
-pub(super) struct Disk {
+pub(crate) struct Disk {
     path: PathBuf,
     root: Identity,
     claim: Option<DataFolder>,
     game: std::sync::OnceLock<Identity>,
     seen: Mutex<BTreeMap<PathBuf, Identity>>,
     shares_new_files: bool,
+    /// Whether a file of several names is read as an ordinary file, for another port's folder.
+    hard_links: bool,
 }
 
 impl Disk {
@@ -167,7 +171,15 @@ impl Disk {
             game: std::sync::OnceLock::new(),
             seen: Mutex::default(),
             shares_new_files: false,
+            hard_links: false,
         })
+    }
+
+    /// A port's folder read for a copy: links stay refused, hard links are read as ordinary files.
+    pub(crate) fn source(path: &Path) -> io::Result<Self> {
+        let mut disk = Self::open(path)?;
+        disk.hard_links = true;
+        Ok(disk)
     }
 
     /// New files get the rights that any program's get from now on, on Linux what the person's
@@ -176,7 +188,7 @@ impl Disk {
         self.shares_new_files = true;
     }
 
-    pub(super) fn claimed(data: &DataFolder) -> io::Result<Self> {
+    pub(crate) fn claimed(data: &DataFolder) -> io::Result<Self> {
         let mut disk = Self::open(data.path())?;
         disk.claim = Some(data.clone());
         disk.check()?;
@@ -325,7 +337,7 @@ impl Disk {
 
     fn entry(&self, path: &Path) -> Result<Option<Entry>> {
         let parent = self.folder(parent(path)?)?;
-        match parent.entry(name(path)?) {
+        match parent.entry(name(path)?, self.hard_links) {
             Ok(entry) => {
                 if entry.directory {
                     self.remember(path, entry.id)?;
@@ -370,7 +382,7 @@ impl Disk {
         Ok(self.folder(path)?.names()?)
     }
 
-    pub(super) fn children(&self, path: &Path) -> Result<Vec<PathBuf>> {
+    pub(crate) fn children(&self, path: &Path) -> Result<Vec<PathBuf>> {
         self.names(path)?
             .into_iter()
             .map(|part| {
@@ -404,14 +416,14 @@ impl Disk {
         Ok(None)
     }
 
-    pub(super) fn ensure(&self, path: &Path) -> Result<()> {
+    pub(crate) fn ensure(&self, path: &Path) -> Result<()> {
         while let Some(next) = self.missing(path)? {
             self.create(&next)?;
         }
         Ok(())
     }
 
-    pub(super) fn create(&self, path: &Path) -> Result<()> {
+    pub(crate) fn create(&self, path: &Path) -> Result<()> {
         let folder = self.folder(parent(path)?)?;
         #[cfg(test)]
         at(Step::Create, path)?;
@@ -422,7 +434,7 @@ impl Disk {
         Ok(())
     }
 
-    pub(super) fn new_file(&self, path: &Path) -> Result<File> {
+    pub(crate) fn new_file(&self, path: &Path) -> Result<File> {
         let folder = self.folder(parent(path)?)?;
         #[cfg(test)]
         at(Step::Create, path)?;
@@ -432,7 +444,7 @@ impl Disk {
             Access::New
         };
         let file = folder.open(name(path)?, access)?;
-        if self.entry(path)? != Some(Entry::read(&file)?) {
+        if self.entry(path)? != Some(Entry::read(&file, self.hard_links)?) {
             return Err(Error::Changed);
         }
         Ok(file)
@@ -446,7 +458,7 @@ impl Disk {
         #[cfg(test)]
         at(Step::Read, path)?;
         let file = folder.open(name(path)?, Access::Read)?;
-        if Entry::read(&file)? != entry || self.entry(path)? != Some(entry) {
+        if Entry::read(&file, self.hard_links)? != entry || self.entry(path)? != Some(entry) {
             return Err(Error::Changed);
         }
         Ok(file)
@@ -510,7 +522,7 @@ impl Disk {
     /// `AlreadyExists`, and a failure takes the copy it began away again.
     pub(super) fn copy_new(&self, from: &Path, to: &Path) -> Result<()> {
         let copy = self.new_file(to)?;
-        let ours = Entry::read(&copy)?.id;
+        let ours = Entry::read(&copy, false)?.id;
         let filled = self.fill(copy, from, to);
         if filled.is_err() && matches!(self.entry(to), Ok(Some(now)) if now.id == ours) {
             drop(self.unlink(to, false));
@@ -580,7 +592,7 @@ impl Disk {
         }
         let folder = self.folder(parent(path)?)?;
         let file = folder.probe(name(path)?)?;
-        let entry = Entry::read(&file)?;
+        let entry = Entry::read(&file, self.hard_links)?;
         let metadata = file.metadata()?;
         // A rename keeps the time of the last write: only this one tells when a file came here.
         #[cfg(unix)]
@@ -667,7 +679,7 @@ impl Disk {
         self.unlink(path, true)
     }
 
-    pub(super) fn remove(&self, path: &Path) -> Result<()> {
+    pub(crate) fn remove(&self, path: &Path) -> Result<()> {
         if self.directory(path)? {
             let tree = Tree::read(self, path)?;
             for (relative, stamp) in tree.0.into_iter().rev() {
@@ -707,7 +719,7 @@ impl Disk {
     fn can_delete(&self, at: &Path) -> Result<()> {
         let expected = self.entry(at)?.ok_or(Error::Changed)?;
         let file = windows::delete_handle(at)?;
-        let seen = Entry::read(&file)?;
+        let seen = Entry::read(&file, false)?;
         if seen.id != expected.id || seen.directory != expected.directory {
             return Err(Error::Changed);
         }
@@ -783,7 +795,7 @@ impl Disk {
     }
 
     /// Opens a regular file for reading and gives its size, refusing a link or another name.
-    pub(super) fn open_read(&self, path: &Path) -> Result<(File, u64)> {
+    pub(crate) fn open_read(&self, path: &Path) -> Result<(File, u64)> {
         let entry = self.entry(path)?.ok_or(Error::Integrity)?;
         if entry.directory {
             return Err(Error::Unsafe);
@@ -795,7 +807,13 @@ impl Disk {
     /// The size and hash of the file at `path` as it is now.
     pub(super) fn stamp(&self, path: &Path) -> Result<Stamp> {
         let entry = self.entry(path)?.ok_or(Error::Changed)?;
-        stamp_of(&mut self.read_file(path, entry)?, path, entry, None)
+        stamp_of(
+            &mut self.read_file(path, entry)?,
+            path,
+            entry,
+            None,
+            self.hard_links,
+        )
     }
 
     /// `error` as a read of the tree at `root` failed with it. In saves that a game plays, files that
@@ -822,7 +840,7 @@ impl Disk {
     }
 
     /// Whether `path` is a folder or a file, and its size; a link or special entry is unsafe.
-    pub(super) fn stat(&self, path: &Path) -> Result<Option<(bool, u64)>> {
+    pub(crate) fn stat(&self, path: &Path) -> Result<Option<(bool, u64)>> {
         Ok(self
             .entry(path)?
             .map(|entry| (entry.directory, entry.bytes)))
@@ -1003,6 +1021,21 @@ impl Tree {
         })
     }
 
+    /// Whether a story slot is kept in `saves`: a slot folder `SARCnnnn~…` with a `v<N>` folder
+    /// below the player and title folders. The game's own `Player~…` and
+    /// `SettingsProfileSettings~…` containers alone are no progress.
+    pub(super) fn has_story_slot(&self) -> bool {
+        self.0.keys().any(|path| {
+            let parts: Vec<&str> = path.iter().filter_map(|part| part.to_str()).collect();
+            parts.len() >= 5
+                && parts[0] == "saves"
+                && parts[1] == xbox::USER_FOLDER
+                && parts[2].eq_ignore_ascii_case(xbox::SCID)
+                && xbox::slot_folder(parts[3]).is_some()
+                && xbox::version_number(parts[4]).is_some()
+        })
+    }
+
     fn walk(disk: &Disk, root: &Path, copy: Option<&Path>) -> Result<Self> {
         // What the copy's own files refuse is told as it is.
         let judged = |error| disk.judged(root, error);
@@ -1040,7 +1073,8 @@ impl Tree {
                         .map(|path| disk.new_file(path))
                         .transpose()?;
                     let stamp =
-                        stamp_of(&mut file, &source, entry, output.as_mut()).map_err(judged)?;
+                        stamp_of(&mut file, &source, entry, output.as_mut(), disk.hard_links)
+                            .map_err(judged)?;
                     if let Some(out) = output {
                         out.sync_all()?;
                     }
@@ -1079,6 +1113,7 @@ fn stamp_of(
     path: &Path,
     entry: Entry,
     mut output: Option<&mut File>,
+    hard_links: bool,
 ) -> Result<Stamp> {
     let mut hash = digest::Context::new(&digest::SHA256);
     let mut buffer = [0; 16 * 1024];
@@ -1095,7 +1130,7 @@ fn stamp_of(
             out.write_all(piece)?;
         }
     }
-    if bytes != entry.bytes || Entry::read(file)? != entry {
+    if bytes != entry.bytes || Entry::read(file, hard_links)? != entry {
         return Err(Error::Integrity);
     }
     Ok(Stamp {

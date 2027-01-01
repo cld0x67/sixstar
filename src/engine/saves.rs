@@ -8,7 +8,7 @@ mod named;
 mod store;
 mod switch;
 mod tree;
-mod xbox;
+pub(crate) mod xbox;
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -27,7 +27,7 @@ use super::setup::Files;
 use super::state::{DataFolder, Settings};
 use super::update::Updates;
 pub use archive::ArchiveError;
-pub(crate) use archive::save_file;
+pub(crate) use archive::{MAX_ENTRIES, MAX_FOLDERS, MAX_UNPACKED, save_file};
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use named::end_deleted_private_saves;
 pub(crate) use named::has_visible_name;
@@ -38,9 +38,9 @@ pub(crate) use switch::tests::safety::fail_at;
 #[cfg(test)]
 pub(crate) use switch::tests::safety::{Step, during};
 pub use tree::FileSeen;
-use tree::{Disk, Tree};
+use tree::Tree;
 pub(crate) use tree::{
-    file_or_missing, lock_file, lock_matches, prepare_folder, require_folder, root_id,
+    Disk, file_or_missing, lock_file, lock_matches, prepare_folder, require_folder, root_id,
 };
 #[cfg(windows)]
 pub(crate) use tree::{is_in_use, is_sharing_violation, while_in_use};
@@ -658,6 +658,45 @@ impl Saves {
             return Err(Error::Missing);
         }
         Ok(())
+    }
+
+    /// Whether the set in play holds a story slot. The game's own `Player~…` and
+    /// `SettingsProfileSettings~…` containers alone are no progress.
+    ///
+    /// # Errors
+    ///
+    /// Refuses while a game runs or the set cannot be read without links.
+    pub fn has_story_slot(&self) -> Result<bool> {
+        let _held = self.enter()?;
+        self.recover()?;
+        Ok(self.active()?.is_some_and(|tree| tree.has_story_slot()))
+    }
+
+    /// Writes `bytes` as `name` in the set in play's title folder when nothing of that name lies
+    /// there; answers whether it wrote it. What is there is never replaced.
+    ///
+    /// # Errors
+    ///
+    /// Refuses while a game runs, a link or another entry at the name, or a folder that cannot be
+    /// written.
+    pub fn keep_file(&self, name: &str, bytes: &[u8]) -> Result<bool> {
+        use std::io::Write as _;
+        if !is_plain_name(name) {
+            return Err(Error::Unsafe);
+        }
+        let _held = self.enter()?;
+        self.recover()?;
+        let folder = self.title();
+        let path = folder.join(name);
+        if self.disk.stat(&path)?.is_some() {
+            return Ok(false);
+        }
+        self.disk.ensure(&folder)?;
+        let mut file = self.disk.new_file(&path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        self.disk.sync_folder(&folder)?;
+        Ok(true)
     }
 
     /// # Errors

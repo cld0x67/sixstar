@@ -171,7 +171,7 @@ impl Folder {
                 .share_mode(share)
                 .open(&self.path)
         })?;
-        if !Entry::read(&file)?.directory {
+        if !Entry::read(&file, false)?.directory {
             return Err(io::ErrorKind::InvalidData.into());
         }
         self.handles.push(Arc::new(file));
