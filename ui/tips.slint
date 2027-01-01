@@ -573,7 +573,8 @@ export component TipLayer inherits Rectangle {
             : root.at.x;
         private property <length> wished-y: root.sideways
             ? min(self.middle - self.height / 2,
-                root.at.lined ? root.bottom - self.height : root.height)
+                root.at.lined ? root.bottom - self.height
+                : root.bottom + one.preferred-height - 2 * Size.px - self.height)
             : root.at.place == TipPlace.across ? self.middle - self.height / 2
             : self.over ? root.top - root.lift - self.height : root.bottom + root.lift;
 

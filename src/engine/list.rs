@@ -34,8 +34,8 @@ pub(crate) use content::{is_hidden, is_inside, is_own_build_id, is_word};
 use minisign_verify::{Error as SignatureError, PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 pub use setting::{
-    ALLOWED, Allowed, Control, DefaultValue, Destination, F10, Heading, LetThrough, Overrides,
-    Place, Setting, Values, Variable,
+    ALLOWED, Allowed, Brought, Control, DefaultValue, Destination, F10, Heading, LetThrough,
+    Overrides, Place, Rules, Setting, Values, Variable,
 };
 pub(crate) use setting::{Typed, split_custom};
 #[cfg(any(target_os = "linux", windows))]

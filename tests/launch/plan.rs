@@ -478,6 +478,7 @@ fn sandbox_off_starts_without_one_and_asks_wayland_only_where_there_is_a_session
         log: &log,
         wayland: None,
         processors: crate::fixture::PROCESSORS,
+        build: None,
     })
     .expect("a start");
     let mut expected = common(&fixture);
@@ -501,6 +502,7 @@ fn sandbox_without_a_wayland_session_is_refused() {
         log: &log,
         wayland: None,
         processors: crate::fixture::PROCESSORS,
+        build: None,
     });
     assert!(
         matches!(refused, Err(PlanError::NoWaylandSession)),

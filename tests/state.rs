@@ -598,6 +598,7 @@ fn a_confirmed_source_comes_back_and_a_newer_launchers_source_confirms_nothing()
         systems: vec![System::Linux],
         makers: vec![],
         not_makers: vec![],
+        rules: sixstar::engine::list::Rules::default(),
     };
     let source = serde_json::json!({
         "id": "fast",
@@ -752,6 +753,7 @@ fn the_tried_yes_is_kept_for_one_source_and_a_damaged_entry_gives_none() {
         systems: vec![System::Linux],
         makers: vec![],
         not_makers: vec![],
+        rules: sixstar::engine::list::Rules::default(),
     };
     let source = serde_json::json!({
         "id": "fast",

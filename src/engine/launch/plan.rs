@@ -12,7 +12,7 @@ use crate::engine::builds;
 use crate::engine::find::join::Joined;
 use crate::engine::find::{self, Refused};
 use crate::engine::hardware::{Card, Maker};
-use crate::engine::list::{LetThrough, Overrides, Place, Setting};
+use crate::engine::list::{LetThrough, Overrides, Place, Rules, Setting};
 use crate::engine::mods::Tools;
 use crate::engine::sandbox::{Devices, ExtraFolder, RawNodes};
 use crate::engine::setup::{self, Ready, SavedProton};
@@ -72,6 +72,9 @@ pub struct Inputs<'a> {
     pub wayland: Option<&'a Path>,
     /// The processors of the computer.
     pub processors: usize,
+    /// The installed build that starts in larp's place, with the rows and swaps its list entry
+    /// or record names.
+    pub build: Option<&'a builds::Installed>,
 }
 
 /// Everything larp is started with: one value, built without starting anything.
@@ -109,6 +112,8 @@ pub struct Start {
     pub let_through: LetThrough,
     /// Saved entries the lists refuse: left out of the start and named.
     pub left_out: Vec<LeftOut>,
+    /// The installed build this start runs, whose record takes the list's rules at the start.
+    pub build: Option<builds::Installed>,
 }
 
 /// larp's input script: timed presses of the gamepad's buttons, one step a line.
@@ -236,6 +241,8 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     let own_names: BTreeSet<OsString> = variables.0.keys().cloned().collect();
     let accepted = saved::given(settings, inputs.preset);
     let own = graphics::own_defaults(inputs.card, &ready.larp_exe);
+    let empty = Rules::default();
+    let rules = inputs.build.map_or(&empty, |build| &build.rules);
     let prepared = graphics::prepare(
         inputs.data_folder,
         &ready.saves,
@@ -243,6 +250,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         settings,
         &accepted,
         &own,
+        rules,
     );
     let mut larp_arguments = Arguments::default();
     for setting in &accepted {
@@ -256,10 +264,10 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
             continue;
         }
         if allowed.f10.is_some() {
-            if let Some(place) = prepared.routes.get(allowed.name) {
+            if let Some((place, value)) = prepared.routes.get(allowed.name) {
                 match place {
-                    Place::Variable => variables.set(setting.name(), setting.value()),
-                    Place::Argument => larp_arguments.set(setting.name(), setting.value()),
+                    Place::Variable => variables.set(setting.name(), value.as_str()),
+                    Place::Argument => larp_arguments.set(setting.name(), value.as_str()),
                     Place::File => {}
                 }
             }
@@ -424,6 +432,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         overrides,
         let_through,
         left_out,
+        build: inputs.build.cloned(),
     })
 }
 

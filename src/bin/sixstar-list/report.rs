@@ -244,7 +244,34 @@ const BUILD_FIELDS: &[Field<Build>] = &[
     ("not_makers", |build| {
         names(build.not_makers.iter().map(|&maker| maker_name(maker)))
     }),
+    ("unread", |build| {
+        if build.rules.unread.is_empty() {
+            String::new()
+        } else {
+            names(build.rules.unread.iter())
+        }
+    }),
+    ("swaps", |build| swaps_text(&build.rules.swaps)),
 ];
+
+/// A build's swaps, each row's values as `from -> to`, where `default` stands for the build's own
+/// default.
+fn swaps_text(swaps: &BTreeMap<String, BTreeMap<String, Option<String>>>) -> String {
+    let rows: Vec<String> = swaps
+        .iter()
+        .map(|(name, values)| {
+            let pairs: Vec<String> = values
+                .iter()
+                .map(|(from, to)| {
+                    let to = to.as_deref().map_or_else(|| "default".to_owned(), quote);
+                    format!("{from} -> {to}")
+                })
+                .collect();
+            format!("{name} {{{}}}", pairs.join(", "))
+        })
+        .collect();
+    rows.join("; ")
+}
 
 const SOON_FIELDS: &[Field<Soon>] = &[
     ("name", |soon| quote(&soon.name)),

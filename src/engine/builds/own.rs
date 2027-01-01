@@ -181,6 +181,7 @@ pub fn build_of(repository: &str, program: Option<&str>) -> Option<Build> {
         systems: vec![THIS_SYSTEM],
         makers: Vec::new(),
         not_makers: Vec::new(),
+        rules: list::Rules::default(),
     })
 }
 

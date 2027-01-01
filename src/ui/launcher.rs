@@ -4410,6 +4410,12 @@ impl Worker {
         let built = built.unwrap_or_else(|| rows_of(None, &preset::Computer::default(), &own));
         #[cfg(not(any(target_os = "linux", windows)))]
         let built = rows_of(None, &preset::Computer::default(), &[]);
+        #[cfg(any(target_os = "linux", windows))]
+        let mut built = built;
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            built.build = self.chosen_build();
+        }
         // Something differs from what SixStar recommends: a single change, or another preset than
         // the one the automatic pick gives this computer.
         #[cfg(any(target_os = "linux", windows))]
@@ -4463,6 +4469,13 @@ impl Worker {
         let Some(allowed) = ALLOWED.iter().find(|allowed| allowed.name == name) else {
             return;
         };
+        #[cfg(any(target_os = "linux", windows))]
+        if self
+            .chosen_build()
+            .is_some_and(|(_, rules)| rules.unused(allowed))
+        {
+            return;
+        }
         let overrides = Overrides::of(&self.more);
         if allowed.switch_decided() || overrides.setting(name, value, None).is_err() {
             return;

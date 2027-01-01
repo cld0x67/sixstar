@@ -194,6 +194,7 @@ fn without_sandbox_inside() {
             log: &log,
             wayland: None,
             processors: 12,
+            build: None,
         })
         .expect("a start");
         assert_eq!(start.isolation, Isolation::None);
@@ -262,6 +263,7 @@ fn real_stop_ends_proton_and_everything_it_started_within_5_s() {
         log: &log,
         wayland: Some(&wayland),
         processors: 12,
+        build: None,
     })
     .expect("a start");
     let desktop = launch::Desktop {
@@ -322,6 +324,7 @@ fn real_paths_and_settings_reach_larp_exactly() {
         log: &log,
         wayland: Some(&wayland),
         processors: 12,
+        build: None,
     })
     .expect("a start");
     assert!(matches!(start.isolation, Isolation::Sandbox(_)));
@@ -412,6 +415,7 @@ fn real_route_reaches_larp_in_the_sandbox() {
         log: &log,
         wayland: Some(&wayland),
         processors: 12,
+        build: None,
     })
     .expect("a start");
     start

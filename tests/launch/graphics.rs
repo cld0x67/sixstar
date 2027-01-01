@@ -3,12 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sixstar::engine::builds;
 use sixstar::engine::launch::{self, graphics::Target};
-use sixstar::engine::list::{Destination, Overrides, Setting};
+use sixstar::engine::list::{self, Destination, Overrides, Rules, Setting, export};
+use sixstar::engine::preset;
 use sixstar::engine::state::Settings;
 use sixstar::engine::watch::Verdict;
 
@@ -21,11 +23,12 @@ fn quiet_settings() -> Settings {
     settings
 }
 
-fn plan_for(
+fn plan_with_build(
     fixture: &Fixture,
     saves_root: &Path,
     settings: &Settings,
     preset: &[Setting],
+    build: Option<&builds::Installed>,
 ) -> launch::Start {
     let mut ready = fixture.ready();
     ready.saves = saves_root.to_owned();
@@ -41,8 +44,40 @@ fn plan_for(
         log: &log,
         wayland: None,
         processors: crate::fixture::PROCESSORS,
+        build,
     })
     .expect("a start")
+}
+
+fn plan_for(
+    fixture: &Fixture,
+    saves_root: &Path,
+    settings: &Settings,
+    preset: &[Setting],
+) -> launch::Start {
+    plan_with_build(fixture, saves_root, settings, preset, None)
+}
+
+/// The rules a build's list entry names: `unread` rows and `swaps` in the table's spelling.
+fn rules(unread: &[&str], swaps: &serde_json::Value) -> Rules {
+    let unread = serde_json::json!(unread);
+    Rules::read(Some(&unread), Some(swaps)).0
+}
+
+/// The installed build `vodka-continued` with `rules` and no installation of its own on disk.
+fn build_with(rules: Rules) -> builds::Installed {
+    builds::Installed {
+        source: [0; 32].into(),
+        sha256: [0; 32].into(),
+        id: "vodka-continued".to_owned(),
+        version: "1.1.5".to_owned(),
+        published: 1,
+        fraction: String::new(),
+        root: PathBuf::new(),
+        executable: PathBuf::from("larp.exe"),
+        damaged: false,
+        rules,
+    }
 }
 
 fn plan_from(fixture: &Fixture, saves_root: &Path, preset: &[Setting]) -> launch::Start {
@@ -1987,4 +2022,508 @@ fn a_persons_custom_edit_stays_when_the_switch_goes_off_and_on() {
             "the start with the switch {start} overwrote the person's edit"
         );
     }
+}
+
+/// K-4: a build whose entry lists rows in `unread` gets every one of them with a variable or an
+/// argument by that way, and its start leaves larp's lines, the record and an open question for
+/// them as they were; a budget at `default` passes no argument; larp's own start is as before.
+#[test]
+fn k4_unread_rows_go_by_variable_or_argument_and_leave_larps_files_and_questions_alone() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let saves = fixture.path("data/game/data");
+    let data = fixture.data();
+    let title = saves.join("00000000");
+    let settings = quiet_settings();
+    let preset = [
+        Setting::new("--console", "series-s").expect("on the table"),
+        Setting::new("LARP_DISPLAY_MODE", "borderless").expect("on the table"),
+        Setting::new("LARP_RESOLUTION", "1280x720").expect("on the table"),
+        Setting::new("--stream-budget", "2400").expect("on the table"),
+        Setting::new("LARP_HDR_MAX_NITS", "1000").expect("on the table"),
+        Setting::new("--card-budget", "6144").expect("on the table"),
+        Setting::new("LARP_FRAME_RATE", "30").expect("on the table"),
+        Setting::new("exposure", "0.0").expect("on the table"),
+        Setting::new("stretch", "1").expect("on the table"),
+    ];
+    // Larp's own start with these choices writes its files and passes the one budget outside its
+    // menu's choices as an argument, as a start without a build does.
+    let larp = plan_with_build(&fixture, &saves, &settings, &preset, None);
+    assert_eq!(larp.larp_arguments, ["--stream-budget", "2400"]);
+    assert!(
+        !larp
+            .variables
+            .contains_key(std::ffi::OsStr::new("LARP_RESOLUTION"))
+    );
+    run_to_end(launch::start(&larp, &fixture.desktop(), |_| {}).expect("larp's start"));
+    let settings_file = title.join("settings.ini");
+    let menu_file = title.join("menu_style.ini");
+    let controls_file = title.join("controls.ini");
+    let record_file = data.join("save-store/00000000/graphics.json");
+    for (file, key, value) in [
+        (&settings_file, "resolution", "resolution = 1280x720"),
+        (&settings_file, "hdr_peak_nits", "hdr_peak_nits = 1000"),
+        (&settings_file, "frame_rate", "frame_rate = 30"),
+        (&settings_file, "exposure", "exposure = 0.0"),
+        (&menu_file, "console", "console = series-s"),
+        (&menu_file, "display_mode", "display_mode = borderless"),
+        (&menu_file, "stretch", "stretch = 1"),
+        (&menu_file, "card_budget", "card_budget = 6144"),
+    ] {
+        assert_eq!(last_value(file, key).as_deref(), Some(value), "{key}");
+    }
+
+    // The game's menu changes an unread row with and one without a variable of its own.
+    let mut text = fs::read_to_string(&settings_file).expect("settings.ini");
+    text.push_str("exposure = -0.5\n");
+    fs::write(&settings_file, &text).expect("the game's change");
+    let mut menu = fs::read_to_string(&menu_file).expect("menu_style.ini");
+    menu.push_str("stretch = 0\n");
+    fs::write(&menu_file, &menu).expect("the game's change");
+    let before_files = [
+        fs::read(&settings_file).ok(),
+        fs::read(&menu_file).ok(),
+        fs::read(&controls_file).ok(),
+    ];
+    let before_record = fs::read(&record_file).expect("graphics.json");
+
+    let unread = [
+        "--console",
+        "LARP_DISPLAY_MODE",
+        "LARP_RESOLUTION",
+        "--stream-budget",
+        "--card-budget",
+        "LARP_HDR_MAX_NITS",
+        "exposure",
+        "stretch",
+    ];
+    let rules = rules(&unread, &serde_json::json!({}));
+    let build = build_with(rules.clone());
+    let mut chosen = settings.clone();
+    chosen.build = Some("vodka-continued".to_owned());
+    let start = plan_with_build(&fixture, &saves, &chosen, &preset, Some(&build));
+    let var = |name: &str| {
+        start
+            .variables
+            .get(std::ffi::OsStr::new(name))
+            .map(|value| value.to_string_lossy().into_owned())
+    };
+    assert_eq!(var("LARP_RESOLUTION").as_deref(), Some("1280x720"));
+    assert_eq!(var("LARP_DISPLAY_MODE").as_deref(), Some("borderless"));
+    assert_eq!(var("LARP_HDR_MAX_NITS").as_deref(), Some("1000"));
+    assert_eq!(var("--console"), None);
+    assert_eq!(
+        start.larp_arguments,
+        [
+            "--console",
+            "series-s",
+            "--stream-budget",
+            "2400",
+            "--card-budget",
+            "6144"
+        ]
+    );
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the build's start"));
+    assert_eq!(fs::read(&settings_file).ok(), before_files[0]);
+    assert_eq!(fs::read(&menu_file).ok(), before_files[1]);
+    assert_eq!(fs::read(&controls_file).ok(), before_files[2]);
+    assert_eq!(
+        fs::read(&record_file).expect("graphics.json"),
+        before_record
+    );
+
+    // The build asks nothing about the two changes; larp's next start asks about both.
+    let own = launch::graphics::own_defaults(None, &fixture.ready().larp_exe);
+    let asked = |rules: Rules| -> Vec<(String, String)> {
+        Target::new(&data, &saves, 0, &settings, &preset)
+            .with_own(&own)
+            .with_rules(rules)
+            .open_changes()
+            .expect("the open changes")
+            .into_iter()
+            .map(|change| (change.name.to_owned(), change.file))
+            .collect()
+    };
+    assert_eq!(asked(rules), Vec::new());
+    assert_eq!(
+        asked(Rules::default()),
+        [
+            ("stretch".to_owned(), "0".to_owned()),
+            ("exposure".to_owned(), "-0.5".to_owned()),
+        ]
+    );
+
+    // The two budgets at `default` pass no argument on Linux either.
+    let budget = [
+        Setting::new("--stream-budget", "default").expect("on the table"),
+        Setting::new("--card-budget", "default").expect("on the table"),
+    ];
+    let start = plan_with_build(&fixture, &saves, &chosen, &budget, Some(&build));
+    for argument in ["--stream-budget", "--card-budget"] {
+        assert!(
+            !start.larp_arguments.iter().any(|given| given == argument),
+            "{argument} in {:?}",
+            start.larp_arguments
+        );
+        assert!(
+            !start.batch_text.contains(argument),
+            "{argument} in {}",
+            start.batch_text
+        );
+    }
+}
+
+/// K-4b: `swaps` turns what a build refuses into what it takes: a file value, a variable, or its
+/// own default for a null target, even over a line larp left; the swapped value is the record's,
+/// the question's and "Go back"'s; a value without a swap goes as it is; Export and larp's own
+/// start keep the person's value.
+#[test]
+fn k4b_swaps_change_what_a_build_gets_in_files_variables_record_and_restore() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let saves = fixture.path("data/game/data");
+    let data = fixture.data();
+    let title = saves.join("00000000");
+    let settings = quiet_settings();
+    let settings_file = title.join("settings.ini");
+    let swaps = serde_json::json!({
+        "LARP_SHARPENING": {"0.15": "0.1"},
+        "LARP_FRAME_GENERATION": {"6x": "4x"},
+        "LARP_FRAME_GENERATOR": {"mvfg": null},
+        "LARP_RESOLUTION": {"3840x1200": "3440x1440"},
+    });
+    let rules = rules(&["LARP_RESOLUTION"], &swaps);
+
+    // Larp's start leaves frame_generator = fsr.
+    let larp = plan_with_build(
+        &fixture,
+        &saves,
+        &settings,
+        &[Setting::new("LARP_FRAME_GENERATOR", "fsr").expect("on the table")],
+        None,
+    );
+    run_to_end(launch::start(&larp, &fixture.desktop(), |_| {}).expect("larp's start"));
+    assert_eq!(
+        last_value(&settings_file, "frame_generator").as_deref(),
+        Some("frame_generator = fsr")
+    );
+
+    let preset = [
+        Setting::new("LARP_SHARPENING", "0.15").expect("on the table"),
+        Setting::new("LARP_FRAME_GENERATION", "6x").expect("on the table"),
+        Setting::new("LARP_FRAME_GENERATOR", "mvfg").expect("on the table"),
+        Setting::new("LARP_RESOLUTION", "3840x1200").expect("on the table"),
+    ];
+    let build = build_with(rules.clone());
+    let mut chosen = settings.clone();
+    chosen.build = Some("vodka-continued".to_owned());
+    let start = plan_with_build(&fixture, &saves, &chosen, &preset, Some(&build));
+    let var = |name: &str| {
+        start
+            .variables
+            .get(std::ffi::OsStr::new(name))
+            .map(|value| value.to_string_lossy().into_owned())
+    };
+    assert_eq!(var("LARP_RESOLUTION").as_deref(), Some("3440x1440"));
+    assert_eq!(var("LARP_SHARPENING"), None);
+    assert!(
+        start.larp_arguments.is_empty(),
+        "{:?}",
+        start.larp_arguments
+    );
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the build's start"));
+    for (key, value) in [
+        ("upscaler_sharpening", "upscaler_sharpening = 0.1"),
+        ("frame_generation", "frame_generation = 4x"),
+        ("frame_generator", "frame_generator = default"),
+    ] {
+        assert_eq!(
+            last_value(&settings_file, key).as_deref(),
+            Some(value),
+            "{key}"
+        );
+    }
+    let text = fs::read_to_string(&settings_file).expect("settings.ini");
+    assert!(
+        !text
+            .lines()
+            .any(|line| line.trim_start().starts_with("resolution")),
+        "{text}"
+    );
+    assert!(
+        !text
+            .lines()
+            .rev()
+            .any(|line| line.trim() == "frame_generator = fsr"),
+        "{text}"
+    );
+
+    let own = launch::graphics::own_defaults(None, &fixture.ready().larp_exe);
+    let asked = |rules: &Rules| -> Vec<(String, String, String)> {
+        Target::new(&data, &saves, 0, &settings, &preset)
+            .with_own(&own)
+            .with_rules(rules.clone())
+            .open_changes()
+            .expect("the open changes")
+            .into_iter()
+            .map(|change| (change.name.to_owned(), change.sixstar, change.file))
+            .collect()
+    };
+    assert_eq!(asked(&rules), Vec::new());
+    // The second start asks nothing and leaves the files as they are.
+    let before = fs::read(&settings_file).expect("settings.ini");
+    let again = plan_with_build(&fixture, &saves, &chosen, &preset, Some(&build));
+    run_to_end(launch::start(&again, &fixture.desktop(), |_| {}).expect("the second start"));
+    assert_eq!(asked(&rules), Vec::new());
+    assert_eq!(fs::read(&settings_file).expect("settings.ini"), before);
+
+    // The game changes sharpening to 0.3: the question names 0.1 and "Go back" writes 0.1.
+    let mut text = fs::read_to_string(&settings_file).expect("settings.ini");
+    text.push_str("upscaler_sharpening = 0.3\n");
+    fs::write(&settings_file, &text).expect("the game's change");
+    assert_eq!(
+        asked(&rules),
+        [(
+            "LARP_SHARPENING".to_owned(),
+            "0.1".to_owned(),
+            "0.3".to_owned()
+        )]
+    );
+    Target::new(&data, &saves, 0, &settings, &preset)
+        .with_own(&own)
+        .with_rules(rules.clone())
+        .restore()
+        .expect("go back");
+    assert_eq!(
+        last_value(&settings_file, "upscaler_sharpening").as_deref(),
+        Some("upscaler_sharpening = 0.1")
+    );
+    assert_eq!(asked(&rules), Vec::new());
+
+    // A value without a swap goes as it is.
+    let plain = [Setting::new("LARP_SHARPENING", "0.2").expect("on the table")];
+    let start = plan_with_build(&fixture, &saves, &chosen, &plain, Some(&build));
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("a start without a swap"));
+    assert_eq!(
+        last_value(&settings_file, "upscaler_sharpening").as_deref(),
+        Some("upscaler_sharpening = 0.2")
+    );
+
+    // Export holds the person's own 0.15.
+    let mut person = settings.clone();
+    person
+        .profile_switches
+        .insert("LARP_SHARPENING".to_owned(), "0.15".to_owned());
+    let (_, launch) = preset::for_start(None, &preset::Computer::default(), &person);
+    let effective: Vec<Setting> = launch
+        .settings
+        .into_iter()
+        .map(|applied| applied.setting)
+        .collect();
+    let exported = export::render(&effective);
+    assert!(
+        exported
+            .lines()
+            .any(|line| line.trim() == "upscaler_sharpening = 0.15"),
+        "{exported}"
+    );
+
+    // Larp's own start with the same choices writes them all as they are, with no variable.
+    let other = Fixture::new();
+    other.umu("exit 0");
+    let other_saves = other.path("data/game/data");
+    let other_title = other_saves.join("00000000");
+    let larp = plan_with_build(&other, &other_saves, &settings, &preset, None);
+    assert_eq!(
+        larp.variables.get(std::ffi::OsStr::new("LARP_RESOLUTION")),
+        None
+    );
+    run_to_end(launch::start(&larp, &other.desktop(), |_| {}).expect("larp's start"));
+    let other_file = other_title.join("settings.ini");
+    for (key, value) in [
+        ("upscaler_sharpening", "upscaler_sharpening = 0.15"),
+        ("frame_generation", "frame_generation = 6x"),
+        ("frame_generator", "frame_generator = mvfg"),
+        ("resolution", "resolution = 3840x1200"),
+    ] {
+        assert_eq!(
+            last_value(&other_file, key).as_deref(),
+            Some(value),
+            "{key}"
+        );
+    }
+}
+
+/// K-6: a build installed before the list named `unread` and `swaps` is started once with them
+/// and then leaves the list: it keeps playing by the record's copy, and its folder and the yes to
+/// its warning are the same as before the list named them.
+#[test]
+fn k6_an_installed_build_keeps_its_rows_and_swaps_after_it_leaves_the_list() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let saves = fixture.path("data/game/data");
+    let data = fixture.data();
+    let config = fixture.path("home/.config/sixstar");
+    fs::create_dir_all(&config).expect("the launcher's config folder");
+    let built_in: serde_json::Value =
+        serde_json::from_str(crate::fixture::BUILT_IN).expect("the built-in list");
+    let list_text = |with_build: Option<bool>| {
+        let mut list = built_in.clone();
+        list["builds"] = match with_build {
+            None => serde_json::json!([]),
+            Some(with_rules) => {
+                let mut build = serde_json::json!({
+                    "id": "vodka-continued",
+                    "name": "Vodka Continued",
+                    "line": "1.1.5.",
+                    "repository": "https://github.com/maker/vodka",
+                    "executable": "bin/larp.exe",
+                    "systems": ["linux"],
+                });
+                if with_rules {
+                    build["unread"] = serde_json::json!(["LARP_RESOLUTION"]);
+                    build["swaps"] =
+                        serde_json::json!({"LARP_RESOLUTION": {"3840x1200": "3440x1440"}});
+                }
+                serde_json::json!([build])
+            }
+        };
+        list.to_string()
+    };
+    let open = |text: &str| {
+        let builtin = list::Lists::open(&config);
+        let key = builtin.trusted_key().to_owned();
+        let lists = list::Lists::open_from(&config, &key, text).expect("the test list");
+        sixstar::engine::update::Updates::start(lists, &config, None, false, |_| {})
+            .expect("the update thread")
+    };
+
+    // Installed before the list had the two fields.
+    let old = open(&list_text(Some(false)));
+    let build = old.with_lists(|lists| lists.current().builds[0].clone());
+    let source = builds::Source::of(&build);
+    let key = source.key();
+    let maker = data
+        .join("tools")
+        .join(format!("maker-{}", builds::Source::of(&build).key()));
+    let slot = maker.join("v1.1.5");
+    fs::create_dir_all(slot.join("files/bin")).expect("the build's folder");
+    fs::write(slot.join("files/bin/larp.exe"), b"MZ").expect("the build's program");
+    fs::write(
+        slot.join("record.json"),
+        serde_json::json!({
+            "sha256": "0".repeat(64),
+            "kind": "Zip",
+            "entries": [],
+        })
+        .to_string(),
+    )
+    .expect("the version's record");
+    fs::write(
+        maker.join(".installed.json"),
+        serde_json::json!({
+            "source": source,
+            "name": "Vodka Continued",
+            "version": "v1.1.5",
+            "published": 1,
+            "fraction": "",
+            "alternate": false,
+            "sha256": "0".repeat(64),
+        })
+        .to_string(),
+    )
+    .expect("the installed record");
+    let mut settings = quiet_settings();
+    settings.build = Some("vodka-continued".to_owned());
+    settings
+        .warned_sources
+        .insert("vodka-continued".to_owned(), source.clone());
+    let before = builds::installed(&data, &build).expect("the installed build");
+
+    // The list names the fields now: the start gets them and writes them into the record.
+    let listed = open(&list_text(Some(true)));
+    let listed_build = listed.with_lists(|lists| lists.current().builds[0].clone());
+    assert_eq!(builds::Source::of(&listed_build), source);
+    let files = builds::start_files(&listed, None, &settings, &data).expect("the chosen build");
+    let expected = rules(
+        &["LARP_RESOLUTION"],
+        &serde_json::json!({"LARP_RESOLUTION": {"3840x1200": "3440x1440"}}),
+    );
+    let installed = files.build.as_ref().expect("the build");
+    assert_eq!(installed.rules, expected, "the list's fields count");
+    let preset = [Setting::new("LARP_RESOLUTION", "3840x1200").expect("on the table")];
+    let start = plan_with_build(&fixture, &saves, &settings, &preset, files.build.as_ref());
+    assert_eq!(
+        start
+            .variables
+            .get(std::ffi::OsStr::new("LARP_RESOLUTION"))
+            .map(|value| value.to_string_lossy().into_owned())
+            .as_deref(),
+        Some("3440x1440")
+    );
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the first start"));
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(maker.join(".installed.json")).expect("the record"))
+            .expect("the record as JSON");
+    assert_eq!(
+        record["unread"],
+        serde_json::json!(["LARP_RESOLUTION"]),
+        "{record}"
+    );
+    assert_eq!(
+        record["swaps"],
+        serde_json::json!({"LARP_RESOLUTION": {"3840x1200": "3440x1440"}}),
+        "{record}"
+    );
+    assert_eq!(
+        record["source"],
+        serde_json::to_value(&source).expect("the source")
+    );
+    assert_eq!(
+        settings.warned_sources.get("vodka-continued"),
+        Some(&source)
+    );
+    let after = builds::installed(&data, &build).expect("still installed");
+    assert_eq!(
+        (
+            after.source,
+            after.sha256,
+            after.version,
+            after.root,
+            after.executable
+        ),
+        (
+            before.source,
+            before.sha256,
+            before.version,
+            before.root,
+            before.executable
+        ),
+        "the installation and its folder stayed as they were"
+    );
+    assert_eq!(
+        data.join("tools")
+            .join(format!("maker-{}", builds::Source::of(&build).key())),
+        maker,
+        "{key}"
+    );
+
+    // The list drops the build: the record's fields count and the build goes on.
+    let dropped = open(&list_text(None));
+    let files = builds::start_files(&dropped, None, &settings, &data)
+        .expect("the dropped build from its record");
+    let kept = files.build.as_ref().expect("the build");
+    assert_eq!(kept.rules, expected, "the record's fields count");
+    let start = plan_with_build(&fixture, &saves, &settings, &preset, files.build.as_ref());
+    assert_eq!(
+        start
+            .variables
+            .get(std::ffi::OsStr::new("LARP_RESOLUTION"))
+            .map(|value| value.to_string_lossy().into_owned())
+            .as_deref(),
+        Some("3440x1440")
+    );
+    run_to_end(
+        launch::start(&start, &fixture.desktop(), |_| {}).expect("the start after the drop"),
+    );
 }

@@ -65,7 +65,7 @@ export struct GraphicsRowView {
     undo: bool,
     /// The Proton page's switches decide this option: no control, a way there.
     proton: bool,
-    /// Left out of the start: the row is dimmed.
+    /// Left out of the start, or a setting the chosen build does not use: the row is dimmed.
     dimmed: bool,
     /// Why the entry is left out, under the quiet line; empty while it is used.
     left-out: string,
@@ -328,7 +328,7 @@ component GraphicsPicker inherits Control {
         y: 0;
         width: root.arrow-touch;
         height: parent.height;
-        enabled: root.chosen > 0;
+        enabled: root.usable && root.chosen > 0;
         mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default;
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) {
@@ -380,7 +380,7 @@ component GraphicsPicker inherits Control {
         y: 0;
         width: root.arrow-touch;
         height: parent.height;
-        enabled: root.chosen < root.count - 1;
+        enabled: root.usable && root.chosen < root.count - 1;
         mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default;
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) {
@@ -538,6 +538,7 @@ component GraphicsSlider inherits Control {
         y: 0;
         width: root.track-width;
         height: parent.height;
+        enabled: root.usable;
         mouse-cursor: pointer;
 
         pointer-event(event) => {
@@ -752,7 +753,7 @@ component GraphicsRow inherits Rectangle {
         width: min(ceil(self.preferred-width / 1px) * 1px, root.words-room);
         height: self.preferred-height;
         text: root.item.label;
-        color: Theme.white;
+        color: root.item.dimmed ? Theme.body : Theme.white;
         font-size: Size.at(13, 14);
         font-weight: 500;
         line-height-factor: 17 / 16.8;
@@ -844,6 +845,7 @@ component GraphicsRow inherits Rectangle {
         y: 0;
         width: parent.width;
         height: root.line-height;
+        opacity: root.item.dimmed ? 0.55 : 1;
 
         if root.item.control == GraphicsControlKind.switch: Rectangle {
             x: 0;
@@ -859,6 +861,7 @@ component GraphicsRow inherits Rectangle {
                 y: 0;
                 width: parent.width;
                 height: parent.height;
+                enabled: !root.item.dimmed;
                 mouse-cursor: pointer;
                 pointer-event(event) => {
                     if (event.kind == PointerEventKind.down) {
@@ -883,6 +886,7 @@ component GraphicsRow inherits Rectangle {
             row-switch := GraphicsSwitch {
                 x: parent.width - self.width;
                 y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+                enabled: !root.item.dimmed;
                 name: root.item.label;
                 tip: root.item.tip;
                 accessible-description: root.item.description;
@@ -929,6 +933,7 @@ component GraphicsRow inherits Rectangle {
         if root.item.control == GraphicsControlKind.picker: GraphicsPicker {
             x: parent.width - self.width;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+            enabled: !root.item.dimmed;
             name: root.item.label;
             tip: root.item.tip;
             accessible-description: root.item.description;
@@ -964,6 +969,7 @@ component GraphicsRow inherits Rectangle {
         if root.item.control == GraphicsControlKind.slider: GraphicsSlider {
             x: parent.width - self.width;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+            enabled: !root.item.dimmed;
             name: root.item.label;
             tip: root.item.tip;
             accessible-description: root.item.description;
@@ -2098,8 +2104,9 @@ export component GraphicsSection inherits Rectangle {
     /// Proton page's link, the value box of an own setting that is used, or ADD SETTING.
     function has-control(row: int) -> bool {
         let item = root.rows[row];
-        return item.control != GraphicsControlKind.none || item.proton
-            || (item.kind == GraphicsRowKind.custom && !item.dimmed);
+        return !item.dimmed
+            && (item.control != GraphicsControlKind.none || item.proton
+                || item.kind == GraphicsRowKind.custom);
     }
 
     /// Whether a row has a second stop after its control: its undo button or its REMOVE.

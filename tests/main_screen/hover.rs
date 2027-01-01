@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use i_slint_core::items::AccessibleRole;
-use sixstar::engine::list::Overrides;
+use sixstar::engine::list::{Overrides, Rules};
 use sixstar::engine::preset::{Computer, graphics as preset_graphics};
 use sixstar::engine::state::{Settings, history};
 use sixstar::ui::{
@@ -1924,11 +1924,24 @@ fn settings_states() -> Vec<State> {
         .collect();
     plain("settings", list)
 }
+/// The Graphics page with the chosen build's `unread` rows gray and a swapped Resolution row.
+fn build_graphics(mut screen: Screen) -> Screen {
+    let rules = Rules::read(
+        Some(&serde_json::json!(["stretch", "exposure", "tearing"])),
+        Some(&serde_json::json!({"LARP_RESOLUTION": {"3840x1200": "3440x1440"}})),
+    )
+    .0;
+    *screen.more.graphics = screens::graphics_with(Some(("Vodka Continued".to_owned(), rules)));
+    screen
+}
+
 fn graphics_states() -> Vec<State> {
-    let page = tour::settings()
-        .into_iter()
-        .find_map(|(name, screen)| (name == "graphics").then_some(screen))
-        .expect("the graphics tab");
+    let page = build_graphics(
+        tour::settings()
+            .into_iter()
+            .find_map(|(name, screen)| (name == "graphics").then_some(screen))
+            .expect("the graphics tab"),
+    );
     let why = "The file window didn't open. Type the path instead.".to_owned();
     let forms = [
         GraphicsForm::Save {

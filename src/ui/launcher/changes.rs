@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread;
 
 use crate::engine::launch::graphics::{Change, Error as GraphicsError, Target};
-use crate::engine::list::{Overrides, Setting};
+use crate::engine::list::{Overrides, Rules, Setting};
 use crate::engine::preset::Computer;
 use crate::engine::saves::Saves;
 use crate::engine::state::{DataFolder, OwnPreset, Profile, Settings};
@@ -37,6 +37,8 @@ pub(super) struct InputsKey {
     own: Vec<OwnPreset>,
     /// With the lists off, the entries typed on the Proton page, which then reach the files too.
     typed: Option<Vec<(String, String)>>,
+    /// The chosen build's rows and swaps, which decide what is asked about.
+    rules: Rules,
 }
 
 /// A save set and the settings the next start gives larp.
@@ -223,8 +225,15 @@ impl Worker {
                         &settings,
                         updates.as_deref(),
                     );
-                    let target =
-                        Target::new(data.path(), &root, title, &settings, &preset).with_own(&own);
+                    let target = window_target(
+                        data.path(),
+                        &root,
+                        title,
+                        &settings,
+                        &preset,
+                        &own,
+                        updates.as_deref(),
+                    );
                     match answer {
                         Answer::Keep => Ok(Answered::Kept(target.keep())),
                         Answer::Restore => Ok(Answered::Restored(target.restore())),
@@ -453,10 +462,17 @@ impl Worker {
                             &settings,
                             updates.as_deref(),
                         );
-                        Target::new(data.path(), &root, title, &settings, &preset)
-                            .with_own(&own)
-                            .open_changes()
-                            .map_err(|error| error.to_string())
+                        window_target(
+                            data.path(),
+                            &root,
+                            title,
+                            &settings,
+                            &preset,
+                            &own,
+                            updates.as_deref(),
+                        )
+                        .open_changes()
+                        .map_err(|error| error.to_string())
                     });
                 let opened = match opened {
                     Ok(opened) => Some(opened),
@@ -496,6 +512,8 @@ impl Worker {
         let build = crate::engine::builds::saves_build_id(&settings, &data);
         #[cfg(not(target_os = "linux"))]
         let build = settings.build.clone();
+        let rules = crate::engine::builds::chosen_rules(self.updates.as_deref(), &data, &settings)
+            .map_or_else(Rules::default, |(_, rules)| rules);
         let set = SetKey {
             build: if private { build } else { None },
             data,
@@ -515,6 +533,7 @@ impl Worker {
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect()
             }),
+            rules,
         };
         Some((Key { set, inputs }, settings))
     }
@@ -610,9 +629,33 @@ impl Worker {
         })?;
         let root = saves.root();
         let title = saves.id();
-        let target = Target::new(data.path(), &root, title, &settings, &preset).with_own(&own);
+        let target = window_target(
+            data.path(),
+            &root,
+            title,
+            &settings,
+            &preset,
+            &own,
+            self.updates.as_deref(),
+        );
         read(&target)
     }
+}
+
+fn window_target<'a>(
+    data: &'a Path,
+    root: &'a Path,
+    title: u32,
+    settings: &'a Settings,
+    preset: &'a [Setting],
+    own: &'a [(&'static str, &'static str)],
+    updates: Option<&crate::engine::update::Updates>,
+) -> Target<'a> {
+    let rules = crate::engine::builds::chosen_rules(updates, data, settings)
+        .map_or_else(Rules::default, |(_, rules)| rules);
+    Target::new(data, root, title, settings, preset)
+        .with_own(own)
+        .with_rules(rules)
 }
 
 /// The values SixStar gives larp for the next start from `data` with `settings`, as

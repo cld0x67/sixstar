@@ -1,7 +1,7 @@
 //! The preset on Play and the rows of the Graphics page. One preset, picked in one place for one
 //! computer, is what the window names, what it warns and advises about, and what Play starts with.
 
-use crate::engine::list::{List, Overrides, Setting};
+use crate::engine::list::{ALLOWED, Brought, List, Overrides, Rules, Setting};
 use crate::engine::preset::{self, Chosen, Computer, Launch, Picked};
 use crate::engine::state::Settings;
 use crate::engine::update::Updates;
@@ -104,6 +104,7 @@ impl Worker {
         computer: &Computer,
         picked: &Picked<'_>,
         launch: &Launch,
+        build: Option<&(String, Rules)>,
     ) -> Option<preset::Short> {
         let mut launch = launch.clone();
         let overrides = Overrides::of(&self.more);
@@ -128,12 +129,49 @@ impl Worker {
                     .retain(|set| set.setting.name() != change.name),
             }
         }
-        let launch = play::with_page_settings(launch, &self.more);
+        let mut launch = play::with_page_settings(launch, &self.more);
+        if let Some((_, rules)) = build {
+            let typed = crate::engine::launch::typed_rows(&self.more)
+                .any(|setting| setting.name() == "LARP_RESOLUTION");
+            if !typed
+                && let Some(allowed) = ALLOWED
+                    .iter()
+                    .find(|allowed| allowed.name == "LARP_RESOLUTION")
+            {
+                let value = launch.value("LARP_RESOLUTION").map(str::to_owned);
+                let gotten = match rules.brought(allowed, value.as_deref()) {
+                    Brought::File(value) | Brought::Variable(value) | Brought::Argument(value) => {
+                        Some(value)
+                    }
+                    Brought::Untouched | Brought::Nothing | Brought::Default => None,
+                };
+                launch
+                    .settings
+                    .retain(|set| set.setting.name() != "LARP_RESOLUTION");
+                if let Some(value) = gotten
+                    && let Ok(setting) =
+                        Overrides::of(&self.more).setting("LARP_RESOLUTION", &value, None)
+                {
+                    launch.settings.push(preset::Applied {
+                        setting,
+                        by: preset::By::Person,
+                    });
+                }
+            }
+        }
         preset::short(computer, picked.preset, &launch)
+    }
+
+    /// The name and the rows and swaps of the build the person chose, as its list entry or its
+    /// installed record gives them.
+    pub(super) fn chosen_build(&self) -> Option<(String, Rules)> {
+        let data = self.data_folder()?;
+        crate::engine::builds::chosen_rules(self.updates.as_deref(), &data, &self.more)
     }
 
     /// The presets on Play, and what to know about the one that counts.
     pub(super) fn picture_shown(&self) -> Picture {
+        let build = self.chosen_build();
         self.with_pick(|list, computer, chosen, launch| {
             let chosen = chosen.filter(|chosen| self.is_settled(chosen))?;
             let mut profiles: Vec<String> = list
@@ -178,7 +216,7 @@ impl Worker {
                         index,
                         reason,
                         Some(picked.preset.line.clone()),
-                        self.shortage(computer, picked, launch)
+                        self.shortage(computer, picked, launch, build.as_ref())
                             .map(|short| words::low_memory(&short)),
                         preset::frames(picked.preset, computer.card.as_ref())
                             .map(|frames| words::frames(&frames)),

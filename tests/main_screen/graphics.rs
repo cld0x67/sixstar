@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use i_slint_core::items::AccessibleRole;
-use sixstar::engine::list::{CardMaker, Overrides, Preset, Size};
+use sixstar::engine::list::{CardMaker, Overrides, Preset, Rules, Size};
 use sixstar::engine::preset::{Card, Computer, PresetRef, graphics as preset_graphics};
 use sixstar::engine::state::Settings;
 use sixstar::ui::{
@@ -2796,4 +2796,113 @@ fn the_graphics_title_tips_cover_no_bright_part_of_the_page_underscore() {
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
     }
+}
+
+/// The Graphics page rows with the chosen build `vodka-continued` and its `unread` and `swaps`.
+fn rows_with_build() -> GraphicsSettings {
+    let changes = BTreeMap::from([
+        ("LARP_SHARPENING".to_owned(), "0.15".to_owned()),
+        ("LARP_RESOLUTION".to_owned(), "3840x1200".to_owned()),
+        ("LARP_FRAME_GENERATOR".to_owned(), "mvfg".to_owned()),
+        ("stretch".to_owned(), "1".to_owned()),
+    ]);
+    let rules = Rules::read(
+        Some(&serde_json::json!([
+            "stretch",
+            "exposure",
+            "LARP_RESOLUTION"
+        ])),
+        Some(&serde_json::json!({
+            "LARP_SHARPENING": {"0.15": "0.1"},
+            "LARP_FRAME_GENERATOR": {"mvfg": null},
+            "LARP_RESOLUTION": {"3840x1200": "3440x1440"},
+        })),
+    )
+    .0;
+    let mut built = preset_graphics(
+        Overrides::strict(),
+        None,
+        &Computer::default(),
+        &changes,
+        &[],
+    );
+    built.build = Some(("Vodka Continued".to_owned(), rules));
+    GraphicsSettings::from_engine(&built, false, &changes)
+}
+
+/// K-4, K-4b: a row of `unread` without a variable is gray with the build's sentence, the
+/// person's value stays, a row of `unread` with a variable is not gray, and a swapped value shows
+/// the person's value with the build's tip.
+#[test]
+fn unread_rows_are_gray_with_their_tip_and_swapped_rows_name_the_value_used() {
+    let settings = rows_with_build();
+    let rows = &settings.rows;
+    let stretch = option(rows, "Stretch to the window");
+    assert!(stretch.dimmed);
+    assert_eq!(stretch.tip, "Vodka Continued doesn't use this setting.");
+    assert_eq!(
+        stretch.description,
+        "Vodka Continued doesn't use this setting. Yours."
+    );
+    assert_eq!(stretch.value, "1", "the person's value stays");
+    assert!(!stretch.changed && !stretch.undo);
+    assert_eq!(stretch.next_focus, -1, "a gray row holds no keyboard stop");
+    let exposure = option(rows, "Exposure (EV)");
+    assert!(exposure.dimmed);
+    assert_eq!(exposure.tip, "Vodka Continued doesn't use this setting.");
+    let resolution = option(rows, "Resolution");
+    assert!(
+        !resolution.dimmed,
+        "a row of unread with a variable of its own is not gray"
+    );
+    assert_eq!(resolution.value, "3840x1200");
+    assert!(
+        resolution.tip.ends_with("Vodka Continued uses 3440x1440."),
+        "{}",
+        resolution.tip
+    );
+    let sharpening = option(rows, "Upscaler sharpening");
+    assert_eq!(sharpening.value, "0.15");
+    assert!(
+        sharpening.tip.ends_with("Vodka Continued uses 0.1."),
+        "{}",
+        sharpening.tip
+    );
+    let generator = option(rows, "Frame generator");
+    assert_eq!(generator.value, "mvfg");
+    assert!(
+        generator
+            .tip
+            .ends_with("Vodka Continued uses its own default."),
+        "{}",
+        generator.tip
+    );
+    let rate = option(rows, "Frame-rate cap");
+    assert!(!rate.tip.contains("Vodka Continued"), "{}", rate.tip);
+}
+
+/// K-4: a gray row cannot be changed while the build is chosen: its control is disabled and a
+/// click on the row emits nothing.
+#[test]
+fn a_gray_row_cannot_be_changed() {
+    let mut screen = screens::settings(Section::Graphics);
+    *screen.more.graphics = rows_with_build();
+    let opened = Opened::new(&screen, SIZES[0]);
+    scroll_until(&opened, "Stretch to the window");
+    let control = opened.control("Stretch to the window");
+    assert!(!control.enabled, "the gray switch stays enabled");
+    assert!(
+        !opened.control("Exposure (EV)").enabled,
+        "the gray row enables it"
+    );
+    assert!(
+        opened.control("Resolution").enabled,
+        "a row with its own variable stays editable"
+    );
+    opened.headless.click(control.edges.centre());
+    assert_eq!(opened.events(), [], "a click on the gray switch changed it");
+    opened
+        .headless
+        .click(opened.text("Stretch to the window").edges.centre());
+    assert_eq!(opened.events(), [], "a click on the gray row changed it");
 }

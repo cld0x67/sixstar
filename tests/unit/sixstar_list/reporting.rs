@@ -1135,3 +1135,41 @@ fn listed_hosts(report: &str) -> Vec<&str> {
         .map(str::trim_start)
         .collect()
 }
+
+/// K-5: a change of a build's `unread` or `swaps` is named in the report.
+#[test]
+fn a_builds_unread_and_swaps_changes_are_named() {
+    let build = |unread: Value, swaps: Value| {
+        json!({
+            "id": "vodka-continued",
+            "name": "Vodka Continued",
+            "line": "1.1.5.",
+            "repository": "https://github.com/maker/vodka",
+            "executable": "bin/larp.exe",
+            "systems": ["windows"],
+            "unread": unread,
+            "swaps": swaps,
+        })
+    };
+    let mut old = measured_before();
+    old["builds"] = json!([build(
+        json!(["stretch"]),
+        json!({"LARP_SHARPENING": {"0.15": "0.1"}})
+    )]);
+    let mut new = old.clone();
+    new["serial"] = json!(5);
+    new["builds"] = json!([build(
+        json!(["stretch", "tearing"]),
+        json!({"LARP_SHARPENING": {"0.15": "0.1", "0.25": "0.2"}})
+    )]);
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "build vodka-continued unread: [stretch] -> [stretch, tearing]".to_owned(),
+            "build vodka-continued swaps: LARP_SHARPENING {0.15 -> \"0.1\"} -> \
+             LARP_SHARPENING {0.15 -> \"0.1\", 0.25 -> \"0.2\"}"
+                .to_owned(),
+        ]
+    );
+}

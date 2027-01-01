@@ -253,6 +253,7 @@ fn plane(root: &Path) -> Installed {
         published: 1,
         fraction: String::new(),
         damaged: false,
+        rules: crate::engine::list::Rules::default(),
     }
 }
 

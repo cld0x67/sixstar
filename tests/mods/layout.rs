@@ -26,6 +26,7 @@ fn build(fixture: &Fixture, id: &str, exe: &str) -> Installed {
         root,
         executable: exe.into(),
         damaged: false,
+        rules: sixstar::engine::list::Rules::default(),
     }
 }
 

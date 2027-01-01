@@ -18,8 +18,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::graphics;
 use super::lock::GameLock;
 use super::saved::{self, LeftOut};
+use crate::engine::builds;
 use crate::engine::find;
-use crate::engine::list::{CardMaker, LetThrough, Overrides, Place, Setting};
+use crate::engine::list::{CardMaker, LetThrough, Overrides, Place, Rules, Setting};
 use crate::engine::setup::Ready;
 use crate::engine::state::Settings;
 use crate::engine::state::history;
@@ -53,6 +54,9 @@ pub struct Inputs<'a> {
     pub data_folder: &'a Path,
     /// The run log, which larp's output goes into.
     pub log: &'a Path,
+    /// The installed build that starts in larp's place, with the rows and swaps its list entry
+    /// or record names.
+    pub build: Option<&'a builds::Installed>,
 }
 
 /// Everything larp is started with: one value, built without starting anything.
@@ -83,6 +87,8 @@ pub struct Start {
     pub set_aside: BTreeSet<PathBuf>,
     /// The files of the build the setup put back, by their places in its folder.
     pub put_back: BTreeSet<PathBuf>,
+    /// The installed build this start runs, whose record takes the list's rules at the start.
+    pub build: Option<builds::Installed>,
 }
 
 /// Why the start cannot be made.
@@ -173,6 +179,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         exe,
         data_folder,
         log,
+        build,
     } = *inputs;
     if !exe.is_absolute() {
         return Err(PlanError::NotAbsolute {
@@ -214,6 +221,8 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     let own_names: BTreeSet<OsString> = variables.keys().cloned().collect();
     let accepted = saved::given(settings, preset);
     let own = graphics::own_defaults(None, &ready.larp_exe);
+    let empty = Rules::default();
+    let rules = build.map_or(&empty, |build| &build.rules);
     let prepared = graphics::prepare(
         data_folder,
         &ready.saves,
@@ -221,6 +230,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         settings,
         &accepted,
         &own,
+        rules,
     );
     let mut larp_arguments: Vec<(String, String)> = Vec::new();
     for setting in &accepted {
@@ -233,12 +243,24 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
             continue;
         }
         if allowed.f10.is_some() {
-            if let Some(place) = prepared.routes.get(allowed.name) {
-                take_setting(setting, *place, &mut variables, &mut larp_arguments);
+            if let Some((place, value)) = prepared.routes.get(allowed.name) {
+                take_setting(
+                    setting.name(),
+                    value,
+                    *place,
+                    &mut variables,
+                    &mut larp_arguments,
+                );
             }
             continue;
         }
-        take_setting(setting, allowed.place, &mut variables, &mut larp_arguments);
+        take_setting(
+            setting.name(),
+            setting.value(),
+            allowed.place,
+            &mut variables,
+            &mut larp_arguments,
+        );
     }
     let saved::Typed {
         rows,
@@ -248,7 +270,8 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     } = saved::typed(settings, &own_names);
     for setting in &rows {
         take_setting(
-            setting,
+            setting.name(),
+            setting.value(),
             setting.place(),
             &mut variables,
             &mut larp_arguments,
@@ -281,6 +304,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         left_out,
         set_aside: ready.set_aside.clone(),
         put_back: ready.put_back.clone(),
+        build: build.cloned(),
     })
 }
 
@@ -299,31 +323,22 @@ fn listed(paths: &BTreeSet<PathBuf>) -> String {
     }
 }
 
-/// A setting the start gives larp by variable or argument, unless it is larp's default sentinel.
+/// A setting the start gives larp by variable or argument.
 fn take_setting(
-    setting: &Setting,
+    name: &str,
+    value: &str,
     place: Place,
     variables: &mut BTreeMap<OsString, OsString>,
     larp_arguments: &mut Vec<(String, String)>,
 ) {
-    if setting.is_default() {
-        return;
-    }
     match place {
         Place::Variable => {
-            variables.insert(setting.name().into(), setting.value().into());
+            variables.insert(name.into(), value.into());
         }
-        Place::Argument => {
-            match larp_arguments
-                .iter_mut()
-                .find(|(known, _)| known == setting.name())
-            {
-                Some((_, old)) => setting.value().clone_into(old),
-                None => {
-                    larp_arguments.push((setting.name().to_owned(), setting.value().to_owned()))
-                }
-            }
-        }
+        Place::Argument => match larp_arguments.iter_mut().find(|(known, _)| known == name) {
+            Some((_, old)) => value.clone_into(old),
+            None => larp_arguments.push((name.to_owned(), value.to_owned())),
+        },
         Place::File => {}
     }
 }
@@ -359,6 +374,12 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
         path: failure.path,
         source: io::Error::other(failure.reason),
     })?;
+    if let Some(build) = &start.build {
+        builds::keep_rules(&start.data_folder, build).map_err(|error| StartError::File {
+            path: start.data_folder.clone(),
+            source: io::Error::other(error.to_string()),
+        })?;
+    }
     let mut log = OpenOptions::new()
         .append(true)
         .create(true)

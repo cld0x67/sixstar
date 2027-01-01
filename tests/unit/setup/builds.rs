@@ -22,6 +22,7 @@ fn installed(id: &str, version: &str, root: &Path, executable: &str) -> Build {
         root: root.to_owned(),
         executable: PathBuf::from(executable),
         damaged: false,
+        rules: crate::engine::list::Rules::default(),
     }
 }
 
@@ -242,6 +243,7 @@ fn successive_setups_share_title_bytes_but_plan_distinct_writable_caches() {
                 systems: vec![list::System::Linux],
                 makers: Vec::new(),
                 not_makers: Vec::new(),
+                rules: crate::engine::list::Rules::default(),
             });
             Build {
                 source: source.key(),
@@ -259,6 +261,7 @@ fn successive_setups_share_title_bytes_but_plan_distinct_writable_caches() {
             log: &fixture.data.join("logs/session.log"),
             wayland: None,
             processors: 4,
+            build: None,
         })
         .unwrap();
         let data = fixture.data.join("game/data");

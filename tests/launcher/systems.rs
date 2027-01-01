@@ -1644,6 +1644,7 @@ mod windows {
             systems: vec![System::Windows],
             makers: Vec::new(),
             not_makers: Vec::new(),
+            rules: sixstar::engine::list::Rules::default(),
         }
     }
 

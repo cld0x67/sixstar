@@ -1071,6 +1071,7 @@ mod tests {
                 published: 1,
                 fraction: String::new(),
                 damaged: false,
+                rules: crate::engine::list::Rules::default(),
             };
             let start = setup::prepare_build(data, &build, &tools).unwrap();
             assert_eq!(fs::read_to_string(&start).unwrap(), id);

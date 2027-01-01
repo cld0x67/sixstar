@@ -139,6 +139,7 @@ fn prepared(data: &DataFolder, root: &Path) -> Result<PathBuf, SetupError> {
         root: release,
         executable: "square.exe".into(),
         damaged: false,
+        rules: sixstar::engine::list::Rules::default(),
     };
     sixstar::engine::setup::prepare_build(data, &build, &sdl).map(|exe| exe.with_file_name("mods"))
 }

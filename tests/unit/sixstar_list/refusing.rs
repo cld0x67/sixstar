@@ -741,3 +741,71 @@ fn a_pretty_list_at_the_exact_limit_is_accepted() {
     let written = fs::read(out.join("sixstar.json")).unwrap();
     assert_eq!(written.len(), LIMIT);
 }
+
+/// K-5: a build whose `unread` or `swaps` names a row or value the table does not take, or names
+/// a row twice, is refused before any download.
+#[test]
+fn a_build_with_an_unknown_rule_a_bad_swap_or_a_name_twice_is_refused() {
+    let cases = [
+        (
+            "unknown name in unread",
+            json!({"unread": ["LARP_NOPE"]}),
+            "build fast: unread names an unknown setting \"LARP_NOPE\"",
+        ),
+        (
+            "name twice in unread",
+            json!({"unread": ["stretch", "stretch"]}),
+            "build fast: unread names \"stretch\" twice",
+        ),
+        (
+            "unknown name in swaps",
+            json!({"swaps": {"LARP_NOPE": {"0.15": "0.1"}}}),
+            "build fast: swaps names an unknown setting \"LARP_NOPE\"",
+        ),
+        (
+            "swap value not taken",
+            json!({"swaps": {"LARP_SHARPENING": {"0.99": "0.1"}}}),
+            "build fast: the table does not take LARP_SHARPENING = \"0.99\"",
+        ),
+        (
+            "swap target not taken",
+            json!({"swaps": {"LARP_SHARPENING": {"0.15": "9.99"}}}),
+            "build fast: the table does not take LARP_SHARPENING = \"9.99\"",
+        ),
+        (
+            "swap to itself",
+            json!({"swaps": {"LARP_SHARPENING": {"0.15": "0.15"}}}),
+            "build fast: LARP_SHARPENING swaps \"0.15\" to itself",
+        ),
+    ];
+    for (label, rules, expected) in cases {
+        let home = Scratch::new("build-rules");
+        let server = Server::new();
+        serve(&server);
+        let mut draft_value = draft();
+        let mut build = json!({
+            "id": "fast",
+            "name": "Fast build",
+            "line": "A larp fork made for speed.",
+            "repository": "https://github.com/maker/fast",
+            "executable": "bin/fast.exe",
+            "systems": ["linux"],
+        });
+        for (key, value) in rules.as_object().unwrap() {
+            build[key] = value.clone();
+        }
+        draft_value["builds"] = json!([build]);
+        let draft_path = write_json(home.path(), "draft.json", &draft_value);
+        let out = home.path().join("out");
+        let local = Local::new(&server);
+        let failure = run_with(&options(&draft_path, &out), &local)
+            .expect_err(label)
+            .to_string();
+        assert_eq!(
+            failure,
+            format!("the draft cannot be used: {expected}"),
+            "{label}"
+        );
+        assert_eq!(server.requests(), Vec::<(String, String)>::new(), "{label}");
+    }
+}

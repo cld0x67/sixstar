@@ -707,6 +707,7 @@ fn planned(fixture: &Fixture, ready: &Ready) -> [String; 2] {
         exe: &fixture.data.join("game.exe"),
         data_folder: &fixture.data,
         log: &fixture.data.join("run.log"),
+        build: None,
     })
     .expect("the launch plan");
     assert_eq!(start.folder, ready.larp);
@@ -1374,6 +1375,7 @@ fn plan_of<'a>(ready: &'a Ready, data: &'a Path, exe: &'a Path, log: &'a Path) -
         exe,
         data_folder: data,
         log,
+        build: None,
     })
     .expect("the launch plan")
 }
@@ -2602,6 +2604,7 @@ fn the_longest_prepared_build_path_is_under_260_characters() {
         root: release.path().to_owned(),
         executable: PathBuf::from("bin/larp.exe"),
         damaged: false,
+        rules: crate::engine::list::Rules::default(),
     };
     let exe = builds::prepared_program(&tools, &built);
     assert_eq!(exe, prepared.join("bin/larp.exe"));
@@ -3218,6 +3221,7 @@ fn listed_build_with_executable(executable: &str) -> crate::engine::list::Build 
         systems: vec![System::Windows],
         makers: Vec::new(),
         not_makers: Vec::new(),
+        rules: crate::engine::list::Rules::default(),
     }
 }
 

@@ -197,6 +197,7 @@ impl Fixture {
             log: &log,
             wayland: Some(&wayland),
             processors,
+            build: None,
         })
     }
 

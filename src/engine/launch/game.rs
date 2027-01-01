@@ -157,6 +157,14 @@ pub fn start(
         path: failure.path,
         source: io::Error::other(failure.reason),
     })?;
+    if let Some(build) = &start.build {
+        crate::engine::builds::keep_rules(&start.data_folder, build).map_err(|error| {
+            StartError::File {
+                path: start.data_folder.clone(),
+                source: io::Error::other(error.to_string()),
+            }
+        })?;
+    }
     write_whole(&start.batch, &start.batch_text)?;
     if let Some(route) = &start.route {
         write_whole(&route.path, &route.text)?;
@@ -722,6 +730,7 @@ mod tests {
             overrides: Overrides::strict(),
             let_through: LetThrough::default(),
             left_out: Vec::new(),
+            build: None,
         };
         let mut fence = Fence {
             sound: false,
@@ -796,6 +805,7 @@ mod tests {
             overrides: Overrides::strict(),
             let_through: LetThrough::default(),
             left_out: Vec::new(),
+            build: None,
         };
         let fence = Fence {
             sound: false,

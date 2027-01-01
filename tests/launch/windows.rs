@@ -101,6 +101,7 @@ impl Fixture {
             exe,
             data_folder: &self.data,
             log: &self.log,
+            build: None,
         })
     }
 
@@ -182,6 +183,7 @@ fn expected(fixture: &Fixture, exe: &Path, more: &[(&str, &str)]) -> Start {
         left_out: Vec::new(),
         set_aside: BTreeSet::new(),
         put_back: BTreeSet::new(),
+        build: None,
     }
 }
 
@@ -262,6 +264,7 @@ fn the_start_is_larps_own_for_each_maker() {
             exe: &exe,
             data_folder: &fixture.data,
             log: &fixture.log,
+            build: None,
         })
         .expect("the start");
         assert_start_eq(&start, &expected(&fixture, &exe, more));
@@ -294,6 +297,7 @@ fn the_start_is_larps_own_for_each_maker() {
         exe: &exe,
         data_folder: &fixture.data,
         log: &fixture.log,
+        build: None,
     })
     .expect("the start");
     assert_start_eq(&start, &expected(&fixture, &exe, &[]));
@@ -1098,6 +1102,7 @@ fn a_build_starts_from_its_named_program_with_the_folders_beside_it() {
             exe: &exe,
             data_folder: &fixture.data,
             log: &fixture.log,
+            build: None,
         })
         .expect("the start");
         assert_eq!(start.program, larp_exe, "{folder}");
@@ -1178,6 +1183,7 @@ fn a_build_starts_from_its_named_program_with_the_folders_beside_it() {
         exe: &sleep,
         data_folder: &fixture.data,
         log: &fixture.log,
+        build: None,
     })
     .expect("the start");
     let game = launch::start(&start).expect("the probe starts");

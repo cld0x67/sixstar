@@ -441,7 +441,15 @@ fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Pl
             &settings,
             &preset,
         )
-        .with_own(&own);
+        .with_own(&own)
+        .with_rules(
+            files
+                .build
+                .as_ref()
+                .map_or_else(sixstar::engine::list::Rules::default, |build| {
+                    build.rules.clone()
+                }),
+        );
         let open = target.open_changes().map_err(|error| error.to_string())?;
         if !open.is_empty() {
             return Err(
@@ -463,6 +471,7 @@ fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Pl
         log: log.path(),
         wayland: wayland.as_deref(),
         processors,
+        build: files.build.as_ref(),
     })
     .map_err(|error| error.to_string())?;
     if fell_back {
@@ -3079,6 +3088,7 @@ mod tests {
                 root: data.join(format!("tools/maker-{FAST}/v1/files")),
                 executable: PathBuf::from("bin/run.exe"),
                 damaged: false,
+                rules: sixstar::engine::list::Rules::default(),
             })
         );
         // No card, and so no graphics card: the saved build is still the one chosen.

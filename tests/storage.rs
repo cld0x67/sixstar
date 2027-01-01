@@ -368,6 +368,7 @@ fn fast_build() -> Build {
         systems: vec![SYSTEM],
         makers: Vec::new(),
         not_makers: Vec::new(),
+        rules: sixstar::engine::list::Rules::default(),
     }
 }
 

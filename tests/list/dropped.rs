@@ -36,6 +36,7 @@ fn installed(id: &str, repository: &str) -> Build {
         systems: vec![System::Linux],
         makers: Vec::new(),
         not_makers: Vec::new(),
+        rules: sixstar::engine::list::Rules::default(),
     }
 }
 

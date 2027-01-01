@@ -1091,6 +1091,7 @@ fn play_once(fixture: &Fixture, ready: &Ready, amd: &Card, updates: &Updates) ->
         log: &log,
         wayland: None,
         processors: 12,
+        build: None,
     })
     .expect("a start");
     let desktop = Desktop {
@@ -1351,6 +1352,7 @@ fn a_chosen_build_takes_larps_place_only_where_it_is_installed() {
                 root: data.join(FAST_FILES),
                 executable: PathBuf::from("bin/run.exe"),
                 damaged: false,
+                rules: crate::engine::list::Rules::default(),
             }),
             ..official.clone()
         }
@@ -1642,6 +1644,7 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
             root: data.join(FAST_FILES),
             executable: PathBuf::from("bin/run.exe"),
             damaged: false,
+            rules: crate::engine::list::Rules::default(),
         })
     );
 

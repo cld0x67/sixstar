@@ -76,6 +76,7 @@ fn follow_every_change(fixture: &Fixture) {
             published: 1,
             fraction: String::new(),
             damaged: false,
+            rules: sixstar::engine::list::Rules::default(),
         };
         let path = setup::prepare_build(&data, &build, &root).unwrap();
         assert_inside(fixture, &path, true);
@@ -149,6 +150,7 @@ fn assert_inside(fixture: &Fixture, path: &Path, present: bool) {
         log: &shown.logs.join("last"),
         wayland: Some(&fixture.path("run/wayland-7")),
         processors: 4,
+        build: None,
     })
     .expect("plan the sandboxed start");
     let chosen = mod_view::executable(&start);

@@ -16,10 +16,11 @@ use minisign_verify::PublicKey;
 use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use serde::Deserialize;
+use serde_json::Value;
 use serde_json::value::RawValue;
 
 use super::Refused;
-use super::setting::Setting;
+use super::setting::{Rules, Setting};
 use crate::engine::builds::{repository_link, same_repository};
 use crate::engine::fetch::is_plain_name;
 #[cfg(any(target_os = "linux", windows))]
@@ -623,6 +624,9 @@ pub struct Build {
     pub makers: Vec<CardMaker>,
     /// Cards of these makers do not get it; empty whenever `makers` is not.
     pub not_makers: Vec<CardMaker>,
+    /// The rows this build does not take from larp's files and what it gets for a value it
+    /// refuses.
+    pub rules: Rules,
 }
 
 impl Build {
@@ -1023,6 +1027,10 @@ struct RawBuild {
     archive_name: Option<String>,
     #[serde(default, deserialize_with = "present")]
     archive_parts: Option<u16>,
+    #[serde(default)]
+    unread: Option<Value>,
+    #[serde(default)]
+    swaps: Option<Value>,
 }
 
 /// A field this launcher does not know is ignored, since a soon entry can start nothing.
@@ -1707,6 +1715,7 @@ fn build(entry: &str) -> Result<Build, Fault> {
         systems: raw.systems,
         makers: raw.makers,
         not_makers: raw.not_makers,
+        rules: Rules::read(raw.unread.as_ref(), raw.swaps.as_ref()).0,
     })
 }
 

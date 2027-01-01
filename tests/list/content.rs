@@ -1,5 +1,6 @@
 //! What a signed list may say.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value, json};
@@ -1402,6 +1403,7 @@ fn builds_and_mods_come_back_as_written() {
                 systems: vec![System::Linux, System::Windows],
                 makers: vec![],
                 not_makers: vec![CardMaker::Amd],
+                rules: sixstar::engine::list::Rules::default(),
             },
             Build {
                 id: text("fast-amd"),
@@ -1415,6 +1417,7 @@ fn builds_and_mods_come_back_as_written() {
                 systems: vec![System::Windows],
                 makers: vec![CardMaker::Amd, CardMaker::Intel],
                 not_makers: vec![],
+                rules: sixstar::engine::list::Rules::default(),
             },
             Build {
                 id: text("everyone"),
@@ -1428,6 +1431,7 @@ fn builds_and_mods_come_back_as_written() {
                 systems: vec![System::MacOs, System::Linux],
                 makers: vec![],
                 not_makers: vec![],
+                rules: sixstar::engine::list::Rules::default(),
             },
         ]
     );
@@ -2735,5 +2739,49 @@ fn a_list_may_hold_a_thousand_and_twenty_four_mods_but_no_more() {
     assert_eq!(
         Bench::refuse(&helpers),
         "the helper entry of the list cannot be used: it has 257 entries, more than 256"
+    );
+}
+
+/// K-5: a build whose `unread` or `swaps` names a row or value the table cannot take, or names a
+/// row twice, stays offered with the rest of its rules counting.
+#[test]
+fn a_builds_unread_and_swaps_skip_what_the_table_lacks_and_count_a_name_once() {
+    let mut full = list(11);
+    full["builds"] = json!([{
+        "id": "vodka-continued",
+        "name": "Vodka Continued",
+        "line": "1.1.5.",
+        "repository": "https://github.com/maker/vodka",
+        "executable": "bin/larp.exe",
+        "systems": ["windows"],
+        "unread": ["stretch", "no_such_setting", "stretch", "LARP_RESOLUTION"],
+        "swaps": {
+            "LARP_SHARPENING": {"0.15": "0.1", "0.99": "0.1", "0.25": "0.25", "0.35": "9.99"},
+            "no_such_setting": {"a": "b"},
+            "LARP_FRAME_GENERATOR": {"mvfg": null},
+        },
+    }]);
+    let read = Bench::read(&full);
+    assert_eq!(read.left_out, []);
+    let [build] = read.builds.as_slice() else {
+        panic!("the build stays offered");
+    };
+    assert!(build.is_for(System::Windows, None));
+    assert_eq!(
+        build.rules.unread,
+        ["stretch".to_owned(), "LARP_RESOLUTION".to_owned()]
+    );
+    assert_eq!(
+        build.rules.swaps,
+        BTreeMap::from([
+            (
+                "LARP_FRAME_GENERATOR".to_owned(),
+                BTreeMap::from([("mvfg".to_owned(), None)])
+            ),
+            (
+                "LARP_SHARPENING".to_owned(),
+                BTreeMap::from([("0.15".to_owned(), Some("0.1".to_owned()))])
+            ),
+        ])
     );
 }

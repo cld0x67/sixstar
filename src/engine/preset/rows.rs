@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::{Computer, Launch, PresetRef, fits};
-use crate::engine::list::{ALLOWED, Allowed, Control, F10, Overrides, Setting, Source};
+use crate::engine::list::{ALLOWED, Allowed, Control, F10, Overrides, Rules, Setting, Source};
 
 /// The Graphics page: one row for each of larp's F10 options in larp's group order, and what larp
 /// is started with.
@@ -11,6 +11,9 @@ use crate::engine::list::{ALLOWED, Allowed, Control, F10, Overrides, Setting, So
 pub struct Graphics {
     pub rows: Vec<Row>,
     pub launch: Launch,
+    /// The chosen build's name and the rows it does not take or swaps, which gray and tip its
+    /// rows; `None` for larp's official release.
+    pub build: Option<(String, Rules)>,
 }
 
 /// One option on the Graphics page and what applies to it for a computer.
@@ -94,7 +97,11 @@ pub fn graphics(
             rows.push(row(allowed, option, from_preset, change, own));
         }
     }
-    Graphics { rows, launch }
+    Graphics {
+        rows,
+        launch,
+        build: None,
+    }
 }
 
 fn row(

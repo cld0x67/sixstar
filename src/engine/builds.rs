@@ -35,7 +35,7 @@ use crate::engine::find::same_name;
 use crate::engine::hardware::Card;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::list::Reason;
-use crate::engine::list::{self, Build, CardMaker, Dropped, List, System};
+use crate::engine::list::{self, Build, CardMaker, Dropped, List, Rules, System};
 #[cfg(target_os = "linux")]
 use crate::engine::mods::{self, Tools};
 #[cfg(any(target_os = "linux", windows))]
@@ -144,6 +144,7 @@ impl Source {
             systems: vec![THIS_SYSTEM],
             makers: Vec::new(),
             not_makers: Vec::new(),
+            rules: Rules::default(),
         })
     }
 }
@@ -445,7 +446,7 @@ pub(crate) fn chosen(
     let build = if is_own {
         own.and_then(OwnBuild::build)
     } else {
-        listed.or_else(|| {
+        listed.clone().or_else(|| {
             let left = recorded(data_folder, id, settings)?;
             found = Some(left.installed);
             Some(left.build)
@@ -491,10 +492,13 @@ pub(crate) fn chosen(
             text: entry.text.clone(),
         });
     }
-    let installed = match own {
+    let mut installed = match own {
         Some(own) => own_chosen(state, own)?,
         None => listed_chosen(state, &build, is_listed, entry.is_some(), card, settings)?,
     };
+    if let Some(listed) = &listed {
+        installed.rules.clone_from(&listed.rules);
+    }
     match entry {
         Some(entry)
             if entry.reason == Reason::Broken
@@ -518,6 +522,54 @@ fn recorded(data_folder: &Path, id: &str, settings: &Settings) -> Option<Unliste
     installations(data_folder, wanted)
         .into_iter()
         .min_by_key(|left| confirmed != Some(&Source::of(&left.build)))
+}
+
+/// The name and the rules of the build `settings` names: its list entry while the list names it,
+/// else its installed record; `None` for the official larp and an own build.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn chosen_rules(
+    updates: Option<&Updates>,
+    data_folder: &Path,
+    settings: &Settings,
+) -> Option<(String, Rules)> {
+    let id = settings.build.as_deref()?;
+    if own::is_own_id(id) {
+        return None;
+    }
+    if let Some(found) = updates.and_then(|updates| {
+        updates.with_lists(|lists| {
+            lists
+                .current()
+                .builds
+                .iter()
+                .find(|build| build.id == id)
+                .map(|build| (build.name.clone(), build.rules.clone()))
+        })
+    }) {
+        return Some(found);
+    }
+    let left = recorded(data_folder, id, settings)?;
+    Some((left.build.name, left.installed.rules))
+}
+
+/// Writes the chosen build's rows and swaps into its installed record where they differ from
+/// what it holds.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn keep_rules(data_folder: &Path, build: &Installed) -> Result<(), InstallError> {
+    let folder = data_folder
+        .join(TOOLS)
+        .join(format!("maker-{}", folder_key(build.source)));
+    let Some(mut record) =
+        Record::read_any(&folder).filter(|record| record.source.key() == build.source)
+    else {
+        return Ok(());
+    };
+    if record.unread == build.rules.unread && record.swaps == build.rules.swaps {
+        return Ok(());
+    }
+    record.unread.clone_from(&build.rules.unread);
+    record.swaps.clone_from(&build.rules.swaps);
+    write_record(&folder, &record, &Cancel::default())
 }
 
 /// The installed version of a build of a list, whose place on the disk says `state`. One that is
@@ -679,6 +731,9 @@ pub struct Installed {
     /// start refuses it until a fresh install repairs it. It stays an installed build for Storage
     /// and the Builds page meanwhile.
     pub damaged: bool,
+    /// The rows the build does not take from larp's files and what it gets for a value it
+    /// refuses, as the list names it or as its record keeps them.
+    pub rules: Rules,
 }
 
 /// What a build's card offers to install.
@@ -1096,6 +1151,10 @@ pub fn start_files_before(
 
 /// What installing an own build, or picking the program of one that waits, did.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "an installed build is returned whole, or the call names the programs to pick from"
+)]
 pub enum OwnInstall {
     /// The version is installed and in use.
     Installed(Installed),
@@ -1197,6 +1256,10 @@ pub(crate) fn install_with(
 }
 
 /// What [`install_inner`] did.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "an installed build is returned whole, or the call names the programs to pick from"
+)]
 enum InstallEnd {
     Installed(Installed),
     ChooseProgram { programs: Vec<String> },
@@ -1268,6 +1331,8 @@ fn install_inner(
         mark: mark.cloned(),
         program: None,
         file: None,
+        unread: build.rules.unread.clone(),
+        swaps: build.rules.swaps.clone(),
     };
     let slot = record.slot();
     let candidate = folder.join(&slot);
@@ -1487,6 +1552,8 @@ pub(crate) fn pick_own_program_in(
         mark: pending.mark,
         program: Some(program.to_owned()),
         file: Some(pending.file),
+        unread: Vec::new(),
+        swaps: BTreeMap::new(),
     };
     let slot = record.slot();
     place.check()?;
@@ -2375,6 +2442,12 @@ struct Record {
     /// The archive an own build installed; `None` for a build of the signed list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file: Option<String>,
+    /// The rows the build does not take from larp's files, and what it gets for a value it
+    /// refuses, as the list last gave them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unread: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    swaps: BTreeMap<String, BTreeMap<String, Option<String>>>,
 }
 
 /// The record of an own build's version that is unpacked and waits for its program pick.
@@ -2514,6 +2587,10 @@ impl Record {
             root,
             executable,
             damaged: false,
+            rules: Rules {
+                unread: self.unread.clone(),
+                swaps: self.swaps.clone(),
+            },
         }
     }
 }
@@ -2905,6 +2982,8 @@ mod windows_tests {
             mark: None,
             program: Some("tool.exe".to_owned()),
             file: Some("fast.zip".to_owned()),
+            unread: Vec::new(),
+            swaps: BTreeMap::new(),
         };
         let (_, place) = prepared_for(&makers, &maker, &record)
             .expect("the prepared folder of the picked program");
@@ -2930,6 +3009,8 @@ mod windows_tests {
             mark: None,
             program: Some("game.exe".to_owned()),
             file: Some("fast.zip".to_owned()),
+            unread: Vec::new(),
+            swaps: BTreeMap::new(),
         };
         let pending = Pending {
             source,

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use sixstar::engine::list::{CardMaker, Lists, Overrides, Size};
+use sixstar::engine::list::{CardMaker, Lists, Overrides, Rules, Size};
 use sixstar::engine::preset::{Card, Computer, PresetRef, graphics as preset_graphics};
 use sixstar::engine::state::history;
 use sixstar::engine::update::LauncherOffer;
@@ -325,6 +325,12 @@ pub(crate) fn sources_sample() -> SourceSettings {
 /// The Graphics page's rows for the built-in Very High preset on an AMD card at 1440p, with one
 /// change of the person's to the frame-rate cap.
 pub(crate) fn graphics() -> GraphicsSettings {
+    graphics_with(None)
+}
+
+/// The Graphics page's rows as [`graphics`] gives them, with the chosen build's name and rules
+/// when a build is chosen.
+pub(crate) fn graphics_with(build: Option<(String, Rules)>) -> GraphicsSettings {
     let list = built_in();
     let preset = list
         .presets
@@ -344,18 +350,22 @@ pub(crate) fn graphics() -> GraphicsSettings {
             height: 1440,
         }),
     };
-    let changes = BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "75".to_owned())]);
-    let mut settings = GraphicsSettings::from_engine(
-        &preset_graphics(
-            Overrides::strict(),
-            Some(PresetRef::Listed(preset)),
-            &computer,
-            &changes,
-            &[],
-        ),
-        false,
+    let mut changes = BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "75".to_owned())]);
+    if build
+        .as_ref()
+        .is_some_and(|(_, rules)| rules.swaps.contains_key("LARP_RESOLUTION"))
+    {
+        changes.insert("LARP_RESOLUTION".to_owned(), "3840x1200".to_owned());
+    }
+    let mut built = preset_graphics(
+        Overrides::strict(),
+        Some(PresetRef::Listed(preset)),
+        &computer,
         &changes,
+        &[],
     );
+    built.build = build;
+    let mut settings = GraphicsSettings::from_engine(&built, false, &changes);
     settings.changed = true;
     settings
 }

@@ -141,6 +141,7 @@ fn installed_at(version: &str, published: u64) -> Installed {
         root: PathBuf::from("files"),
         executable: PathBuf::from("fast.exe"),
         damaged: false,
+        rules: crate::engine::list::Rules::default(),
     }
 }
 

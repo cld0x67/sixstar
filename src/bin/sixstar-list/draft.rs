@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use sixstar::engine::builds::{repository_link, same_repository};
 use sixstar::engine::list::{
     ArchiveBudget, ArchiveFault, Build, Date, Dropped, DroppedKind, Kind, List, Lists, Refused,
-    archive_members,
+    Rules, archive_members,
 };
 
 use crate::remote::{Fetched, Http, Remote};
@@ -245,6 +245,7 @@ pub(crate) fn run_with(options: &Options, remote: &dyn Remote) -> Result<String,
             limit: MAX_LIST,
         });
     }
+    check_build_rules(&root)?;
     let list = accepted(&provisional)?;
     if list.stale_after <= list.date {
         return Err(Failure::Stale {
@@ -475,6 +476,20 @@ fn accepted(text: &str) -> Result<List, Failure> {
     }
     check_dropped(&list)?;
     Ok(list)
+}
+
+/// Refuses a build whose `unread` or `swaps` names a row or value the table does not take, or
+/// names a row twice.
+fn check_build_rules(root: &Value) -> Result<(), Failure> {
+    let builds = root.get("builds").and_then(Value::as_array);
+    for build in builds.into_iter().flatten() {
+        let id = build.get("id").and_then(Value::as_str).unwrap_or_default();
+        let (_, faults) = Rules::read(build.get("unread"), build.get("swaps"));
+        if !faults.is_empty() {
+            return Err(Failure::Draft(format!("build {id}: {}", faults.join("; "))));
+        }
+    }
+    Ok(())
 }
 
 /// Refuses what a launcher takes in `dropped` and the maker cannot have meant.

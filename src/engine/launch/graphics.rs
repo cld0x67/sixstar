@@ -18,8 +18,8 @@ use serde_json::{Map, Value};
 use super::lock::GameLock;
 use super::saved;
 use crate::engine::list::{
-    ALLOWED, Allowed, DefaultValue, Destination, F10, Overrides, Place, Setting, custom_text,
-    custom_valid, split_custom,
+    ALLOWED, Allowed, Brought, DefaultValue, Destination, F10, Overrides, Place, Rules, Setting,
+    custom_text, custom_valid, split_custom,
 };
 use crate::engine::state::Settings;
 
@@ -242,7 +242,7 @@ fn fixed_defaults() -> &'static [(&'static str, &'static str)] {
 
 /// The save set the next start uses, and the values the start gives larp: the interface the window
 /// calls without knowing larp's files.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Target<'a> {
     data_folder: &'a Path,
     saves_root: &'a Path,
@@ -250,6 +250,7 @@ pub struct Target<'a> {
     settings: &'a Settings,
     preset: &'a [Setting],
     own: &'a [(&'static str, &'static str)],
+    rules: Rules,
 }
 
 impl<'a> Target<'a> {
@@ -271,6 +272,7 @@ impl<'a> Target<'a> {
             settings,
             preset,
             own: &[],
+            rules: Rules::default(),
         }
     }
 
@@ -279,6 +281,13 @@ impl<'a> Target<'a> {
     #[must_use]
     pub fn with_own(mut self, own: &'a [(&'static str, &'static str)]) -> Self {
         self.own = own;
+        self
+    }
+
+    /// Adds the rows and swaps of the build the start chooses, as its entry or record gives them.
+    #[must_use]
+    pub fn with_rules(mut self, rules: Rules) -> Self {
+        self.rules = rules;
         self
     }
 
@@ -291,7 +300,7 @@ impl<'a> Target<'a> {
         let layout = self.layout()?;
         let (files, record) = read_reconciled(&layout, self.data_folder).map_err(Error::from)?;
         let (own, given) = (self.own_list(), self.given());
-        let states = classify(&files, &record, self.settings, &given, &own);
+        let states = classify(&files, &record, self.settings, &given, &own, &self.rules);
         let customs = custom_states(&files, &record, &given);
         Ok(states
             .into_iter()
@@ -318,8 +327,11 @@ impl<'a> Target<'a> {
         let overrides = Overrides::of(self.settings);
         let mut changes = BTreeMap::new();
         let mut marks = record.marks.clone();
-        for state in classify(&files, &record, self.settings, &given, &own) {
+        for state in classify(&files, &record, self.settings, &given, &own, &self.rules) {
             let name = state.allowed.name;
+            if matches!(state.action, Action::Untouched | Action::Given(_)) {
+                continue;
+            }
             if state.action == Action::Open {
                 match kept_value(state.allowed, &state.file_value, overrides) {
                     Some(value) => {
@@ -370,8 +382,11 @@ impl<'a> Target<'a> {
         let (files, record) = read_reconciled(&layout, self.data_folder).map_err(Error::from)?;
         let (own, given) = (self.own_list(), self.given());
         let mut marks = record.marks.clone();
-        for state in classify(&files, &record, self.settings, &given, &own) {
+        for state in classify(&files, &record, self.settings, &given, &own, &self.rules) {
             let name = state.allowed.name;
+            if matches!(state.action, Action::Untouched | Action::Given(_)) {
+                continue;
+            }
             if answered.contains(name) {
                 let mut mark = Mark::kept(self.settings, state);
                 mark.sixstar = true;
@@ -415,8 +430,10 @@ impl<'a> Target<'a> {
         let (files, record) = read_reconciled(&layout, self.data_folder).map_err(Error::from)?;
         let (own, given) = (self.own_list(), self.given());
         let mut marks = record.marks.clone();
-        for state in classify(&files, &record, self.settings, &given, &own) {
-            if state.allowed.name == name {
+        for state in classify(&files, &record, self.settings, &given, &own, &self.rules) {
+            if state.allowed.name == name
+                && !matches!(state.action, Action::Untouched | Action::Given(_))
+            {
                 give_way(&mut marks, state);
             }
         }
@@ -441,7 +458,7 @@ impl<'a> Target<'a> {
         let defaults = Defaults::of(&files);
         let (own, given) = (self.own_list(), self.given());
         let overrides = Overrides::of(self.settings);
-        let states = classify(&files, &record, self.settings, &given, &own);
+        let states = classify(&files, &record, self.settings, &given, &own, &self.rules);
         let customs = custom_states(&files, &record, &given);
         let any_open = states.iter().any(|state| state.action == Action::Open)
             || customs
@@ -456,6 +473,9 @@ impl<'a> Target<'a> {
         let mut marks = record.marks.clone();
         for state in states {
             let name = state.allowed.name;
+            if matches!(state.action, Action::Untouched | Action::Given(_)) {
+                continue;
+            }
             let Some(f10) = &state.allowed.f10 else {
                 continue;
             };
@@ -564,7 +584,7 @@ impl<'a> Target<'a> {
 /// variable or argument.
 pub(super) struct Prepared {
     pub(super) planned: Planned,
-    pub(super) routes: BTreeMap<&'static str, Place>,
+    pub(super) routes: BTreeMap<&'static str, (Place, String)>,
 }
 
 /// Plans larp's files for a start. Reads the files and the record, and writes nothing.
@@ -575,8 +595,17 @@ pub(super) fn prepare(
     settings: &Settings,
     preset: &[Setting],
     own: &[(&'static str, &'static str)],
+    rules: &Rules,
 ) -> Prepared {
-    match prepare_inner(data_folder, saves_root, title_id, settings, preset, own) {
+    match prepare_inner(
+        data_folder,
+        saves_root,
+        title_id,
+        settings,
+        preset,
+        own,
+        rules,
+    ) {
         Ok(prepared) => prepared,
         Err(failure) => Prepared {
             planned: Planned {
@@ -600,6 +629,7 @@ fn prepare_inner(
     settings: &Settings,
     preset: &[Setting],
     own: &[(&'static str, &'static str)],
+    rules: &Rules,
 ) -> Result<Prepared, Failure> {
     let layout = Layout::new(data_folder, saves_root, title_id)?;
     let (mut files, record) = read_reconciled(&layout, data_folder)?;
@@ -609,7 +639,7 @@ fn prepare_inner(
     let mut pending: BTreeMap<String, Pending> = BTreeMap::new();
     let mut routes = BTreeMap::new();
     let mut listed: [Vec<(String, String)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    for state in classify(&files, &record, settings, preset, own) {
+    for state in classify(&files, &record, settings, preset, own, rules) {
         let allowed = state.allowed;
         let name = allowed.name;
         let Some(f10) = &allowed.f10 else {
@@ -619,7 +649,13 @@ fn prepare_inner(
         let before = files.raw(slot);
         let listed = &mut listed[kind_index(f10.saved)];
         match state.action {
-            Action::Open => continue,
+            Action::Open | Action::Untouched => continue,
+            Action::Given(place) => {
+                if let Some(value) = &state.effective {
+                    routes.insert(name, (place, value.clone()));
+                }
+                continue;
+            }
             Action::LeftAlone | Action::Keep | Action::Launch(_) => {
                 let value = if state.keep_record {
                     UNANSWERED.to_owned()
@@ -628,7 +664,9 @@ fn prepare_inner(
                 };
                 let mark = hold(&mut marks, name, value);
                 if let Action::Launch(place) = state.action {
-                    routes.insert(name, place);
+                    if let Some(value) = &state.effective {
+                        routes.insert(name, (place, value.clone()));
+                    }
                 } else if state.action == Action::Keep {
                     // Nobody sets it: whatever comes into the line from here on is larp's, and what
                     // stood under a value the person took back stays gone.
@@ -1679,6 +1717,12 @@ enum Action {
     /// The value in larp's file is a change: its line is left alone and no variable or argument
     /// goes to larp for it; the record keeps what it held.
     Open,
+    /// A row the build's `unread` leaves alone: its line, its record mark and an open question
+    /// stay exactly as they are.
+    Untouched,
+    /// A row the build's `unread` gives by variable or argument: the line and the mark stay as
+    /// they are and the start passes this value.
+    Given(Place),
     /// A recorded value the table does not take stays in the file and is left alone until the
     /// person changes that option on the page.
     LeftAlone,
@@ -1715,12 +1759,18 @@ fn classify(
     settings: &Settings,
     preset: &[Setting],
     own: &[(&'static str, &'static str)],
+    rules: &Rules,
 ) -> Vec<OptionState> {
     let defaults = Defaults::of(files);
     let effective = effective_values(preset, own);
     let overridden = override_names(settings);
     let by_the_person = names_the_person_sets(settings);
-    let lists_off = Overrides::of(settings).lists_off();
+    let overrides = Overrides::of(settings);
+    let lists_off = overrides.lists_off();
+    let typed_files: BTreeSet<&'static str> = saved::typed_rows(settings)
+        .filter(|setting| setting.place() == Place::File)
+        .filter_map(|setting| setting.allowed().map(|allowed| allowed.name))
+        .collect();
     let mut states = Vec::new();
     for allowed in ALLOWED {
         let Some(f10) = &allowed.f10 else {
@@ -1760,7 +1810,44 @@ fn classify(
                 canonical_file(f10, &mark.value)
             }
         });
-        let effective_value = effective.get(allowed.name).cloned();
+        let wanted = effective.get(allowed.name).cloned();
+        // What a person typed on the Proton page, and a value only the turned-off lists let
+        // through, pass as they do with larp itself.
+        let ruled = !typed_files.contains(allowed.name)
+            && wanted
+                .as_deref()
+                .is_none_or(|value| !is_free(allowed, value, overrides));
+        let brought = ruled.then(|| rules.brought(allowed, wanted.as_deref()));
+        let unread = rules.unread_row(allowed);
+        let send = match &brought {
+            Some(Brought::Variable(_)) => Some(Place::Variable),
+            Some(Brought::Argument(_)) => Some(Place::Argument),
+            _ => None,
+        };
+        let effective_value = match &brought {
+            Some(Brought::Nothing | Brought::Untouched) => None,
+            Some(Brought::Default) => Some(DEFAULT.to_owned()),
+            Some(Brought::File(value) | Brought::Variable(value) | Brought::Argument(value)) => {
+                Some(value.clone())
+            }
+            None => wanted,
+        };
+        if matches!(brought.as_ref(), Some(Brought::Untouched)) || (unread && send.is_some()) {
+            let action = match send {
+                Some(place) => Action::Given(place),
+                None => Action::Untouched,
+            };
+            states.push(OptionState {
+                allowed,
+                action,
+                file_value,
+                default,
+                effective: effective_value,
+                open: None,
+                keep_record: false,
+            });
+            continue;
+        }
         let effective_canonical = effective_canonical(f10, &defaults, effective_value.as_deref());
         let keep_record = recorded_canonical
             .as_ref()
@@ -1795,17 +1882,15 @@ fn classify(
             (Action::LeftAlone, None)
         } else {
             let action = match &effective_value {
-                Some(value) if value != DEFAULT => {
-                    if f10.write(value).is_some() {
-                        Action::Write(value.clone())
-                    } else {
-                        match allowed.place {
-                            Place::Variable => Action::Launch(Place::Variable),
-                            Place::Argument => Action::Launch(Place::Argument),
-                            Place::File => Action::Write(value.clone()),
-                        }
-                    }
-                }
+                Some(value) if value != DEFAULT => match send {
+                    Some(place) => Action::Launch(place),
+                    None if f10.write(value).is_some() => Action::Write(value.clone()),
+                    None => match allowed.place {
+                        Place::Variable => Action::Launch(Place::Variable),
+                        Place::Argument => Action::Launch(Place::Argument),
+                        Place::File => Action::Write(value.clone()),
+                    },
+                },
                 Some(_) => Action::Write(DEFAULT.to_owned()),
                 // A line SixStar did not write stays; one it gave goes back to larp's default.
                 None if !mark.is_some_and(|mark| mark.sixstar) => Action::Keep,
@@ -2687,7 +2772,15 @@ mod tests {
         let expected = b"[picture]\nframe_rate = 60\ngamma = 10\n";
         let menu = b"style = new\n";
 
-        let first = prepare(&data, &saves, 0, &settings, &preset, &own);
+        let first = prepare(
+            &data,
+            &saves,
+            0,
+            &settings,
+            &preset,
+            &own,
+            &Rules::default(),
+        );
         stop_after_files(1);
         let stopped = commit(&first.planned, &data);
         stop_after_files(0);
@@ -2715,7 +2808,15 @@ mod tests {
             "the pending record names every line that comes"
         );
 
-        let next = prepare(&data, &saves, 0, &settings, &preset, &own);
+        let next = prepare(
+            &data,
+            &saves,
+            0,
+            &settings,
+            &preset,
+            &own,
+            &Rules::default(),
+        );
         commit(&next.planned, &data).expect("the next start writes the rest");
         assert_eq!(std::fs::read(&file).expect("read the first file"), expected);
         assert_eq!(
@@ -2748,7 +2849,7 @@ mod tests {
                 std::fs::write(&file, format!("[picture]\nfoo = {before}\n"))
                     .expect("the person's file");
             }
-            let first = prepare(&data, &saves, 0, &settings, &preset, &[]);
+            let first = prepare(&data, &saves, 0, &settings, &preset, &[], &Rules::default());
             stop_after_files(1);
             assert!(commit(&first.planned, &data).is_err());
             stop_after_files(0);
@@ -2763,7 +2864,7 @@ mod tests {
                 "new"
             );
             // The next start recognises SixStar's line and keeps the person's original.
-            let next = prepare(&data, &saves, 0, &settings, &preset, &[]);
+            let next = prepare(&data, &saves, 0, &settings, &preset, &[], &Rules::default());
             commit(&next.planned, &data).expect("the next start");
             let final_record: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&record_path).expect("the final record"))
@@ -2783,7 +2884,7 @@ mod tests {
             }
             // With the switch off the line goes back to the person's, or goes away.
             settings.lists_off = false;
-            let off = prepare(&data, &saves, 0, &settings, &[], &[]);
+            let off = prepare(&data, &saves, 0, &settings, &[], &[], &Rules::default());
             commit(&off.planned, &data).expect("the switch-off start");
             let text = std::fs::read_to_string(&file).expect("settings.ini");
             match before {
@@ -2811,7 +2912,7 @@ mod tests {
             .setting("foo", "7", Some(Destination::Picture))
             .expect("custom")];
         let file = saves.join("00000000/settings.ini");
-        let first = prepare(&data, &saves, 0, &settings, &preset, &[]);
+        let first = prepare(&data, &saves, 0, &settings, &preset, &[], &Rules::default());
         stop_after_files(1);
         assert!(commit(&first.planned, &data).is_err(), "the stop");
         stop_after_files(0);
@@ -2820,7 +2921,7 @@ mod tests {
         let edited = written.replace("foo = 7", "foo = 8");
         std::fs::write(&file, &edited).expect("the person's edit");
 
-        let next = prepare(&data, &saves, 0, &settings, &preset, &[]);
+        let next = prepare(&data, &saves, 0, &settings, &preset, &[], &Rules::default());
         commit(&next.planned, &data).expect("the next start");
         let open: Vec<(String, String)> = Target::new(&data, &saves, 0, &settings, &preset)
             .open_changes()
@@ -2830,7 +2931,7 @@ mod tests {
             .collect();
         assert_eq!(open, [("7".to_owned(), "8".to_owned())]);
         settings.lists_off = false;
-        let off = prepare(&data, &saves, 0, &settings, &[], &[]);
+        let off = prepare(&data, &saves, 0, &settings, &[], &[], &Rules::default());
         commit(&off.planned, &data).expect("the start with the lists on");
         assert_eq!(
             std::fs::read_to_string(&file).expect("settings.ini"),
@@ -2853,7 +2954,15 @@ mod tests {
             r#"{"version":1,"folders":{"game/data/00000000":{"mfg_unlocker":"0","fg_backend":"ngx"}}}"#,
         )
         .expect("the record");
-        let prepared = prepare(&data, &saves, 0, &Settings::default(), &[], &[]);
+        let prepared = prepare(
+            &data,
+            &saves,
+            0,
+            &Settings::default(),
+            &[],
+            &[],
+            &Rules::default(),
+        );
         commit(&prepared.planned, &data).expect("the start");
         let text = std::fs::read_to_string(&file).expect("menu_style.ini");
         for line in ["mfg_unlocker = 0", "fg_backend = ngx"] {
@@ -2881,7 +2990,7 @@ mod tests {
         )
         .expect("the record");
         let settings = Settings::default();
-        let prepared = prepare(&data, &saves, 0, &settings, &[], &[]);
+        let prepared = prepare(&data, &saves, 0, &settings, &[], &[], &Rules::default());
         commit(&prepared.planned, &data).expect("the start");
         let text = std::fs::read_to_string(&settings_file).expect("settings.ini");
         assert!(
@@ -2894,7 +3003,7 @@ mod tests {
             "{text:?}"
         );
         let preset = [Setting::new("shadow_sharpness", "50%").expect("on the table")];
-        let prepared = prepare(&data, &saves, 0, &settings, &preset, &[]);
+        let prepared = prepare(&data, &saves, 0, &settings, &preset, &[], &Rules::default());
         commit(&prepared.planned, &data).expect("the preset's start");
         let text = std::fs::read_to_string(&settings_file).expect("settings.ini");
         assert!(
@@ -2922,7 +3031,7 @@ mod tests {
             let file = title.join("settings.ini");
             let persons = format!("[picture]\nmy_key = {}\n", "x".repeat(len));
             std::fs::write(&file, &persons).expect("the person's settings");
-            let prepared = prepare(&data, &saves, 0, &settings, &preset, &[]);
+            let prepared = prepare(&data, &saves, 0, &settings, &preset, &[], &Rules::default());
             let record = data.join("save-store/00000000/graphics.json");
             if refused {
                 let refusal = prepared

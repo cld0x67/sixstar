@@ -5,15 +5,22 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::{Value, json};
+use sixstar::engine::builds;
 use sixstar::engine::hardware::Maker;
 use sixstar::engine::list::export;
-use sixstar::engine::state::{OwnPreset, Profile};
-use sixstar::ui::{Event, GraphicsForm, Page, Portal, Reason, Section, Source, Spot, Stage};
+use sixstar::engine::list::{Accepted, Build, Lists};
+use sixstar::engine::state::{OwnPreset, Profile, Settings};
+use sixstar::engine::update::Updates;
+use sixstar::ui::{
+    BuildRef, Event, GraphicsForm, Page, Portal, Reason, Section, Source, Spot, Stage,
+};
 
 use crate::chooser::{Answer, Bus, portal};
-use crate::play::{keep, parts, picked, ready, say};
+use crate::play::{keep, parts, picked, ready, say, signed};
 use crate::{FakeCheck, Home, Run, Setup};
 
 fn check() -> FakeCheck {
@@ -964,6 +971,229 @@ fn go_back_restores_sixstars_values_and_records_them() {
         !shown.changes.showing && screens.iter().all(|screen| !screen.changes.showing),
         "the question came back after GO BACK: {screens:?}"
     );
+}
+
+/// The built-in list with `builds` signed by a key of the test's own, and the updates thread the
+/// window reads it from, with the builds the list holds.
+fn updates_with_builds(home: &Home, builds: Value) -> (Arc<Updates>, Vec<Build>) {
+    let key = signed::Key::new();
+    let built_in = include_str!("../../src/engine/list/built-in.json");
+    let mut list: Value = serde_json::from_str(built_in).expect("the built-in list");
+    list["serial"] = 1.into();
+    list["builds"] = builds;
+    let text = list.to_string();
+    let signature = key.sign(text.as_bytes());
+    let config = home.folders().config;
+    let mut lists = Lists::open_from(&config, &key.public, built_in).expect("the test list");
+    assert_eq!(
+        lists.accept(text.as_bytes(), &signature).unwrap(),
+        Accepted::New
+    );
+    let listed = lists.current().builds.clone();
+    let updates =
+        Arc::new(Updates::start(lists, &config, None, false, |_| {}).expect("the update thread"));
+    (updates, listed)
+}
+
+/// Leaves `build` installed as 1.1.5 in `home`'s data folder and records the yes to its warning
+/// in `settings`.
+fn install_build(home: &Home, settings: &mut Settings, build: &Build) {
+    let source = builds::Source::of(build);
+    settings
+        .warned_sources
+        .insert(build.id.clone(), source.clone());
+    let maker = home
+        .folders()
+        .data
+        .join("tools")
+        .join(format!("maker-{}", source.key()));
+    fs::create_dir_all(maker.join("v1.1.5/files/bin")).expect("the build's folder");
+    fs::write(maker.join("v1.1.5/files/bin/larp.exe"), b"MZ").expect("the program");
+    fs::write(
+        maker.join("v1.1.5/record.json"),
+        json!({"sha256": "0".repeat(64), "kind": "Zip", "entries": []}).to_string(),
+    )
+    .expect("the version's record");
+    fs::write(
+        maker.join(".installed.json"),
+        json!({
+            "source": source,
+            "name": build.name.clone(),
+            "version": "v1.1.5",
+            "published": 1,
+            "fraction": "",
+            "alternate": false,
+            "sha256": "0".repeat(64),
+        })
+        .to_string(),
+    )
+    .expect("the installed record");
+}
+
+/// F1: with a build chosen that swaps sharpening 0.15 to 0.1 and leaves exposure unread, GO BACK
+/// writes 0.1 and leaves the unread row's line and record as they were; KEEP leaves them too.
+#[test]
+fn a_builds_swaps_and_unread_rows_hold_in_go_back_and_keep() {
+    let build = json!({
+        "id": "vodka-continued",
+        "name": "Vodka Continued",
+        "line": "1.1.5.",
+        "repository": "https://github.com/maker/vodka",
+        "executable": "bin/larp.exe",
+        "systems": ["linux"],
+        "unread": ["exposure"],
+        "swaps": {"LARP_SHARPENING": {"0.15": "0.1"}},
+    });
+    for (home_name, answer) in [
+        ("build-rules-back", Event::RestoreChanges),
+        ("build-rules-keep", Event::KeepChanges),
+    ] {
+        let home = Home::new(home_name);
+        let (updates, listed) = updates_with_builds(&home, json!([build.clone()]));
+        let mut settings = picked(&home);
+        install_build(&home, &mut settings, &listed[0]);
+        settings.build = Some("vodka-continued".to_owned());
+        settings
+            .profile_switches
+            .insert("LARP_SHARPENING".to_owned(), "0.15".to_owned());
+        keep(&home, &settings);
+        let file = write_larp(
+            &home,
+            "settings.ini",
+            "upscaler_sharpening = 0.3\nexposure = -0.5\n",
+        );
+        let setup = Setup {
+            updates: Some(updates),
+            ..parts()
+        };
+        let mut run = Run::start_with(&home, &check(), setup);
+        let shown = run.until("the build's question", |screen| {
+            screen.changes.showing
+                && screen.changes.rows.len() == 1
+                && screen.changes.rows[0].label == "Upscaler sharpening"
+                && screen.changes.rows[0].sixstar == "0.1"
+                && screen.changes.rows[0].game == "0.3"
+        });
+        assert_eq!(
+            shown.changes.rows.len(),
+            1,
+            "the unread row was asked about"
+        );
+        let go_back = matches!(answer, Event::RestoreChanges);
+        run.handle(answer);
+        run.until("answered", |screen| {
+            !screen.changes.showing && screen.changes.rows.is_empty()
+        });
+        let text = fs::read_to_string(&file).expect("larp's settings file");
+        let exposure: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("exposure ="))
+            .collect();
+        assert_eq!(exposure, ["exposure = -0.5"], "{text}");
+        if go_back {
+            assert!(
+                text.lines()
+                    .any(|line| line.trim() == "upscaler_sharpening = 0.1"),
+                "{text}"
+            );
+        }
+        let saved = home.settings();
+        assert!(
+            !saved.profile_switches.contains_key("exposure"),
+            "{:?}",
+            saved.profile_switches
+        );
+        let record = home
+            .folders()
+            .data
+            .join("save-store/00000000/graphics.json");
+        let marks = fs::read_to_string(&record).unwrap_or_default();
+        assert!(!marks.contains("exposure"), "{marks}");
+    }
+}
+
+/// F2: while the changed-in-game question stands, choosing another build asks again with the new
+/// build's rows and swaps, replacing the question or taking it away.
+#[test]
+fn choosing_a_build_replaces_or_takes_away_the_standing_question() {
+    let vodka = json!({
+        "id": "vodka-continued",
+        "name": "Vodka Continued",
+        "line": "1.1.5.",
+        "repository": "https://github.com/maker/vodka",
+        "executable": "bin/larp.exe",
+        "systems": ["linux"],
+        "unread": ["exposure"],
+        "swaps": {"LARP_SHARPENING": {"0.15": "0.1"}},
+    });
+    let quiet = json!({
+        "id": "quiet",
+        "name": "Quiet",
+        "line": "1.0.",
+        "repository": "https://github.com/maker/quiet",
+        "executable": "bin/larp.exe",
+        "systems": ["linux"],
+        "unread": ["exposure", "LARP_SHARPENING"],
+    });
+    let home = Home::new("presets-build-switch-question");
+    let (updates, listed) = updates_with_builds(&home, json!([vodka, quiet]));
+    let mut settings = picked(&home);
+    for build in &listed {
+        install_build(&home, &mut settings, build);
+    }
+    settings
+        .profile_switches
+        .insert("LARP_SHARPENING".to_owned(), "0.15".to_owned());
+    keep(&home, &settings);
+    write_larp(
+        &home,
+        "settings.ini",
+        "upscaler_sharpening = 0.3\nexposure = -0.5\n",
+    );
+    let setup = Setup {
+        updates: Some(updates),
+        ..parts()
+    };
+    let mut run = Run::start_with(&home, &check(), setup);
+    let offered = |screen: &sixstar::ui::Screen, id: &str| {
+        screen
+            .builds
+            .cards
+            .iter()
+            .any(|card| card.id == BuildRef::Id(id.to_owned()) && card.installed)
+    };
+    let shown = run.until("the question under larp", |screen| {
+        screen.changes.showing
+            && screen.changes.rows.len() == 2
+            && screen.changes.rows.iter().any(|row| {
+                row.label == "Upscaler sharpening" && row.sixstar == "0.15" && row.game == "0.3"
+            })
+            && offered(screen, "vodka-continued")
+            && offered(screen, "quiet")
+    });
+    assert!(
+        shown
+            .changes
+            .rows
+            .iter()
+            .any(|row| row.label == "Exposure (EV)"),
+        "the unread row was not asked about under larp"
+    );
+    run.handle(Event::ChooseBuild(BuildRef::Id(
+        "vodka-continued".to_owned(),
+    )));
+    let shown = run.until("the build's question", |screen| {
+        screen.changes.showing
+            && screen.changes.rows.len() == 1
+            && screen.changes.rows[0].label == "Upscaler sharpening"
+            && screen.changes.rows[0].sixstar == "0.1"
+            && screen.changes.rows[0].game == "0.3"
+    });
+    assert_eq!(shown.changes.rows.len(), 1);
+    run.handle(Event::ChooseBuild(BuildRef::Id("quiet".to_owned())));
+    run.until("no question for the quiet build", |screen| {
+        !screen.changes.showing && screen.changes.rows.is_empty()
+    });
 }
 
 /// W2 brief, join-engine.md, F4: KEEP leaves a taken value recorded only once the settings file

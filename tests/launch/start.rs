@@ -988,6 +988,7 @@ fn x11_start_without_sandbox_keeps_the_display_and_runs_without_a_session_bus() 
         log: &log,
         wayland: None,
         processors: crate::fixture::PROCESSORS,
+        build: None,
     })
     .expect("a start");
     let home = fixture.path("home");

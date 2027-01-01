@@ -402,6 +402,7 @@ impl Job {
                 .as_ref()
                 .and_then(|report| report.wayland.as_deref()),
             processors: thread::available_parallelism().map_or(4, usize::from),
+            build: self.files.build.as_ref(),
         })
         .map_err(|error| Refusal {
             sentence: self.failed(
@@ -503,6 +504,7 @@ impl Job {
             exe: &exe,
             data_folder: self.data.path(),
             log: log.path(),
+            build: self.files.build.as_ref(),
         })
         .map_err(|error| self.failed("the start", &error, words::plan_error(&error)))?;
         if self.cancel.is_cancelled() {

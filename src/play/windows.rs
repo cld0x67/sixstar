@@ -242,6 +242,7 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
         exe: &exe,
         data_folder: data.path(),
         log: log.path(),
+        build: files.build.as_ref(),
     })
     .map_err(|error| error.to_string())?;
     if fell_back {

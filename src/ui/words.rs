@@ -3455,6 +3455,24 @@ pub(crate) fn graphics_default_value() -> &'static str {
     "Default"
 }
 
+/// What a row's tip says of a build that does not use the setting.
+// PLACEHOLDER(copy)
+pub(crate) fn build_does_not_use(build: &str) -> String {
+    format!("{build} doesn't use this setting.")
+}
+
+/// What a row's tip says of a value the build gets in place of the person's.
+// PLACEHOLDER(copy)
+pub(crate) fn build_uses(build: &str, value: &str) -> String {
+    format!("{build} uses {value}.")
+}
+
+/// What a row's tip says of a value the build gets as its own default.
+// PLACEHOLDER(copy)
+pub(crate) fn build_uses_default(build: &str) -> String {
+    format!("{build} uses its own default.")
+}
+
 /// Beside the heading of each group larp has not tested.
 pub(crate) const UNTESTED_BY_LARP: &str = "Untested by larp";
 

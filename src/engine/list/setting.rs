@@ -13,9 +13,13 @@
 //! own files and never become a variable or an argument of the start. An F10 option's `default`
 //! leaves larp its own value; a `default` another row takes is an ordinary value of that row.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::content::{Fault, excerpt};
 use crate::engine::host_environment::layout_owned;
@@ -140,6 +144,168 @@ impl Allowed {
     /// Whether the Proton page's switches decide this setting's name.
     pub fn switch_decided(&self) -> bool {
         SWITCH_DECIDED.contains(&self.name)
+    }
+}
+
+/// What a build's entry adds to the table: the rows it does not take from larp's files (`unread`)
+/// and what it gets in place of a value it refuses (`swaps`), in the table's spelling.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rules {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub swaps: BTreeMap<String, BTreeMap<String, Option<String>>>,
+}
+
+/// What a chosen build gets of one row of larp's settings, and by which way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Brought {
+    /// The row is not touched: its line, its record mark and an open question stay as they are.
+    Untouched,
+    /// Nothing is given for the row: the build uses its own default.
+    Nothing,
+    /// The row takes `default` as larp's files take it today.
+    Default,
+    /// A line in larp's files holds this value.
+    File(String),
+    /// A variable carries this value.
+    Variable(String),
+    /// An argument carries this value.
+    Argument(String),
+}
+
+/// The table's row `name` names among the Graphics page's rows.
+fn rule_row(name: &str) -> Option<&'static Allowed> {
+    ALLOWED.iter().find(|allowed| {
+        allowed.name == name && allowed.f10.as_ref().is_some_and(|f10| f10.key != "profile")
+    })
+}
+
+impl Rules {
+    /// Reads `unread` and `swaps` as a build's entry writes them: a name or swap the table cannot
+    /// take is skipped and named in the returned list, and a name named twice counts once.
+    pub fn read(unread: Option<&Value>, swaps: Option<&Value>) -> (Self, Vec<String>) {
+        let mut faults = Vec::new();
+        let mut rules = Self::default();
+        match unread {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(names)) => {
+                for item in names {
+                    let Some(name) = item.as_str() else {
+                        faults.push("a name in unread is not a word".to_owned());
+                        continue;
+                    };
+                    if rule_row(name).is_none() {
+                        faults.push(format!("unread names an unknown setting \"{name}\""));
+                    } else if rules.unread.iter().any(|known| known == name) {
+                        faults.push(format!("unread names \"{name}\" twice"));
+                    } else {
+                        rules.unread.push(name.to_owned());
+                    }
+                }
+            }
+            Some(_) => faults.push("unread is not a list".to_owned()),
+        }
+        match swaps {
+            None | Some(Value::Null) => {}
+            Some(Value::Object(by_row)) => {
+                for (name, map) in by_row {
+                    let Some(allowed) = rule_row(name) else {
+                        faults.push(format!("swaps names an unknown setting \"{name}\""));
+                        continue;
+                    };
+                    let Some(map) = map.as_object() else {
+                        faults.push(format!("the swaps of {name} are not an object"));
+                        continue;
+                    };
+                    for (from, to) in map {
+                        if !allowed.takes(from) {
+                            faults.push(format!("the table does not take {name} = \"{from}\""));
+                            continue;
+                        }
+                        let target = match to {
+                            Value::Null => None,
+                            Value::String(text) if text == from => {
+                                faults.push(format!("{name} swaps \"{from}\" to itself"));
+                                continue;
+                            }
+                            Value::String(text) if allowed.takes(text) => Some(text.clone()),
+                            _ => {
+                                faults.push(format!("the table does not take {name} = {to}"));
+                                continue;
+                            }
+                        };
+                        rules
+                            .swaps
+                            .entry(name.clone())
+                            .or_default()
+                            .insert(from.clone(), target);
+                    }
+                }
+            }
+            Some(_) => faults.push("swaps is not an object".to_owned()),
+        }
+        (rules, faults)
+    }
+
+    /// Whether `allowed` stands in `unread`: the build does not take the row from larp's files.
+    pub fn unread_row(&self, allowed: &Allowed) -> bool {
+        self.unread.iter().any(|name| name == allowed.name)
+    }
+
+    /// Whether the Graphics page shows `allowed` gray: in `unread` without a variable or argument.
+    pub fn unused(&self, allowed: &Allowed) -> bool {
+        self.unread_row(allowed) && allowed.place == Place::File
+    }
+
+    /// The target of a swap for `value` of the row `name`: `None` without a swap, else the value
+    /// given, where `None` is the build's own default.
+    pub fn swap(&self, name: &str, value: &str) -> Option<Option<&str>> {
+        self.swaps.get(name)?.get(value).map(Option::as_deref)
+    }
+
+    /// What a start gives the build for `allowed` when the row's effective value is `wanted`:
+    /// nothing, a line in larp's files, a variable or an argument, or that the row is not
+    /// touched. `wanted` is `None` where nobody sets the row.
+    pub fn brought(&self, allowed: &Allowed, wanted: Option<&str>) -> Brought {
+        let unread = self.unread_row(allowed);
+        let Some(wanted) = wanted else {
+            return if unread {
+                Brought::Untouched
+            } else {
+                Brought::Nothing
+            };
+        };
+        let value = match self.swap(allowed.name, wanted) {
+            Some(Some(to)) => to,
+            Some(None) => "default",
+            None => wanted,
+        };
+        if unread {
+            if allowed.place == Place::File || value == "default" {
+                return Brought::Untouched;
+            }
+            return match allowed.place {
+                Place::Variable => Brought::Variable(value.to_owned()),
+                Place::Argument => Brought::Argument(value.to_owned()),
+                Place::File => Brought::Untouched,
+            };
+        }
+        if value == "default" {
+            return Brought::Default;
+        }
+        if allowed
+            .f10
+            .as_ref()
+            .is_some_and(|f10| f10.write(value).is_some())
+        {
+            return Brought::File(value.to_owned());
+        }
+        match allowed.place {
+            Place::Variable => Brought::Variable(value.to_owned()),
+            Place::Argument => Brought::Argument(value.to_owned()),
+            Place::File => Brought::File(value.to_owned()),
+        }
     }
 }
 

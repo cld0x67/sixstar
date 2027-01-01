@@ -1403,7 +1403,13 @@ impl GraphicsSettings {
                 previous = Some(heading);
             }
             names.insert(row.name);
-            rows.push(option_row(row, hdr, &graphics.launch.unusable, proton_page));
+            rows.push(option_row(
+                row,
+                hdr,
+                &graphics.launch.unusable,
+                proton_page,
+                graphics.build.as_ref(),
+            ));
         }
         let own_origin = graphics.launch.origin == PresetOrigin::Own;
         let own_preset = settings.profile.own_name().and_then(|name| {
@@ -1510,7 +1516,7 @@ impl GraphicsSettings {
             .enumerate()
             .filter(|(_, row)| match row.kind {
                 GraphicsKind::Option => {
-                    row.control != GraphicsControl::None || row.proton || row.undo
+                    !row.dimmed && (row.control != GraphicsControl::None || row.proton || row.undo)
                 }
                 GraphicsKind::Custom | GraphicsKind::CustomAdd => true,
                 GraphicsKind::Heading => false,
@@ -1606,6 +1612,7 @@ fn option_row(
     hdr: bool,
     unusable: &[crate::engine::preset::Unusable],
     proton_page: bool,
+    build: Option<&(String, crate::engine::list::Rules)>,
 ) -> GraphicsRow {
     let next_start = row.option.next_start;
     let (raw, display, source, changed, beside) = if row.switch_decided {
@@ -1692,16 +1699,47 @@ fn option_row(
             .find(|change| change.name == row.name)
             .map(|_| words::unusable_change(row_label(row.option)))
     };
+    let allowed = crate::engine::list::ALLOWED
+        .iter()
+        .find(|allowed| allowed.name == row.name);
+    let unused =
+        build.is_some_and(|(_, rules)| allowed.is_some_and(|allowed| rules.unused(allowed)));
+    let said = match (build, allowed) {
+        (Some((name, _)), _) if unused => Some(words::build_does_not_use(name)),
+        (Some((name, rules)), Some(allowed)) => rules.swap(allowed.name, &raw).map(|to| match to {
+            Some(value) => words::build_uses(name, &display_value(value)),
+            None => words::build_uses_default(name),
+        }),
+        _ => None,
+    };
+    let base = super::about::option(row.option.key);
+    let source_words = words::source(source, beside.as_deref());
+    let (tip, description) = match &said {
+        None => (
+            base.to_owned(),
+            words::setting_tip(row.option.key, source, beside.as_deref()),
+        ),
+        Some(said) => {
+            let tip = said.clone();
+            let description = if base.is_empty() && source == Source::Default {
+                tip.clone()
+            } else {
+                format!("{tip} {source_words}")
+            };
+            (tip, description)
+        }
+    };
+    let changed = changed && !unused;
     GraphicsRow {
         kind: GraphicsKind::Option,
         label: row_label(row.option).to_owned(),
         group: String::new(),
-        tip: super::about::option(row.option.key).to_owned(),
+        tip,
         source_tip: match source {
             Source::Default => String::new(),
-            _ => words::source(source, beside.as_deref()),
+            _ => source_words,
         },
-        description: words::setting_tip(row.option.key, source, beside.as_deref()),
+        description,
         problem,
         name: row.name.to_owned(),
         control,
@@ -1718,7 +1756,7 @@ fn option_row(
         changed,
         undo: changed,
         proton: row.switch_decided && proton_page,
-        dimmed: false,
+        dimmed: unused,
         left_out: None,
         remove: false,
         source: Some(source),
@@ -2647,6 +2685,7 @@ mod tests {
                 &crate::engine::preset::Computer::default(),
                 &BTreeMap::new(),
             ),
+            build: None,
         }
     }
 

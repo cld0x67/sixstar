@@ -129,6 +129,7 @@ fn installed_as(data: &Path, id: &str, version: &str, published: u64) -> Install
             .join(format!("Fast {version}")),
         executable: PathBuf::from(EXECUTABLE),
         damaged: false,
+        rules: crate::engine::list::Rules::default(),
     }
 }
 

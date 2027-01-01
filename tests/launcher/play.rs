@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use sixstar::engine::audio::{Reach, Way};
+use sixstar::engine::builds;
 use sixstar::engine::fetch::{Cancel, FetchError, Progress as Fetched, Step as FetchStep};
 use sixstar::engine::hardware::Maker;
 use sixstar::engine::launch::{self, Desktop, Game, Isolation, Start};
@@ -1083,7 +1084,7 @@ fn play_starts_the_game_and_stop_ends_it() {
     dead_code,
     reason = "only the signed list fixture's key is needed here"
 )]
-mod signed;
+pub(crate) mod signed;
 
 fn play_at(
     home: &Home,
@@ -2776,4 +2777,86 @@ fn play_starts_the_own_builds_program_from_the_window() {
         absolute.to_string_lossy().replace('/', "\\")
     );
     assert_eq!(line, expected, "{log}");
+}
+
+/// K-4b: with a build chosen, the video memory warning and the resolution the game starts with
+/// are those of the swapped value, not the person's refused one.
+#[test]
+fn a_builds_swapped_resolution_is_the_one_warned_about_and_started() {
+    let key = signed::Key::new();
+    let built_in = include_str!("../../src/engine/list/built-in.json");
+    let mut list: Value = serde_json::from_str(built_in).expect("the built-in list");
+    list["serial"] = 1.into();
+    list["presets"] = serde_json::json!([{
+        "id": "custom", "name": "Custom", "line": "No fixed size.",
+        "memory_from": 0, "ram_from": 8192, "cores_from": 4,
+        "settings": [],
+        "needs": [
+            {"output": {"width": 3840, "height": 1200}, "video_memory": 100, "source": "test"},
+            {"output": {"width": 3440, "height": 1440}, "video_memory": 7000, "source": "test"},
+        ]
+    }]);
+    list["builds"] = serde_json::json!([{
+        "id": "vodka-continued",
+        "name": "Vodka Continued",
+        "line": "1.1.5.",
+        "repository": "https://github.com/maker/vodka",
+        "executable": "bin/larp.exe",
+        "systems": ["linux"],
+        "unread": ["LARP_RESOLUTION"],
+        "swaps": {"LARP_RESOLUTION": {"3840x1200": "3440x1440"}},
+    }]);
+    let text = list.to_string();
+    let signature = key.sign(text.as_bytes());
+    let home = Home::new("build-swapped-resolution");
+    let config = home.folders().config;
+    let mut settings = picked(&home);
+    settings.profile = Profile::named("custom".to_owned());
+    settings
+        .profile_switches
+        .insert("LARP_RESOLUTION".to_owned(), "3840x1200".to_owned());
+    settings.build = Some("vodka-continued".to_owned());
+    let mut lists = Lists::open_from(&config, &key.public, built_in).expect("the test list");
+    assert_eq!(
+        lists.accept(text.as_bytes(), &signature).unwrap(),
+        Accepted::New
+    );
+    let build = lists.current().builds[0].clone();
+    let source = builds::Source::of(&build);
+    settings
+        .warned_sources
+        .insert("vodka-continued".to_owned(), source.clone());
+    keep(&home, &settings);
+    let data = home.folders().data;
+    let maker = data.join("tools").join(format!("maker-{}", source.key()));
+    fs::create_dir_all(maker.join("v1.1.5/files/bin")).expect("the build's folder");
+    fs::write(maker.join("v1.1.5/files/bin/larp.exe"), b"MZ").expect("the program");
+    fs::write(
+        maker.join("v1.1.5/record.json"),
+        serde_json::json!({
+            "sha256": "0".repeat(64),
+            "kind": "Zip",
+            "entries": [],
+        })
+        .to_string(),
+    )
+    .expect("the version's record");
+    fs::write(
+        maker.join(".installed.json"),
+        serde_json::json!({
+            "source": source,
+            "name": "Vodka Continued",
+            "version": "v1.1.5",
+            "published": 1,
+            "fraction": "",
+            "alternate": false,
+            "sha256": "0".repeat(64),
+        })
+        .to_string(),
+    )
+    .expect("the installed record");
+    let updates = Updates::start(lists, &config, None, false, |_| {}).expect("the update thread");
+    let (screen, log) = play_at(&home, 6144, &settings, Some(Arc::new(updates)));
+    assert_output(&log, "3440x1440", "the swapped resolution");
+    crate::harness::assert_memory_warning(&screen, Some(["6.0", "6.9"]));
 }

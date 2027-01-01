@@ -243,6 +243,7 @@ fn a_removed_build_keeps_its_own_save_set_and_reattaches() {
         systems: vec![sixstar::engine::list::System::Linux],
         makers: Vec::new(),
         not_makers: Vec::new(),
+        rules: sixstar::engine::list::Rules::default(),
     };
     sixstar::engine::builds::remove(&data, &entry).unwrap();
     assert_eq!(private.inspect().unwrap().stored, ["fast"]);
