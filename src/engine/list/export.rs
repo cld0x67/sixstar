@@ -34,6 +34,11 @@ const CONTROLS_SECTION: &str = "controls";
 /// The options larp's export leaves out: memory budgets depend on the person's card and memory.
 const EXCLUDED: [&str; 2] = ["stream_budget", "card_budget"];
 
+/// Whether `key` names an option the export leaves out, a memory budget.
+pub(crate) fn excluded(key: &str) -> bool {
+    EXCLUDED.contains(&key)
+}
+
 /// The settings the table takes from an import, how many keys were skipped, and which skipped
 /// names the Proton page's switches own.
 #[derive(Debug, Clone, PartialEq, Eq)]

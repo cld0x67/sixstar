@@ -41,7 +41,7 @@ use slint::{ComponentHandle, PlatformError, Timer};
 use crate::engine::state::Settings;
 pub use crate::markup::AppWindow;
 use crate::markup::{
-    Asking, DropTarget, MainView, PageView, Panel, Question, SavesView, SettingsView,
+    Asking, DropTarget, MainView, MoveInView, PageView, Panel, Question, SavesView, SettingsView,
 };
 #[cfg(any(target_os = "macos", test))]
 use crate::markup::{Opening, Tips};
@@ -66,12 +66,13 @@ pub use screen::{
     Faults, FolderBox, FolderSettings, Game, Getting, Given, GraphicsControl, GraphicsForm,
     GraphicsKind, GraphicsNotice, GraphicsRow, GraphicsSettings, Group, INTERFACE_SIZES, LastGame,
     LauncherAction, LogLines, LogText, Logs, Match, ModAction, ModCard, ModTyping, ModWarning,
-    Mods, More, NewLauncher, Offer, Offered, Origin, Page, Phase, Picture, Platform, PlayTime,
-    Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Readiness, Reason, Recommended,
-    ReplaceQuestion, Report, ReportNote, ReportState, ReportView, Request, Running, Screen,
-    Section, SettingFile, Slot, Source, SourceKind, SourceRow, SourceSettings, Spot, Stage,
-    SteamLine, SteamPage, Step, StorageBuild, StorageClear, StorageKind, StorageLine, StoragePage,
-    StoragePart, UntestedCard, UpdateSettings, Variable, VariableRow, Which, WindowSettings,
+    Mods, More, MoveIn, MoveInAction, MoveInCard, MoveInCopy, MoveInList, MoveInResult, MoveInRow,
+    NewLauncher, Offer, Offered, Origin, Page, Phase, Picture, Platform, PlayTime, Progress,
+    ProtonBuild, ProtonSettings, ProtonSwitch, Readiness, Reason, Recommended, ReplaceQuestion,
+    Report, ReportNote, ReportState, ReportView, Request, Running, Screen, Section, SettingFile,
+    Slot, Source, SourceKind, SourceRow, SourceSettings, Spot, Stage, SteamLine, SteamPage, Step,
+    StorageBuild, StorageClear, StorageKind, StorageLine, StoragePage, StoragePart, UntestedCard,
+    UpdateSettings, Variable, VariableRow, Which, WindowSettings,
 };
 pub use screen::{AddBuild, BuildQuestion, FileChoice, FileRow, OwnCard};
 pub use words::ALREADY_OPEN;
@@ -333,7 +334,11 @@ fn question_open(window: &AppWindow) -> bool {
         && !saves.get_asking()
         && saves.get_question().is_empty()
         && !(settings.get_page() == PageView::Main && main.get_panel() == Panel::Crash);
-    question || saves.get_asking() || !saves.get_question().is_empty() || changes
+    question
+        || saves.get_asking()
+        || !saves.get_question().is_empty()
+        || window.global::<MoveInView<'_>>().get_open()
+        || changes
 }
 
 /// Whether a drop counts now: Play is in front, no game runs and no question stands.

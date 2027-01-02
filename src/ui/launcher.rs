@@ -27,6 +27,8 @@ pub(super) mod lists;
 #[cfg(any(target_os = "linux", windows))]
 mod mods;
 #[cfg(any(target_os = "linux", windows))]
+mod move_in;
+#[cfg(any(target_os = "linux", windows))]
 mod picture;
 mod place;
 #[cfg(any(target_os = "linux", windows))]
@@ -662,6 +664,15 @@ enum Message {
     SteamAdded(u64, Box<crate::engine::steam::Report>),
     #[cfg(any(target_os = "linux", windows))]
     Mod(mods::Reply),
+    /// What the move-in look of this number found.
+    #[cfg(any(target_os = "linux", windows))]
+    MoveInLooked(u64, Box<crate::engine::move_in::List>),
+    /// What the move-in copy of this number tells.
+    #[cfg(any(target_os = "linux", windows))]
+    MoveInProgress(u64, fetch::Progress),
+    /// What the move-in copy of this number ended with, and the settings it wrote.
+    #[cfg(any(target_os = "linux", windows))]
+    MoveInDone(u64, Box<(crate::engine::move_in::Outcome, Settings)>),
     #[cfg(any(target_os = "linux", windows))]
     ChangesChecked(u64, changes::Key, Option<Vec<launch::graphics::Change>>),
     #[cfg(any(target_os = "linux", windows))]
@@ -1068,6 +1079,9 @@ struct Worker {
     /// nothing is left to wait for, unless the person did something that would stop that start.
     #[cfg(any(target_os = "linux", windows))]
     play_kept: Option<PlayChoice>,
+    /// The look, the list and the copy of the move-in.
+    #[cfg(any(target_os = "linux", windows))]
+    move_in: move_in::Work,
 }
 
 /// What a look at the game's folder and exe found, which counts for these two paths alone.
@@ -1762,6 +1776,8 @@ impl Worker {
             changes: changes::Work::default(),
             #[cfg(any(target_os = "linux", windows))]
             play_kept: None,
+            #[cfg(any(target_os = "linux", windows))]
+            move_in: move_in::Work::default(),
         };
         if goes_on {
             worker.settings_part = Page::Settings(Section::Updates);
@@ -1780,6 +1796,8 @@ impl Worker {
             self.lists = Some(Lists::open(&folders.config));
         }
         self.open_state();
+        #[cfg(any(target_os = "linux", windows))]
+        self.move_in_start();
         self.look_again();
         self.show();
         loop {
@@ -1807,6 +1825,19 @@ impl Worker {
                 Message::SelfUpdate(started) => self.self_update_started(*started),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Mod(reply) => self.mod_reply(reply),
+                #[cfg(any(target_os = "linux", windows))]
+                Message::MoveInLooked(number, list) => self.move_in_looked(number, *list),
+                #[cfg(any(target_os = "linux", windows))]
+                Message::MoveInProgress(number, progress) => {
+                    if !self.move_in_progress(number, progress) {
+                        continue;
+                    }
+                }
+                #[cfg(any(target_os = "linux", windows))]
+                Message::MoveInDone(number, done) => {
+                    let (outcome, settings) = *done;
+                    self.move_in_done(number, &outcome, &settings);
+                }
                 // Whatever the person installed, plugged in or fixed meanwhile.
                 Message::Front => self.front(),
                 Message::QuestionOpened => {
@@ -2501,6 +2532,24 @@ impl Worker {
             }
         }
         self.state = Some(state);
+        #[cfg(any(target_os = "linux", windows))]
+        let game = self.state.as_ref().map(|state| {
+            (
+                state.settings().game_folder.clone(),
+                state.settings().game_exe.clone(),
+            )
+        });
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(game) = game
+            && !self.more.move_in_done
+            && self
+                .move_in
+                .looked_game
+                .as_ref()
+                .is_some_and(|looked| *looked != game)
+        {
+            self.move_in_look();
+        }
     }
 
     /// Has the update check ask the hosts of these settings from now on.
@@ -2649,6 +2698,25 @@ impl Worker {
     }
 
     fn event(&mut self, event: Event) {
+        // Something else done on Play takes the result of BRING OVER away.
+        if !matches!(event, Event::MoveIn(_))
+            && matches!(
+                event,
+                Event::Play
+                    | Event::Stop
+                    | Event::ChooseFolder
+                    | Event::ChooseExe
+                    | Event::Typed(..)
+                    | Event::StopTyping(_)
+                    | Event::PickMatch(..)
+                    | Event::Allow(..)
+                    | Event::PickProfile(_)
+                    | Event::OpenBuildSheet
+                    | Event::CloseBuildSheet
+            )
+        {
+            self.screen.move_in.result = None;
+        }
         let dropped_folder = self.folders_reset.take();
         if let Event::TypedFolder(folder, _) = &event
             && dropped_folder == Some(*folder)
@@ -2737,6 +2805,11 @@ impl Worker {
             // The systems without the Mods page have no event that comes from it.
             #[cfg(not(any(target_os = "linux", windows)))]
             Event::Mod(_) => {}
+            #[cfg(any(target_os = "linux", windows))]
+            Event::MoveIn(action) => self.move_in_action(action),
+            // macOS has no places to look at; the button alone stands on Saves.
+            #[cfg(not(any(target_os = "linux", windows)))]
+            Event::MoveIn(_) => {}
             Event::OpenSaves => {
                 #[cfg(any(target_os = "linux", windows))]
                 self.current_saves();
@@ -3024,6 +3097,9 @@ impl Worker {
             self.storage_opened_page();
         }
         self.screen.page = page;
+        if page != Page::Main {
+            self.screen.move_in.result = None;
+        }
         if page == Page::Logs {
             self.list_logs();
         } else {
@@ -3789,6 +3865,10 @@ impl Worker {
         self.end_mod_work();
         self.finish_saves();
         self.finish_changes();
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(cancel) = &self.move_in.cancel {
+            cancel.cancel();
+        }
         self.finish_storage();
         self.finish_steam();
         self.finish_replacement();
@@ -4759,6 +4839,7 @@ impl Worker {
             Choice::DataFolder => self.shown_data_folder(),
             Choice::ModFile
             | Choice::ModFolder
+            | Choice::MoveInFolder
             | Choice::ExportSave
             | Choice::ReportSave
             | Choice::SettingsFile
@@ -4828,6 +4909,10 @@ impl Worker {
                 self.save_chosen(opened, answer);
             }
             (Choice::ReportSave, answer) => self.report_place_chosen(opened, answer),
+            #[cfg(any(target_os = "linux", windows))]
+            (Choice::MoveInFolder, answer) => self.move_in_chosen(answer),
+            #[cfg(not(any(target_os = "linux", windows)))]
+            (Choice::MoveInFolder, _) => {}
             (_, Ok(None)) => {}
             (Choice::Slot(which), Ok(Some(path))) => self.pick(which, path),
             (Choice::DataFolder, Ok(Some(path))) => self.take_folder(FolderBox::Data, path),
@@ -5604,6 +5689,8 @@ impl Worker {
             self.screen.mods = self.mods_shown();
             self.screen.faults.mods = self.mods_fault();
         }
+        #[cfg(any(target_os = "linux", windows))]
+        self.show_move_in();
         self.screen.ready = self.readiness();
         #[cfg(any(target_os = "linux", windows))]
         {
@@ -5820,6 +5907,10 @@ mod mod_windows_tests;
 #[cfg(all(test, any(target_os = "linux", windows)))]
 #[path = "../../tests/unit/launcher/settings_held.rs"]
 mod settings_held_tests;
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+#[path = "../../tests/unit/launcher/move_in.rs"]
+mod move_in_tests;
 
 #[cfg(test)]
 #[cfg(target_os = "linux")]

@@ -35,6 +35,8 @@ use crate::engine::launch;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::list::{CardMaker, System};
 use crate::engine::list::{Date, Destination, Fault, Recompile, Refused, Setting};
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::move_in::{List, SaveRow};
 use crate::engine::preset::{self, Short};
 use crate::engine::request::Site;
 #[cfg(any(target_os = "linux", windows))]
@@ -355,12 +357,7 @@ pub(crate) fn problem(problem: &Problem) -> String {
         },
         Problem::TooLittleSpace {
             needed, missing, ..
-        } => format!(
-            "{} free space is required. Free at least {}, or choose a different data folder in \
-             Settings.",
-            size(*needed, Up),
-            size(*missing, Up)
-        ),
+        } => too_little_space(*needed, *missing),
         Problem::NvidiaModesetOff => format!(
             "The sandbox needs NVIDIA's kernel mode setting, which is off. Add \
              nvidia-drm.modeset=1 to the kernel's command line and restart, {TURN_SANDBOX_OFF}"
@@ -4161,6 +4158,189 @@ pub(crate) fn report_failed(error: &io::Error) -> String {
         }
         _ => "Couldn't save the report there. Check the folder and try again.".to_owned(),
     }
+}
+
+/// The reason a row of the move-in list cannot be taken.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn move_in_gray(gray: crate::engine::move_in::Gray) -> &'static str {
+    use crate::engine::move_in::Gray;
+    match gray {
+        // PLACEHOLDER(copy)
+        Gray::TooLarge => "Larger than the Saves page takes.",
+        // PLACEHOLDER(copy)
+        Gray::Link => "A link lies below saves.",
+        // PLACEHOLDER(copy)
+        Gray::OtherTitle => "A save for another title.",
+        // PLACEHOLDER(copy)
+        Gray::OtherPlayer => "A save for another player folder.",
+        // PLACEHOLDER(copy)
+        Gray::NoStorage => "No storage folder, so the game would begin anew.",
+        // PLACEHOLDER(copy)
+        Gray::NoStorySlot => "No story slot in this save.",
+        // PLACEHOLDER(copy)
+        Gray::Held => "SixStar has this mod already.",
+        // PLACEHOLDER(copy)
+        Gray::Unreadable => "It can't be read.",
+    }
+}
+
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const MOVE_IN_NO_GAME: &str = "Pick your game first, then SixStar can bring it over.";
+// PLACEHOLDER(copy)
+pub(crate) const MOVE_IN_NOTHING: &str = "Nothing found. Choose the folder of the other port.";
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const MOVE_IN_LOOKING: &str = "Looking at the other ports…";
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const MOVE_IN_CUT: &str =
+    "SixStar stopped looking after 3 seconds. Something may be missing.";
+/// The warning that stands before a single added mod today, made one for all the list's mods.
+// PLACEHOLDER(copy)
+#[cfg(target_os = "linux")]
+pub(crate) const MOVE_IN_MOD_WARNING: &str = "SixStar doesn't check local mods. This code runs with \
+the game's access and could damage your files.";
+// PLACEHOLDER(copy)
+#[cfg(windows)]
+pub(crate) const MOVE_IN_MOD_WARNING: &str =
+    "There is no sandbox on Windows. Mods can read and change all your files.";
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const MOVE_IN_OTHER_TITLE: &str = "A save for another title.";
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const MOVE_IN_COPYING: &str = "Copying…";
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const MOVE_IN_CHECKING: &str = "Checking…";
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const MOVE_IN_CANCELLED: &str = "Cancelled.";
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const MOVE_IN_NOTHING_CAME: &str = "Brought over nothing.";
+
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn move_in_close_source(source: &str) -> String {
+    format!("Close {source} first, then try again.")
+}
+
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn move_in_on_page(source: &str, kept: bool) -> String {
+    if kept {
+        format!("Your progress in SixStar stays. The save from {source} is on the Saves page.")
+    } else {
+        format!("The save from {source} is on the Saves page.")
+    }
+}
+
+/// What an install says when the data folder lacks room for what is to come.
+pub(crate) fn too_little_space(needed: u64, missing: u64) -> String {
+    format!(
+        "{} free space is required. Free at least {}, or choose a different data folder in \
+         Settings.",
+        size(needed, Round::Up),
+        size(missing, Round::Up)
+    )
+}
+
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn move_in_refused(count: usize) -> String {
+    if count == 1 {
+        "1 setting couldn't be used.".to_owned()
+    } else {
+        format!("{count} settings couldn't be used.")
+    }
+}
+
+// PLACEHOLDER(copy)
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn move_in_left_out(count: usize) -> String {
+    match count {
+        1 => "1 file was left out.".to_owned(),
+        count => format!("{count} files were left out."),
+    }
+}
+
+/// The move-in card's two lines: the source and how many others, then what it holds.
+// PLACEHOLDER(copy): Found <source>, Found <source> and <n> more; <what> · <what>.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn move_in_found(list: &List, now: SystemTime) -> (String, String) {
+    let holding = list.holding();
+    let Some(&first) = holding.first() else {
+        return (String::new(), String::new());
+    };
+    let mut parts: Vec<String> = Vec::new();
+    let saves: Vec<&SaveRow> = list
+        .saves
+        .iter()
+        .filter(|row| row.place == first && row.gray.is_none())
+        .collect();
+    let count = saves.len();
+    match (count, saves.iter().filter_map(|row| row.seconds).max()) {
+        (0, _) => {}
+        (1, Some(seconds)) => parts.push(format!(
+            "save from {}",
+            ago(
+                SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
+                now
+            )
+            .to_lowercase()
+        )),
+        (_, Some(seconds)) => parts.push(format!(
+            "{count} saves from {}",
+            ago(
+                SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
+                now
+            )
+            .to_lowercase()
+        )),
+        (1, None) => parts.push("save".to_owned()),
+        (_, None) => parts.push(format!("{count} saves")),
+    }
+    let mods = list
+        .mods
+        .iter()
+        .filter(|row| row.place == first && row.gray.is_none())
+        .count();
+    if mods > 0 {
+        parts.push(if mods == 1 {
+            "1 mod".to_owned()
+        } else {
+            format!("{mods} mods")
+        });
+    }
+    if list.game.as_ref().is_some_and(|row| row.place == first) {
+        parts.push("game folder".to_owned());
+    }
+    if list
+        .settings
+        .as_ref()
+        .is_some_and(|row| row.place == Some(first))
+    {
+        parts.push("settings".to_owned());
+    }
+    let name = &list.places[first].name;
+    let line = if holding.len() > 1 {
+        format!("Found {name} and {} more", holding.len() - 1)
+    } else {
+        format!("Found {name}")
+    };
+    let mut summary = parts.join(" · ");
+    if let Some(first) = summary.chars().next() {
+        let upper: String = first.to_uppercase().collect();
+        summary.replace_range(..first.len_utf8(), &upper);
+    }
+    let summary = if list.cut {
+        MOVE_IN_CUT.to_owned()
+    } else {
+        summary
+    };
+    (line, summary)
 }
 
 #[cfg(all(test, target_os = "linux"))]

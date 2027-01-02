@@ -21,6 +21,11 @@ use crate::engine::{builds, find};
 use crate::ui::{BackupRow, Choice, Page, SaveAction, SaveState, SavesPage, SetTarget, Stage};
 use sets::{JobExtra, Outcome};
 
+/// The sentence a refused save-set operation of the move-in copy says, in the window's words.
+pub(super) fn refusal_text(error: &SetError, home: Option<&Path>) -> String {
+    sets::refusal(error, None, None, home)
+}
+
 pub(super) const BACKED_UP: &str = words::SAVES_BACKED_UP;
 pub(super) const BUSY: &str = "A game or save operation is still running.";
 pub(super) const CHECKING: &str = "Checking your saves.";

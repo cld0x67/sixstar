@@ -1136,6 +1136,28 @@ impl Saves {
         build: &Build,
         overwrite: bool,
     ) -> SetResult<bool> {
+        let guard = (!overwrite).then_some(Tree::progress as fn(&Tree) -> bool);
+        self.move_named_guarded(named, to, build, guard)
+    }
+
+    /// As [`move_named_when`], answering `false` and changing nothing when the destination
+    /// holds a story slot at the moment of the replacement.
+    pub(crate) fn move_named_without_story_slot(
+        &self,
+        named: &NamedSet,
+        to: Destination,
+        build: &Build,
+    ) -> SetResult<bool> {
+        self.move_named_guarded(named, to, build, Some(Tree::has_story_slot))
+    }
+
+    fn move_named_guarded(
+        &self,
+        named: &NamedSet,
+        to: Destination,
+        build: &Build,
+        guard: Option<fn(&Tree) -> bool>,
+    ) -> SetResult<bool> {
         let base = self.base();
         let _held = self
             .enter()
@@ -1164,7 +1186,9 @@ impl Saves {
             }
             Err(error) => return Err(error.into()),
         };
-        if !overwrite && existing.as_ref().is_some_and(Tree::progress) {
+        if let Some(holds) = guard
+            && existing.as_ref().is_some_and(holds)
+        {
             return Ok(false);
         }
         match target.replace(

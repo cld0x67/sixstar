@@ -56,6 +56,10 @@ impl Folder {
         Self::root(path)
     }
 
+    pub(super) fn root_shared(path: &Path) -> io::Result<Self> {
+        Self::root(path)
+    }
+
     pub(super) fn id(&self) -> io::Result<Identity> {
         identity(&self.0)
     }
@@ -74,6 +78,10 @@ impl Folder {
     }
 
     pub(super) fn below_writable(&self, relative: &Path) -> io::Result<Self> {
+        self.below(relative)
+    }
+
+    pub(super) fn below_shared(&self, relative: &Path) -> io::Result<Self> {
         self.below(relative)
     }
 
@@ -109,7 +117,7 @@ impl Folder {
 
     pub(super) fn open(&self, name: &OsStr, access: Access) -> io::Result<File> {
         let (flags, mode) = match access {
-            Access::Read | Access::Probe => (OFlags::RDONLY, Mode::empty()),
+            Access::Read | Access::ReadForeign | Access::Probe => (OFlags::RDONLY, Mode::empty()),
             Access::New => (
                 OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
                 Mode::from_bits_truncate(0o600),

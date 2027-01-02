@@ -13,6 +13,8 @@ import { Scroller } from "builds.slint";
 import { Row, Switch } from "rows.slint";
 import { TipPlace, Tips } from "tips.slint";
 import { QuestionBox } from "question-box.slint";
+import { MoveInView } from "move-in.slint";
+import { SettingsView } from "settings.slint";
 
 export struct BackupView {
     id: string,
@@ -882,7 +884,30 @@ export component SavesPage inherits Rectangle {
         list.reveal(status.absolute-position.y, status.height);
     }
 
-    // In the title's row, where the other pages have their act.
+    // In the title's row, right of the page's name, where the other pages have their act.
+    title-word := Text {
+        visible: false;
+        x: 0;
+        text: "SAVES";
+        font-family: Theme.display-font;
+        font-size: Size.at3(28, 34, 50);
+        font-weight: 600;
+        letter-spacing: 0.015 * self.font-size;
+        accessible-role: none;
+    }
+
+    if !SettingsView.macos: bring := GlyphTextButton {
+        x: title-word.preferred-width + 18 * Size.px;
+        y: -self.height - 4 * Size.px;
+        glyph: Glyphs.import;
+        text: "BRING OVER";
+        name: "Bring over";
+        enabled: root.quiet;
+        activated => {
+            MoveInView.saves-bring-over();
+        }
+    }
+
     if SavesView.busy != "": Spinner {
         x: parent.width - self.width - 8 * Size.px;
         y: -27 * Size.px;

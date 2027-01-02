@@ -21,12 +21,13 @@ use crate::engine::state::{WINDOW_SIZE_MAX, WINDOW_SIZE_MIN};
 use crate::engine::watch;
 use crate::markup::{
     AccessView, AppWindow, Asking, BoxLeaving, Cut, DropTarget, Elevation, MainView, MatchView,
-    Panel, PathView, Question, ReplaceView, SettingsView, Size, SlotState, SlotView, StepState,
-    StepView, SwitchView, Tips,
+    MoveInRowView, MoveInView, Panel, PathView, Question, ReplaceView, SettingsView, Size,
+    SlotState, SlotView, StepState, StepView, SwitchView, Tips,
 };
 use crate::ui::screen::{
-    Access, CrashNews, Elevate, Event, Getting, INTERFACE_SIZES, Origin, Page, Phase, Picture,
-    Platform, Progress, Readiness, Reason, Running, Screen, Slot, Stage, Step, Which,
+    Access, CrashNews, Elevate, Event, Getting, INTERFACE_SIZES, MoveIn, MoveInAction, MoveInRow,
+    Origin, Page, Phase, Picture, Platform, Progress, Readiness, Reason, Running, Screen, Slot,
+    Stage, Step, Which,
 };
 use crate::ui::{pages, words};
 
@@ -293,6 +294,7 @@ impl AppWindow {
         }
         self.show_interface_size(screen.more.window.interface_size);
         pages::display(self, screen);
+        show_move_in(&self.global::<MoveInView<'_>>(), &screen.move_in);
         let replace = self.global::<ReplaceView<'_>>();
         if let Some(question) = &screen.replacing {
             replace.set_title(printable(&question.title).into());
@@ -525,6 +527,28 @@ impl AppWindow {
         view.on_open_graphics({
             let report = Rc::clone(&report);
             move || report(Event::ShowSection(crate::ui::screen::Section::Graphics))
+        });
+        let moved = self.global::<MoveInView<'_>>();
+        let send = |action: MoveInAction| {
+            let report = Rc::clone(&report);
+            move || report(Event::MoveIn(action))
+        };
+        moved.on_card_bring_over(send(MoveInAction::OpenList));
+        moved.on_card_no_thanks(send(MoveInAction::NoThanks));
+        moved.on_list_choose_folder(send(MoveInAction::ChooseFolder));
+        moved.on_list_cancel(send(MoveInAction::Cancel));
+        moved.on_list_bring_over(send(MoveInAction::BringOver));
+        moved.on_copy_cancel(send(MoveInAction::Stop));
+        moved.on_result_clean_up(send(MoveInAction::CleanUp));
+        moved.on_result_later(send(MoveInAction::Later));
+        moved.on_saves_bring_over(send(MoveInAction::Look));
+        moved.on_row_toggled({
+            let report = Rc::clone(&report);
+            move |index, on| {
+                if let Ok(index) = usize::try_from(index) {
+                    report(Event::MoveIn(MoveInAction::Toggle(index, on)));
+                }
+            }
         });
     }
 
@@ -1210,6 +1234,86 @@ struct Bar {
     part: String,
     amount: String,
     left: String,
+}
+
+/// The move-in's card, list, copy and result.
+fn show_move_in(view: &MoveInView<'_>, move_in: &MoveIn) {
+    let card = move_in.offer.as_ref();
+    view.set_card_shown(card.is_some());
+    view.set_card_line(pages::text(card.map(|card| card.line.as_str())));
+    view.set_card_summary(pages::text(card.map(|card| card.summary.as_str())));
+    view.set_card_pick(pages::text(card.map(|card| card.pick.as_str())));
+    view.set_card_bring(card.is_some_and(|card| card.pick.is_empty()));
+    view.set_copying(move_in.copying.is_some());
+    if let Some(copying) = &move_in.copying {
+        let share = if copying.total == 0 {
+            0.0
+        } else {
+            f32::from(words::share_percent(copying.done, copying.total)) / 100.0
+        };
+        view.set_copy_word(pages::text(Some(&copying.word)));
+        view.set_copy_share(share);
+        view.set_copy_percent(slint::format!(
+            "{}%",
+            words::share_percent(copying.done, copying.total)
+        ));
+    }
+    let result = move_in.result.as_ref();
+    view.set_result_shown(result.is_some());
+    view.set_result_line(pages::text(result.map(|result| result.line.as_str())));
+    let notes = result.map(|result| {
+        result
+            .notes
+            .iter()
+            .map(|note| pages::text(Some(note)))
+            .collect()
+    });
+    replace(
+        &view.get_result_notes(),
+        notes.unwrap_or_default(),
+        |model| {
+            view.set_result_notes(model);
+        },
+    );
+    let missed = result.map(|result| {
+        result
+            .missed
+            .iter()
+            .map(|missed| pages::text(Some(missed)))
+            .collect()
+    });
+    replace(
+        &view.get_result_missed(),
+        missed.unwrap_or_default(),
+        |model| view.set_result_missed(model),
+    );
+    view.set_clean_up(result.is_some_and(|result| result.clean_up));
+    let list = move_in.list.as_ref();
+    view.set_open(list.is_some());
+    view.set_list_problem(pages::text(list.map(|list| list.problem.as_str())));
+    view.set_list_source(pages::text(list.map(|list| list.source.as_str())));
+    view.set_list_note(pages::text(list.map(|list| list.note.as_str())));
+    view.set_list_warning(pages::text(list.map(|list| list.warning.as_str())));
+    view.set_can_bring(
+        list.is_some_and(|list| list.ready && list.rows.iter().any(|row| row.checked && !row.gray)),
+    );
+    let rows = list.map(|list| list.rows.iter().map(row_view).collect());
+    replace(&view.get_rows(), rows.unwrap_or_default(), |model| {
+        view.set_rows(model);
+    });
+}
+
+fn row_view(row: &MoveInRow) -> MoveInRowView {
+    MoveInRowView {
+        heading: pages::text(Some(&row.heading)),
+        name: pages::text(Some(&row.name)),
+        source: pages::text(Some(&row.source)),
+        line: pages::text(Some(&row.line)),
+        off: row.off,
+        toggle: row.toggle,
+        checked: row.checked,
+        gray: row.gray,
+    }
 }
 
 /// Puts the bar of `stage` into the window: its word, how full it is, how long the game runs, and

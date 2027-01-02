@@ -77,6 +77,115 @@ pub struct Screen {
     pub changes: Box<ChangesQuestion>,
     /// The question whether a save replaces the file that lies at its place.
     pub replacing: Option<ReplaceQuestion>,
+    /// Bringing another port's things over: the card on Play, the list, the copy and the result.
+    pub move_in: Box<MoveIn>,
+}
+
+/// What the window shows of bringing another port's things over.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MoveIn {
+    /// The card on Play under the two slots: what was found, while the offer stands.
+    pub offer: Option<MoveInCard>,
+    /// The list, as the question box over the page.
+    pub list: Option<MoveInList>,
+    /// The copy under way, in the card's place.
+    pub copying: Option<MoveInCopy>,
+    /// What came over and what did not, in the card's place, until the page is left or something
+    /// else is done on it.
+    pub result: Option<MoveInResult>,
+}
+
+/// The card of the offer: what was found, and the sentence in place of BRING OVER when SixStar
+/// cannot bring it over yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MoveInCard {
+    pub line: String,
+    pub summary: String,
+    pub pick: String,
+}
+
+/// The list: its rows as the eye reads them, top to bottom.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MoveInList {
+    pub rows: Vec<MoveInRow>,
+    pub source: String,
+    /// Why BRING OVER cannot start now; empty while it can.
+    pub problem: String,
+    /// SixStar knows the game or a source names it.
+    pub ready: bool,
+    /// The look's word while it runs or found nothing, or that its time ran out.
+    pub note: String,
+    /// The one warning before the mods while one is checked; empty otherwise.
+    pub warning: String,
+}
+
+/// One row of the list, with the heading that stands above it when it does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the row's four states differ"
+)]
+pub struct MoveInRow {
+    /// The group heading above this row; empty where none stands.
+    pub heading: String,
+    /// The row's name line.
+    pub name: String,
+    /// The source of the row, shown at its right when several sources hold something.
+    pub source: String,
+    /// The second line: a path, the reason the row is gray, or empty.
+    pub line: String,
+    pub off: bool,
+    /// The row has a check mark the person changes; false for the line without a mark.
+    pub toggle: bool,
+    pub checked: bool,
+    /// The row cannot be taken.
+    pub gray: bool,
+}
+
+/// The copy under way: the step's word and how far it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MoveInCopy {
+    pub word: String,
+    pub done: u64,
+    pub total: u64,
+}
+
+/// What BRING OVER did, in the card's place.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MoveInResult {
+    /// What came over, in one line.
+    pub line: String,
+    /// What else to know of it: a save left on the Saves page, files left out, a cancel.
+    pub notes: Vec<String>,
+    /// What did not come, each with its reason.
+    pub missed: Vec<String>,
+    /// CLEAN UP and LATER stand: something came and the clean-up is offered.
+    pub clean_up: bool,
+}
+
+/// What the person asked of the offer, the list, the copy or the result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveInAction {
+    /// The card's BRING OVER: opens the list.
+    OpenList,
+    /// The card's NO THANKS.
+    NoThanks,
+    /// The Saves page's BRING OVER: looks anew.
+    Look,
+    /// A row of the list, by its index, and whether it is now checked.
+    Toggle(usize, bool),
+    /// The list's BRING OVER.
+    BringOver,
+    /// The list's CHOOSE A FOLDER.
+    ChooseFolder,
+    /// The list's CANCEL, and Escape over it.
+    Cancel,
+    /// The copying bar's CANCEL, and Escape while it copies.
+    Stop,
+    /// The result's CLEAN UP.
+    CleanUp,
+    /// The result's LATER.
+    Later,
 }
 
 /// Whether a save replaces the file that lies at its place, a question over every page.
@@ -123,6 +232,7 @@ impl Default for Screen {
             no_backup: None,
             changes: Box::default(),
             replacing: None,
+            move_in: Box::default(),
         }
     }
 }
@@ -2566,6 +2676,8 @@ pub enum Event {
     Elevate,
     /// The person pressed "Request a build" on the Builds page.
     RequestBuild,
+    /// What the person asked of the offer, the list, the copy or the result.
+    MoveIn(MoveInAction),
 }
 
 /// One of larp's files the Graphics page's form picks for a custom setting.
@@ -2621,6 +2733,8 @@ pub enum Choice {
     SaveArchive,
     /// The desktop's folder chooser for a save set folder to import.
     SaveFolder,
+    /// The desktop's folder chooser for the move-in list's "Choose a folder".
+    MoveInFolder,
 }
 
 impl Choice {

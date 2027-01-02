@@ -35,14 +35,17 @@ export component Scroller inherits Rectangle {
     /// How high its content is below what its own children leave empty above.
     private property <length> extent: max(0px, self.content-height - self.content-start);
     private property <bool> overflows: self.extent > self.height + 0.5px;
-    private property <length> hidden-height: max(0px, self.extent - self.height);
+    private property <length> hidden-height: self.overflows
+        ? max(0px, self.extent + self.content-start - self.height) : 0px;
     private property <int> spot: FocusSpot.serial;
 
     /// The person moved the list: the wheel, a finger or its bar.
     callback scrolled();
 
     changed spot => {
-        if (root.active && root.holds(FocusSpot.left, FocusSpot.top + FocusSpot.height / 2)) {
+        let x = FocusSpot.left;
+        let y = FocusSpot.top + FocusSpot.height / 2;
+        if (root.active && root.holds(x, y)) {
             root.reveal(FocusSpot.top, FocusSpot.height);
         }
         FocusSpot.take();
@@ -56,12 +59,13 @@ export component Scroller inherits Rectangle {
     }
 
     /// Whether the point at `x` and `y`, in window coordinates, lies on its content, in view or
-    /// not: the keyboard also goes to what stands beside the box, which then stays where it is.
+    /// scrolled out of it: the keyboard also goes to what stands beside the box, which stays put.
     pure function holds(x: length, y: length) -> bool {
+        let top = y - root.absolute-position.y - root.content-y;
         x >= root.absolute-position.x - root.ring-room
             && x < root.absolute-position.x + root.width + root.ring-room
-            && y >= root.absolute-position.y + flick.content-y
-            && y <= root.absolute-position.y + flick.content-y + root.content-height
+            && top >= 0px
+            && top <= root.content-height
     }
 
     /// Scrolls just far enough that the part from `top` down `height`, in window coordinates, is
@@ -127,7 +131,7 @@ export component Scroller inherits Rectangle {
         y: 0;
         width: 16 * Size.px;
         thumb-x: 8 * Size.px;
-        content: root.extent;
+        content: root.content-height;
         view: root.height;
         hidden-above: -flick.content-y;
         scroll-to(hidden-above) => {

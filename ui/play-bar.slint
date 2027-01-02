@@ -86,7 +86,7 @@ component BarButton inherits Control {
 
 /// The words of a bar that fills, which stand on its filled part in ink and on the rest in white:
 /// each part draws the whole of them and shows only what lies on it.
-component BarWords inherits Rectangle {
+export component BarWords inherits Rectangle {
     in property <string> text;
     in property <string> percent;
     in property <color> tint;

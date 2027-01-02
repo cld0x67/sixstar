@@ -31,6 +31,8 @@ mod logs;
 mod look;
 #[cfg(target_os = "linux")]
 mod mods;
+#[cfg(target_os = "linux")]
+mod move_in;
 #[cfg_attr(
     not(target_os = "linux"),
     expect(

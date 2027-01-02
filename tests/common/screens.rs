@@ -10,11 +10,12 @@ use sixstar::engine::state::history;
 use sixstar::engine::update::LauncherOffer;
 use sixstar::ui::{
     AdvancedSettings, CrashNews, ExtraFolder, FolderSettings, Game, Getting, GraphicsSettings,
-    Group, LastGame, LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture,
-    Platform, PlayTime, Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Recommended,
-    Report, ReportState, ReportView, Running, Screen, Section, Slot, SourceKind, SourceRow,
-    SourceSettings, Stage, SteamLine, SteamPage, Step, StorageBuild, StorageKind, StorageLine,
-    StoragePage, StoragePart, UpdateSettings, WindowSettings,
+    Group, LastGame, LogLines, LogText, Logs, More, MoveIn, MoveInCard, MoveInCopy, MoveInList,
+    MoveInResult, MoveInRow, Offer, Offered, Origin, Page, Phase, Picture, Platform, PlayTime,
+    Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Recommended, Report, ReportState,
+    ReportView, Running, Screen, Section, Slot, SourceKind, SourceRow, SourceSettings, Stage,
+    SteamLine, SteamPage, Step, StorageBuild, StorageKind, StorageLine, StoragePage, StoragePart,
+    UpdateSettings, WindowSettings,
 };
 
 /// Any well-formed key: a list read as the built-in one is not checked against it.
@@ -990,4 +991,309 @@ pub(crate) fn compare_screen(now: SystemTime, low: usize, high: usize, spread: b
     ];
     screen.logs.comparing = true;
     screen
+}
+
+/// A row of the move-in list: its name, source and state, and the heading above it.
+fn move_in_row(
+    heading: &str,
+    name: &str,
+    source: &str,
+    line: &str,
+    off: bool,
+    checked: bool,
+) -> MoveInRow {
+    MoveInRow {
+        heading: heading.into(),
+        name: name.into(),
+        source: source.into(),
+        line: line.into(),
+        off,
+        toggle: true,
+        checked,
+        gray: false,
+    }
+}
+
+/// The one warning before the mods of the move-in list, on this system.
+pub(crate) const MOD_WARNING: &str = "SixStar doesn't check local mods. This code runs with the \
+game's access and could damage your files.";
+
+/// Play with the move-in card of one source.
+pub(crate) fn move_in_card_one() -> Screen {
+    Screen {
+        move_in: Box::new(MoveIn {
+            offer: Some(MoveInCard {
+                line: "Found Vodka Continued".into(),
+                summary: "Save from 2 hours ago · 4 mods · game folder".into(),
+                pick: String::new(),
+            }),
+            ..MoveIn::default()
+        }),
+        ..found()
+    }
+}
+
+/// Play with the move-in card naming one of three sources, with the longest source name.
+pub(crate) fn move_in_card_three() -> Screen {
+    Screen {
+        move_in: Box::new(MoveIn {
+            offer: Some(MoveInCard {
+                line: "Found Americas Launcher and 2 more".into(),
+                summary: "Save from 2 hours ago · 4 mods · game folder".into(),
+                pick: String::new(),
+            }),
+            ..MoveIn::default()
+        }),
+        ..found()
+    }
+}
+
+/// Play with the move-in card before SixStar knows the game, and no BRING OVER.
+pub(crate) fn move_in_card_no_game() -> Screen {
+    Screen {
+        move_in: Box::new(MoveIn {
+            offer: Some(MoveInCard {
+                line: "Found Suspect".into(),
+                summary: "Save from 3 hours ago · 2 mods".into(),
+                pick: "Pick your game first, then SixStar can bring it over.".into(),
+            }),
+            ..MoveIn::default()
+        }),
+        ..empty()
+    }
+}
+
+/// The move-in list with one mod.
+pub(crate) fn move_in_list_one_mod() -> Screen {
+    Screen {
+        move_in: Box::new(MoveIn {
+            list: Some(MoveInList {
+                rows: vec![move_in_row("", "alpha.asi", "larp", "", false, true)],
+                source: "larp".into(),
+                problem: String::new(),
+                ready: true,
+                note: String::new(),
+                warning: MOD_WARNING.into(),
+            }),
+            ..MoveIn::default()
+        }),
+        ..found()
+    }
+}
+
+/// The move-in list with forty mods, two of them gray, and a save before them.
+pub(crate) fn move_in_list_forty_mods() -> Screen {
+    let mut rows = vec![move_in_row(
+        "SAVES",
+        "Last played 2 hours ago",
+        "Vodka Continued",
+        "",
+        false,
+        true,
+    )];
+    for index in 1..=40 {
+        let heading = if index == 1 { "MODS" } else { "" };
+        rows.push(match index {
+            2 => MoveInRow {
+                heading: heading.into(),
+                name: "sixstar-has.asi".into(),
+                source: "Vodka Continued".into(),
+                line: "SixStar has this mod already.".into(),
+                off: false,
+                toggle: true,
+                checked: false,
+                gray: true,
+            },
+            3 => MoveInRow {
+                heading: heading.into(),
+                name: "broken.asi".into(),
+                source: "Vodka Continued".into(),
+                line: "It can't be read.".into(),
+                off: false,
+                toggle: true,
+                checked: false,
+                gray: true,
+            },
+            _ => move_in_row(
+                heading,
+                &format!("mod-{index:02}.asi"),
+                "Vodka Continued",
+                "",
+                true,
+                true,
+            ),
+        });
+    }
+    Screen {
+        move_in: Box::new(MoveIn {
+            list: Some(MoveInList {
+                rows,
+                source: "Vodka Continued".into(),
+                problem: String::new(),
+                ready: true,
+                note: String::new(),
+                warning: MOD_WARNING.into(),
+            }),
+            ..MoveIn::default()
+        }),
+        ..found()
+    }
+}
+
+/// The move-in list with five saves and one mod at the smallest size.
+pub(crate) fn move_in_list_five_saves_one_mod() -> Screen {
+    let mut rows: Vec<MoveInRow> = ["2 hours", "3 hours", "4 hours", "5 hours", "6 hours"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, ago)| {
+            move_in_row(
+                if index == 0 { "SAVES" } else { "" },
+                &format!("Last played {ago} ago"),
+                "Vodka Continued",
+                "",
+                false,
+                index == 0,
+            )
+        })
+        .collect();
+    rows.push(move_in_row(
+        "MODS",
+        "alpha.asi",
+        "Vodka Continued",
+        "",
+        false,
+        true,
+    ));
+    Screen {
+        move_in: Box::new(MoveIn {
+            list: Some(MoveInList {
+                rows,
+                source: "Vodka Continued".into(),
+                problem: String::new(),
+                ready: true,
+                note: String::new(),
+                warning: MOD_WARNING.into(),
+            }),
+            ..MoveIn::default()
+        }),
+        ..found()
+    }
+}
+
+/// The move-in list with the line of settings that cannot be used.
+pub(crate) fn move_in_list_settings_line() -> Screen {
+    Screen {
+        move_in: Box::new(MoveIn {
+            list: Some(MoveInList {
+                rows: vec![
+                    move_in_row(
+                        "SAVES",
+                        "Last played 2 hours ago",
+                        "Vodka Continued",
+                        "",
+                        false,
+                        true,
+                    ),
+                    MoveInRow {
+                        heading: "SETTINGS".into(),
+                        name: "Settings can't be used by larp. SixStar picks them for your \
+                               graphics card."
+                            .into(),
+                        source: "Vodka Continued".into(),
+                        line: String::new(),
+                        off: false,
+                        toggle: false,
+                        checked: false,
+                        gray: false,
+                    },
+                    move_in_row("MODS", "alpha.asi", "Vodka Continued", "", false, true),
+                ],
+                source: "Vodka Continued".into(),
+                problem: String::new(),
+                ready: true,
+                note: String::new(),
+                warning: MOD_WARNING.into(),
+            }),
+            ..MoveIn::default()
+        }),
+        ..found()
+    }
+}
+
+/// The move-in list with two sources, where the older save and one mod are unchecked.
+pub(crate) fn move_in_list_two_sources() -> Screen {
+    Screen {
+        move_in: Box::new(MoveIn {
+            list: Some(MoveInList {
+                rows: vec![
+                    move_in_row(
+                        "SAVES",
+                        "Last played 2 hours ago",
+                        "Vodka Continued",
+                        "",
+                        false,
+                        true,
+                    ),
+                    move_in_row("", "Last played 3 days ago", "larp", "", false, false),
+                    move_in_row("MODS", "alpha.asi", "Vodka Continued", "", false, true),
+                    move_in_row("", "beta.asi", "larp", "", true, false),
+                ],
+                source: String::new(),
+                problem: String::new(),
+                ready: true,
+                note: String::new(),
+                warning: MOD_WARNING.into(),
+            }),
+            ..MoveIn::default()
+        }),
+        ..found()
+    }
+}
+
+/// Play while the move-in copy runs.
+pub(crate) fn move_in_copying() -> Screen {
+    Screen {
+        move_in: Box::new(MoveIn {
+            copying: Some(MoveInCopy {
+                word: "Copying…".into(),
+                done: 412,
+                total: 1000,
+            }),
+            ..MoveIn::default()
+        }),
+        ..found()
+    }
+}
+
+/// Play with the move-in result of a copy that brought some things, and one mod that failed.
+pub(crate) fn move_in_result_failure() -> Screen {
+    Screen {
+        move_in: Box::new(MoveIn {
+            result: Some(MoveInResult {
+                line: "Brought over: your save from 2 hours ago, 4 mods, 12 settings.".into(),
+                notes: Vec::new(),
+                missed: vec![
+                    "alpha.asi: The mod package is incomplete or unsafe. Try another copy.".into(),
+                ],
+                clean_up: false,
+            }),
+            ..MoveIn::default()
+        }),
+        ..found()
+    }
+}
+
+/// Every state of the move-in, by the name its picture carries.
+pub(crate) fn move_in_states() -> Vec<(&'static str, Screen)> {
+    vec![
+        ("card-one", move_in_card_one()),
+        ("card-three", move_in_card_three()),
+        ("card-no-game", move_in_card_no_game()),
+        ("list-one-mod", move_in_list_one_mod()),
+        ("list-forty-mods", move_in_list_forty_mods()),
+        ("list-settings-line", move_in_list_settings_line()),
+        ("list-two-sources", move_in_list_two_sources()),
+        ("copying", move_in_copying()),
+        ("result-failure", move_in_result_failure()),
+    ]
 }

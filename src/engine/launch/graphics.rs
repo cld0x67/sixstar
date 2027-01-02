@@ -1083,6 +1083,50 @@ impl Layout {
     }
 }
 
+/// larp's three raw settings files as another port wrote them in its title folder, read the way a
+/// start reads SixStar's own.
+#[derive(Debug, Clone)]
+pub struct RawSettings {
+    files: FileSet,
+}
+
+impl RawSettings {
+    /// Reads `settings.ini`, `menu_style.ini` and `controls.ini` in `folder`; `Ok(None)` when the
+    /// folder holds none of them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::File`] when a link, a folder or a file over 1 MiB lies where one belongs, or a
+    /// file cannot be read as larp's text.
+    pub fn read(folder: &Path) -> Result<Option<Self>, Error> {
+        let settings_raw =
+            fs::read_file(folder, folder, SETTINGS_FILE, LIMIT).map_err(Error::from)?;
+        let menu_raw = fs::read_file(folder, folder, MENU_FILE, LIMIT).map_err(Error::from)?;
+        let controls_raw =
+            fs::read_file(folder, folder, CONTROLS_FILE, LIMIT).map_err(Error::from)?;
+        if settings_raw.is_none() && menu_raw.is_none() && controls_raw.is_none() {
+            return Ok(None);
+        }
+        let parse = |kind, raw, name: &str| {
+            TextFile::parse(kind, raw)
+                .map_err(|reason| Error::from(Failure::new(folder.join(name), reason)))
+        };
+        Ok(Some(Self {
+            files: FileSet {
+                settings: parse(Kind::Settings, settings_raw, SETTINGS_FILE)?,
+                menu: parse(Kind::Menu, menu_raw, MENU_FILE)?,
+                controls: parse(Kind::Controls, controls_raw, CONTROLS_FILE)?,
+            },
+        }))
+    }
+
+    /// The value the option's own file holds for it as larp's reader gets it, `None` when no line
+    /// gives a value.
+    pub fn value(&self, option: &F10) -> Option<String> {
+        self.files.value_of(option)
+    }
+}
+
 fn read_snapshot(layout: &Layout, data_folder: &Path) -> Result<(FileSet, Record), Failure> {
     let settings_raw = fs::read_file(data_folder, &layout.folder, SETTINGS_FILE, LIMIT)?;
     let menu_raw = fs::read_file(data_folder, &layout.folder, MENU_FILE, LIMIT)?;

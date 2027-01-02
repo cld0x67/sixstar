@@ -165,6 +165,8 @@ impl Portal {
             Choice::SaveSet { name } => ("Export save set", false, true, Some(name.as_str())),
             Choice::SaveArchive => ("Import save set", false, false, None),
             Choice::SaveFolder => ("Import save set folder", true, false, None),
+            // PLACEHOLDER(copy)
+            Choice::MoveInFolder => ("Choose the other port's folder", true, false, None),
         };
         let mut options: HashMap<&str, Variant<'_>> = HashMap::from([
             ("handle_token", Variant::from(token.as_str())),

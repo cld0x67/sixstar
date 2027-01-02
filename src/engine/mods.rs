@@ -37,7 +37,7 @@ pub(crate) use game::sync as sync_game;
 #[cfg(windows)]
 pub(crate) use game::{check as check_game, set_aside};
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -586,6 +586,22 @@ impl Store {
         &self.installed
     }
 
+    /// Whether a mod SixStar holds has these very files with these bytes: each path with its size
+    /// and SHA-256.
+    pub fn contains(&self, contents: &BTreeMap<String, (u64, Sha256)>) -> bool {
+        self.installed.iter().any(|item| item.contents == *contents)
+    }
+
+    /// Whether SixStar holds a mod with a file of this name at this size; only then can a mod
+    /// with these be the same one.
+    pub(crate) fn may_hold(&self, name: &str, size: u64) -> bool {
+        self.installed.iter().any(|item| {
+            item.contents
+                .get(name)
+                .is_some_and(|(bytes, _)| *bytes == size)
+        })
+    }
+
     /// The places below the mods folder of the files of each helper the mod `item` needs.
     #[cfg(windows)]
     pub(crate) fn helper_files(&self, item: &Installed) -> Vec<&str> {
@@ -800,6 +816,20 @@ impl Selection {
     /// # Errors
     /// Refuses changed bytes or paths, a busy data folder and an incomplete copy.
     pub fn import(self, data: &DataFolder, cancel: &Cancel) -> Result<Store, Error> {
+        self.import_state(data, cancel, true)
+    }
+
+    /// As [`Selection::import`], with the switch of a mod that was off in another port: `on`
+    /// false brings the package in switched off. A conflict still leaves it off.
+    ///
+    /// # Errors
+    /// As [`Selection::import`].
+    pub fn import_state(
+        self,
+        data: &DataFolder,
+        cancel: &Cancel,
+        on: bool,
+    ) -> Result<Store, Error> {
         let tools = Tools::judged(data)?;
         // Both in the file system's own spelling, whatever way the person chose.
         let [picked, store] = [&self.path, &tools.store()].map(|path| resolve(path));
@@ -815,7 +845,12 @@ impl Selection {
             return Err(Error::Changed);
         }
         let name = change.store.free_name(self.name);
-        change.install(dest, name, Origin::Local, contents, cancel)
+        change.install(dest, name, Origin::Local, contents, cancel, on)
+    }
+
+    /// Whether `store` holds a mod with these very files and bytes.
+    pub fn held_by(&self, store: &Store) -> bool {
+        store.contains(&self.contents)
     }
 }
 

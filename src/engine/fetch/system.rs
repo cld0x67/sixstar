@@ -11,7 +11,7 @@ use rustix::fs::{CWD, RenameFlags, renameat_with, statvfs};
 use rustix::io::Errno;
 
 /// The bytes this user may still write in the folder.
-pub(super) fn free_space(folder: &Path) -> io::Result<u64> {
+pub(crate) fn free_space(folder: &Path) -> io::Result<u64> {
     let space = statvfs(folder)?;
     Ok(space.f_bavail.saturating_mul(space.f_frsize))
 }

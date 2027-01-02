@@ -315,6 +315,8 @@ export component Control {
     /// The keyboard came to it by `Press.moving`, not because the program gave it back: only the
     /// first opens its tip with the ring.
     private property <bool> tip-keyed;
+    /// It asks no scrolling box to bring it into view.
+    in property <bool> quiet: false;
     /// The next arrival of the keyboard is `take-focus`'s, whose worth is `tip-keyed`.
     private property <bool> took-focus;
     private property <length> ring-border: 2 * Size.px;
@@ -366,12 +368,12 @@ export component Control {
             }
             root.took-focus = false;
             BoxLeaving.arrive();
-            if (root.sticky) {
+            if (!root.quiet && root.sticky) {
                 FocusSpot.reveal-stuck(
                     self.absolute-position.x,
                     self.absolute-position.y + self.ring-y - self.ring-reach,
                     self.ring-height + 2 * self.ring-reach);
-            } else {
+            } else if (!root.quiet) {
                 FocusSpot.reveal(
                     self.absolute-position.x,
                     self.absolute-position.y + self.ring-y - self.ring-reach,

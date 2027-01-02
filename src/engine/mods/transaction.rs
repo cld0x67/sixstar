@@ -674,6 +674,7 @@ impl Transaction {
         origin: Origin,
         contents: Contents,
         cancel: &Cancel,
+        on: bool,
     ) -> Result<Store, Error> {
         let slot = folder.name()?.to_owned();
         let mut item = Installed {
@@ -684,7 +685,7 @@ impl Transaction {
             enabled: false,
             needs: Vec::new(),
         };
-        item.enabled = self.store.conflicts(&item).is_empty();
+        item.enabled = on && self.store.conflicts(&item).is_empty();
         if files::local(folder.path(), None, cancel)? != item.contents {
             return Err(Error::Changed);
         }

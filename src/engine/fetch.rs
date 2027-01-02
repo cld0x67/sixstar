@@ -19,10 +19,10 @@ pub(super) use record::remove_version;
 pub(super) use record::{Hasher, read_pieces};
 pub(crate) mod record;
 #[cfg(unix)]
-mod system;
+pub(crate) mod system;
 #[cfg(windows)]
 #[path = "fetch/system/windows.rs"]
-mod system;
+pub(crate) mod system;
 #[cfg(all(test, windows))]
 pub(super) use system::flushed;
 #[cfg(windows)]

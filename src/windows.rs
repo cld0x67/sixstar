@@ -61,8 +61,8 @@ use windows::Win32::Security::{
     TokenOwner, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_ALL_ACCESS, FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx, MOVE_FILE_FLAGS,
-    MoveFileExW,
+    FILE_ALL_ACCESS, FILE_BASIC_INFO, FileBasicInfo, GetDriveTypeW, GetFileInformationByHandleEx,
+    MOVE_FILE_FLAGS, MoveFileExW,
 };
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -99,11 +99,12 @@ use windows::Win32::System::Threading::{
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, KNOWN_FOLDER_FLAG,
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
-    ShellExecuteExW,
+    SHGetKnownFolderPath, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
-use windows::core::{BOOL, HRESULT, Interface, PCWSTR, PWSTR};
+use windows::core::{BOOL, GUID, HRESULT, Interface, PCWSTR, PWSTR};
 
 /// The messages a job posts to its completion port (`winnt.h`), of which the engine reads these.
 const NEW_PROCESS: u32 = 6;
@@ -1373,6 +1374,43 @@ pub(crate) fn system_folder() -> Option<PathBuf> {
             length => units.resize(length, 0),
         }
     }
+}
+
+/// Whether `path` lies on a local drive of this computer: a drive of its own and not a network
+/// share. `GetDriveTypeW` answers 0 for an unknown kind, 1 for a drive without a root folder and
+/// 4 for a remote one.
+pub(crate) fn local_drive(path: &Path) -> bool {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return false;
+    };
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
+    let kind = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
+    !matches!(kind, 0 | 1 | 4)
+}
+
+/// Downloads, Desktop and Documents as the shell knows them, else directly below `home`.
+pub(crate) fn user_dirs(home: &Path) -> [PathBuf; 3] {
+    let known = |id: &GUID| -> Option<PathBuf> {
+        // SAFETY: `id` is a valid folder id; a successful call returns a string the shell owns.
+        let path = unsafe { SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG::default(), None) }.ok()?;
+        // SAFETY: `path` points at a NUL-terminated UTF-16 string until freed below.
+        let text = unsafe { path.to_string() };
+        // SAFETY: `path` came from `SHGetKnownFolderPath` and is freed once here.
+        unsafe {
+            windows::Win32::System::Com::CoTaskMemFree(Some(path.0.cast::<c_void>().cast_const()));
+        }
+        text.ok().map(PathBuf::from)
+    };
+    let folder = |id: &GUID, name: &str| known(id).unwrap_or_else(|| home.join(name));
+    [
+        folder(&FOLDERID_Downloads, "Downloads"),
+        folder(&FOLDERID_Desktop, "Desktop"),
+        folder(&FOLDERID_Documents, "Documents"),
+    ]
 }
 
 /// COM on the calling thread for as long as it lives, where this call started it; a thread that

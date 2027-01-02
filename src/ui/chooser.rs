@@ -142,6 +142,8 @@ fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, Po
         Choice::SaveSet { name } => ("Export save set", false, true, Some(name.as_str())),
         Choice::SaveArchive => ("Import save set", false, false, None),
         Choice::SaveFolder => ("Import save set folder", true, false, None),
+        // PLACEHOLDER(copy)
+        Choice::MoveInFolder => ("Choose the other port's folder", true, false, None),
     };
     let mut dialog = rfd::FileDialog::new().set_title(title);
     // Windows' dialog keeps the dropdown at its foot, where "All files" stays beside the kinds the

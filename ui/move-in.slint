@@ -1,0 +1,703 @@
+// Bringing another port's things over: the card on Play, the copy and the result in its place, and
+// the list as the question box over the page.
+
+import { Size, Theme } from "theme.slint";
+import { Control, FilledButton, Motion, Press, TextButton } from "controls.slint";
+import { Glyph, Glyphs } from "glyphs.slint";
+import { IconButton, ProblemLine, RowGround } from "pieces.slint";
+import { Scroller } from "builds.slint";
+import { QuestionPanel, QuestionTitle } from "question-box.slint";
+import { BarWords } from "play-bar.slint";
+import { Opening } from "stars.slint";
+import { TipPlace } from "tips.slint";
+
+export struct MoveInRowView {
+    heading: string,
+    name: string,
+    source: string,
+    line: string,
+    off: bool,
+    toggle: bool,
+    checked: bool,
+    gray: bool,
+}
+
+export global MoveInView {
+    in property <string> card-line;
+    in property <string> card-summary;
+    in property <string> card-pick;
+    in property <bool> card-shown;
+    in property <bool> card-bring;
+
+    in property <bool> open;
+    in property <[MoveInRowView]> rows;
+    in property <string> list-source;
+    in property <string> list-problem;
+    in property <string> list-note;
+    in property <string> list-warning;
+    in property <bool> can-bring;
+
+    in property <bool> copying;
+    in property <string> copy-word;
+    in property <float> copy-share;
+    in property <string> copy-percent;
+
+    in property <bool> result-shown;
+    in property <string> result-line;
+    in property <[string]> result-notes;
+    in property <[string]> result-missed;
+    in property <bool> clean-up;
+
+    callback card-bring-over();
+    callback card-no-thanks();
+    callback row-toggled(index: int, on: bool);
+    callback list-choose-folder();
+    callback list-cancel();
+    callback list-bring-over();
+    callback copy-cancel();
+    callback result-clean-up();
+    callback result-later();
+    callback saves-bring-over();
+}
+
+/// The offer on Play, in the slots' look: what was found, and what can be done with it.
+component MoveCard inherits Rectangle {
+    private property <length> pad: Size.at(10, 12);
+
+    height: content.preferred-height + 2 * root.pad;
+    background: Theme.field;
+    border-width: Size.edge;
+    border-radius: 3 * Size.px;
+    border-color: Theme.white.with-alpha(40%);
+
+    Glyph {
+        x: 11 * Size.px;
+        y: root.pad + 2 * Size.px;
+        path: Glyphs.import;
+    }
+
+    content := VerticalLayout {
+        x: 36 * Size.px;
+        y: root.pad;
+        width: parent.width - self.x - 12 * Size.px;
+        height: self.preferred-height;
+        spacing: 6 * Size.px;
+
+        VerticalLayout {
+            spacing: 2 * Size.px;
+            height: self.preferred-height;
+            Text {
+                text: MoveInView.card-line;
+                color: Theme.white;
+                font-size: Size.at3(14, 14, 22);
+                letter-spacing: Theme.dashes(self.text);
+                wrap: word-wrap;
+            }
+            if MoveInView.card-summary != "": Text {
+                text: MoveInView.card-summary;
+                color: Theme.body;
+                font-size: Size.at(12, 13);
+                wrap: word-wrap;
+            }
+        }
+
+        if MoveInView.card-pick != "": Text {
+            text: MoveInView.card-pick;
+            color: Theme.body;
+            font-size: Size.at(12, 13);
+            wrap: word-wrap;
+            accessible-live-region: AccessibleLiveness.polite;
+        }
+
+        HorizontalLayout {
+            height: 28 * Size.px;
+            spacing: 12 * Size.px;
+
+            if MoveInView.card-bring: FilledButton {
+                height: 28 * Size.px;
+                text: "BRING OVER";
+                name: "Bring over";
+                activated => {
+                    MoveInView.card-bring-over();
+                }
+            }
+
+            TextButton {
+                height: 28 * Size.px;
+                text: "NO THANKS";
+                name: "No thanks";
+                activated => {
+                    MoveInView.card-no-thanks();
+                }
+            }
+        }
+    }
+}
+
+/// The copy under way, in the card's place: the bar of an install with its words and CANCEL.
+component MoveCopyBar inherits Rectangle {
+    private property <length> cross-room: Size.at3(36, 46, 84);
+    private property <length> track: self.width - self.cross-room;
+    private property <length> filled: self.track * clamp(MoveInView.copy-share, 0, 1);
+
+    height: Size.at3(36, 46, 84);
+    border-radius: 3 * Size.px;
+    border-width: Size.edge;
+    border-color: Theme.white.with-alpha(24%);
+    background: Theme.rail.with-alpha(56%);
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-label: MoveInView.copy-word;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 1;
+    accessible-value: max(0, MoveInView.copy-share);
+
+    animate filled { duration: 2 * Motion.duration; easing: Motion.easing; }
+
+    Rectangle {
+        x: 0;
+        width: root.filled;
+        background: Theme.white;
+    }
+
+    BarWords {
+        x: root.filled;
+        width: root.track - self.x;
+        background: Theme.rail.with-alpha(56%);
+        text: MoveInView.copy-word;
+        percent: MoveInView.copy-percent;
+        tint: Theme.white;
+        bar-x: -self.x;
+        bar-width: root.track;
+    }
+
+    BarWords {
+        x: 0;
+        width: root.filled;
+        background: Theme.white;
+        text: MoveInView.copy-word;
+        percent: MoveInView.copy-percent;
+        tint: Theme.ink;
+        bar-x: 0px;
+        bar-width: root.track;
+    }
+
+    FocusScope {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        enabled: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                Press.by-pointer = false;
+                MoveInView.copy-cancel();
+                return accept;
+            }
+            reject
+        }
+
+        cross := IconButton {
+            x: root.track + (root.cross-room - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: root.cross-room;
+            height: self.width;
+            glyph-size: Size.at3(15, 19, 34);
+            ground: Theme.white.with-alpha(14%);
+            tip-x: -self.x;
+            tip-width: root.width;
+            tip-aim: self.x + self.width / 2;
+            tip-y: 0px;
+            tip-height: root.height - self.y;
+            glyph: Glyphs.close;
+            name: "Cancel";
+            activated => {
+                MoveInView.copy-cancel();
+            }
+        }
+    }
+
+    init => {
+        cross.take-focus();
+    }
+}
+
+
+/// What came over and what did not, in the card's place.
+component MoveResult inherits Rectangle {
+    private property <length> pad: Size.at(10, 12);
+    private property <length> gap: Size.at(4, 6);
+
+    height: lines.y + lines.height
+        + (MoveInView.clean-up ? root.gap + buttons.height : 0px) + root.pad;
+    background: Theme.field;
+    border-width: Size.edge;
+    border-radius: 3 * Size.px;
+    border-color: Theme.white.with-alpha(40%);
+
+    lines := VerticalLayout {
+        x: root.pad;
+        y: root.pad;
+        width: parent.width - 2 * root.pad;
+        height: self.preferred-height;
+        spacing: root.gap;
+
+        Text {
+            text: MoveInView.result-line;
+            color: Theme.white;
+            font-size: Size.at(14, 15);
+            wrap: word-wrap;
+            accessible-live-region: AccessibleLiveness.polite;
+        }
+
+        for note in MoveInView.result-notes: Text {
+            text: note;
+            color: Theme.body;
+            font-size: Size.at(12, 13);
+            wrap: word-wrap;
+        }
+
+        for missed in MoveInView.result-missed: Text {
+            text: missed;
+            color: Theme.error;
+            font-size: Size.at(12, 13);
+            wrap: word-wrap;
+        }
+    }
+
+    buttons := HorizontalLayout {
+        visible: MoveInView.clean-up;
+        x: parent.width - self.width - root.pad;
+        y: lines.y + lines.height + root.gap;
+        width: self.preferred-width;
+        height: MoveInView.clean-up ? 28 * Size.px : 0px;
+        spacing: 12 * Size.px;
+
+        TextButton {
+            height: 28 * Size.px;
+            text: "LATER";
+            name: "Later";
+            activated => {
+                MoveInView.result-later();
+            }
+        }
+
+        FilledButton {
+            height: 28 * Size.px;
+            text: "CLEAN UP";
+            name: "Clean up";
+            activated => {
+                MoveInView.result-clean-up();
+            }
+        }
+    }
+}
+
+/// What stands in the card's place while the offer, the copy or the result shows, and nothing
+/// while none does. It comes in and goes with the movement the page's own lines use.
+export component MoveArea inherits Rectangle {
+    private property <length> gap: Size.at3(10, 14, 24);
+    private property <length> inside: MoveInView.copying ? Size.at3(36, 46, 84)
+        : MoveInView.result-shown ? result-box.height
+        : MoveInView.card-shown ? card-box.height : 0px;
+
+    height: self.inside > 0px ? root.gap + self.inside : 0px;
+    clip: true;
+    animate height {
+        duration: MoveInView.copying ? 0ms : Motion.duration;
+        easing: Motion.easing;
+    }
+
+    card-box := MoveCard {
+        visible: MoveInView.card-shown && !MoveInView.copying && !MoveInView.result-shown;
+        y: root.gap;
+        width: parent.width;
+    }
+
+    if MoveInView.copying: MoveCopyBar {
+        y: root.gap;
+        width: parent.width;
+    }
+
+    result-box := MoveResult {
+        visible: MoveInView.result-shown && !MoveInView.copying;
+        y: root.gap;
+        width: parent.width;
+    }
+}
+
+/// A row without a mark: a sentence, such as why another port's settings are not offered.
+component MoveLine inherits Rectangle {
+    in property <string> text;
+
+    words := Text {
+        x: 30 * Size.px;
+        y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+        width: parent.width - self.x - 8 * Size.px;
+        text: root.text;
+        color: Theme.body;
+        font-size: Size.at(13, 14);
+        wrap: word-wrap;
+    }
+}
+
+/// One row of the list with its check box: the row is the control, and a press toggles it.
+component MoveRow inherits Control {
+    in property <MoveInRowView> item;
+
+    out property <length> want-height: max(Size.at(36, 40), words.preferred-height + Size.at(4, 6));
+
+    callback toggled(on: bool);
+
+    // PLACEHOLDER(copy)
+    private property <string> tag: "off";
+    private property <bool> named: root.item.source != "" && MoveInView.list-source == "";
+    private property <length> tag-room: 28 * Size.px;
+    private property <length> source-room: self.named ? Size.at(104, 118) : 0px;
+    private property <length> room: self.width - 30 * Size.px - 2 * Size.px - root.tag-room
+        - root.source-room - 8 * Size.px;
+    private property <bool> name-cut: name-measure.preferred-width > self.room + 0.5px;
+    private property <bool> line-cut: line-measure.preferred-width > self.room + 0.5px;
+    private property <bool> source-cut: root.named && source-measure.preferred-width > root.source-room + 0.5px;
+    private property <string> spoken: root.item.line + (root.item.off ? " " + root.tag : "")
+        + (root.named ? " " + root.item.source : "");
+
+    name: root.item.name;
+    enabled: !root.item.gray;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.item.checked;
+    accessible-description: root.spoken;
+    tip: root.name-cut ? root.item.name : root.line-cut ? root.item.line : root.source-cut ? root.item.source : "";
+    tip-place: TipPlace.whole;
+    tip-x: 0px;
+    tip-y: 0px;
+    tip-width: self.width;
+    tip-height: self.height;
+    ring-gap: 1 * Size.px;
+    ring-radius: 3 * Size.px;
+    ring-x: 2 * Size.px;
+    ring-y: 2 * Size.px;
+    ring-width: self.width - 4 * Size.px;
+    ring-height: self.height - 4 * Size.px;
+
+    activated => {
+        root.toggled(!root.item.checked);
+    }
+
+    name-measure := Text {
+        visible: false;
+        x: 0;
+        text: root.item.name;
+        font-size: Size.at(14, 15);
+        wrap: no-wrap;
+        accessible-role: none;
+    }
+
+    line-measure := Text {
+        visible: false;
+        x: 0;
+        text: root.item.line;
+        font-size: Size.at(12, 13);
+        wrap: no-wrap;
+        accessible-role: none;
+    }
+
+    source-measure := Text {
+        visible: false;
+        text: root.item.source;
+        font-size: Size.at(12, 13);
+        wrap: no-wrap;
+        accessible-role: none;
+    }
+
+    RowGround {
+        border-radius: 0px;
+        hover: root.has-hover;
+        pressed: root.pressed;
+    }
+
+    Rectangle {
+        x: 1 * Size.px;
+        y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+        width: Size.at(18, 19);
+        height: self.width;
+        border-radius: 2 * Size.px;
+        border-width: Size.edge;
+        border-color: root.item.gray ? Theme.white.with-alpha(20%) : root.item.checked || root.has-hover ? Theme.white : Theme.white.with-alpha(60%);
+        background: root.item.checked ? Theme.white.with-alpha(root.has-hover ? 88% : 100%) : root.has-hover && !root.item.gray ? Theme.white.with-alpha(12%) : Theme.white.with-alpha(0%);
+        animate background, border-color { duration: Motion.duration; easing: Motion.easing; }
+        if root.item.checked && !root.item.gray: Glyph {
+            x: round((parent.width - self.width) / (2 * Size.px)) * Size.px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+            size: 13 * Size.px;
+            path: Glyphs.check;
+            tint: Theme.ink;
+        }
+    }
+
+    words := VerticalLayout {
+        x: 30 * Size.px;
+        y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+        width: root.room;
+        height: self.preferred-height;
+        spacing: 2 * Size.px;
+
+        Text {
+            text: root.item.name;
+            color: root.item.gray ? Theme.body : Theme.white;
+            font-size: Size.at(14, 15);
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        if root.item.line != "": Text {
+            text: root.item.line;
+            color: Theme.body;
+            font-size: Size.at(12, 13);
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+    }
+
+    if root.named: Text {
+        x: parent.width - 2 * Size.px - root.tag-room - root.source-room;
+        y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+        width: root.source-room;
+        text: root.item.source;
+        color: Theme.body;
+        font-size: Size.at(12, 13);
+        horizontal-alignment: TextHorizontalAlignment.right;
+        overflow: elide;
+        accessible-role: none;
+    }
+    if root.item.off: Text {
+        x: parent.width - 2 * Size.px - root.tag-room;
+        y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+        width: root.tag-room;
+        text: root.tag;
+        color: Theme.body;
+        font-size: Size.at(12, 13);
+        horizontal-alignment: TextHorizontalAlignment.right;
+        accessible-role: none;
+    }
+}
+
+/// One row of the list with its heading above it.
+component MoveItem inherits Rectangle {
+    in property <MoveInRowView> item;
+    in property <int> index;
+
+    private property <length> head-gap: Size.at(12, 16);
+    private property <length> head: root.item.heading != "" ? self.head-gap + 20 * Size.px : 0px;
+    private property <length> body: root.item.toggle ? row.want-height
+        : max(Size.at(36, 40), line-measure.preferred-height + Size.at(4, 6));
+
+    callback toggled(index: int, on: bool);
+
+    height: self.head + self.body;
+
+    if root.item.heading != "": Text {
+        x: 0;
+        y: root.head-gap;
+        width: parent.width;
+        height: 20 * Size.px;
+        text: root.item.heading;
+        color: Theme.white;
+        font-family: Theme.display-font;
+        font-size: Size.at(12, 13);
+        font-weight: 500;
+        letter-spacing: 0.09 * self.font-size;
+        vertical-alignment: center;
+    }
+
+    line-measure := Text {
+        visible: false;
+        x: 0;
+        width: parent.width - 30 * Size.px - 8 * Size.px;
+        text: root.item.name;
+        font-size: Size.at(13, 14);
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+
+    row := MoveRow {
+        visible: root.item.toggle;
+        y: root.head;
+        width: parent.width;
+        height: root.body;
+        item: root.item;
+        toggled(on) => {
+            root.toggled(root.index, on);
+        }
+    }
+
+    if !root.item.toggle: MoveLine {
+        y: root.head;
+        width: parent.width;
+        height: root.body;
+        text: root.item.name;
+    }
+}
+
+/// The list, as the question box every page uses: a row with a check mark for each thing,
+/// CHOOSE A FOLDER, CANCEL and BRING OVER.
+export component MoveInList inherits Rectangle {
+    private property <length> pad: 22 * Size.px;
+    private property <bool> opening-over: Opening.finished;
+    private property <length> most-height: max(140 * Size.px, self.height - 32 * Size.px);
+    private property <length> warning-height: MoveInView.list-warning == ""
+        ? 0px : 8 * Size.px + warning.height;
+    private property <length> note-height: MoveInView.list-note == ""
+        ? 0px : 8 * Size.px + note.height;
+    private property <length> problem-height: MoveInView.list-problem == ""
+        ? 0px : 8 * Size.px + problem.height;
+    private property <length> fixed-height: list.y + root.warning-height + root.note-height
+        + root.problem-height + 18 * Size.px + answers.height + 18 * Size.px;
+
+    FocusScope {
+        enabled: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                Press.by-pointer = false;
+                MoveInView.list-cancel();
+                return accept;
+            }
+            reject
+        }
+
+        box := QuestionPanel {
+            x: round((parent.width - self.width) / (2 * Size.px)) * Size.px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+            width: min(472 * Size.px, parent.width - 56 * Size.px);
+            height: root.fixed-height + list.height;
+
+            Glyph {
+                x: root.pad;
+                y: head.y + (22 * Size.px - self.height) / 2;
+                size: 20 * Size.px;
+                path: Glyphs.import;
+                tint: Theme.error;
+            }
+
+            // PLACEHOLDER(copy)
+            head := QuestionTitle {
+                x: root.pad + 34 * Size.px;
+                y: 20 * Size.px;
+                width: parent.width - self.x - root.pad;
+                height: self.preferred-height;
+                text: MoveInView.list-source == "" ? "Bring over from another port?"
+                    : "Bring over from " + MoveInView.list-source;
+            }
+
+            list := Scroller {
+                x: head.x;
+                y: head.y + head.height + 10 * Size.px;
+                width: head.width;
+                height: max(0px, min(self.content-height, root.most-height - root.fixed-height));
+                active: true;
+                ring-room: 4 * Size.px;
+                content-height: self.ring-room + rows.preferred-height;
+                content-start: self.ring-room;
+
+                rows := VerticalLayout {
+                    x: 0;
+                    y: list.ring-room;
+                    width: list.inner-width;
+                    height: self.preferred-height;
+                    spacing: 0px;
+
+                    for item[index] in MoveInView.rows: MoveItem {
+                        item: item;
+                        index: index;
+                        toggled(index, on) => {
+                            MoveInView.row-toggled(index, on);
+                        }
+                    }
+                }
+            }
+
+            warning := ProblemLine {
+                visible: MoveInView.list-warning != "";
+                x: head.x;
+                y: list.y + list.height + 8 * Size.px;
+                width: head.width;
+                text: MoveInView.list-warning;
+            }
+
+            note := Text {
+                visible: MoveInView.list-note != "";
+                x: head.x;
+                y: list.y + list.height + root.warning-height + 8 * Size.px;
+                width: head.width;
+                height: self.preferred-height;
+                text: MoveInView.list-note;
+                color: Theme.body;
+                font-size: Size.at(13, 14);
+                wrap: word-wrap;
+            }
+
+            problem := ProblemLine {
+                visible: MoveInView.list-problem != "";
+                x: head.x;
+                y: list.y + list.height + root.warning-height + root.note-height + 8 * Size.px;
+                width: head.width;
+                text: MoveInView.list-problem;
+            }
+
+            choose := TextButton {
+                x: root.pad;
+                y: parent.height - 18 * Size.px - 28 * Size.px;
+                height: 28 * Size.px;
+                text: "CHOOSE A FOLDER";
+                name: "Choose a folder";
+                quiet: true;
+                activated => {
+                    MoveInView.list-choose-folder();
+                }
+            }
+
+            answers := HorizontalLayout {
+                x: parent.width - self.width - root.pad;
+                y: parent.height - 18 * Size.px - self.height;
+                width: self.preferred-width;
+                height: 28 * Size.px;
+                spacing: 16 * Size.px;
+
+                cancel := TextButton {
+                    height: 28 * Size.px;
+                    text: "CANCEL";
+                    name: "Cancel";
+                    quiet: true;
+                    activated => {
+                        MoveInView.list-cancel();
+                    }
+                }
+
+                FilledButton {
+                    height: 28 * Size.px;
+                    text: "BRING OVER";
+                    name: "Bring over";
+                    enabled: MoveInView.can-bring;
+                    quiet: true;
+                    activated => {
+                        MoveInView.list-bring-over();
+                    }
+                }
+            }
+        }
+    }
+
+    init => {
+        list.to-top();
+        if (self.opening-over) {
+            cancel.focus();
+        }
+    }
+    changed opening-over => {
+        if (self.opening-over) {
+            list.to-top();
+            cancel.focus();
+        }
+    }
+}

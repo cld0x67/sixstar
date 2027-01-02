@@ -27,6 +27,7 @@ pub use instance::{Answering, ask};
 pub use log::{LogError, PastRun, RunLog, log_tail, past_runs};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use settings::fault as settings_fault;
+pub(crate) use settings::optional_path_bytes;
 pub(crate) use settings::path_bytes;
 pub use settings::{
     ExtraFolder, Loaded, NamedKind, OwnPreset, Profile, Proton, Recovered, SaveError, Section,

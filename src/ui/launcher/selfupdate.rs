@@ -183,6 +183,7 @@ fn begins_work(event: &Event) -> bool {
             | Event::KeepChanges
             | Event::RestoreChanges
             | Event::GetLauncher(_)
+            | Event::MoveIn(_)
     )
 }
 

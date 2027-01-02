@@ -18,6 +18,7 @@ const LIST_DIRECTORY: u32 = 1;
 const SHARE_READ: u32 = 1;
 const SHARE_WRITE: u32 = 2;
 const SHARE_DELETE: u32 = 4;
+const SHARE_ALL: u32 = SHARE_READ | SHARE_WRITE | SHARE_DELETE;
 const DELETE: u32 = 0x0001_0000;
 const FILE_READ_ATTRIBUTES: u32 = 0x0080;
 /// Another program has the entry open in a way this open does not share.
@@ -122,11 +123,22 @@ pub(super) fn delete_handle(path: &Path) -> io::Result<File> {
 pub(super) struct Folder {
     path: PathBuf,
     handles: Vec<Arc<File>>,
+    /// The last folder of a path of another port, where no handle stays open: one would refuse
+    /// that port a rename or a removal.
+    foreign: Option<Identity>,
 }
 
 pub(super) fn identity(file: &File) -> io::Result<Identity> {
     let info = winapi_util::file::information(file)?;
     Ok((info.volume_serial_number(), info.file_index()))
+}
+
+/// Opens the entry at `path` for its attributes alone, which refuses no other program's open.
+fn look_at(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+        .open(path)
 }
 
 impl Folder {
@@ -138,10 +150,16 @@ impl Folder {
         Self::root_with(path, SHARE_READ | SHARE_WRITE)
     }
 
+    /// A root of another port's folder: each folder of the path is checked and let go.
+    pub(super) fn root_shared(path: &Path) -> io::Result<Self> {
+        Self::root_with(path, SHARE_ALL)
+    }
+
     fn root_with(path: &Path, last_share: u32) -> io::Result<Self> {
         let mut folder = Self {
             path: PathBuf::new(),
             handles: Vec::new(),
+            foreign: None,
         };
         let parts: Vec<Component<'_>> = path.components().collect();
         let count = parts.len();
@@ -150,7 +168,7 @@ impl Folder {
             match part {
                 Component::Prefix(_) => continue,
                 Component::RootDir | Component::Normal(_) => {
-                    let share = if index + 1 == count {
+                    let share = if index + 1 == count || last_share == SHARE_ALL {
                         last_share
                     } else {
                         SHARE_READ
@@ -164,22 +182,35 @@ impl Folder {
     }
 
     fn pin(&mut self, share: u32) -> io::Result<()> {
-        let file = while_in_use(&self.path, || {
-            OpenOptions::new()
-                .access_mode(LIST_DIRECTORY)
-                .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
-                .share_mode(share)
-                .open(&self.path)
-        })?;
-        if !Entry::read(&file)?.directory {
+        let foreign = share == SHARE_ALL;
+        let file = if foreign {
+            look_at(&self.path)?
+        } else {
+            while_in_use(&self.path, || {
+                OpenOptions::new()
+                    .access_mode(LIST_DIRECTORY)
+                    .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+                    .share_mode(share)
+                    .open(&self.path)
+            })?
+        };
+        let entry = Entry::read(&file)?;
+        if !entry.directory {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        self.handles.push(Arc::new(file));
+        if foreign {
+            self.foreign = Some(entry.id);
+        } else {
+            self.handles.push(Arc::new(file));
+        }
         Ok(())
     }
 
     pub(super) fn id(&self) -> io::Result<Identity> {
-        identity(self.handles.last().ok_or(io::ErrorKind::InvalidInput)?)
+        match self.foreign {
+            Some(id) => Ok(id),
+            None => identity(self.handles.last().ok_or(io::ErrorKind::InvalidInput)?),
+        }
     }
 
     pub(super) fn below(&self, relative: &Path) -> io::Result<Self> {
@@ -190,10 +221,15 @@ impl Folder {
         self.below_with(relative, SHARE_READ | SHARE_WRITE)
     }
 
+    pub(super) fn below_shared(&self, relative: &Path) -> io::Result<Self> {
+        self.below_with(relative, SHARE_ALL)
+    }
+
     fn below_with(&self, relative: &Path, last_share: u32) -> io::Result<Self> {
         let mut folder = Self {
             path: self.path.clone(),
             handles: self.handles.clone(),
+            foreign: self.foreign,
         };
         let mut parts = relative.components().peekable();
         while let Some(part) = parts.next() {
@@ -201,7 +237,7 @@ impl Folder {
                 return Err(io::ErrorKind::InvalidInput.into());
             };
             folder.path.push(name);
-            let share = if parts.peek().is_none() {
+            let share = if parts.peek().is_none() || last_share == SHARE_ALL {
                 last_share
             } else {
                 SHARE_READ
@@ -223,10 +259,7 @@ impl Folder {
     }
 
     pub(super) fn probe(&self, name: &OsStr) -> io::Result<File> {
-        OpenOptions::new()
-            .access_mode(0)
-            .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
-            .open(self.path.join(name))
+        look_at(&self.path.join(name))
     }
 
     pub(super) fn open(&self, name: &OsStr, access: Access) -> io::Result<File> {
@@ -234,6 +267,7 @@ impl Folder {
         options.custom_flags(OPEN_REPARSE_POINT);
         match access {
             Access::Read => options.read(true).share_mode(SHARE_READ),
+            Access::ReadForeign => options.read(true).share_mode(SHARE_ALL),
             // A new file gets its rights from its folder either way.
             Access::New | Access::NewShared => {
                 options.write(true).create_new(true).share_mode(SHARE_READ)
@@ -246,7 +280,9 @@ impl Folder {
         };
         let path = self.path.join(name);
         match access {
-            Access::New | Access::NewShared => options.open(path),
+            // `while_in_use` may open a refused file for deletion, which the other port's own next
+            // open need not share.
+            Access::New | Access::NewShared | Access::ReadForeign => options.open(path),
             Access::Read | Access::Lock | Access::Probe => {
                 while_in_use(&path, || options.open(&path))
             }

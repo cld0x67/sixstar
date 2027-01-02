@@ -16,6 +16,7 @@ import {
     AccessView, Elevation, MainView, MatchView, Panel, PathView, SlotState, SlotView, StepState,
     StepView
 } from "main-view.slint";
+import { MoveArea } from "move-in.slint";
 import { PlayBar } from "play-bar.slint";
 import { PresetStepper, PresetWarning } from "preset.slint";
 import { TipBox, TipPlace, Tips } from "tips.slint";
@@ -864,9 +865,15 @@ export component MainPage inherits Rectangle {
         picked(index) => { MainView.pick-match(1, index); }
     }
 
+    move := MoveArea {
+        x: root.left-x;
+        y: exe-matches.y + exe-matches.height;
+        width: root.left-width;
+    }
+
     play := PlayBar {
         x: root.left-x;
-        y: exe-matches.y + exe-matches.height + Size.at3(14, 20, 32);
+        y: move.y + move.height + Size.at3(14, 20, 32);
         width: root.left-width;
         height: Size.at3(60, 92, 208);
         text: MainView.play-text;

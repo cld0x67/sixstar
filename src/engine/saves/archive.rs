@@ -30,13 +30,13 @@ use crate::engine::fetch::unpack::{ZipName, device_name, folded, zip_parts};
 
 const FORMAT: u32 = 1;
 const RECORD_NAME: &str = "sixstar-saves.json";
-const MAX_ENTRIES: usize = 4096;
-const MAX_UNPACKED: u64 = 96 << 20;
+pub(crate) const MAX_ENTRIES: usize = 4096;
+pub(crate) const MAX_UNPACKED: u64 = 96 << 20;
 const MAX_ARCHIVE: u64 = 64 << 20;
 const MAX_RECORD: u64 = 16 << 20;
 const MAX_MANIFEST: u64 = 64 << 10;
 const SGH_SIZE: usize = 296;
-const MAX_FOLDERS: usize = 10;
+pub(crate) const MAX_FOLDERS: usize = 10;
 const MAX_COMPONENT: usize = 255;
 const MAX_SECONDS: u64 = 253_402_300_799;
 

@@ -8,7 +8,7 @@ mod windows;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -33,7 +33,7 @@ pub(crate) use windows::{is_in_use, is_sharing_violation, while_in_use};
 
 #[cfg(test)]
 use super::switch::tests::safety::{Step, at};
-use super::{Error, Result, Set};
+use super::{Error, Result, Set, xbox};
 use crate::engine::fetch::Sha256;
 use crate::engine::state::DataFolder;
 
@@ -54,6 +54,9 @@ pub(super) type Identity = (u64, u64);
 #[derive(Clone, Copy)]
 enum Access {
     Read,
+    /// A file of another port's folder: the other program keeps writing, renaming and deleting
+    /// around it while it is read.
+    ReadForeign,
     /// A new file for the person alone.
     New,
     /// A new file with the rights that any program's gets.
@@ -98,11 +101,7 @@ impl Entry {
     /// lock, and nothing is ever written into it.
     fn lock(file: &File) -> io::Result<Self> {
         let metadata = file.metadata()?;
-        #[cfg(windows)]
-        if metadata.file_attributes() & 0x400 != 0 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        if !metadata.is_dir() && !metadata.is_file() {
+        if !is_plain(&metadata) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(Self {
@@ -146,27 +145,48 @@ impl FileSeen {
 /// ran, but never between two uses of a directory in one look, except at our own renames and
 /// removals. [`Self::begin`] starts a look.
 #[derive(Debug)]
-pub(super) struct Disk {
+pub(crate) struct Disk {
     path: PathBuf,
     root: Identity,
     claim: Option<DataFolder>,
     game: std::sync::OnceLock<Identity>,
     seen: Mutex<BTreeMap<PathBuf, Identity>>,
     shares_new_files: bool,
+    /// Whether this is another port's folder, whose game may write, rename and delete in it.
+    foreign: bool,
 }
 
 impl Disk {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
+        Self::rooted(path, false)
+    }
+
+    /// Another port's folder, for [`Self::listing`] and [`Self::read_source`] alone.
+    pub(crate) fn source(path: &Path) -> io::Result<Self> {
+        Self::rooted(path, true)
+    }
+
+    fn rooted(path: &Path, foreign: bool) -> io::Result<Self> {
         if !path.is_absolute() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        let root = if foreign {
+            Folder::root_shared(path)?
+        } else {
+            Folder::root(path)?
+        };
+        #[cfg(test)]
+        if foreign {
+            at(Step::Read, path)?;
+        }
         Ok(Self {
             path: path.to_owned(),
-            root: Folder::root(path)?.id()?,
+            root: root.id()?,
             claim: None,
             game: std::sync::OnceLock::new(),
             seen: Mutex::default(),
             shares_new_files: false,
+            foreign,
         })
     }
 
@@ -176,7 +196,7 @@ impl Disk {
         self.shares_new_files = true;
     }
 
-    pub(super) fn claimed(data: &DataFolder) -> io::Result<Self> {
+    pub(crate) fn claimed(data: &DataFolder) -> io::Result<Self> {
         let mut disk = Self::open(data.path())?;
         disk.claim = Some(data.clone());
         disk.check()?;
@@ -194,7 +214,9 @@ impl Disk {
     }
 
     fn checked_root(&self, writable: bool) -> io::Result<Folder> {
-        let root = if writable {
+        let root = if self.foreign {
+            Folder::root_shared(&self.path)?
+        } else if writable {
             Folder::root_writable(&self.path)?
         } else {
             Folder::root(&self.path)?
@@ -264,7 +286,9 @@ impl Disk {
                 return Err(Error::Unsafe);
             };
             current.push(name);
-            folder = if writable && parts.peek().is_none() {
+            folder = if self.foreign {
+                folder.below_shared(Path::new(name))?
+            } else if writable && parts.peek().is_none() {
                 folder.below_writable(Path::new(name))?
             } else {
                 folder.below(Path::new(name))?
@@ -372,21 +396,55 @@ impl Disk {
 
     pub(super) fn children(&self, path: &Path) -> Result<Vec<PathBuf>> {
         self.names(path)?
-            .into_iter()
-            .map(|part| {
-                if Path::new(&part).file_name() != Some(part.as_os_str()) {
-                    return Err(Error::Unsafe);
-                }
-                #[cfg(windows)]
-                if part
-                    .to_str()
-                    .is_none_or(|name| name.ends_with([' ', '.']) || name.contains(':'))
-                {
-                    return Err(Error::Unsafe);
-                }
-                Ok(path.join(part))
-            })
+            .iter()
+            .map(|part| child(path, part))
             .collect()
+    }
+
+    /// What another port's folder holds, by name, and `None` for a link or a special file. It is
+    /// told by the folder's own listing: on Windows that opens none of the entries.
+    pub(crate) fn listing(&self, path: &Path) -> Result<BTreeMap<PathBuf, Option<Metadata>>> {
+        self.folder(path).map(drop)?;
+        let entries = path.read_dir()?;
+        #[cfg(test)]
+        at(Step::Read, path)?;
+        let mut found = BTreeMap::new();
+        for entry in entries {
+            let entry = entry?;
+            let metadata = match entry.metadata() {
+                // It went while the folder was listed.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                other => other?,
+            };
+            if found.len() == MAX_ENTRIES {
+                return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+            }
+            let plain = is_plain(&metadata).then_some(metadata);
+            found.insert(child(path, &entry.file_name())?, plain);
+        }
+        Ok(found)
+    }
+
+    /// The bytes of a file of another port, read in one go and at most one more than `most`.
+    /// The file is open for this read alone, because Windows refuses a `MoveFileEx` over a file that
+    /// anybody has open, however it is shared (measured 2027-01-02). One with several names is an
+    /// ordinary file here: a port keeps hard links to saved space.
+    pub(crate) fn read_source(&self, path: &Path, most: u64) -> Result<Vec<u8>> {
+        let folder = self.folder(parent(path)?)?;
+        let file = folder.open(name(path)?, Access::ReadForeign)?;
+        let entry = Entry::lock(&file)?;
+        if entry.directory {
+            return Err(Error::Changed);
+        }
+        #[cfg(test)]
+        at(Step::Read, path)?;
+        let expected = entry.bytes.min(most.saturating_add(1));
+        let mut bytes = Vec::with_capacity(usize::try_from(expected).unwrap_or(0));
+        (&file).take(expected).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != expected || Entry::lock(&file)? != entry {
+            return Err(Error::Changed);
+        }
+        Ok(bytes)
     }
 
     pub(super) fn missing(&self, path: &Path) -> Result<Option<PathBuf>> {
@@ -404,14 +462,14 @@ impl Disk {
         Ok(None)
     }
 
-    pub(super) fn ensure(&self, path: &Path) -> Result<()> {
+    pub(crate) fn ensure(&self, path: &Path) -> Result<()> {
         while let Some(next) = self.missing(path)? {
             self.create(&next)?;
         }
         Ok(())
     }
 
-    pub(super) fn create(&self, path: &Path) -> Result<()> {
+    pub(crate) fn create(&self, path: &Path) -> Result<()> {
         let folder = self.folder(parent(path)?)?;
         #[cfg(test)]
         at(Step::Create, path)?;
@@ -422,7 +480,7 @@ impl Disk {
         Ok(())
     }
 
-    pub(super) fn new_file(&self, path: &Path) -> Result<File> {
+    pub(crate) fn new_file(&self, path: &Path) -> Result<File> {
         let folder = self.folder(parent(path)?)?;
         #[cfg(test)]
         at(Step::Create, path)?;
@@ -667,7 +725,7 @@ impl Disk {
         self.unlink(path, true)
     }
 
-    pub(super) fn remove(&self, path: &Path) -> Result<()> {
+    pub(crate) fn remove(&self, path: &Path) -> Result<()> {
         if self.directory(path)? {
             let tree = Tree::read(self, path)?;
             for (relative, stamp) in tree.0.into_iter().rev() {
@@ -866,6 +924,30 @@ fn name(path: &Path) -> Result<&OsStr> {
     path.file_name().ok_or(Error::Unsafe)
 }
 
+/// The path of the entry `part` of the folder `path`, for a name that reads back as it is.
+fn child(path: &Path, part: &OsStr) -> Result<PathBuf> {
+    if Path::new(part).file_name() != Some(part) {
+        return Err(Error::Unsafe);
+    }
+    #[cfg(windows)]
+    if part
+        .to_str()
+        .is_none_or(|name| name.ends_with([' ', '.']) || name.contains(':'))
+    {
+        return Err(Error::Unsafe);
+    }
+    Ok(path.join(part))
+}
+
+/// Whether this is a folder or a file, and no link or special file.
+fn is_plain(metadata: &Metadata) -> bool {
+    #[cfg(windows)]
+    if metadata.file_attributes() & 0x400 != 0 {
+        return false;
+    }
+    metadata.is_dir() || metadata.is_file()
+}
+
 pub(crate) fn root_id(data: &Path) -> io::Result<Identity> {
     Folder::root(data)?.id()
 }
@@ -1000,6 +1082,21 @@ impl Tree {
     pub(super) fn progress(&self) -> bool {
         self.0.iter().any(|(name, file)| {
             name.starts_with("saves") && name != Path::new("saves") && file.is_some()
+        })
+    }
+
+    /// Whether a story slot is kept in `saves`: a slot folder `SARCnnnn~…` with a `v<N>` folder
+    /// below the player and title folders. The game's own `Player~…` and
+    /// `SettingsProfileSettings~…` containers alone are no progress.
+    pub(super) fn has_story_slot(&self) -> bool {
+        self.0.keys().any(|path| {
+            let parts: Vec<&str> = path.iter().filter_map(|part| part.to_str()).collect();
+            parts.len() >= 5
+                && parts[0] == "saves"
+                && parts[1] == xbox::USER_FOLDER
+                && parts[2].eq_ignore_ascii_case(xbox::SCID)
+                && xbox::slot_folder(parts[3]).is_some()
+                && xbox::version_number(parts[4]).is_some()
         })
     }
 

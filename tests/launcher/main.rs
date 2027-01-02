@@ -32,6 +32,8 @@ mod kept;
 mod lists;
 #[cfg(target_os = "linux")]
 mod more;
+#[cfg(target_os = "linux")]
+mod move_in;
 #[cfg(windows)]
 #[path = "../support/official.rs"]
 #[expect(

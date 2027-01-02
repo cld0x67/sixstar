@@ -12,6 +12,7 @@ import { ChangedQuestion, Questions } from "questions.slint";
 import { SavesPage, SavesView } from "saves.slint";
 import { ModsPage, ModQuestions, ModsView } from "mods.slint";
 import { BuildsPage, BuildsView } from "builds.slint";
+import { MoveInList, MoveInView } from "move-in.slint";
 import { Ground } from "art.slint";
 import { Opening, StarRow } from "stars.slint";
 export { Opening } from "stars.slint";
@@ -24,6 +25,7 @@ export { Cut } from "pieces.slint";
 export { Asking, BoxLeaving, DropTarget, Question } from "controls.slint";
 export { Tips } from "tips.slint";
 export { ReplaceView } from "questions.slint";
+export { MoveInRowView, MoveInView } from "move-in.slint";
 export { BuildCardView, BuildsView, FileRowView } from "builds.slint";
 export { BackupView, SavesView, SetCardView } from "saves.slint";
 export { ModCardView, ModOrigin, ModsView } from "mods.slint";
@@ -64,9 +66,11 @@ export component AppWindow inherits Window {
     /// The changed-in-game question waits for its turn: no other question and no crash panel.
     private property <bool> shows-changed: SettingsView.changes-showing
         && Question.asking == Asking.nothing && !SavesView.asking && SavesView.question == ""
+        && !MoveInView.open
         && !(root.page == PageView.main && MainView.panel == Panel.crash);
     private property <bool> asking: Question.asking != Asking.nothing || SavesView.asking
         || SavesView.question != ""
+        || MoveInView.open
         || root.shows-changed;
     /// The display the window is on, in the window's own pixels, and nothing while nobody knows
     /// it. A larger interface size grows the window no further, and the sizes on offer are those
@@ -100,6 +104,12 @@ export component AppWindow inherits Window {
     function escape(key: string) -> EventResult {
         if (key != Key.Escape) {
             return reject;
+        }
+        if (MoveInView.copying) {
+            Tips.hide();
+            Press.by-pointer = false;
+            MoveInView.copy-cancel();
+            return accept;
         }
         if (Tips.shown) {
             Tips.hide();
@@ -306,6 +316,12 @@ export component AppWindow inherits Window {
                 || event.text == Key.UpArrow || event.text == Key.DownArrow
                 || event.text == Key.Home || event.text == Key.End
                 || event.text == Key.PageUp || event.text == Key.PageDown;
+            if (event.text == Key.Escape && MoveInView.copying) {
+                Tips.hide();
+                Press.by-pointer = false;
+                MoveInView.copy-cancel();
+                return accept;
+            }
             if (event.text == Key.Escape && Tips.shown) {
                 Tips.hide();
                 return accept;
@@ -521,7 +537,7 @@ export component AppWindow inherits Window {
 
             SavesPage {
                 visible: root.page == PageView.saves && Question.asking == Asking.nothing
-                    && !root.shows-changed;
+                    && !root.shows-changed && !MoveInView.open;
                 x: root.left-x;
                 y: root.top;
                 width: root.right-end - root.left-x;
@@ -547,6 +563,13 @@ export component AppWindow inherits Window {
             }
 
             ModQuestions {
+                x: questions.x;
+                y: questions.y;
+                width: questions.width;
+                height: questions.height;
+            }
+
+            if MoveInView.open: MoveInList {
                 x: questions.x;
                 y: questions.y;
                 width: questions.width;
