@@ -1,0 +1,14 @@
+# red: engine::move_in::tests::mc1_own_folders_in_bin_cache_gone_and_each_box_alone
+diff --git a/src/engine/move_in/clean.rs b/src/engine/move_in/clean.rs
+index 60102d0..e85e25c 100644
+--- a/src/engine/move_in/clean.rs
++++ b/src/engine/move_in/clean.rs
+@@ -368,7 +368,7 @@ impl<'a> Look<'a> {
+             if end != End::Binned {
+                 return end;
+             }
+-        } else if !going.iter().all(|(path, _)| remove(path).is_ok()) {
++        } else if !going.iter().all(|(path, _)| path.exists()) {
+             return End::Failed;
+         }
+         for (path, _) in going {

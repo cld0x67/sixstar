@@ -1,0 +1,14 @@
+# red: engine::move_in::tests::mc3_protected_links_port_folder_and_refusing_bin_keep_everything
+diff --git a/src/engine/move_in/clean.rs b/src/engine/move_in/clean.rs
+index 60102d0..7074677 100644
+--- a/src/engine/move_in/clean.rs
++++ b/src/engine/move_in/clean.rs
+@@ -270,7 +270,7 @@ impl<'a> Look<'a> {
+         }
+         let inside = |path: &Path| folders.iter().any(|own| own.starts_with(path));
+         let mut protected = self.protected.iter();
+-        if protected.any(|path| holds(path) || inside(path)) {
++        if protected.any(|path| !holds(path) && inside(path)) {
+             return Some(Refusal::Protected);
+         }
+         folders.extend(port.map(resolved));

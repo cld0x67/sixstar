@@ -1,0 +1,42 @@
+# red: windows::tests::the_bin_takes_a_folder_whole_and_leaves_what_is_too_large_for_it
+diff --git a/src/windows.rs b/src/windows.rs
+index 6cef32a..4c06b22 100644
+--- a/src/windows.rs
++++ b/src/windows.rs
+@@ -1199,7 +1199,35 @@ pub(crate) fn recycle(path: &Path) -> io::Result<PathBuf> {
+     let source: ITransferSource =
+         unsafe { folder.BindToHandler(None::<&IBindCtx>, &BHID_Transfer) }?;
+     // SAFETY: the source, the item and the bin are live.
+-    let recycled = unsafe { source.RecycleItem(&item, &bin, TSF_NORMAL.0.cast_unsigned()) }?;
++    let recycled = match unsafe { source.RecycleItem(&item, &bin, TSF_NORMAL.0.cast_unsigned()) } {
++        Ok(recycled) => recycled,
++        Err(_) => {
++            use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
++            use windows::Win32::UI::Shell::{
++                FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOFX_EARLYFAILURE,
++                FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IFileOperationProgressSink,
++            };
++            // SAFETY: the shell's own delete, on live interfaces.
++            unsafe {
++                let class = CoCreateInstance(
++                    &FileOperation,
++                    None::<&windows::core::IUnknown>,
++                    CLSCTX_INPROC_SERVER,
++                );
++                let operation: IFileOperation = class?;
++                operation.SetOperationFlags(
++                    FOF_SILENT
++                        | FOF_NOCONFIRMATION
++                        | FOF_NOERRORUI
++                        | FOFX_RECYCLEONDELETE
++                        | FOFX_EARLYFAILURE,
++                )?;
++                operation.DeleteItem(&item, None::<&IFileOperationProgressSink>)?;
++                operation.PerformOperations()?;
++            }
++            return Ok(path.to_owned());
++        }
++    };
+     // SAFETY: the recycled item is live.
+     let name = unsafe { recycled.GetDisplayName(SIGDN_FILESYSPATH) }?;
+     // SAFETY: Windows answered a NUL-terminated string, which is freed only below.

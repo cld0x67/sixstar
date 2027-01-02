@@ -1,0 +1,14 @@
+# red: engine::move_in::tests::mc2_unheld_saves_keep_saves_and_mods_and_bring_over_again_takes_them
+diff --git a/src/engine/move_in/clean.rs b/src/engine/move_in/clean.rs
+index 60102d0..2b7f80b 100644
+--- a/src/engine/move_in/clean.rs
++++ b/src/engine/move_in/clean.rs
+@@ -324,7 +324,7 @@ impl<'a> Look<'a> {
+                 saves.and_then(|saves| saves.held()).ok()
+             });
+             let holds = |held: &Held| held.holds(at, storage.as_deref());
+-            !held.as_ref().is_some_and(holds)
++            held.as_ref().is_some_and(holds) && !path.exists()
+         })
+     }
+ 
