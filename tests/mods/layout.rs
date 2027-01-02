@@ -28,6 +28,7 @@ fn build(fixture: &Fixture, id: &str, exe: &str) -> Installed {
         damaged: false,
         rules: sixstar::engine::list::Rules::default(),
         direct3d: None,
+        engine: sixstar::engine::list::Engine::Larp,
     }
 }
 

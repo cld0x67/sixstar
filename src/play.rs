@@ -77,6 +77,8 @@ use sixstar::engine::state::{Folders, Profile, RunLog, State};
 use sixstar::engine::update::Event as UpdateEvent;
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::update::Updates;
+#[cfg(target_os = "linux")]
+use sixstar::engine::victory;
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::watch::{self, Status, Verdict};
 
@@ -410,6 +412,9 @@ fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Pl
         && fall_back_to_older(state.data_folder(), &mut files, &mut missing, || {
             builds::start_files_before(&updates, card.as_ref(), &settings, state.data_folder())
         });
+    if play {
+        victory::playable(&files).map_err(str::to_owned)?;
+    }
     // Everything below writes into the data folder only through this judgement of it. A bench
     // run leaves the settings file as it was and refuses a chosen folder normal play has not used.
     let judged = if bench.is_some() {
@@ -3090,6 +3095,7 @@ mod tests {
                 damaged: false,
                 rules: sixstar::engine::list::Rules::default(),
                 direct3d: None,
+                engine: sixstar::engine::list::Engine::Larp,
             })
         );
         // No card, and so no graphics card: the saved build is still the one chosen.

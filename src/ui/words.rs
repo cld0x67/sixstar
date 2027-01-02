@@ -1568,12 +1568,18 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
                 full()
             }
             FetchError::InUse { .. } => build_in_use(name),
-            FetchError::Archive { .. } => format!("{name} {version} can't be unpacked."),
+            // A release that does not say its program's SHA-256 is refused as one that says another.
+            FetchError::Archive { reason, .. }
+                if !matches!(reason, crate::engine::fetch::ArchiveError::NoMember { .. }) =>
+            {
+                format!("{name} {version} can't be unpacked.")
+            }
             FetchError::NotHttps { .. } => {
                 format!("The download address of {name} is not a public HTTPS address.")
             }
             FetchError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
             FetchError::Cancelled
+            | FetchError::Archive { .. }
             | FetchError::Busy { .. }
             | FetchError::WrongSize { .. }
             | FetchError::WrongSha256 { .. }

@@ -5,9 +5,9 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value, json};
 use sixstar::engine::list::{
-    Build, CardMaker, Choice, Component, Crash, Date, Fault, File, Fix, Kind, Larp, Launcher,
-    LauncherFile, Measurement, Mod, ModFile, Preset, Recompile, Refused, Remedy, Setting, Size,
-    Soon, Source, System, When, is_host_base, is_local_host, is_repository_link,
+    Build, CardMaker, Choice, Component, Crash, Date, Engine, Fault, File, Fix, Kind, Larp,
+    Launcher, LauncherFile, Measurement, Mod, ModFile, Preset, Recompile, Refused, Remedy, Setting,
+    Size, Soon, Source, System, When, is_host_base, is_local_host, is_repository_link,
 };
 
 use crate::bench::{Bench, build, curated, file, fix, kept, larp, list, preset};
@@ -1398,6 +1398,8 @@ fn builds_and_mods_come_back_as_written() {
                 repository: text("https://forge.example/maker/fast"),
                 executable: text("bin/fast.exe"),
                 tag_prefix: None,
+                tag_suffix: None,
+                other_suffixes: Vec::new(),
                 archive_name: None,
                 archive_parts: None,
                 systems: vec![System::Linux, System::Windows],
@@ -1405,6 +1407,7 @@ fn builds_and_mods_come_back_as_written() {
                 not_makers: vec![CardMaker::Amd],
                 rules: sixstar::engine::list::Rules::default(),
                 direct3d: None,
+                engine: sixstar::engine::list::Engine::Larp,
             },
             Build {
                 id: text("fast-amd"),
@@ -1413,6 +1416,8 @@ fn builds_and_mods_come_back_as_written() {
                 repository: text("https://git.forge.example/other.maker/Fast-AMD"),
                 executable: text("bin/fast.exe"),
                 tag_prefix: None,
+                tag_suffix: None,
+                other_suffixes: Vec::new(),
                 archive_name: None,
                 archive_parts: None,
                 systems: vec![System::Windows],
@@ -1420,6 +1425,7 @@ fn builds_and_mods_come_back_as_written() {
                 not_makers: vec![],
                 rules: sixstar::engine::list::Rules::default(),
                 direct3d: None,
+                engine: sixstar::engine::list::Engine::Larp,
             },
             Build {
                 id: text("everyone"),
@@ -1428,6 +1434,8 @@ fn builds_and_mods_come_back_as_written() {
                 repository: text("https://forge.example/maker/fast"),
                 executable: text("bin/fast.exe"),
                 tag_prefix: None,
+                tag_suffix: None,
+                other_suffixes: Vec::new(),
                 archive_name: None,
                 archive_parts: None,
                 systems: vec![System::MacOs, System::Linux],
@@ -1435,6 +1443,7 @@ fn builds_and_mods_come_back_as_written() {
                 not_makers: vec![],
                 rules: sixstar::engine::list::Rules::default(),
                 direct3d: None,
+                engine: sixstar::engine::list::Engine::Larp,
             },
         ]
     );
@@ -1549,6 +1558,42 @@ fn builds_are_offered_by_their_systems_and_card_makers() {
     assert_eq!(offered(System::MacOs, Some(CardMaker::Amd)), ["everyone"]);
     assert_eq!(offered(System::MacOs, Some(CardMaker::Apple)), ["everyone"]);
     assert_eq!(offered(System::MacOs, None), ["everyone"]);
+}
+
+/// A build of an engine only a newer launcher knows is a card that says so, whatever else its
+/// entry holds, and the other builds stay: a person's launcher never starts it as a larp.
+#[test]
+fn a_build_of_an_unknown_engine_is_a_soon_card_beside_the_others() {
+    let mut known = build("known");
+    known["engine"] = "victory".into();
+    let mut other = json!({ "id": "other", "name": "Other", "line": "Later.", "zz_new": 1 });
+    for engine in [json!("other"), json!(2), json!(null)] {
+        other["engine"] = engine.clone();
+        let mut full = list(11);
+        full["builds"] = json!([build("fast"), other, known]);
+        full["soon"] = json!([
+            { "id": "other", "name": "Other for an older launcher" },
+            { "id": "second", "name": "Second" },
+        ]);
+        let read = Bench::read(&full);
+        assert_eq!(read.left_out, [], "{engine}");
+        let builds: Vec<(&str, Engine)> = read
+            .builds
+            .iter()
+            .map(|build| (build.id.as_str(), build.engine))
+            .collect();
+        assert_eq!(
+            builds,
+            [("fast", Engine::Larp), ("known", Engine::Victory)],
+            "{engine}"
+        );
+        let soon: Vec<(&str, &str)> = read
+            .soon
+            .iter()
+            .map(|soon| (soon.id.as_str(), soon.name.as_str()))
+            .collect();
+        assert_eq!(soon, [("second", "Second"), ("other", "Other")], "{engine}");
+    }
 }
 
 /// "Soon" entries follow a build's rules: a wrong one is left out alone with its reason, an id that

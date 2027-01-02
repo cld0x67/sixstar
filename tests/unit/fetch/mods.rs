@@ -393,6 +393,7 @@ fn prepared(data: &DataFolder, root: &Path) -> Result<Vec<(String, Vec<u8>)>, Er
         damaged: false,
         rules: crate::engine::list::Rules::default(),
         direct3d: None,
+        engine: crate::engine::list::Engine::Larp,
     };
     let exe = setup::prepare_build(data, &build, &sdl).map_err(|error| match error {
         SetupError::Mods(error) => error,
@@ -451,6 +452,7 @@ fn prepared(data: &DataFolder, root: &Path) -> Result<Vec<(String, Vec<u8>)>, Er
         damaged: false,
         rules: crate::engine::list::Rules::default(),
         direct3d: None,
+        engine: crate::engine::list::Engine::Larp,
     };
     let files = setup::Files {
         larp: None,

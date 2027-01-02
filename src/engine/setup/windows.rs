@@ -45,6 +45,7 @@ use crate::engine::mods::{self, Tools};
 use crate::engine::state::{DataFolder, Settings, SourcePart, Sources};
 use crate::engine::storage::{Own, same_bytes};
 use crate::engine::update::{Before, Updates, Use};
+use crate::engine::victory::Folders;
 
 const GAME: &str = "game";
 const TOOLS: &str = "tools";
@@ -587,10 +588,13 @@ fn check_enabled_paths(data_folder: &DataFolder, files: &Files) -> Result<(), Se
 }
 
 /// The folder a start of `files` in `data_folder` lies in, whether it is there yet or not: the
-/// prepared larp folder for the official larp, or the chosen build's prepared folder. Reads the
-/// installed list's record of a build's release, and changes nothing.
+/// prepared larp folder for the official larp, or the chosen build's prepared folder. VIctory,
+/// which opens none of SixStar's mods, has none. Reads the installed list's record of a build's
+/// release, and changes nothing.
 pub fn start_folder(data_folder: &Path, files: &Files) -> Option<PathBuf> {
-    if let Some(build) = &files.build {
+    if files.build.iter().any(builds::Installed::is_victorys) {
+        None
+    } else if let Some(build) = &files.build {
         let tools = data_folder.join(TOOLS);
         let mut folder = builds::prepared_program(&tools, build);
         for _ in build.executable.components() {
@@ -834,6 +838,13 @@ pub(crate) fn prepare_with(
         None => None,
     };
     let report = fetcher.report;
+    if let Some(build) = files.build.as_ref().filter(|build| build.is_victorys()) {
+        report(Event::Done { part: Part::Build });
+        report(Event::Done {
+            part: Part::ControllerSupport,
+        });
+        return victorys_ready(data_folder, files, build);
+    }
     let sdl3 = sdl3_files.join(SDL3);
     let tools = Tools::find(data_folder)?;
     let any_on = mods::active(&tools)?;
@@ -917,6 +928,29 @@ pub(crate) fn prepare_with(
         official: files.build.is_none(),
         set_aside: mended.set_aside,
         put_back: mended.put_back,
+    })
+}
+
+/// Where a start of VIctory lies. That start makes the folder itself, a copy and no links, and
+/// larp's mods are none of its own.
+fn victorys_ready(
+    data_folder: &Path,
+    files: &Files,
+    build: &builds::Installed,
+) -> Result<Ready, SetupError> {
+    let saves = data_folder.join(GAME).join(SAVES);
+    crate::engine::saves::prepare_folder(data_folder, &saves)
+        .map_err(|source| on_disk(&saves, source))?;
+    let folders = Folders::of(data_folder, &build.id);
+    Ok(Ready {
+        larp_exe: folders.program.join(&build.executable),
+        larp: folders.program,
+        maker: files.maker,
+        saves,
+        caches: folders.cache,
+        official: false,
+        set_aside: BTreeSet::new(),
+        put_back: BTreeSet::new(),
     })
 }
 

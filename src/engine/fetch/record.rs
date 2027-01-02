@@ -535,6 +535,20 @@ pub(super) fn unchanged(
     Ok(true)
 }
 
+/// The SHA-256 of the file at `path`, for a caller with no progress to show.
+pub(in crate::engine) fn file_sha256(path: &Path) -> io::Result<Sha256> {
+    let mut hasher = Hasher::new();
+    read_pieces(
+        &mut File::open(path)?,
+        |error| error,
+        |piece| {
+            hasher.update(piece);
+            Ok(())
+        },
+    )?;
+    Ok(hasher.finish())
+}
+
 /// The SHA-256 of a file, or nothing when it cannot be read. `done` goes on from file to file.
 pub(super) fn sha256_of(
     path: &Path,

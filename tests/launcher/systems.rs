@@ -1639,6 +1639,8 @@ mod windows {
             repository: repository.to_owned(),
             executable: executable.to_owned(),
             tag_prefix: None,
+            tag_suffix: None,
+            other_suffixes: Vec::new(),
             archive_name: None,
             archive_parts: None,
             systems: vec![System::Windows],
@@ -1646,6 +1648,7 @@ mod windows {
             not_makers: Vec::new(),
             rules: sixstar::engine::list::Rules::default(),
             direct3d: None,
+            engine: sixstar::engine::list::Engine::Larp,
         }
     }
 

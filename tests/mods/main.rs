@@ -141,6 +141,7 @@ fn prepared(data: &DataFolder, root: &Path) -> Result<PathBuf, SetupError> {
         damaged: false,
         rules: sixstar::engine::list::Rules::default(),
         direct3d: None,
+        engine: sixstar::engine::list::Engine::Larp,
     };
     sixstar::engine::setup::prepare_build(data, &build, &sdl).map(|exe| exe.with_file_name("mods"))
 }

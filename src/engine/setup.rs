@@ -44,6 +44,7 @@ use crate::engine::list::Overrides;
 use crate::engine::mods::{self, Tools};
 use crate::engine::sandbox::{self, Sandbox};
 use crate::engine::state::DataFolder;
+use crate::engine::victory::Folders;
 
 const GAME: &str = "game";
 const TOOLS: &str = "tools";
@@ -446,6 +447,11 @@ fn prepare_locked(
     if !fetch::is_plain_name(&build.id) || !fetch::is_plain_name(&build.version) {
         return Err(mods::Error::Path.into());
     }
+    // The start makes its folder, a copy and no links, and larp's mods are none of its own.
+    if build.is_victorys() {
+        let folders = Folders::of(tools.data(), &build.id);
+        return Ok(folders.program.join(&build.executable));
+    }
     larp::prepare_build(
         tools,
         lock,
@@ -791,7 +797,9 @@ fn prepare_parts(
                 .map_err(|source| on_disk(&path, source))?;
             path
         },
-        caches: {
+        caches: if let Some(build) = files.build.as_ref().filter(|build| build.is_victorys()) {
+            Folders::of(data_folder, &build.id).cache
+        } else {
             let caches = game_folder(&game, CACHES)?;
             let id = files
                 .build

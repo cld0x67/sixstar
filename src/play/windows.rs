@@ -16,6 +16,7 @@ use sixstar::engine::mods;
 use sixstar::engine::setup::{self, Files, Ready};
 use sixstar::engine::state::{DataFolder, Folders, RunLog, Settings, State, history};
 use sixstar::engine::update::{Event as UpdateEvent, Updates};
+use sixstar::engine::victory;
 
 use super::{
     CHOOSE, bytes_to_download, ending, exit_code, fall_back_to_older, not_set_up, preset, say,
@@ -215,6 +216,9 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
                 state.data_folder(),
             )
         });
+    if play {
+        victory::playable(&files).map_err(str::to_owned)?;
+    }
     // Everything below writes into the data folder only through this judgement of it.
     let data = startable(state.judge(), &settings, missing)?;
     let saves = sixstar::engine::saves::Saves::open(data.clone(), &settings)

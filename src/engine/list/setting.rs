@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::content::{Fault, excerpt};
+use super::content::{Engine, Fault, excerpt};
 use crate::engine::host_environment::layout_owned;
 use crate::engine::state::Settings;
 
@@ -2950,24 +2950,33 @@ const fn variable(name: &'static str, values: Values, harmless: &'static str) ->
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Overrides {
     lists_off: bool,
+    /// The engine of the start, whose own variables its game may be given.
+    engine: Engine,
 }
 
 impl Overrides {
     /// The lists as `settings` puts them.
     pub fn of(settings: &Settings) -> Self {
-        Self {
-            lists_off: settings.lists_off,
-        }
+        Self::from_switch(settings.lists_off)
     }
 
     /// The lists as they are with no switch set: every refusal as before.
     pub fn strict() -> Self {
-        Self { lists_off: false }
+        Self::default()
     }
 
     /// The lists as the window's view knows them before it reads the settings: only the switch.
     pub(crate) fn from_switch(lists_off: bool) -> Self {
-        Self { lists_off }
+        Self {
+            lists_off,
+            engine: Engine::Larp,
+        }
+    }
+
+    /// These lists for a start of `engine`.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn with_engine(self, engine: Engine) -> Self {
+        Self { engine, ..self }
     }
 
     /// Whether the switch is on.
@@ -2978,7 +2987,7 @@ impl Overrides {
     /// The variables list: whether a start may give the game a variable named `name`, for the
     /// names the start's environment carries — SixStar's own and the person's typed ones alike.
     pub fn may_be_given(self, name: &OsStr) -> bool {
-        crate::engine::host_environment::listed(name)
+        crate::engine::host_environment::listed(name, self.engine)
             || (self.lists_off && Self::variable_name_fault(name).is_none())
     }
 

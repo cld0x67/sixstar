@@ -78,6 +78,7 @@ fn follow_every_change(fixture: &Fixture) {
             damaged: false,
             rules: sixstar::engine::list::Rules::default(),
             direct3d: None,
+            engine: sixstar::engine::list::Engine::Larp,
         };
         let path = setup::prepare_build(&data, &build, &root).unwrap();
         assert_inside(fixture, &path, true);

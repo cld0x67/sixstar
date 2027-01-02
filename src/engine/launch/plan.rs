@@ -12,11 +12,12 @@ use crate::engine::builds;
 use crate::engine::find::join::Joined;
 use crate::engine::find::{self, Refused};
 use crate::engine::hardware::{Card, Maker};
-use crate::engine::list::{LetThrough, Overrides, Place, Rules, Setting};
+use crate::engine::list::{Engine, LetThrough, Overrides, Place, Rules, Setting};
 use crate::engine::mods::Tools;
 use crate::engine::sandbox::{Devices, ExtraFolder, RawNodes};
 use crate::engine::setup::{self, Ready, SavedProton};
 use crate::engine::state::Settings;
+use crate::engine::victory::{self, Folders};
 
 /// The batch file larp is started through, in the game's folder, where the start begins. Each
 /// start writes it anew.
@@ -199,59 +200,59 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         game,
         ..
     } = *inputs;
-    let larp_bin = ready.larp_exe.parent().unwrap_or(&ready.larp_exe);
-    let overrides = Overrides::of(settings);
+    let victorys = inputs
+        .build
+        .filter(|build| build.is_victorys())
+        .map(|build| (build, Folders::of(inputs.data_folder, &build.id)));
+    let engine = inputs.build.map_or(Engine::Larp, |build| build.engine);
+    let overrides = Overrides::of(settings).with_engine(engine);
     let mut variables = Variables::default();
     for (name, value) in ready.environment() {
         variables.set(name, value);
     }
-    variables.set("LARP_CACHE_DIR", windows(&ready.caches)?);
     let private_saves = (ready.saves != ready.game.join("data")).then(|| ready.saves.clone());
-    variables.set("LARP_DATA_DIR", windows(&ready.saves)?);
     let title_id = settings
         .game_folder
         .as_deref()
         .and_then(|folder| find::title_id(folder).ok())
         .unwrap_or(0);
-    let title_folder = ready.saves.join(format!("{title_id:08X}"));
-    variables.set(
-        "LARP_CONTROLS_INI",
-        windows(&title_folder.join("controls.ini"))?,
-    );
-    // A previous run ended by Stop leaves larp's safe-mode marker; an explicit off skips its
-    // recovery prompt.
-    variables.set("LARP_SAFE_MODE", "0");
-    let shader_replace = larp_bin.join(SHADER_REPLACE);
-    if shader_replace.is_dir() {
-        variables.set("LARP_SHADER_REPLACE", windows(&shader_replace)?);
+    if let Some((build, folders)) = &victorys {
+        for (name, path) in victory::paths(folders, build, &game.exe) {
+            variables.set(name, windows(&path)?);
+        }
+        for (name, value) in victory::switches(settings.hdr) {
+            variables.set(name, value);
+        }
+    } else {
+        larps_variables(inputs, title_id, &mut variables)?;
     }
-    variables.set("LARP_DSTORAGE_WORKERS", storage_workers(inputs.processors));
-    variables.set("LARP_DSTORAGE_STAGING_MB", "128");
-    variables.set("LARP_DSTORAGE_CACHE_GB", "64");
     if let Some(card) = inputs.card {
-        about_card(
-            card,
-            ready,
-            larp_bin,
-            settings,
-            inputs.data_folder,
-            &mut variables,
-        )?;
+        let shader_cache = if let Some((_, folders)) = &victorys {
+            folders.cache.join(setup::NVIDIA_SHADER_CACHE)
+        } else {
+            let build = builds::saves_build_id(settings, inputs.data_folder);
+            setup::nvidia_shader_cache(inputs.data_folder, build.as_deref())
+        };
+        about_card(card, shader_cache, &mut variables);
     }
     let own_names: BTreeSet<OsString> = variables.0.keys().cloned().collect();
-    let accepted = saved::given(settings, inputs.preset);
-    let own = graphics::own_defaults(inputs.card, &ready.larp_exe);
-    let empty = Rules::default();
-    let rules = inputs.build.map_or(&empty, |build| &build.rules);
-    let prepared = graphics::prepare(
-        inputs.data_folder,
-        &ready.saves,
-        title_id,
-        settings,
-        &accepted,
-        &own,
-        rules,
-    );
+    let (accepted, prepared) = if victorys.is_some() {
+        (Vec::new(), graphics::Prepared::default())
+    } else {
+        let accepted = saved::given(settings, inputs.preset);
+        let own = graphics::own_defaults(inputs.card, &ready.larp_exe);
+        let empty = Rules::default();
+        let prepared = graphics::prepare(
+            inputs.data_folder,
+            &ready.saves,
+            title_id,
+            settings,
+            &accepted,
+            &own,
+            inputs.build.map_or(&empty, |build| &build.rules),
+        );
+        (accepted, prepared)
+    };
     let mut larp_arguments = Arguments::default();
     for setting in &accepted {
         // A key the table lacks goes to larp's files alone.
@@ -282,7 +283,11 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
             Place::File => {}
         }
     }
-    for name in ["PROTON_ENABLE_HDR", "DXVK_HDR", "LARP_HDR"] {
+    let hdr_names: &[&str] = match engine {
+        Engine::Larp => &["PROTON_ENABLE_HDR", "DXVK_HDR", "LARP_HDR"],
+        Engine::Victory => &["PROTON_ENABLE_HDR", "DXVK_HDR"],
+    };
+    for &name in hdr_names {
         if settings.hdr {
             variables.set(name, "1");
         } else {
@@ -294,12 +299,16 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     } else {
         variables.set("PROTON_NO_NTSYNC", "1");
     }
+    let typed = saved::typed(settings, &own_names);
     let saved::Typed {
         rows,
         variables: typed_variables,
         mut let_through,
         left_out: typed_left_out,
-    } = saved::typed(settings, &own_names);
+    } = match engine {
+        Engine::Larp => typed,
+        Engine::Victory => typed.without_larps(),
+    };
     for setting in &rows {
         match setting.place() {
             Place::Variable => variables.set(setting.name(), setting.value()),
@@ -311,7 +320,10 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         variables.set(name, value);
     }
     let_through.settings = saved::beyond_the_table(&accepted);
-    let mut left_out = saved::left_out_changes(settings);
+    let mut left_out = match engine {
+        Engine::Larp => saved::left_out_changes(settings),
+        Engine::Victory => Vec::new(),
+    };
     left_out.extend(typed_left_out);
     match SavedProton::of(settings) {
         SavedProton::Kept => {}
@@ -322,7 +334,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         }),
     }
     // larp's `run.sh` leaves vkd3d-proton's own cache alone where larp's is off.
-    if variables.get("LARP_PIPELINE_BLOBS") != Some(OsStr::new("0")) {
+    if engine == Engine::Larp && variables.get("LARP_PIPELINE_BLOBS") != Some(OsStr::new("0")) {
         variables.set("VKD3D_CONFIG", "pipeline_library_app_cache");
     }
 
@@ -398,7 +410,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     variables.set(LARP_PATH, windows(&ready.larp_exe)?);
     variables.set(GAME_PATH, windows(&game.exe)?);
     variables.set(LOG_PATH, windows(inputs.log)?);
-    let batch_text = batch_text(&larp_arguments);
+    let batch_text = batch_text(engine, &larp_arguments);
     // By its name alone, in the folder Proton starts in: `cmd /c` drops the quotes around a path
     // that holds `&`, `^` or `(` and then reads those as its own (measured 2026-12-13, GE-Proton11-17).
     let arguments = vec!["cmd".into(), "/c".into(), BATCH.into()];
@@ -462,18 +474,33 @@ fn raw_nodes(settings: &Settings) -> RawNodes {
     }
 }
 
-/// What larp's release does for each maker, and the pin of [`Card::pin`].
-fn about_card(
-    card: &Card,
-    ready: &Ready,
-    larp_bin: &Path,
-    settings: &Settings,
-    data_folder: &Path,
+/// What larp alone reads, and what its release does for each card's maker.
+fn larps_variables(
+    inputs: &Inputs<'_>,
+    title_id: u32,
     variables: &mut Variables,
 ) -> Result<(), PlanError> {
-    match card.maker {
-        Maker::Amd => {
-            variables.set("AMD_VULKAN_ICD", "RADV");
+    let ready = inputs.ready;
+    let larp_bin = ready.larp_exe.parent().unwrap_or(&ready.larp_exe);
+    variables.set("LARP_CACHE_DIR", windows(&ready.caches)?);
+    variables.set("LARP_DATA_DIR", windows(&ready.saves)?);
+    let title_folder = ready.saves.join(format!("{title_id:08X}"));
+    variables.set(
+        "LARP_CONTROLS_INI",
+        windows(&title_folder.join("controls.ini"))?,
+    );
+    // A previous run ended by Stop leaves larp's safe-mode marker; an explicit off skips its
+    // recovery prompt.
+    variables.set("LARP_SAFE_MODE", "0");
+    let shader_replace = larp_bin.join(SHADER_REPLACE);
+    if shader_replace.is_dir() {
+        variables.set("LARP_SHADER_REPLACE", windows(&shader_replace)?);
+    }
+    variables.set("LARP_DSTORAGE_WORKERS", storage_workers(inputs.processors));
+    variables.set("LARP_DSTORAGE_STAGING_MB", "128");
+    variables.set("LARP_DSTORAGE_CACHE_GB", "64");
+    match inputs.card.map(|card| card.maker) {
+        Some(Maker::Amd) => {
             variables.set("LARP_AMD_GLASS_PREPASS", "1");
             if knows_fsr4(&ready.proton) {
                 variables.set("PROTON_FSR4_UPGRADE", "1");
@@ -483,16 +510,7 @@ fn about_card(
                 variables.set("LARP_FSR_PATH", windows(&fsr)?);
             }
         }
-        Maker::Nvidia => {
-            variables.set("PROTON_FORCE_NVAPI", "1");
-            variables.set("__GL_SHADER_DISK_CACHE", "1");
-            variables.set("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", "0");
-            variables.set("__GL_SHADER_DISK_CACHE_SIZE", NVIDIA_CACHE_SIZE);
-            let build = builds::saves_build_id(settings, data_folder);
-            variables.set(
-                "__GL_SHADER_DISK_CACHE_PATH",
-                setup::nvidia_shader_cache(data_folder, build.as_deref()),
-            );
+        Some(Maker::Nvidia) => {
             // The release's own DLSS, never the driver's files: with the driver's older
             // `nvngx_dlssg.dll` beside the release's DLSS, frame generation went off (larp commit
             // `151f886c`). A link, which can lead out of what the sandbox shows, or a file that
@@ -502,12 +520,27 @@ fn about_card(
                 variables.set("LARP_DLSS_PATH", windows(&dlss)?);
             }
         }
+        Some(Maker::Intel | Maker::Other) | None => {}
+    }
+    Ok(())
+}
+
+/// What the card's driver gets whatever program runs on it, and the pin of [`Card::pin`].
+fn about_card(card: &Card, shader_cache: PathBuf, variables: &mut Variables) {
+    match card.maker {
+        Maker::Amd => variables.set("AMD_VULKAN_ICD", "RADV"),
+        Maker::Nvidia => {
+            variables.set("PROTON_FORCE_NVAPI", "1");
+            variables.set("__GL_SHADER_DISK_CACHE", "1");
+            variables.set("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", "0");
+            variables.set("__GL_SHADER_DISK_CACHE_SIZE", NVIDIA_CACHE_SIZE);
+            variables.set("__GL_SHADER_DISK_CACHE_PATH", shader_cache);
+        }
         Maker::Intel | Maker::Other => {}
     }
     for (name, value) in card.pin() {
         variables.set(name, value);
     }
-    Ok(())
 }
 
 /// Two thirds of the processors, from 4 to 16, as larp's `run.sh` counts them.
@@ -557,10 +590,14 @@ fn folder_list<P: AsRef<Path>>(paths: &[P]) -> Result<OsString, PlanError> {
     Ok(list)
 }
 
-/// What the batch file says: larp's start as in larp's release, its output into the run log, then
-/// larp's exit code, which umu does not pass on. The paths come from the variables, so the file
+/// What the batch file says: the start as in larp's release, its output into the run log, then the
+/// program's exit code, which umu does not pass on. The paths come from the variables, so the file
 /// holds ASCII alone.
-fn batch_text(arguments: &[String]) -> String {
+fn batch_text(engine: Engine, arguments: &[String]) -> String {
+    let (name, code) = match engine {
+        Engine::Larp => ("larp", "LARP_RC"),
+        Engine::Victory => ("VIctory", "VICTORY_RC"),
+    };
     let mut command = format!("\"%{LARP_PATH}%\" run \"%{GAME_PATH}%\" --execute");
     for argument in arguments {
         command.push_str(" \"");
@@ -570,9 +607,9 @@ fn batch_text(arguments: &[String]) -> String {
     format!(
         "@echo off\r\n\
          {command} >> \"%{LOG_PATH}%\" 2>&1\r\n\
-         set LARP_RC=%ERRORLEVEL%\r\n\
-         echo [larp exited with code %LARP_RC%] >> \"%{LOG_PATH}%\"\r\n\
-         exit /b %LARP_RC%\r\n"
+         set {code}=%ERRORLEVEL%\r\n\
+         echo [{name} exited with code %{code}%] >> \"%{LOG_PATH}%\"\r\n\
+         exit /b %{code}%\r\n"
     )
 }
 
@@ -666,8 +703,10 @@ impl fmt::Display for Start {
         for left_out in &self.left_out {
             writeln!(f, "left out: {left_out}")?;
         }
-        write_graphics(f, &self.graphics)?;
-        Ok(())
+        if self.build.iter().any(builds::Installed::is_victorys) {
+            return Ok(());
+        }
+        write_graphics(f, &self.graphics)
     }
 }
 

@@ -36,4 +36,5 @@ pub mod storage;
 /// The local HTTP server of the tests that download, the window's among them.
 pub(crate) mod test_server;
 pub mod update;
+pub mod victory;
 pub mod watch;

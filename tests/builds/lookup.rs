@@ -143,6 +143,7 @@ fn installed_at(version: &str, published: u64) -> Installed {
         damaged: false,
         rules: crate::engine::list::Rules::default(),
         direct3d: None,
+        engine: Engine::Larp,
     }
 }
 

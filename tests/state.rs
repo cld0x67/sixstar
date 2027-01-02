@@ -593,6 +593,8 @@ fn a_confirmed_source_comes_back_and_a_newer_launchers_source_confirms_nothing()
         repository: "https://forge.example/maker/fast".to_owned(),
         executable: "bin/run.exe".to_owned(),
         tag_prefix: Some("engine-".to_owned()),
+        tag_suffix: None,
+        other_suffixes: Vec::new(),
         archive_name: Some("fast-{tag}.zip".to_owned()),
         archive_parts: Some(4),
         systems: vec![System::Linux],
@@ -600,6 +602,7 @@ fn a_confirmed_source_comes_back_and_a_newer_launchers_source_confirms_nothing()
         not_makers: vec![],
         rules: sixstar::engine::list::Rules::default(),
         direct3d: None,
+        engine: sixstar::engine::list::Engine::Larp,
     };
     let source = serde_json::json!({
         "id": "fast",
@@ -749,6 +752,8 @@ fn the_tried_yes_is_kept_for_one_source_and_a_damaged_entry_gives_none() {
         repository: "https://forge.example/maker/fast".to_owned(),
         executable: "bin/run.exe".to_owned(),
         tag_prefix: Some("engine-".to_owned()),
+        tag_suffix: None,
+        other_suffixes: Vec::new(),
         archive_name: Some("fast-{tag}.zip".to_owned()),
         archive_parts: Some(4),
         systems: vec![System::Linux],
@@ -756,6 +761,7 @@ fn the_tried_yes_is_kept_for_one_source_and_a_damaged_entry_gives_none() {
         not_makers: vec![],
         rules: sixstar::engine::list::Rules::default(),
         direct3d: None,
+        engine: sixstar::engine::list::Engine::Larp,
     };
     let source = serde_json::json!({
         "id": "fast",

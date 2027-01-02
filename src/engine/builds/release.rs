@@ -33,6 +33,8 @@ const PAGE_SIZE: usize = 30;
 const MAX_PAGES: u32 = 10;
 /// The largest file a list may name.
 pub(super) const MAX_SIZE: u64 = 10_000_000_000;
+/// The most parts an archive may come in whose entry does not say how many.
+const MAX_UNCOUNTED: u16 = 99;
 /// The file of a release that lists the SHA-256 of its other files.
 const SUMS: &str = "SHA256SUMS.txt";
 /// The parts of an archive's name that say it is for a system no build runs on here, or that it
@@ -219,13 +221,7 @@ fn newest_release(
                 continue;
             }
             fresh += 1;
-            if release.draft
-                || release.prerelease
-                || build
-                    .tag_prefix
-                    .as_ref()
-                    .is_some_and(|prefix| !release.tag_name.starts_with(prefix))
-            {
+            if release.draft || release.prerelease || !is_of_series(build, &release.tag_name) {
                 continue;
             }
             let published = release
@@ -270,6 +266,15 @@ fn newest_release(
         });
     }
     Ok((release, published, fraction, address))
+}
+
+/// Whether a release with this tag is one of `build`'s: it begins and ends as the list says, and
+/// not as another build of the repository does.
+fn is_of_series(build: &Build, tag: &str) -> bool {
+    let begins = build.tag_prefix.as_deref().unwrap_or_default();
+    let ends = build.tag_suffix.as_deref().unwrap_or_default();
+    let mut others = build.other_suffixes.iter();
+    tag.starts_with(begins) && tag.ends_with(ends) && !others.any(|other| tag.ends_with(other))
 }
 
 /// Why a release gave no archive package, as a lookup error. `address` is the release page it was
@@ -424,11 +429,19 @@ pub(super) fn takes_address(address: &str) -> bool {
 }
 
 fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
+    let tag = release.tag_name.as_str();
+    let suffix = build.tag_suffix.as_deref().unwrap_or_default();
+    let version = tag.strip_suffix(suffix).unwrap_or(tag);
+    let version = version.strip_prefix('v').unwrap_or(version);
     let selected = build
         .archive_name
         .as_ref()
-        .map(|name| name.replace("{tag}", &release.tag_name));
-    if let Some(count) = build.archive_parts {
+        .map(|name| name.replace("{tag}", tag).replace("{version}", version));
+    let parts = build.archive_parts.or_else(|| {
+        let name = selected.as_deref()?;
+        part_count(&release.assets, name)
+    });
+    if let Some(count) = parts {
         let name = selected.ok_or(Unfit::NoArchive)?;
         let (_, archive) = archive_of(&name).ok_or(Unfit::NoArchive)?;
         let (size, split) = numbered(&release.assets, &name, count).ok_or(Unfit::NoArchive)?;
@@ -488,6 +501,17 @@ pub(super) fn sums_for(assets: &[RawAsset], archive: &str) -> Result<Option<Sums
 
 pub(crate) fn is_archive(name: &str) -> bool {
     archive_of(name).is_some()
+}
+
+/// How many parts the release holds `name` in, for [`numbered`] to check; nothing where it holds
+/// the archive whole, or more parts than a list without their count may bring.
+fn part_count(assets: &[RawAsset], name: &str) -> Option<u16> {
+    let is_whole = assets.iter().any(|asset| asset.name == name);
+    let parts = assets
+        .iter()
+        .filter(|asset| own::numbered_base(&asset.name) == Some(name));
+    let count = u16::try_from(parts.count()).ok()?;
+    (!is_whole && (1..=MAX_UNCOUNTED).contains(&count)).then_some(count)
 }
 
 fn numbered(assets: &[RawAsset], name: &str, count: u16) -> Option<(u64, Split)> {

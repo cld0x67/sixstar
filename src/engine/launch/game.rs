@@ -33,6 +33,7 @@ use crate::engine::sandbox::{
 use crate::engine::setup::Host;
 use crate::engine::state::history;
 use crate::engine::update::Updates;
+use crate::engine::victory;
 use crate::engine::watch::{About, Ended, Ending, Person, Status, Summary, Watch};
 
 /// Names the processes of a game started without the sandbox, which can leave the process group
@@ -164,6 +165,10 @@ pub fn start(
                 source: io::Error::other(error.to_string()),
             }
         })?;
+    }
+    if let Some(build) = start.build.as_ref().filter(|build| build.is_victorys()) {
+        victory::prepare(&start.data_folder, build)
+            .map_err(|(path, source)| StartError::File { path, source })?;
     }
     write_whole(&start.batch, &start.batch_text)?;
     if let Some(route) = &start.route {

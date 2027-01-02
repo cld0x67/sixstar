@@ -122,6 +122,7 @@ fn builds(data: &DataFolder) -> [Installed; 2] {
             damaged: false,
             rules: crate::engine::list::Rules::default(),
             direct3d: None,
+            engine: crate::engine::list::Engine::Larp,
         }
     })
 }
@@ -253,6 +254,7 @@ fn bare(data: &DataFolder) -> Installed {
         damaged: false,
         rules: crate::engine::list::Rules::default(),
         direct3d: None,
+        engine: crate::engine::list::Engine::Larp,
     }
 }
 
@@ -508,6 +510,7 @@ fn a_build_installed_again_under_its_version_starts_with_the_enabled_mods() {
             damaged: false,
             rules: crate::engine::list::Rules::default(),
             direct3d: None,
+            engine: crate::engine::list::Engine::Larp,
         };
         for _ in 0..2 {
             let exe = prepare_build(&data, &build, &tools).unwrap();

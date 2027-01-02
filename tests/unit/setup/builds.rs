@@ -24,6 +24,7 @@ fn installed(id: &str, version: &str, root: &Path, executable: &str) -> Build {
         damaged: false,
         rules: crate::engine::list::Rules::default(),
         direct3d: None,
+        engine: crate::engine::list::Engine::Larp,
     }
 }
 
@@ -239,6 +240,8 @@ fn successive_setups_share_title_bytes_but_plan_distinct_writable_caches() {
                 repository: "https://example.org/maker/build".to_owned(),
                 executable: "run.exe".to_owned(),
                 tag_prefix: None,
+                tag_suffix: None,
+                other_suffixes: Vec::new(),
                 archive_name: None,
                 archive_parts: None,
                 systems: vec![list::System::Linux],
@@ -246,6 +249,7 @@ fn successive_setups_share_title_bytes_but_plan_distinct_writable_caches() {
                 not_makers: Vec::new(),
                 rules: crate::engine::list::Rules::default(),
                 direct3d: None,
+                engine: list::Engine::Larp,
             });
             Build {
                 source: source.key(),

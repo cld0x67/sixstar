@@ -172,6 +172,8 @@ fn build(id: &str, repository: &str, executable: &str) -> Build {
         repository: repository.to_owned(),
         executable: executable.to_owned(),
         tag_prefix: None,
+        tag_suffix: None,
+        other_suffixes: Vec::new(),
         archive_name: None,
         archive_parts: None,
         systems: vec![System::Linux],
@@ -179,6 +181,7 @@ fn build(id: &str, repository: &str, executable: &str) -> Build {
         not_makers: vec![],
         rules: crate::engine::list::Rules::default(),
         direct3d: None,
+        engine: Engine::Larp,
     }
 }
 

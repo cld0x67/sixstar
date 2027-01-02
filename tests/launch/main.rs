@@ -54,5 +54,7 @@ mod start;
     reason = "the sandbox tests' device trees, of which these tests use a part"
 )]
 mod trees;
+#[cfg(target_os = "linux")]
+mod victory;
 #[cfg(windows)]
 mod windows;

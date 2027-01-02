@@ -30,7 +30,7 @@ const FIRST_LARP: &str = "https://git.larpcity.xyz/larpcity/larp/releases/downlo
 const GITHUB_LARP: &str =
     "https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip";
 
-fn card(maker: Maker) -> Card {
+pub(super) fn card(maker: Maker) -> Card {
     Card {
         name: "A card".to_owned(),
         maker,
@@ -49,7 +49,7 @@ fn card(maker: Maker) -> Card {
 }
 
 /// The update thread over `text` as the list in use, asking no host.
-fn updates(folder: &Path, text: &str, maker: Option<CardMaker>) -> Updates {
+pub(super) fn updates(folder: &Path, text: &str, maker: Option<CardMaker>) -> Updates {
     let lists = Lists::open_from(folder, KEY, text).expect("a list the launcher takes");
     Updates::start(lists, folder, maker, false, |_| {}).expect("the update thread")
 }
@@ -1354,6 +1354,7 @@ fn a_chosen_build_takes_larps_place_only_where_it_is_installed() {
                 damaged: false,
                 rules: crate::engine::list::Rules::default(),
                 direct3d: None,
+                engine: crate::engine::list::Engine::Larp,
             }),
             ..official.clone()
         }
@@ -1647,6 +1648,7 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
             damaged: false,
             rules: crate::engine::list::Rules::default(),
             direct3d: None,
+            engine: crate::engine::list::Engine::Larp,
         })
     );
 

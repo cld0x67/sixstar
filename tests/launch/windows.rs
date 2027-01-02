@@ -10,6 +10,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sixstar::engine::builds;
 use sixstar::engine::hardware;
 use sixstar::engine::launch::graphics::Planned;
 use sixstar::engine::launch::graphics::Target;
@@ -701,6 +702,149 @@ fn paths_reach_larp_exactly_and_the_launchers_own_larp_variables_do_not() {
         "variable LARP_TRAINER=1".to_owned(),
     ];
     assert_eq!(said, expected);
+}
+
+/// The installed release of VIctory in this fixture, whose first program is the probe.
+fn victorys_build(fixture: &Fixture) -> builds::Installed {
+    let root = fixture.data.join("tools").join("maker-1").join("files");
+    let program = fs::read(probe()).expect("the probe");
+    let sum = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &program);
+    let sum: String = sum.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    let info = format!("{{\"sha256\": \"{sum}\"}}").into_bytes();
+    for (name, bytes) in [
+        ("engine.exe", program),
+        ("build-info.json", info),
+        ("dlss/nvngx_dlss.dll", b"dlss".to_vec()),
+        ("mods/menu.asi", b"the maker's menu".to_vec()),
+    ] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().expect("a folder")).expect("make the folder");
+        fs::write(path, bytes).expect("write the release");
+    }
+    builds::Installed {
+        source: [1; 32].into(),
+        sha256: [2; 32].into(),
+        id: "victory".to_owned(),
+        version: "v1".to_owned(),
+        published: 1,
+        fraction: String::new(),
+        root,
+        executable: PathBuf::from("engine.exe"),
+        damaged: false,
+        rules: sixstar::engine::list::Rules::default(),
+        direct3d: None,
+        engine: sixstar::engine::list::Engine::Victory,
+    }
+}
+
+#[test]
+#[ignore = "the launcher with variables of its own that the next test starts"]
+fn launcher_of_victory_with_variables_of_its_own() {
+    let fixture = Fixture::at(
+        PathBuf::from(env::var_os(ROOT).expect("only a test starts this")),
+        "larp",
+    );
+    let build = victorys_build(&fixture);
+    let program = fixture
+        .data
+        .join("game")
+        .join("victory")
+        .join("victory")
+        .join("program");
+    let ready = Ready {
+        larp_exe: program.join("engine.exe"),
+        larp: program.clone(),
+        official: false,
+        ..fixture.ready.clone()
+    };
+    let mut settings = Settings::default();
+    settings.hdr = env::var_os("SIXSTAR_TEST_HDR").is_some();
+    settings.lists_off = true;
+    for (name, value) in [
+        ("--console", "series-s"),
+        ("gamma", "15"),
+        ("LARP_NEW", "1"),
+    ] {
+        settings.extra_variables.insert(name.into(), value.into());
+    }
+    let exe = fixture.root.join("Game").join("game.exe");
+    let start = launch::plan(&Inputs {
+        settings: &settings,
+        preset: &[],
+        ready: &ready,
+        exe: &exe,
+        data_folder: &fixture.data,
+        log: &fixture.log,
+        build: Some(&build),
+    })
+    .expect("the start");
+    let left_out: Vec<&str> = start.left_out.iter().map(|out| out.name.as_str()).collect();
+    assert_eq!(left_out, ["--console", "LARP_NEW", "gamma"]);
+    let game = launch::start(&start).expect("the engine starts");
+    assert_eq!(
+        end_of(game, Duration::from_secs(30)).ending.verdict,
+        Verdict::Ended
+    );
+    // A copy of its own, without the maker's mods and without larp's copy of the log.
+    assert!(!program.join("mods").exists());
+    assert!(!program.join("logs").exists());
+    assert!(program.join("dlss").join("nvngx_dlss.dll").is_file());
+}
+
+/// VIctory gets its own folders and switches and none of larp's or of the computer's.
+#[test]
+fn victory_gets_exactly_its_own_variables_and_arguments() {
+    for hdr in [true, false] {
+        let fixture = Fixture::new("larp");
+        let exe = fixture.game("game.exe");
+        let mut launcher = Command::new(env::current_exe().expect("the test knows its own file"));
+        launcher
+            .args([
+                "--exact",
+                "windows::launcher_of_victory_with_variables_of_its_own",
+                "--ignored",
+            ])
+            .env(ROOT, &fixture.root)
+            .env("LARP_LEFTOVER", "1")
+            .env("BOGDY_LEFTOVER", "1")
+            .env("victory_leftover", "1");
+        if hdr {
+            launcher.env("SIXSTAR_TEST_HDR", "1");
+        }
+        let status = launcher.status().expect("start the launcher");
+        assert!(status.success(), "{status}");
+        let edition = text(&fixture.data.join("game").join("victory").join("victory"));
+        let mut expected = vec![
+            "argument run".to_owned(),
+            format!("argument {}", text(&exe)),
+            "argument --execute".to_owned(),
+            format!("variable BOGDY_CACHE_DIR={edition}\\cache"),
+            format!("variable BOGDY_DATA_DIR={edition}\\data"),
+            format!("variable BOGDY_DLSS_PATH={edition}\\program\\dlss"),
+            format!("variable BOGDY_FSR_PATH={edition}\\program\\fsr"),
+            format!(
+                "variable BOGDY_GAME_DIR={}",
+                text(&fixture.root.join("Game"))
+            ),
+        ];
+        if hdr {
+            expected.push("variable BOGDY_HDR=1".to_owned());
+        }
+        expected.extend([
+            format!("variable BOGDY_HOME={edition}\\home"),
+            "variable BOGDY_NO_MODS=1".to_owned(),
+            "variable BOGDY_UPDATE_CHECK=0".to_owned(),
+            format!("variable BOGDY_XESS_PATH={edition}\\program\\xess"),
+        ]);
+        let said: Vec<String> = fixture
+            .log()
+            .lines()
+            .filter(|line| !line.starts_with("sixstar: "))
+            .take_while(|line| *line != "probe started")
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(said, expected);
+    }
 }
 
 #[test]

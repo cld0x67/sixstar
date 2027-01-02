@@ -34,6 +34,39 @@ pub(super) struct Typed {
     pub(super) left_out: Vec<LeftOut>,
 }
 
+impl Typed {
+    /// As a start of another engine takes them: what larp alone reads is left out by name, its
+    /// variables, its arguments and the values of its files.
+    pub(super) fn without_larps(mut self) -> Self {
+        let is_larps = |name: &str| {
+            let start = name.get(.."LARP_".len()).unwrap_or_default();
+            start.eq_ignore_ascii_case("LARP_")
+        };
+        let taken = &mut self.let_through.taken;
+        let names: BTreeSet<String> = self
+            .rows
+            .extract_if(.., |row| {
+                row.place() != Place::Variable || is_larps(row.name())
+            })
+            .map(|row| row.name().to_owned())
+            .chain(
+                self.variables
+                    .extract_if(.., |(name, _)| is_larps(name))
+                    .map(|(name, _)| name),
+            )
+            .chain(taken.extract_if(.., |name| is_larps(name)))
+            .collect();
+        let given = &mut self.let_through.variables;
+        given.retain(|name| !names.contains(name));
+        self.left_out.extend(names.into_iter().map(|name| LeftOut {
+            name,
+            // PLACEHOLDER(copy)
+            why: "only larp reads it".to_owned(),
+        }));
+        self
+    }
+}
+
 /// The entries typed on the Proton page, for a start that gives the variables `own` itself.
 pub(super) fn typed(settings: &Settings, own: &BTreeSet<OsString>) -> Typed {
     let overrides = Overrides::of(settings);

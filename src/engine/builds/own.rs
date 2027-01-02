@@ -176,6 +176,8 @@ pub fn build_of(repository: &str, program: Option<&str>) -> Option<Build> {
         repository,
         executable: program.unwrap_or(LARP_EXECUTABLE).to_owned(),
         tag_prefix: None,
+        tag_suffix: None,
+        other_suffixes: Vec::new(),
         archive_name: None,
         archive_parts: None,
         systems: vec![THIS_SYSTEM],
@@ -183,6 +185,7 @@ pub fn build_of(repository: &str, program: Option<&str>) -> Option<Build> {
         not_makers: Vec::new(),
         rules: list::Rules::default(),
         direct3d: None,
+        engine: list::Engine::Larp,
     })
 }
 
@@ -797,7 +800,7 @@ fn archives(assets: &[RawAsset]) -> Vec<Candidate> {
 }
 
 /// The base name of a numbered part: `<base>` of `<base>.001`, three digits.
-fn numbered_base(name: &str) -> Option<&str> {
+pub(super) fn numbered_base(name: &str) -> Option<&str> {
     let (base, digits) = name.rsplit_once('.')?;
     (digits.len() == 3 && digits.bytes().all(|byte| byte.is_ascii_digit())).then_some(base)
 }

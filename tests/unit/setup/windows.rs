@@ -2696,6 +2696,7 @@ fn the_longest_prepared_build_path_is_under_260_characters() {
         damaged: false,
         rules: crate::engine::list::Rules::default(),
         direct3d: None,
+        engine: crate::engine::list::Engine::Larp,
     };
     let exe = builds::prepared_program(&tools, &built);
     assert_eq!(exe, prepared.join("bin/larp.exe"));
@@ -3307,6 +3308,8 @@ fn listed_build_with_executable(executable: &str) -> crate::engine::list::Build 
         repository: FAST_REPO.to_owned(),
         executable: executable.to_owned(),
         tag_prefix: None,
+        tag_suffix: None,
+        other_suffixes: Vec::new(),
         archive_name: None,
         archive_parts: None,
         systems: vec![System::Windows],
@@ -3314,6 +3317,7 @@ fn listed_build_with_executable(executable: &str) -> crate::engine::list::Build 
         not_makers: Vec::new(),
         rules: crate::engine::list::Rules::default(),
         direct3d: None,
+        engine: crate::engine::list::Engine::Larp,
     }
 }
 

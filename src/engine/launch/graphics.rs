@@ -582,6 +582,7 @@ impl<'a> Target<'a> {
 
 /// What `prepare` decided for a start: the files to write, and the F10 options whose values go by
 /// variable or argument.
+#[derive(Default)]
 pub(super) struct Prepared {
     pub(super) planned: Planned,
     pub(super) routes: BTreeMap<&'static str, (Place, String)>,

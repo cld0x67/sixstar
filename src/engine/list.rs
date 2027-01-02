@@ -26,9 +26,9 @@ pub(in crate::engine) use content::excerpt;
 pub(crate) use content::is_within;
 pub use content::{
     ArchiveBudget, ArchiveFault, Build, CardMaker, Choice, Component, Crash, Date, Dropped,
-    DroppedKind, Fault, File, Fix, Helper, Kind, Larp, Launcher, LauncherFile, LeftOut, List,
-    Measurement, Mod, ModFile, Need, Preset, Reason, Recompile, Remedy, Size, Soon, Source, System,
-    When, archive_members, is_address, is_host_base, is_local_host, is_repository_link,
+    DroppedKind, Engine, Fault, File, Fix, Helper, Kind, Larp, Launcher, LauncherFile, LeftOut,
+    List, Measurement, Mod, ModFile, Need, Preset, Reason, Recompile, Remedy, Size, Soon, Source,
+    System, When, archive_members, is_address, is_host_base, is_local_host, is_repository_link,
 };
 pub(crate) use content::{is_hidden, is_inside, is_own_build_id, is_word};
 use minisign_verify::{Error as SignatureError, PublicKey, Signature};

@@ -27,6 +27,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use crate::engine::list::Engine;
 #[cfg(target_os = "linux")]
 use crate::engine::list::Overrides;
 
@@ -248,17 +249,22 @@ const GIVEN_FAMILIES: [&str; 16] = [
     "__NV_",
 ];
 
-/// Whether `name` is on the list of variables a game may be given, before any switch: the
-/// names [`INHERITED`], [`GIVEN`] and [`GIVEN_FAMILIES`] hold. [`Overrides::may_be_given`] asks
-/// this and adds any storable name with the lists off.
+/// The settings of VIctory, given to a start of that engine alone.
 #[cfg(target_os = "linux")]
-pub(crate) fn listed(name: &OsStr) -> bool {
+const VICTORYS_FAMILY: &str = "BOGDY_";
+
+/// Whether `name` is on the list of variables a game of `engine` may be given, before any switch:
+/// the names [`INHERITED`], [`GIVEN`] and [`GIVEN_FAMILIES`] hold, and the engine's own family.
+/// [`Overrides::may_be_given`] asks this and adds any storable name with the lists off.
+#[cfg(target_os = "linux")]
+pub(crate) fn listed(name: &OsStr, engine: Engine) -> bool {
     let Some(text) = name.to_str() else {
         return false;
     };
     INHERITED.contains(&text)
         || GIVEN.contains(&text)
-        || GIVEN_FAMILIES.iter().any(|family| text.starts_with(family))
+        || (GIVEN_FAMILIES.iter().any(|family| text.starts_with(family))
+            || engine == Engine::Victory && text.starts_with(VICTORYS_FAMILY))
             // A `=` would set another variable than the list was asked about.
             && text
                 .bytes()
@@ -267,7 +273,7 @@ pub(crate) fn listed(name: &OsStr) -> bool {
 
 /// The base list is Linux's; no other system asks it.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn listed(_name: &OsStr) -> bool {
+pub(crate) fn listed(_name: &OsStr, _engine: Engine) -> bool {
     false
 }
 

@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use sixstar::engine::fetch::Sha256;
 use sixstar::engine::list::{
-    Build, CardMaker, Choice, Component, Crash, Date, Dropped, DroppedKind, File, Fix, Helper,
-    Kind, Larp, Launcher, List, Measurement, Mod, ModFile, Preset, Reason, Recompile, Remedy, Soon,
-    Source, System, When,
+    Build, CardMaker, Choice, Component, Crash, Date, Dropped, DroppedKind, Engine, File, Fix,
+    Helper, Kind, Larp, Launcher, List, Measurement, Mod, ModFile, Preset, Reason, Recompile,
+    Remedy, Soon, Source, System, When,
 };
 
 /// The list hosts the built-in list names, in order: GitHub, gtahub, Tangled and GitFlic.
@@ -227,8 +227,15 @@ const BUILD_FIELDS: &[Field<Build>] = &[
     ("line", |build| quote(&build.line)),
     ("repository", |build| build.repository.clone()),
     ("executable", |build| quote(&build.executable)),
+    ("engine", |build| match build.engine {
+        Engine::Larp => String::new(),
+        other @ Engine::Victory => other.name().to_owned(),
+    }),
     ("tag_prefix", |build| {
         build.tag_prefix.as_deref().map_or_else(String::new, quote)
+    }),
+    ("tag_suffix", |build| {
+        build.tag_suffix.as_deref().map_or_else(String::new, quote)
     }),
     ("archive_name", |build| {
         build

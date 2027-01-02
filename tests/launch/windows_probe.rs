@@ -1,5 +1,5 @@
-//! A Windows program that stands in for `larp.exe`: it prints the arguments it got and larp's
-//! variables, one to a line, as larp prints its own lines, and each line of the input script that
+//! A Windows program that stands in for `larp.exe` and for VIctory's first program: it prints the
+//! arguments it got and both engines' variables, one to a line, as larp prints its own lines, and each line of the input script that
 //! `LARP_INPUT_SCRIPT` names, then its process id, then ends as the name of the game's exe asks:
 //! `child-` in the name first starts the probe again with that part of the name taken out, as
 //! larp's restart starts a new `larp.exe`; `sleep` in the name waits until it is ended,
@@ -17,7 +17,12 @@ fn main() {
         return;
     }
     let mut variables: Vec<(String, String)> = std::env::vars()
-        .filter(|(name, _)| name.starts_with("LARP_"))
+        .filter(|(name, _)| {
+            let name = name.to_ascii_uppercase();
+            ["LARP_", "BOGDY_", "VICTORY_"]
+                .iter()
+                .any(|family| name.starts_with(family))
+        })
         .collect();
     variables.sort();
     let mut out = std::io::stdout().lock();

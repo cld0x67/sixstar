@@ -6,6 +6,7 @@ mod builds;
 mod files;
 mod mods;
 mod recovery;
+mod victory;
 pub(crate) use files::Key;
 
 use std::collections::BTreeMap;

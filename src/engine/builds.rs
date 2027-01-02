@@ -35,7 +35,7 @@ use crate::engine::find::same_name;
 use crate::engine::hardware::Card;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::list::Reason;
-use crate::engine::list::{self, Build, CardMaker, Dropped, List, Rules, System};
+use crate::engine::list::{self, Build, CardMaker, Dropped, Engine, List, Rules, System};
 #[cfg(target_os = "linux")]
 use crate::engine::mods::{self, Tools};
 #[cfg(any(target_os = "linux", windows))]
@@ -45,6 +45,7 @@ use crate::engine::setup::{Files, FilesError};
 use crate::engine::state::{DataFolder, Settings};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::update::Updates;
+use crate::engine::victory;
 
 pub(crate) use release::{Pace, is_archive};
 
@@ -93,6 +94,12 @@ pub struct Source {
     tag_prefix: Option<String>,
     archive_name: Option<String>,
     archive_parts: Option<u16>,
+    /// Absent where the list names none, so that an older build keeps its key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tag_suffix: Option<String>,
+    /// The engine's name, absent for larp as above. One only a newer launcher knows is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    engine: Option<String>,
     /// Fields a newer launcher wrote. The settings keep them, and such a source equals none that
     /// this launcher reads from the list, so it proves nothing here.
     #[serde(flatten)]
@@ -114,8 +121,17 @@ impl Source {
             tag_prefix: build.tag_prefix.clone(),
             archive_name: build.archive_name.clone(),
             archive_parts: build.archive_parts,
+            tag_suffix: build.tag_suffix.clone(),
+            engine: (build.engine != Engine::Larp).then(|| build.engine.name().to_owned()),
             unknown: Map::new(),
         }
+    }
+
+    /// The engine the source names; `None` for one only a newer launcher knows.
+    fn engine(&self) -> Option<Engine> {
+        self.engine
+            .as_deref()
+            .map_or(Some(Engine::Larp), Engine::named)
     }
 
     /// A fixed-length, case-independent folder key. The record also holds the fields themselves.
@@ -132,6 +148,7 @@ impl Source {
         if !self.unknown.is_empty() {
             return None;
         }
+        let engine = self.engine()?;
         Some(Build {
             id: self.id.clone(),
             name: self.id.clone(),
@@ -139,6 +156,8 @@ impl Source {
             repository: self.repository.clone(),
             executable: self.executable.clone(),
             tag_prefix: self.tag_prefix.clone(),
+            tag_suffix: self.tag_suffix.clone(),
+            other_suffixes: Vec::new(),
             archive_name: self.archive_name.clone(),
             archive_parts: self.archive_parts,
             systems: vec![THIS_SYSTEM],
@@ -146,6 +165,7 @@ impl Source {
             not_makers: Vec::new(),
             rules: Rules::default(),
             direct3d: None,
+            engine,
         })
     }
 }
@@ -161,6 +181,8 @@ pub(crate) fn own_source(repository: &str) -> Source {
         tag_prefix: None,
         archive_name: None,
         archive_parts: None,
+        tag_suffix: None,
+        engine: None,
         unknown: Map::new(),
     }
 }
@@ -742,6 +764,14 @@ pub struct Installed {
     pub rules: Rules,
     /// The version of Microsoft's Direct3D 12 runtime the build asks for.
     pub direct3d: Option<String>,
+    pub engine: Engine,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+impl Installed {
+    pub(crate) fn is_victorys(&self) -> bool {
+        self.engine == Engine::Victory
+    }
 }
 
 /// What a build's card offers to install.
@@ -1431,6 +1461,12 @@ fn install_inner(
             },
         }
     })?;
+    if build.engine == Engine::Victory
+        && let Err(source) = victory::check_release(&root, build, &release.version)
+    {
+        if let Err(_leftover) = fetch::remove_version(&candidate) {}
+        return Err(failed(source));
+    }
     if let Some(old) = previous
         && old.version == record.version
         && old.sha256 == sha256
@@ -2573,6 +2609,7 @@ impl Record {
             && fetch::is_plain_name(self.folder())
             && !self.fraction.ends_with('0')
             && self.fraction.bytes().all(|byte| byte.is_ascii_digit())
+            && self.source.engine().is_some()
             && self.program.as_deref().is_none_or(list::is_inside)
             && self
                 .file
@@ -2604,6 +2641,8 @@ impl Record {
                 swaps: self.swaps.clone(),
             },
             direct3d: self.direct3d.clone(),
+            // `sound` has read it.
+            engine: self.source.engine().unwrap_or_default(),
         }
     }
 }

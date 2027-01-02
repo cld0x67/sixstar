@@ -20,11 +20,12 @@ use super::lock::GameLock;
 use super::saved::{self, LeftOut};
 use crate::engine::builds;
 use crate::engine::find;
-use crate::engine::list::{CardMaker, LetThrough, Overrides, Place, Rules, Setting};
+use crate::engine::list::{CardMaker, Engine, LetThrough, Overrides, Place, Rules, Setting};
 use crate::engine::setup::Ready;
 use crate::engine::state::Settings;
 use crate::engine::state::history;
 use crate::engine::update::Updates;
+use crate::engine::victory::{self, Folders};
 use crate::engine::watch::{self, Ended, Ending, Status, Summary, Watch};
 use crate::windows::{Command, Job, Message, Process};
 
@@ -34,8 +35,6 @@ const BESIDE_LARP: [(&str, &str); 3] = [
     ("LARP_DLSS_PATH", "dlss"),
     ("LARP_FSR_PATH", "fsr"),
 ];
-/// larp's own launcher removes every variable of the launcher's with this beginning first.
-const LARP_PREFIX: &[u8] = b"LARP_";
 /// Where larp's `startup-report` and `zip-logs` look for the last run's log, below the larp folder.
 pub(crate) const LARP_LOGS: &str = "logs";
 pub(crate) const LARP_LOG: &str = "play.log";
@@ -118,7 +117,8 @@ pub struct Game {
     log: PathBuf,
     /// The run's entry in the data folder's history, when this game is recorded.
     history: Option<history::Running>,
-    larp: PathBuf,
+    /// The larp folder, whose own tools look for a copy of the log; none for VIctory.
+    larp: Option<PathBuf>,
     _lock: GameLock,
 }
 
@@ -185,6 +185,9 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         return Err(PlanError::NotAbsolute {
             path: exe.to_owned(),
         });
+    }
+    if let Some(build) = build.filter(|build| build.is_victorys()) {
+        return Ok(victorys_plan(inputs, build));
     }
     let overrides = Overrides::of(settings);
     let mut variables = BTreeMap::new();
@@ -308,6 +311,47 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     })
 }
 
+/// What VIctory is started with: its own folders and the variables typed on the Proton page that
+/// larp does not read alone.
+fn victorys_plan(inputs: &Inputs<'_>, build: &builds::Installed) -> Start {
+    let Inputs { settings, exe, .. } = *inputs;
+    let folders = Folders::of(inputs.data_folder, &build.id);
+    let paths = victory::paths(&folders, build, exe)
+        .into_iter()
+        .map(|(name, path)| (name.into(), path.into()));
+    let switches = victory::switches(settings.hdr).map(|(name, value)| (name.into(), value.into()));
+    let mut variables: BTreeMap<OsString, OsString> = paths.chain(switches).collect();
+    let own_names: BTreeSet<OsString> = variables.keys().cloned().collect();
+    let saved::Typed {
+        rows,
+        variables: typed_variables,
+        let_through,
+        left_out,
+    } = saved::typed(settings, &own_names).without_larps();
+    let typed_rows = rows
+        .iter()
+        .map(|row| (row.name().to_owned(), row.value().to_owned()));
+    for (name, value) in typed_rows.chain(typed_variables) {
+        variables.retain(|known, _| !known.eq_ignore_ascii_case(&name));
+        variables.insert(name.into(), value.into());
+    }
+    Start {
+        program: inputs.ready.larp_exe.clone(),
+        arguments: vec!["run".into(), exe.into(), "--execute".into()],
+        folder: inputs.ready.larp.clone(),
+        variables,
+        log: inputs.log.to_owned(),
+        data_folder: inputs.data_folder.to_owned(),
+        graphics: graphics::Planned::default(),
+        overrides: Overrides::of(settings).with_engine(Engine::Victory),
+        let_through,
+        left_out,
+        set_aside: BTreeSet::new(),
+        put_back: BTreeSet::new(),
+        build: Some(build.clone()),
+    }
+}
+
 /// The paths in one line, which stays readable when a whole folder of files was gone.
 fn listed(paths: &BTreeSet<PathBuf>) -> String {
     const NAMED: usize = 5;
@@ -380,6 +424,10 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
             source: io::Error::other(error.to_string()),
         })?;
     }
+    if let Some(build) = start.build.as_ref().filter(|build| build.is_victorys()) {
+        victory::prepare(&start.data_folder, build)
+            .map_err(|(path, source)| StartError::File { path, source })?;
+    }
     let mut log = OpenOptions::new()
         .append(true)
         .create(true)
@@ -410,7 +458,7 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
     }
     let errors = log.try_clone().map_err(file(&start.log))?;
     let input = File::open("NUL").map_err(StartError::Start)?;
-    let environment = environment(env::vars_os(), &start.variables);
+    let environment = environment(env::vars_os(), &start.variables, start.removed());
     let job = Job::new().map_err(StartError::Start)?;
     let started = Instant::now();
     let root = job
@@ -447,12 +495,26 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
         watch: Watch::new(start.log.clone(), started),
         log: start.log.clone(),
         history: None,
-        larp: start.folder.clone(),
+        larp: (!start.is_victorys()).then(|| start.folder.clone()),
         _lock: lock,
     })
 }
 
 impl Start {
+    fn is_victorys(&self) -> bool {
+        self.build.iter().any(builds::Installed::is_victorys)
+    }
+
+    /// The beginnings of the launcher's own variables that the game does not get: larp's as larp's
+    /// own launcher has it, VIctory's own two besides as its maker's `PLAY_AMD.ps1` has them.
+    fn removed(&self) -> &'static [&'static str] {
+        if self.is_victorys() {
+            &["LARP_", "BOGDY_", "VICTORY_"]
+        } else {
+            &["LARP_"]
+        }
+    }
+
     /// Starts the game as [`start`] does, and once it runs keeps the versions `updates` gave as the
     /// ones the person has: the versions last played. With `build`, a build from its maker's
     /// release started in place of larp's official release, whose version stays as it was.
@@ -540,7 +602,10 @@ impl Game {
         {
             history_failed(&self.log, "ending the run", &error);
         }
-        let larp_log = mirror(&self.log, &self.larp);
+        let larp_log = self
+            .larp
+            .as_deref()
+            .and_then(|larp| mirror(&self.log, larp));
         Outcome {
             ending,
             ran,
@@ -713,11 +778,12 @@ fn windows_ticks(since: Duration) -> u64 {
         .saturating_add(EPOCH_TICKS)
 }
 
-/// The launcher's own environment without its `LARP_*` and without what the start sets, then what
-/// the start sets. Windows takes names without regard to case.
+/// The launcher's own environment without the names that begin as `removed` says and without what
+/// the start sets, then what the start sets. Windows takes names without regard to case.
 fn environment(
     own: impl IntoIterator<Item = (OsString, OsString)>,
     variables: &BTreeMap<OsString, OsString>,
+    removed: &[&str],
 ) -> Vec<(OsString, OsString)> {
     let same = |a: &OsStr, b: &OsStr| {
         a.as_encoded_bytes()
@@ -726,11 +792,12 @@ fn environment(
     let mut all: Vec<(OsString, OsString)> = own
         .into_iter()
         .filter(|(name, _)| {
-            let larps = name
-                .as_encoded_bytes()
-                .get(..LARP_PREFIX.len())
-                .is_some_and(|start| start.eq_ignore_ascii_case(LARP_PREFIX));
-            !larps && !variables.keys().any(|set| same(set, name))
+            let begins = |beginning: &&str| {
+                name.as_encoded_bytes()
+                    .get(..beginning.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(beginning.as_bytes()))
+            };
+            !removed.iter().any(begins) && !variables.keys().any(|set| same(set, name))
         })
         .collect();
     all.extend(
@@ -774,7 +841,11 @@ impl fmt::Display for Start {
             writeln!(f, "  {}", argument.to_string_lossy())?;
         }
         writeln!(f, "folder: {}", self.folder.display())?;
-        writeln!(f, "variables, over the launcher's own without its LARP_*:")?;
+        writeln!(
+            f,
+            "variables, over the launcher's own without its {}*:",
+            self.removed().join("*, ")
+        )?;
         for (name, value) in &self.variables {
             writeln!(
                 f,
@@ -804,6 +875,9 @@ impl fmt::Display for Start {
                 "missing files of the build, put back: {}",
                 listed(&self.put_back)
             )?;
+        }
+        if self.is_victorys() {
+            return Ok(());
         }
         writeln!(f, "graphics files:")?;
         if let Some(refusal) = &self.graphics.refuse {

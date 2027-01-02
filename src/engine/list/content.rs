@@ -16,6 +16,7 @@ use minisign_verify::PublicKey;
 use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
@@ -185,16 +186,17 @@ impl List {
             |old, new| old.id == new.id,
         )
         .map_err(|why| Refused::Broken { part: "fix", why })?;
-        let builds = entries(
+        let offered = entries(
             "build",
             &raw.builds,
             MAX_ENTRIES,
             &mut left_out,
-            build,
-            |old, new| old.id == new.id,
+            offered,
+            |old, new| old.id() == new.id(),
         )
         .map_err(|why| Refused::Broken { part: "build", why })?;
-        let soon = entries(
+        let (builds, unknown) = sorted_by_engine(offered);
+        let mut soon = entries(
             "soon",
             &raw.soon,
             MAX_ENTRIES,
@@ -203,6 +205,9 @@ impl List {
             |old, new| old.id == new.id,
         )
         .map_err(|why| Refused::Broken { part: "soon", why })?;
+        // A list names a build there too for the launchers that leave its entry out.
+        soon.retain(|old| unknown.iter().all(|new| new.id != old.id));
+        soon.extend(unknown);
         let helpers = entries(
             "helper",
             &raw.helpers,
@@ -603,6 +608,35 @@ pub struct Crash {
     pub larp: Vec<String>,
 }
 
+/// The kind of program a build is, which decides what a start gives it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Engine {
+    /// larp, or a program made from it.
+    #[default]
+    Larp,
+    /// VIctory, which makes the game's own program out of the person's copy.
+    Victory,
+}
+
+impl Engine {
+    /// The engine a list or a record names so; `None` for one only a newer launcher knows.
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "larp" => Some(Self::Larp),
+            "victory" => Some(Self::Victory),
+            _ => None,
+        }
+    }
+
+    /// As a list names it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Larp => "larp",
+            Self::Victory => "victory",
+        }
+    }
+}
+
 /// A build offered beside larp's official release. Its maker's newest release decides its files,
 /// so the list pins no size or SHA-256 for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -619,9 +653,15 @@ pub struct Build {
     pub executable: String,
     /// Only stable releases whose tags start with this literal belong to this series.
     pub tag_prefix: Option<String>,
-    /// Exact package name, with at most one `{tag}` for the selected release's tag.
+    /// Only releases whose tags end with this literal belong to this series.
+    pub tag_suffix: Option<String>,
+    /// The ends of the tags that belong to other builds of the same repository.
+    pub other_suffixes: Vec<String>,
+    /// Exact package name, with at most one `{tag}` for the selected release's tag, or `{version}`
+    /// for the tag without its `v` and its suffix.
     pub archive_name: Option<String>,
-    /// When present, the package is split into `.001` through this number.
+    /// When present, the package is split into `.001` through this number. Without it a named
+    /// package may be whole or in parts.
     pub archive_parts: Option<u16>,
     /// At least one.
     pub systems: Vec<System>,
@@ -634,6 +674,7 @@ pub struct Build {
     pub rules: Rules,
     /// The version of Microsoft's Direct3D 12 runtime the entry names, when it names one.
     pub direct3d: Option<String>,
+    pub engine: Engine,
 }
 
 impl Build {
@@ -1033,6 +1074,8 @@ struct RawBuild {
     #[serde(default, deserialize_with = "present")]
     tag_prefix: Option<String>,
     #[serde(default, deserialize_with = "present")]
+    tag_suffix: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     archive_name: Option<String>,
     #[serde(default, deserialize_with = "present")]
     archive_parts: Option<u16>,
@@ -1042,6 +1085,24 @@ struct RawBuild {
     swaps: Option<Value>,
     #[serde(default)]
     direct3d: Option<String>,
+    /// [`offered`] has read it.
+    #[serde(default, rename = "engine")]
+    _engine: IgnoredAny,
+}
+
+/// An entry of the builds: one this launcher can start, or one of an engine only a newer one knows.
+enum Offered {
+    Build(Box<Build>),
+    Soon(Soon),
+}
+
+impl Offered {
+    fn id(&self) -> &str {
+        match self {
+            Self::Build(build) => &build.id,
+            Self::Soon(soon) => &soon.id,
+        }
+    }
 }
 
 /// A field this launcher does not know is ignored, since a soon entry can start nothing.
@@ -1668,7 +1729,52 @@ fn soon(entry: &str) -> Result<Soon, Fault> {
     })
 }
 
-fn build(entry: &str) -> Result<Build, Fault> {
+/// An engine this launcher does not know decides what the rest of its entry means, so nothing but
+/// the card is read from that.
+fn offered(entry: &str) -> Result<Offered, Fault> {
+    #[derive(Deserialize)]
+    struct Named {
+        #[serde(default, deserialize_with = "present")]
+        engine: Option<Value>,
+    }
+    let engine = match shape::<Named>(entry)?.engine {
+        None => Some(Engine::Larp),
+        Some(engine) => engine.as_str().and_then(Engine::named),
+    };
+    Ok(match engine {
+        Some(engine) => Offered::Build(Box::new(build(entry, engine)?)),
+        None => Offered::Soon(soon(entry)?),
+    })
+}
+
+/// The builds this launcher can start, each with the tag ends that other builds of its repository
+/// name as theirs, and the cards of the others.
+fn sorted_by_engine(offered: Vec<Offered>) -> (Vec<Build>, Vec<Soon>) {
+    let (mut builds, mut unknown) = (Vec::new(), Vec::new());
+    for entry in offered {
+        match entry {
+            Offered::Build(build) => builds.push(*build),
+            Offered::Soon(soon) => unknown.push(soon),
+        }
+    }
+    let suffixes: Vec<(String, String)> = builds
+        .iter()
+        .filter_map(|build| Some((build.repository.clone(), build.tag_suffix.clone()?)))
+        .collect();
+    for build in &mut builds {
+        let own = build.tag_suffix.as_deref().unwrap_or_default();
+        build.other_suffixes = suffixes
+            .iter()
+            .filter(|(repository, suffix)| {
+                same_repository(repository, &build.repository) && !own.ends_with(suffix)
+            })
+            .map(|(_, suffix)| suffix.clone())
+            .collect();
+    }
+    (builds, unknown)
+}
+
+fn build(entry: &str, engine: Engine) -> Result<Build, Fault> {
     let raw: RawBuild = shape(entry)?;
     if !is_repository(&raw.repository) {
         return Err(Fault::Repository(excerpt(&raw.repository)));
@@ -1684,8 +1790,21 @@ fn build(entry: &str) -> Result<Build, Fault> {
             text: excerpt(prefix),
         });
     }
+    if let Some(suffix) = &raw.tag_suffix
+        && !(suffix.len() <= MAX_NAME && is_word(&format!("v{suffix}")))
+    {
+        return Err(Fault::Word {
+            field: "tag_suffix",
+            text: excerpt(suffix),
+        });
+    }
     if let Some(template) = &raw.archive_name {
-        let example = template.replacen("{tag}", "v", 1);
+        let placeholder = if template.contains("{tag}") {
+            "{tag}"
+        } else {
+            "{version}"
+        };
+        let example = template.replacen(placeholder, "v", 1);
         if template.len() > MAX_PATH
             || !is_word(&example)
             || !crate::engine::builds::is_archive(&example)
@@ -1721,6 +1840,8 @@ fn build(entry: &str) -> Result<Build, Fault> {
         repository: raw.repository,
         executable: raw.executable,
         tag_prefix: raw.tag_prefix,
+        tag_suffix: raw.tag_suffix,
+        other_suffixes: Vec::new(),
         archive_name: raw.archive_name,
         archive_parts: raw.archive_parts,
         systems: raw.systems,
@@ -1731,6 +1852,7 @@ fn build(entry: &str) -> Result<Build, Fault> {
             .direct3d
             .map(|version| word("direct3d", version))
             .transpose()?,
+        engine,
     })
 }
 

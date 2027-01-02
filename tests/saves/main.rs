@@ -238,6 +238,8 @@ fn a_removed_build_keeps_its_own_save_set_and_reattaches() {
         repository: "https://forge.example/maker/fast".into(),
         executable: "bin/run.exe".into(),
         tag_prefix: None,
+        tag_suffix: None,
+        other_suffixes: Vec::new(),
         archive_name: None,
         archive_parts: None,
         systems: vec![sixstar::engine::list::System::Linux],
@@ -245,6 +247,7 @@ fn a_removed_build_keeps_its_own_save_set_and_reattaches() {
         not_makers: Vec::new(),
         rules: sixstar::engine::list::Rules::default(),
         direct3d: None,
+        engine: sixstar::engine::list::Engine::Larp,
     };
     sixstar::engine::builds::remove(&data, &entry).unwrap();
     assert_eq!(private.inspect().unwrap().stored, ["fast"]);

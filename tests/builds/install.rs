@@ -131,6 +131,7 @@ fn installed_as(data: &Path, id: &str, version: &str, published: u64) -> Install
         damaged: false,
         rules: crate::engine::list::Rules::default(),
         direct3d: None,
+        engine: Engine::Larp,
     }
 }
 

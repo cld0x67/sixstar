@@ -78,6 +78,7 @@ fn build_with(rules: Rules) -> builds::Installed {
         damaged: false,
         rules,
         direct3d: None,
+        engine: sixstar::engine::list::Engine::Larp,
     }
 }
 

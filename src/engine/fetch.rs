@@ -14,9 +14,9 @@ pub(crate) use mods::mod_files_many;
 pub(super) use record::fault;
 #[cfg(any(target_os = "linux", windows))]
 pub(super) use record::remove_unchanged;
-pub(super) use record::remove_version;
 #[cfg(any(target_os = "linux", windows))]
 pub(super) use record::{Hasher, read_pieces};
+pub(super) use record::{file_sha256, remove_version};
 pub(crate) mod record;
 #[cfg(unix)]
 mod system;

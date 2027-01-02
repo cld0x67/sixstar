@@ -46,7 +46,7 @@ mod tests {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
-    use crate::engine::list::Overrides;
+    use crate::engine::list::{Engine, Overrides};
     use crate::engine::state::Settings;
 
     fn overrides(over: impl FnOnce(&mut Settings)) -> Overrides {
@@ -92,6 +92,14 @@ mod tests {
             assert!(!strict.may_be_given(name.as_ref()), "{name}");
         }
         assert!(!strict.may_be_given(OsStr::from_bytes(b"LARP_\xff")));
+
+        // VIctory's own family belongs to its starts alone.
+        let victorys = strict.with_engine(Engine::Victory);
+        assert!(victorys.may_be_given("BOGDY_HOME".as_ref()));
+        assert!(!strict.may_be_given("BOGDY_HOME".as_ref()));
+        for name in ["BOGDY_A=B", "MY_BOGDY_HOME", "VICTORY_X", "LD_PRELOAD"] {
+            assert!(!victorys.may_be_given(name.as_ref()), "{name}");
+        }
 
         // With the lists off any name the system can store crosses, non-UTF-8 bytes included; an
         // empty name or one with `=` or NUL stays refused.

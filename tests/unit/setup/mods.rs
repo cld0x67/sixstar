@@ -255,6 +255,7 @@ fn plane(root: &Path) -> Installed {
         damaged: false,
         rules: crate::engine::list::Rules::default(),
         direct3d: None,
+        engine: crate::engine::list::Engine::Larp,
     }
 }
 

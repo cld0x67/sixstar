@@ -37,6 +37,7 @@ use crate::engine::setup::{Host, Kept, SetupError};
 use crate::engine::state::Proton;
 use crate::engine::state::{DataFolder, RunLog, Settings, history};
 use crate::engine::update::Updates;
+use crate::engine::victory;
 use crate::engine::watch::{self, Status};
 use crate::ui::words::{self, Known};
 
@@ -591,6 +592,7 @@ impl Job {
 
     /// The saves of this start, once its game is there and they are in order.
     fn game_saves(&self) -> Result<&Saves, Refusal> {
+        victory::playable(&self.files).map_err(|why| Refusal::from(why.to_owned()))?;
         if let Some(gone) = Gone::of(&self.settings) {
             let sentence = words::game_gone(&gone, self.known().home);
             let sentence = self.failed("the game", &gone, sentence);
